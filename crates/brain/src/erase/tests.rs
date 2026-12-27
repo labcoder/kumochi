@@ -13,6 +13,8 @@ use crate::connections::authority;
 use crate::connections::vault::fake::{FakeStore, Fault};
 use crate::test_support::Scratch;
 
+mod uninstall;
+
 const SERVICE: &str = "kumochi-erase-test";
 
 fn run<S: CredentialStore>(

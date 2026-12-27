@@ -6,7 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, UNINSTALL_LEFT,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -18,7 +19,7 @@ use crate::connections::authority::{Authority, BoundOpen};
 use crate::connections::model::budget::{Budget, HostedBudgets};
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
-use crate::erase;
+use crate::erase::{self, uninstall::Scope};
 use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
@@ -621,6 +622,55 @@ fn erase_profile(
             }
             Err(remaining)
         }
+    }
+}
+
+/// Uninstalls the profile at its own place: the exit code for how that ended.
+pub(crate) fn uninstall(scope: Scope) -> u8 {
+    use erase::uninstall::{Stopped, run};
+
+    let left = |category| {
+        let mut remaining = Remaining::default();
+        remaining.add(category);
+        Stopped::Left(remaining)
+    };
+    let ran = store::default_path()
+        .map_err(|_| left(Category::Other))
+        .and_then(|store| {
+            super::profile_lock(&store.with_file_name(SESSION_LOCK)).map_err(|error| match error {
+                BrainError::ProfileBusy => Stopped::Open,
+                _ => left(Category::Other),
+            })
+        })
+        .and_then(|lock| {
+            let profile = erase_roots(lock.data_dir()).map_err(left)?;
+            run(
+                &lock,
+                &profile,
+                scope,
+                || {
+                    let store = platform::credential::admitted_store()?;
+                    Ok((store, platform::credential::admitted_stage()))
+                },
+                CREDENTIAL_SERVICE,
+                || erase::forget_containers(platform::Container::delete),
+            )
+        });
+    uninstall_code(ran)
+}
+
+fn uninstall_code(ran: Result<u32, erase::uninstall::Stopped>) -> u8 {
+    use erase::uninstall::Stopped;
+
+    match ran {
+        Ok(0) => 0,
+        Ok(_) => UNINSTALL_OTHERS,
+        Err(Stopped::Open) => UNINSTALL_OPEN,
+        Err(Stopped::Left(remaining)) => Category::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, category)| remaining.contains(category))
+            .fold(UNINSTALL_LEFT, |code, (nth, _)| code | 1 << nth),
     }
 }
 

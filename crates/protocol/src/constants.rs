@@ -474,6 +474,22 @@ pub const SVG_WORKER_ARG: &str = "--svg-worker";
 /// uninstaller: they are outside the folder it removes.
 pub const FORGET_CONTAINERS_ARG: &str = "--forget-containers";
 
+/// The brain's argument that removes the profile's connections and exits, for the uninstaller. One
+/// more says what becomes of the rest: [`UNINSTALL_KEEP`] or [`UNINSTALL_DELETE`].
+pub const UNINSTALL_ARG: &str = "--uninstall";
+/// Keeps settings, chats, tasks, logs and voice models.
+pub const UNINSTALL_KEEP: &str = "keep";
+/// Deletes them too.
+pub const UNINSTALL_DELETE: &str = "delete";
+
+/// [`UNINSTALL_ARG`]'s exit codes besides 0. Any other means it couldn't tell. Kumochi is open, so
+/// nothing was removed.
+pub const UNINSTALL_OPEN: u8 = 3;
+/// Done, and connections this profile has no record of are left.
+pub const UNINSTALL_OTHERS: u8 = 4;
+/// Plus `1 << n` for each thing left, the nth of `message::Category::ALL`.
+pub const UNINSTALL_LEFT: u8 = 0x80;
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a

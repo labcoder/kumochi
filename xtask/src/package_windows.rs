@@ -6,7 +6,8 @@ use crate::notices::SHIPPED_PACKAGES;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
-    ProductIdentity, SHELL_EXE,
+    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_KEEP, UNINSTALL_LEFT,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS,
 };
 use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
@@ -115,6 +116,12 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DSHELL_EXE={SHELL_EXE}"))
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
         .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
+        .arg(format!("/DUNINSTALL_ARG={UNINSTALL_ARG}"))
+        .arg(format!("/DUNINSTALL_KEEP={UNINSTALL_KEEP}"))
+        .arg(format!("/DUNINSTALL_DELETE={UNINSTALL_DELETE}"))
+        .arg(format!("/DUNINSTALL_OPEN={UNINSTALL_OPEN}"))
+        .arg(format!("/DUNINSTALL_OTHERS={UNINSTALL_OTHERS}"))
+        .arg(format!("/DUNINSTALL_LEFT={UNINSTALL_LEFT}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -225,6 +232,8 @@ fn is_release(bytes: &[u8]) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    use kumochi_protocol::message::Category;
+
     use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, is_release, parse, stage};
 
     #[test]
@@ -277,6 +286,51 @@ mod tests {
         });
         assert!(found.is_sorted(), "{found:?}");
         assert_eq!(script.matches("DeleteRegValue").count(), 1);
+    }
+
+    /// Uninstall asks the brain to remove the connections while a failure can still keep the app, and
+    /// reads what's left in the order the brain numbers it.
+    #[test]
+    fn uninstall_removes_connections_before_any_file_and_names_what_is_left() {
+        let script = include_str!("../windows/installer.nsi");
+        let (_, uninstall) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let at = |step: &str| uninstall.find(step).unwrap_or_else(|| panic!("no {step}"));
+        let ask = at("ExecWait '\"$INSTDIR\\${BRAIN_EXE}\" ${UNINSTALL_ARG} $3' $5");
+        assert!(at("RequireClosed \"${BRAIN_EXE}\"") < ask);
+        assert!(ask < at("RemoveStaged") && ask < at("RemoveFile") && ask < at("Delete "));
+        let mut last = ask;
+        for (nth, category) in Category::ALL.into_iter().enumerate() {
+            let line = at(&format!(
+                "!insertmacro Remaining {} \"$(Left{category:?})\"",
+                1 << nth
+            ));
+            assert!(last < line, "{category:?} is out of order");
+            last = line;
+        }
+    }
+
+    /// Only the box itself, as it stands when the person continues, can delete chats and settings.
+    #[test]
+    fn nothing_but_the_box_asks_to_delete_the_rest() {
+        let script = include_str!("../windows/installer.nsi");
+        let uses: Vec<_> = script
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("DeleteData") && !line.contains("$(DeleteData)"))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                "Var DeleteData",
+                "SendMessage $DeleteBox ${BM_GETCHECK} 0 0 $DeleteData",
+                "StrCmp $DeleteData ${BST_CHECKED} 0 +2",
+            ]
+        );
+        for reads in ["GetParameters", "GetOptions", "$CMDLINE", "BM_SETCHECK"] {
+            assert!(!script.contains(reads), "the script uses {reads}");
+        }
     }
 
     /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before

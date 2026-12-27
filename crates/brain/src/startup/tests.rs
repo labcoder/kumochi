@@ -790,3 +790,18 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
     assert_eq!(attempted(&runs), [erase::Models::Keep]);
     assert!(!lifecycle.published);
 }
+
+/// Setup's script reads these numbers: Kumochi open, done with others' sign-ins left, and one bit
+/// for each thing left.
+#[test]
+fn an_uninstall_ends_with_the_code_its_script_reads() {
+    use crate::erase::uninstall::Stopped;
+
+    let mut remaining = Remaining::default();
+    assert_eq!(uninstall_code(Ok(0)), 0);
+    assert_eq!(uninstall_code(Ok(2)), 4);
+    assert_eq!(uninstall_code(Err(Stopped::Open)), 3);
+    remaining.add(Category::Connections);
+    remaining.add(Category::Other);
+    assert_eq!(uninstall_code(Err(Stopped::Left(remaining))), 128 + 2 + 64);
+}

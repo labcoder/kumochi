@@ -1,7 +1,8 @@
 name: Windows installer (manual)
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
-# Server, and not on a computer someone uses. Nothing is uploaded, signed in to or asked of a model.
+# Server, and not on a computer someone uses. Nothing is signed in to or asked of a model, and only
+# pictures of the uninstaller's window are uploaded.
 on: workflow_dispatch
 
 permissions:
@@ -51,7 +52,7 @@ jobs:
           # NSIS takes the rest of the line as the folder, so its space needs no quotes.
           function Install($folder = $installed) { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$folder" }
           function Files($folder, $except) {
-            (Get-ChildItem $folder -Recurse -File | Where-Object Name -NotIn $except | Sort-Object FullName |
+            (Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $except | Sort-Object FullName |
               ForEach-Object { "$($_.FullName.Substring($folder.Length)) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
           }
           function Assert-Installed($when, $folder = $installed) {
@@ -85,6 +86,30 @@ jobs:
             Assert ($target -eq "$folder\kumochi.exe") "the Start menu opens this copy $when"
             $item = (New-Object -ComObject Shell.Application).Namespace($start).ParseName('Kumochi.lnk')
             Assert ($item.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) "the shortcut has the shell's app ID $when"
+          }
+          # What an uninstall may take from a profile, apart from its connections: nothing.
+          function Kept { (Files $userData ('credentials.db', 'credentials.db-wal', 'credentials.db-shm')) + (Files "$env:APPDATA\Kumochi") }
+          function Saved($name) { [bool]((cmdkey /list) -match [regex]::Escape($name)) }
+          # The uninstaller's window, driven by the names a screen reader gives its controls.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+          function Find($name, $type) {
+            $ui = [Windows.Automation.AutomationElement]
+            $by = [Windows.Automation.AndCondition]::new(
+              [Windows.Automation.PropertyCondition]::new($ui::NameProperty, $name),
+              [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty, [Windows.Automation.ControlType]::$type))
+            for ($try = 0; $try -lt 120; $try++) {
+              $found = $ui::RootElement.FindFirst('Descendants', $by)
+              if ($found) { return $found }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "failed: the window has no $type named $name"
+          }
+          function Press($name) { (Find $name 'Button').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+          function Save-Picture($name) {
+            $at = (Find 'Kumochi Uninstall' 'Window').Current.BoundingRectangle
+            $picture = [Drawing.Bitmap]::new([int]$at.Width, [int]$at.Height)
+            [Drawing.Graphics]::FromImage($picture).CopyFromScreen([int]$at.X, [int]$at.Y, 0, 0, $picture.Size)
+            $picture.Save("$env:RUNNER_TEMP\$name.png")
           }
           function Startup { [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) }
           function Set-Startup($command) { [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $command) }
@@ -143,10 +168,14 @@ jobs:
           Set-Startup $own
 
           $old = Age $installed
-          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=30000' -PassThru
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=45000' -PassThru
           Start-Sleep 5
           Assert (-not $app.HasExited) 'the app is open'
           Assert ((Install) -eq 2) "Setup doesn't update an open Kumochi"
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller doesn't remove an open Kumochi"
+          Assert ((Exit-Code "$installed\kumochid.exe" '--uninstall delete') -eq 3) 'the brain finds it open by itself'
+          Assert (-not $app.HasExited) 'the app was open all that time'
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
           Assert ($app.ExitCode -eq 0) "the app quits by itself with 0 (it was $($app.ExitCode))"
           $log = Get-Content "$userData\logs\kumochi-shell.*.log" -Raw
@@ -154,22 +183,43 @@ jobs:
           Assert ($log -notmatch "couldn't tell the brain about Quit|the brain didn't close the pipe after Quit|panic") 'the app and its brain ended cleanly'
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           Assert (-not (Get-Process kumochi, kumochid -ErrorAction SilentlyContinue)) 'no Kumochi process is left'
-          Assert ((Files $installed) -eq $old) 'refusing to update an open Kumochi changes no file'
+          Assert ((Files $installed) -eq $old) 'refusing an open Kumochi changes no file'
 
           $record = "$installed\Kumochi.install.ini"
           $mine = [IO.File]::ReadAllBytes($record)
           (Get-Content $record -Raw) -replace '(?m)^Data=.*$', 'Data=C:\Users\Someone else\AppData\Local' | Set-Content $record -Encoding unicode
           $old = Files $installed
-          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
           Assert ((Install) -eq 2) "Setup refuses another account's copy"
           # An uninstaller starts a copy of itself and reports 0. Starting the copy here shows its own code.
           Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller refuses another account's copy"
           Assert ((Files $installed) -eq $old) 'both refusals change no file'
           [IO.File]::WriteAllBytes($record, $mine)
 
+          # Made-up connections: a leftover of this edition, two of the others, and a sign-in no profile
+          # here has a record of. Claude Code's lock is held, as while it runs.
+          $unrecorded = "Kumochi/gen/github/$('ab' * 16)/0"
+          $others = 'capability-77.Kumochi Dev instance', 'capability-77.Kumochi Gate instance', $unrecorded
+          foreach ($name in $others + 'capability-77.Kumochi instance') { $null = cmdkey "/generic:$name" /user:made-up /pass:made-up }
+          $signIn = New-Item "$userData\claude-code\config\.credentials.json" -Force -Value 'made up'
+          $running = [IO.File]::Open("$userData\claude-code.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+          $old = Files $installed
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports a connection it cannot remove'
+          Assert ((Files $installed) -eq $old) 'and keeps the app'
+          Assert (Test-Path $signIn) 'the sign-in folder is still there'
+          $running.Dispose()
+          Remove-Item "$userData\claude-code.lock"
+          $kept = Kept
+          Assert ($kept -match 'history.db') 'the profile has a history to keep'
+
           # Windows ignores letter case in paths, so the entry is still this copy's.
           Set-Startup $own.ToUpper()
           $null = Exit-Code "$installed\Uninstall.exe" '/S'
+          Assert (-not (Saved 'capability-77.Kumochi instance')) 'uninstalling removes a connection of this edition'
+          Assert (-not (Test-Path "$userData\claude-code")) "uninstalling removes Claude Code's sign-in folder"
+          Remove-Item "$userData\claude-code.lock" -ErrorAction SilentlyContinue
+          Assert ((Kept) -eq $kept) 'uninstalling keeps every other file of the profile as it was'
+          foreach ($name in $others) { Assert (Saved $name) "uninstalling leaves $name" }
+          $null = cmdkey "/delete:$unrecorded"
           Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
           Assert ($null -eq (Startup)) "uninstalling removes this copy's startup entry"
           Assert (-not (Test-Path "$apps\Kumochi")) "uninstalling removes this copy from Installed apps"
@@ -198,8 +248,8 @@ jobs:
           Assert ((Test-Path "$installed\Uninstall.exe") -and (Test-Path "$installed\Kumochi.install.ini")) 'its button in Installed apps still works'
           $null = $acl.RemoveAccessRule($rule)
           Set-Acl "$apps\Kumochi" $acl
-          $null = Exit-Code "$installed\Uninstall.exe" '/S'
-          Assert (-not (Test-Path "$apps\Kumochi")) 'a second try removes the entry'
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'a second try finishes without the brain'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'it removes the entry'
           Assert (-not (Test-Path $installed)) 'and the folder'
           Assert ((Install) -eq 0) 'Setup installs after that'
           $held = [IO.File]::Open("$installed\Kumochi.install.ini", 'Open', 'Read', 'Read')
@@ -274,6 +324,45 @@ jobs:
           Assert (-not (Test-Path 'K:\Kumochi\kumochi.exe')) 'the uninstaller removes its own files'
           Assert ((Get-Content $nested) -eq 'mine') 'Setup and the uninstaller leave the copy alone'
 
+          # The same profile, opened again by a new install. Then its uninstaller's window, with the box
+          # ticked and Claude Code's folder held until Retry.
+          Assert ((Install) -eq 0) 'Setup installs over a kept profile'
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=15000' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Assert ($app.ExitCode -eq 0) 'the kept profile opens again'
+          $null = New-Item "$userData\claude-code\config\.credentials.json" -Force -Value 'made up'
+          $running = [IO.File]::Open("$userData\claude-code.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          $window = Start-Process "$env:RUNNER_TEMP\Uninstall-copy.exe" "_?=$installed" -PassThru
+          $box = Find 'Also delete my settings, chats and tasks' 'CheckBox'
+          $toggle = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+          Assert ($toggle.Current.ToggleState -eq 'Off') "the box isn't ticked"
+          $toggle.Toggle()
+          Assert ($toggle.Current.ToggleState -eq 'On') 'the box can be ticked'
+          $page = (Find 'Kumochi Uninstall' 'Window').Current.BoundingRectangle
+          Assert ($page.Contains($box.Current.BoundingRectangle)) 'the box is inside the window'
+          Save-Picture 'uninstall-page'
+          Press 'Uninstall'
+          $retry = Find 'Retry' 'Button'
+          Save-Picture 'uninstall-something-left'
+          $all = [Windows.Automation.Condition]::TrueCondition
+          $said = ([Windows.Automation.AutomationElement]::RootElement.FindAll('Descendants', $all) | ForEach-Object { $_.Current.Name }) -join "`n"
+          Assert ($said -match '- Claude Code sign-in folder') 'the message names what is left'
+          Assert ($said -notmatch '- Saved connections|- Chats|- Settings|- Other') 'and nothing else'
+          Assert ((Test-Path "$userData\history.db") -and (Test-Path "$installed\kumochi.exe")) 'the chats and the app are still there'
+          $running.Dispose()
+          $retry.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          for ($try = 0; (Test-Path $installed) -and $try -lt 120; $try++) { Start-Sleep -Milliseconds 500 }
+          Assert (-not (Test-Path $installed)) 'Retry finishes the uninstall'
+          Start-Sleep 2
+          Press 'Close'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 0) 'the window closes with success'
+          foreach ($folder in $userData, "$env:APPDATA\Kumochi", "$env:LOCALAPPDATA\Kumochi Host Anchor") {
+            Assert (-not (Test-Path $folder)) "with the box ticked $(Split-Path $folder -Leaf) is gone"
+          }
+          foreach ($name in $others -ne $unrecorded) { Assert (Saved $name) "$name is still there" }
+
           $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
           Assert (($record -join ',') -eq '3,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"
           foreach ($edition in 'Kumochi Dev', 'Kumochi Gate') {
@@ -281,6 +370,21 @@ jobs:
             Assert $kept "$edition keeps its entries"
           }
           if ($script:failed) { throw "$($script:failed) checks failed" }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() }}
+        with:
+          name: uninstall-pictures
+          path: ${{ runner.temp }}/uninstall-*.png
+      - name: Remove a real saved key
+        if: ${{ !cancelled() }}
+        run: |
+          $root = "$env:LOCALAPPDATA\kumochi-uninstall-check"
+          $env:KUMOCHI_GATE_LOCALAPPDATA = (New-Item "$root\local" -ItemType Directory).FullName
+          $env:KUMOCHI_GATE_APPDATA = (New-Item "$root\roaming" -ItemType Directory).FullName
+          $test = 'erase::tests::uninstall::the_uninstaller_removes_a_key_from_the_real_credential_manager'
+          cargo test --locked -p kumochi-brain --features kumochi-protocol/gate-identity --lib -- --ignored --exact $test | Tee-Object -Variable said
+          if ($LASTEXITCODE -or -not ($said -match '1 passed')) { throw 'failed: the uninstaller removes a real saved key' }
+          Write-Host 'ok: the uninstaller removes a real saved key'
       - name: Show what stopped it
         if: failure()
         run: |

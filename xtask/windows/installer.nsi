@@ -2,6 +2,7 @@ Unicode true
 !include "FileFunc.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
+!include "WinMessages.nsh"
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
 !define ENTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
@@ -13,12 +14,13 @@ SetCompressor /FINAL /SOLID bzip2
 
 Page directory
 Page instfiles
-UninstPage uninstConfirm
+UninstPage uninstConfirm "" un.ShowBox un.ReadBox
 UninstPage instfiles
 
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 !include "${__FILEDIR__}\..\..\locales\en\installer.nsh"
 DirText "$(InstallFolder)"
+UninstallText "$(UninstallPage)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
 !define STAGED "${PRODUCT_NAME}.update"
@@ -30,6 +32,9 @@ DirText "$(InstallFolder)"
 Var Staging
 ; 1 for an install that isn't finished, also when an earlier Setup began it.
 Var New
+; The uninstaller's box, and whether it was ticked. A silent uninstall has neither.
+Var DeleteBox
+Var DeleteData
 
 !macro Payload operation
   !insertmacro ${operation} "${SHELL_EXE}"
@@ -273,15 +278,105 @@ Section
   done:
 SectionEnd
 
+; Turns a place on the page $0, in dialog units, into pixels in $2 to $5.
+!macro PagePixels x y width height
+  System::Call '*(i ${x}, i ${y}, i ${width}, i ${height}) p .r1'
+  System::Call 'user32::MapDialogRect(p r0, p r1)'
+  System::Call '*$1(i .r2, i .r3, i .r4, i .r5)'
+  System::Free $1
+!macroend
+
+!macro MoveControl id x y width height
+  !insertmacro PagePixels ${x} ${y} ${width} ${height}
+  GetDlgItem $1 $0 ${id}
+  System::Call 'user32::SetWindowPos(p r1, p 0, i r2, i r3, i r4, i r5, i 0x14)'
+!macroend
+
+; Makes room for the page's text (1006) above the folder (1029 and 1000), and adds the box below it: a
+; visible child (0x50000000) that Tab reaches (0x10000) and that ticks itself (3).
+Function un.ShowBox
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  !insertmacro MoveControl 1006 25 0 241 56
+  !insertmacro MoveControl 1029 0 66 55 8
+  !insertmacro MoveControl 1000 56 64 209 12
+  !insertmacro PagePixels 25 86 241 12
+  StrCpy $6 "$(DeleteData)"
+  System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w r6, i 0x50010003, i r2, i r3, i r4, i r5, p r0, p 0, p 0, p 0) p .r1'
+  StrCpy $DeleteBox $1
+  SendMessage $0 ${WM_GETFONT} 0 0 $2
+  SendMessage $DeleteBox ${WM_SETFONT} $2 1
+FunctionEnd
+
+Function un.ReadBox
+  SendMessage $DeleteBox ${BM_GETCHECK} 0 0 $DeleteData
+  closed:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  !insertmacro RequireClosed "${BRAIN_EXE}"
+  Return
+  open:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" IDRETRY closed
+    Abort
+FunctionEnd
+
+; Adds `name` to the message in $1 if the brain's exit code in $5 has `bit`.
+!macro Remaining bit name
+  IntOp $0 $5 & ${bit}
+  StrCmp $0 0 +2
+    StrCpy $1 "$1$\r$\n- ${name}"
+!macroend
+
 Section "Uninstall"
   !insertmacro ReadRecord "$INSTDIR" refuse
   StrCmp $0 $LOCALAPPDATA 0 other_account
+  ; A second try, after one that stopped once the brain had done its part and was gone.
+  StrCpy $2 0
+  IfFileExists "$INSTDIR\${BRAIN_EXE}" connections
+  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "BrainDone"
+  StrCmp $0 1 files
+  connections:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  !insertmacro RequireClosed "${BRAIN_EXE}"
+  ; Only the brain knows what a profile holds, so this comes before any file goes. The brain checks
+  ; again that Kumochi is closed, under the profile's lock.
+  StrCpy $3 ${UNINSTALL_KEEP}
+  StrCmp $DeleteData ${BST_CHECKED} 0 +2
+    StrCpy $3 ${UNINSTALL_DELETE}
+  ClearErrors
+  ExecWait '"$INSTDIR\${BRAIN_EXE}" ${UNINSTALL_ARG} $3' $5
+  IfErrors unknown
+  StrCmp $5 0 remove
+  StrCmp $5 ${UNINSTALL_OTHERS} remove
+  StrCmp $5 ${UNINSTALL_OPEN} open
+  IntCmp $5 ${UNINSTALL_LEFT} unknown unknown
+  IntCmp $5 255 0 0 unknown
+    StrCpy $1 "$(UninstallLeft)"
+    !insertmacro Remaining 1 "$(LeftHistory)"
+    !insertmacro Remaining 2 "$(LeftConnections)"
+    !insertmacro Remaining 4 "$(LeftClaudeSignIn)"
+    !insertmacro Remaining 8 "$(LeftSettings)"
+    !insertmacro Remaining 16 "$(LeftLogs)"
+    !insertmacro Remaining 32 "$(LeftModels)"
+    !insertmacro Remaining 64 "$(LeftOther)"
+    Goto ask
+  unknown:
+    StrCpy $1 "$(UninstallUnknown)"
+  ask:
+    MessageBox MB_ABORTRETRYIGNORE|MB_ICONEXCLAMATION "$1$\r$\n$\r$\n$(UninstallChoices)" /SD IDABORT IDRETRY connections IDIGNORE remove
+    Goto keep
+  open:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" /SD IDCANCEL IDRETRY connections
+  keep:
+    SetErrorLevel 2
+    Abort
+  remove:
   ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
   ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
   IfErrors 0 forgotten
     StrCpy $2 1
     ClearErrors
   forgotten:
+  WriteINIStr "$INSTDIR\${INSTALL_RECORD}" "Install" "BrainDone" "1"
+  files:
   !insertmacro RefuseStaged staged_kept
   !insertmacro RemoveStaged
   staged_kept:
@@ -311,6 +406,8 @@ Section "Uninstall"
   ClearErrors
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
+  StrCmp $5 ${UNINSTALL_OTHERS} 0 +2
+    MessageBox MB_OK|MB_ICONINFORMATION "$(UnrecordedSignIns)" /SD IDOK
   StrCmp $2 0 done
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(WorkerFoldersRemain)" /SD IDOK
     SetErrorLevel 2
