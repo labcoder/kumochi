@@ -4,16 +4,18 @@
 use std::time::Instant;
 
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::settings::{AfterSave, Save, TaskbarApplication, TaskbarChoice};
+use kumochi_shell_core::settings::{AfterSave, Field, Save, TaskbarApplication, TaskbarChoice};
 use kumochi_shell_core::strings::Text;
 
 use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
-use super::{Next, Owed, Pick, Request, Shell};
+use super::{Next, Owed, Page, Pick, Request, Shell};
 use crate::platform::settings_view::{
     GeneralPress, HelpInput, LoginBusy, NameInput, TaskbarDisplay, TaskbarSaveNotice,
 };
 use crate::platform::{LoginChange, LoginState, SetTaskbar};
+
+pub(super) const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
 #[derive(Debug, Default)]
 pub(super) struct Taskbar {
@@ -64,6 +66,17 @@ pub(crate) enum TaskbarRefresh {
 }
 
 impl Shell {
+    pub(super) fn save_edited_names(&mut self, names: impl IntoIterator<Item = Field>) {
+        if self.page != Page::Hidden || self.inert() || self.quitting_or_restarting() {
+            return;
+        }
+        for field in names {
+            if self.prefs.editing(field) && self.prefs.field(field).error.is_none() {
+                self.save_name(field);
+            }
+        }
+    }
+
     pub(super) fn general_pressed(
         &mut self,
         host: SettingsHost,

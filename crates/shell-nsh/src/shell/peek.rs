@@ -14,6 +14,7 @@ use kumochi_shell_core::presence::wanted::{
 use kumochi_shell_core::settings::Save;
 
 use super::escape::EscapeFrom;
+use super::general::NAMES;
 use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
@@ -336,6 +337,11 @@ struct Mask {
 }
 
 impl Peek {
+    fn settings_host(&self) -> Option<Live> {
+        let live = self.surfaces.wanted().live;
+        (live == Live::Window || self.surfaces.panel().is_some_and(|p| p.activated)).then_some(live)
+    }
+
     /// A peek that learns of the last run's window from `reopen`: `Unread` where the system can
     /// bring windows back, `Never` where it can't.
     pub(super) fn new(reopen: Reopen) -> Self {
@@ -645,10 +651,7 @@ impl Shell {
             return;
         }
         // The file window belongs to the host it opened over, so that host stays until it closes.
-        if self.picking_image() && moves_host(event) {
-            return;
-        }
-        if self.held(event, now) {
+        if self.picking_image() && moves_host(event) || self.held(event, now) {
             return;
         }
         let inert = self.inert();
@@ -658,21 +661,19 @@ impl Shell {
         if !peek.owns_input(event) {
             return;
         }
-        if asks_for_chat && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
-        {
+        let showing = !self.quit && !self.dock.settled();
+        if asks_for_chat && (!showing || !matches!(position, Shown::At(_))) {
             return;
         }
         let before = peek.surfaces.panel().map(|p| p.opening.id());
+        let host = peek.settings_host();
         let ([native, waited, wake], kept) = peek.step(now, event, inert);
         self.owed.extend(kept.map(Owed::Next));
         let after = peek.surfaces.panel().map(|p| p.opening.id());
         if before != after {
             peek.shortcut = after.zip(lease);
         }
-        if !self.quit
-            && !self.dock.settled()
-            && let Some(want) = peek.request_picture(self.page)
-        {
+        if showing && let Some(want) = peek.request_picture(self.page) {
             self.owed.push(Owed::Next(Next::Present(want)));
         }
         let starts_task = event == Event::SeatedDoubleTap && native.is_some();
@@ -723,12 +724,14 @@ impl Shell {
             };
             self.owed.push(Owed::Next(next));
         }
-        if !self.quit
-            && !self.dock.settled()
+        if showing
             && peek.mask.is_some()
             && let Some(Effect::Wake(at)) = wake
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+        if host.is_some() && host != peek.settings_host() {
+            self.save_edited_names(NAMES);
         }
         if cancel_wait {
             self.cancel_panel_placement();

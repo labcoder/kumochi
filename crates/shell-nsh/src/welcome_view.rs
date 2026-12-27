@@ -669,11 +669,13 @@ fn name_field(
         })
     });
     let strings = Rc::clone(strings);
+    let end = name.with_untracked(|s| nsh_core::text_edit::byte_to_utf16(s, s.len()));
     let input = text_input()
         .label(label.clone())
         .auto_focus(true)
         .readonly(move || !editable())
         .value(move || name.get())
+        .selected_range((0, end))
         .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
         .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
         .on_blur(move || send(WelcomeInput::SaveName))

@@ -8,10 +8,10 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
-use kumochi_shell_core::presence::wanted::{Generation, Tab, WindowReport};
+use kumochi_shell_core::presence::wanted::{Front, Generation, Tab, WindowReport};
 use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{Field, Save, TaskbarApplication, TaskbarChoice, Update};
-use kumochi_shell_core::strings::Strings;
+use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::keymap::Keystroke;
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId,
@@ -1168,6 +1168,114 @@ impl Mounted {
 fn shown(shell: &Shell) -> [&str; 3] {
     let general = &shell.screen.general;
     [&general.assistant, &general.user, &general.help].map(|field| field.value.as_str())
+}
+
+#[test]
+fn closing_the_host_saves_or_warns_before_the_name_loses_focus() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        for name in ["Momo", LONG_NAME] {
+            let (mut general, mut shell) = Mounted::on(host, now);
+            general.types(&mut shell, "Kumo’s name", name);
+            sent(&general.heard);
+            let close = match general.window {
+                Some(window) => {
+                    NativeEvent::Window(WindowEvent::Report(window, WindowReport::Closed))
+                }
+                None => NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+            };
+            shell.native(close, now);
+            assert!(general.dismissed(&shell));
+            if name == LONG_NAME {
+                assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
+                assert_eq!(sent(&general.heard), []);
+            } else {
+                let name = AssistantName::new(name).expect("valid name");
+                assert_eq!(
+                    sent(&general.heard),
+                    [ControlToBrain::Settings(SettingsOp::SetAssistantName(name))]
+                );
+            }
+            general.leaves(&mut shell, "Kumo’s name");
+            assert_eq!(sent(&general.heard), [], "the late blur");
+        }
+    }
+}
+
+#[test]
+fn leaving_a_name_offline_warns_until_a_current_view_can_send_it_once() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+    general.types(&mut shell, "Your name", "Marlow");
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    general.leaves(&mut shell, "Your name");
+    assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
+    general.esc(&mut shell);
+    assert!(general.dismissed(&shell));
+    let (_, open) = super::tests::peek_at(1.0);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == "Settings not saved")));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    sent(&general.heard);
+    shell.apply(settings_at(1, DockPosition::Center));
+    assert_eq!(sent(&general.heard), []);
+    assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
+    shell.apply(settings_at(2, DockPosition::Center));
+    shell.apply(settings_at(2, DockPosition::Center));
+    let name = kumochi_protocol::message::UserName::new("Marlow").expect("valid name");
+    assert_eq!(
+        sent(&general.heard),
+        [ControlToBrain::Settings(SettingsOp::SetUserName(Some(
+            name
+        )))]
+    );
+    assert_eq!(shell.prefs.dock_notice(), None);
+}
+
+#[test]
+fn a_failed_name_retry_keeps_the_warning_and_never_sends_a_newer_edit() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+    general.types(&mut shell, "Kumo’s name", "Momo");
+    assert!(!shell.prefs.save(Field::Assistant, |_| false));
+    general.heard.close();
+    shell.apply(settings_at(1, DockPosition::Center));
+    assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
+    shell.prefs.change(Field::Assistant, "New");
+    let heard = shell.link.record_controls();
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    sent(&heard);
+    shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(shell.prefs.dock_notice(), None);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn the_peek_shows_and_says_an_unsaved_name_once_after_settings_closes() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+    general.types(&mut shell, "Kumo’s name", LONG_NAME);
+    general.leaves(&mut shell, "Kumo’s name");
+    general.esc(&mut shell);
+    assert!(general.dismissed(&shell));
+    let (_, open) = super::tests::peek_at(1.0);
+    for _ in 0..2 {
+        shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    }
+    let copy = shell.owed.iter().rev().find_map(|owed| match owed {
+        Owed::Next(Next::PeekCopy(copy)) => Some(copy),
+        _ => None,
+    });
+    assert_eq!(copy.map(|c| c.second.as_str()), Some("Settings not saved"));
+    let spoken: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Announce(said)) => Some(said.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spoken, ["Ready · Settings not saved"]);
 }
 
 /// Text General couldn't save waits there, whatever Esc does elsewhere: on another tab or another

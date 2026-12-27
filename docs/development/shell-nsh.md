@@ -966,7 +966,15 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
-A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
+Closing the Settings panel or window saves both edited names even if the field never reports
+losing focus. A disconnect also ends the edit. If a name is invalid or can't be sent, the peek
+says “Settings not saved”. Editing or cancelling clears it. On the next accepted settings update,
+the shell retries an unsent name if it still differs. A failed send keeps the warning.
+
+The warning replaces the ordinary glance, not a failure, control, hold warning, screen or drawing
+notice, or answer. A screen reader hears it once per opening, after both hold and keys release.
+
+A notice on the second line (an unsaved name, why a live hold's screen was left out, or what became of a drawing)
 shares the card's 61 points, times the text size, with the state over it. It has two lines. On a work
 area too narrow for the grown card the two shrink when they don't both fit, neither below its default
 size, and neither is cut.
@@ -4520,7 +4528,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding.
+onboarding. Entering either name step selects the whole name once, so typing replaces it.
 
 ```mermaid
 stateDiagram-v2
