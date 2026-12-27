@@ -227,9 +227,13 @@ of a held modifier doesn't cancel the hold or extend that grace. A new press,
 a different key's release or the next sample cancels the hold even if the key is down again:
 none can undo a lost release. A cancelled hold sends nothing. Only a lost release shows
 “Speech input cancelled.” Esc, another key and a reset still cancel quietly.
-When a check ends in cancellation, Windows uses the timer's sample or, if an edge ended
-the hold first, reads both keys then. Both the raw and gesture records forget keys
-seen up. A key that still owes a break must deliver it before a repeat can count.
+On the Mac, a saved chord's release can also show that another release was lost: the event's
+flags no longer include a modifier still recorded as down. A release still queued doesn't count.
+
+When a check cancels either chord, Windows forgets only that chord's keys seen up, so the
+next try needn't release them again. A failed proof or a newer raw key event leaves the saved
+chord's records alone. For the default chord, if an edge ends the hold before the timer,
+Windows reads both keys then. A key that still owes a break must deliver it before a repeat can count.
 On the Mac, a default recheck during secure input skips the sample. Secure input still resets
 a default chord edge or start deadline and cancels a saved chord as before.
 

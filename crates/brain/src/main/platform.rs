@@ -6,7 +6,7 @@ use kumochi_brain::platform::InheritedFds;
 mod fonts;
 pub(crate) use fonts::picture_fonts;
 
-pub(crate) fn admit_picture() -> Result<(), std::process::ExitCode> {
+pub(crate) fn admit_picture(_: crate::Picture) -> Result<(), std::process::ExitCode> {
     kumochi_brain::platform::quiet_failures();
     kumochi_brain::platform::Container::holds_this_process()
         .then_some(())

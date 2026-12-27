@@ -7,18 +7,13 @@ use core_foundation::{
     string::CFString,
     url::CFURL,
 };
-use kumochi_process::SigningInfo;
+use kumochi_process::{APPLE_DEVELOPMENT as DEVELOPMENT, SigningInfo};
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement, SecStaticCode};
 
 use super::hex;
 
-const DEVELOPMENT: &str = "anchor apple generic and \
-    certificate 1[field.1.2.840.113635.100.6.2.1] exists and \
-    certificate leaf[field.1.2.840.113635.100.6.1.12] exists";
 const RUNTIME: i64 = 0x10000;
-const VALID: i64 = 1;
-const DEBUGGED: i64 = 0x1000_0000;
 
 pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let ids = kumochi_storage::instance_edition(ProductIdentity::ACTIVE).ok()?;
@@ -38,8 +33,7 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let own = SecCode::for_self(Flags::NONE).ok()?;
     for code in [&own, parent] {
         code.check_validity(Flags::NO_NETWORK_ACCESS, &exact).ok()?;
-        let status = SigningInfo::status(code)?;
-        if !live(status) {
+        if !SigningInfo::valid_status(SigningInfo::status(code)?) {
             return None;
         }
     }
@@ -57,10 +51,6 @@ fn sealed(app: &Path, requirement: &SecRequirement) -> Option<SigningInfo> {
     let info = SigningInfo::sealed(&code)?;
     let flags = info.flags()?;
     (flags == RUNTIME).then_some(info)
-}
-
-fn live(status: i64) -> bool {
-    status & (VALID | DEBUGGED) == VALID
 }
 
 fn helper_team(info: &SigningInfo, ids: AppleIds) -> Option<String> {
@@ -114,14 +104,6 @@ mod tests {
     use core_foundation::boolean::CFBoolean;
 
     use super::*;
-
-    #[test]
-    fn dynamic_status_is_not_a_signature_flag_and_debugging_invalidates_a_live_pair() {
-        assert!(live(VALID));
-        for status in [0, RUNTIME, DEBUGGED, VALID | DEBUGGED] {
-            assert!(!live(status));
-        }
-    }
 
     #[test]
     fn the_helper_needs_exact_dev_grants_even_when_the_prefix_differs_from_the_team() {

@@ -1,6 +1,6 @@
 [package]
 name = "kumochi-process"
-description = "Process starts the brain and the shell share: the spawn lock, and Windows Job Objects, AppContainer profiles and contained, piped starts."
+description = "The shared spawn lock, Mac signing information, Windows Job Objects, AppContainer profiles and contained, piped starts."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

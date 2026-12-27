@@ -20,7 +20,7 @@ impl Picture {
     }
 
     pub(crate) fn run(self) -> ExitCode {
-        if let Err(status) = platform::admit_picture() {
+        if let Err(status) = platform::admit_picture(self) {
             return status;
         }
         let mut input = io::stdin().lock();

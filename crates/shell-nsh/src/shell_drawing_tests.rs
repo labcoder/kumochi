@@ -1280,7 +1280,7 @@ fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
         .drive(|driver| kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A));
     assert_eq!(shown, Some(1), "the waiting step still shows");
     drop(controls(&heard));
-    key_escape(&mut shell, OUTSIDE);
+    key_escape(&mut shell, PANEL);
     assert_eq!(controls(&heard), [stopped(A, 1)]);
     assert_eq!(shell.chat.runs().stoppable(), None);
 }
@@ -4683,6 +4683,41 @@ fn the_esc_that_ends_a_hold_leaves_the_drawing_for_the_next_one() {
         );
         key_escape(&mut shell, OUTSIDE);
         assert_eq!(controls(&heard), [stopped(A, 1)], "let go {let_go}");
+    }
+}
+
+/// A question let go with a drawing on screen: Esc, or the peek's Stop where plain Esc is refused,
+/// ends only the question, and Esc stays held for the drawing, which the next press stops. Mutation:
+/// let the Stop that ends a question go on to what moves.
+#[test]
+fn ending_a_waiting_question_leaves_the_drawing_and_its_esc() {
+    use super::hold::tests::{gesture_cancels, sent};
+    let gesture = kumochi_protocol::message::GestureId(1);
+    let stop = || NativeEvent::Picked(Pick::Escape(Escape::Stop, 1));
+    // The view marks the holds a Stop covers before it posts the press.
+    for (esc, marked) in [(true, false), (false, true), (false, false)] {
+        let case = format!("esc {esc}, marked {marked}");
+        let jobs = Jobs::default();
+        let (mut shell, heard) = refused_with_voice(&jobs);
+        shell.link.set_recorded_generation(1);
+        sent(&mut shell);
+        assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold], "{case}");
+        drop(controls(&heard));
+        let now = Instant::now();
+        if esc {
+            key_escape(&mut shell, OUTSIDE);
+        } else {
+            assert_eq!(shell.escape_control(now), Some((Escape::Stop, 1)), "{case}");
+            if marked {
+                shell.link.input_fence().stop_holds(1);
+            }
+            shell.native(stop(), now);
+        }
+        assert_eq!(gesture_cancels(&heard), [gesture], "{case}");
+        assert!(!shell.hold_takes_escape(), "{case}");
+        assert_eq!(escape_asks(&mut shell), [], "{case}: the drawing keeps Esc");
+        shell.native(stop(), now);
+        assert_eq!(controls(&heard), [stopped(A, 1)], "{case}: the next press");
     }
 }
 

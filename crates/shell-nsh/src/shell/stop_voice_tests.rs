@@ -350,6 +350,8 @@ fn an_esc_queued_before_a_message_leaves_it_alone() {
     for esc_first in [true, false] {
         let now = Instant::now();
         let mut voice = VoiceBox::open(Branch::Typed, now);
+        // The panel's own Esc closes the enlarged video first, so the panel stays to send.
+        voice.shell.chat.expand(Some(1));
         let source = Source {
             edits: 1,
             ..voice.enter(9, now)
@@ -362,7 +364,7 @@ fn an_esc_queued_before_a_message_leaves_it_alone() {
                 words: "a new message".into(),
             }),
         );
-        let esc = NativeEvent::PlainEscape(KeyEffect::Escape(SpeechEscapeOwner::Outside));
+        let esc = NativeEvent::PlainEscape(KeyEffect::Escape(SpeechEscapeOwner::Panel));
         let queued = if esc_first { [esc, send] } else { [send, esc] };
         let VoiceBox {
             shell,
