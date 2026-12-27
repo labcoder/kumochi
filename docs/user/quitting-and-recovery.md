@@ -39,3 +39,8 @@ then open **logs**. The window and the background process each keep at most one 
 (`shell-panic.txt` and `brain-panic.txt`). It lists the time, versions, which program stopped
 and where it failed in the code, not your conversations or screenshots. **Delete everything**
 removes both records.
+
+If you see **Kumochi stopped unexpectedly** in Chat, you can ignore it or choose **Dismiss**.
+The notice won't return for the same record. **Report a problem** takes you to **Settings →
+About**. Choose **Report a problem** there to open a draft in your mail app. Nothing is
+attached automatically.

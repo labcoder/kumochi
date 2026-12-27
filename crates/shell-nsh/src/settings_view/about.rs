@@ -10,8 +10,8 @@ use kumochi_shell_core::button;
 use kumochi_shell_core::strings::Text;
 use nsh_base::collapsible;
 use nsh_core::element::{
-    Accessible, Element as _, IntoElement, ParentElement, SharedString, Signal, Styled, computed,
-    element_ref, open_url, px, reduce_motion, signal, spawn, view, when,
+    Accessible, Element as _, ElementRef, IntoElement, ParentElement, SharedString, Signal, Styled,
+    computed, element_ref, open_url, px, reduce_motion, signal, spawn, view, when,
 };
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
@@ -100,8 +100,9 @@ impl AboutDisplay {
     }
 }
 
-pub(super) fn content<const REPORTS: bool>(
+pub(super) fn content(
     screen: Signal<Screen>,
+    target: Option<ElementRef>,
     visible: impl Fn() -> bool + Copy + 'static,
     kumo: impl IntoElement,
     press: impl Fn(PreferencePress) + Clone + 'static,
@@ -159,15 +160,14 @@ pub(super) fn content<const REPORTS: bool>(
                     move || caption(strings.get(Text::AboutOpenFailed)),
                 )),
         )
-        .child(when(
-            move || REPORTS && visible(),
-            move || {
+        .children(target.map(|target| {
+            when(visible, move || {
                 let press = press.clone();
-                report(screen, move || {
+                report(screen, target, move || {
                     press(PreferencePress::Privacy(PrivacyPress::OpenFolder));
                 })
-            },
-        ))
+            })
+        }))
 }
 
 fn launch(url: impl Into<String>, failed: Signal<bool>) {
@@ -202,7 +202,11 @@ fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElemen
         .child(when(shown, move || caption(catalog().get(message))))
 }
 
-fn report(screen: Signal<Screen>, open_folder: impl Fn() + 'static) -> impl IntoElement {
+fn report(
+    screen: Signal<Screen>,
+    target: ElementRef,
+    open_folder: impl Fn() + 'static,
+) -> impl IntoElement {
     use nsh_core::element::ComponentBuilder as _;
 
     let strings = catalog();
@@ -226,6 +230,7 @@ fn report(screen: Signal<Screen>, open_folder: impl Fn() + 'static) -> impl Into
                 || false,
                 move || launch(url.clone(), failed),
             )
+            .element_ref(&target)
             .accessibility_label(send)
             .accessibility_description(help.clone()),
         )

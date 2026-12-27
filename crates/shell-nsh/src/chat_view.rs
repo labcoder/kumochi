@@ -147,6 +147,7 @@ struct Page {
     alias: Option<AnswerHandoff>,
     list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
+    read_failed: bool,
     older: bool,
     newer: bool,
     assistant: String,
@@ -304,27 +305,36 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
+    pub(crate) fn ready_for_report(self) -> bool {
+        self.page
+            .with(|p| !p.read_failed && p.card.is_none() && p.tail != Tail::Unknown)
+    }
+
     fn page(chat: &Chat, previous: Option<&Page>) -> Page {
-        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
-            let tail = threads.chat_tail();
-            let ready = !threads.reading()
-                && !rows
-                    .rows()
-                    .iter()
-                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
-            (
-                rows.mapping(),
-                rows.rows().to_vec(),
-                tail,
-                ready && tail != Tail::Unknown && threads.before.is_some(),
-                ready && tail == Tail::Evicted,
-                threads
-                    .settings
-                    .as_ref()
-                    .map_or(DEFAULT_ASSISTANT_NAME, |s| s.assistant_name.as_str())
-                    .to_owned(),
-            )
-        });
+        let (mapping, rows, tail, read_failed, older, newer, assistant) =
+            chat.read(|threads, rows, _| {
+                let tail = threads.chat_tail();
+                let reading = threads.reading();
+                let read_failed = !reading
+                    && rows
+                        .rows()
+                        .iter()
+                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
+                let ready = !reading && !read_failed;
+                (
+                    rows.mapping(),
+                    rows.rows().to_vec(),
+                    tail,
+                    read_failed,
+                    ready && tail != Tail::Unknown && threads.before.is_some(),
+                    ready && tail == Tail::Evicted,
+                    threads
+                        .settings
+                        .as_ref()
+                        .map_or(DEFAULT_ASSISTANT_NAME, |s| s.assistant_name.as_str())
+                        .to_owned(),
+                )
+            });
         let life = chat.reading_life();
         let alias = chat.handoff();
         let mut list_keys = HashMap::new();
@@ -344,6 +354,7 @@ impl Conversation {
             mapping,
             rows,
             tail,
+            read_failed,
             older,
             newer,
             assistant,

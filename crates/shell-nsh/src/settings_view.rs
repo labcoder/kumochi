@@ -86,6 +86,8 @@ pub(super) enum PreferencePress {
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
+    pub(crate) reports: Option<fn(Signal<bool>)>,
+    pub(crate) checked_panics: Stored<Option<u64>>,
     pub(crate) appearance: LiveAppearance,
     /// The shortcut section, told where its permission row's presses go.
     pub(crate) shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement,
@@ -103,6 +105,8 @@ impl Settings {
         use nsh_core::element::signal;
         Self {
             screen: signal(Screen::default()),
+            reports: kumochi_protocol::constants::REPORTS_ENABLED.then_some(claim_panics),
+            checked_panics: nsh_core::element::stored(None),
             appearance: LiveAppearance::new(),
             shortcut,
             connections: signal(Projection::default()),
@@ -116,24 +120,39 @@ impl Settings {
     }
 }
 
+fn claim_panics(shown: Signal<bool>) {
+    use nsh_core::element::{blocking, spawn};
+
+    if !cfg!(test) {
+        drop(spawn(async move {
+            if let Ok(true) = blocking(kumochi_shell_core::logging::claim_panics).await {
+                shown.set(true);
+            }
+        }));
+    }
+}
+
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
 /// The controls a Settings row names, by row.
 #[derive(Clone, Copy)]
 struct RowRefs {
     show_screen: ElementRef,
+    report: ElementRef,
 }
 
 impl RowRefs {
     fn new() -> Self {
         Self {
             show_screen: element_ref(),
+            report: element_ref(),
         }
     }
 
     fn get(self, row: Row) -> ElementRef {
         match row {
             Row::ShowScreen => self.show_screen,
+            Row::ReportProblem => self.report,
         }
     }
 }
@@ -191,8 +210,10 @@ pub(super) fn content(
             return;
         }
         let control = rows.get(target);
-        control.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
-        control.focus();
+        nsh_core::element::after_render(move || {
+            control.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+            control.focus();
+        });
         row.set(None);
     });
     let Settings {
@@ -368,7 +389,9 @@ pub(super) fn content(
                             });
                             when(visible, move || shortcut(Rc::clone(&ask))).into_element()
                         }
-                        Section::About => about_section(settings, visible, preference.clone()),
+                        Section::About => {
+                            about_section(settings, rows.report, visible, preference.clone())
+                        }
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -722,13 +745,15 @@ fn appearance_choices<T: Copy + Eq + 'static>(
 /// About's document and folder presses go under the settings view shown.
 fn about_section(
     settings: Settings,
+    report: ElementRef,
     visible: impl Fn() -> bool + Copy + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> AnyElement {
     let screen = settings.screen;
     let kumo = about_face(visible, settings.appearance.saved, settings.heard);
-    about::content::<{ kumochi_protocol::constants::REPORTS_ENABLED }>(
+    about::content(
         screen,
+        settings.reports.map(|_| report),
         visible,
         kumo,
         move |press| {
