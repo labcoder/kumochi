@@ -391,33 +391,47 @@ sequenceDiagram
 
 ## macOS Screen Recording consent
 
-Dormant: `crates/shell/src/screen_access.rs` is built on macOS only and nothing constructs it.
-It is for the connected Mac shell, once that shell and its worker are admitted; the disconnected
-dock, Windows and the brain have no route to it.
+Built but not shown: the Screen Recording row in Settings › Privacy and Welcome › Permissions
+exists only while the shell's build captures displays (`CAPTURES_DISPLAYS`), which the Mac's
+doesn't yet. It is a row of the permissions machine ([permissions.md](permissions.md)), and
+its consent rules are that machine's:
 
-The view explains why access is needed, in Kumochi's own window, and asks macOS through
-`CGRequestScreenCaptureAccess` only from a separate press in the active window. An inactive
-press or GPUI's focusing click asks only for the app and window to come forward (`App::activate`,
-`Window::activate_window`), even if the window became active before mouse-up. Neither call
-confirms activation and nothing asks later on its own. One launch asks at most once: the state
-is a GPUI global, so re-rendering or reopening the view can't ask again. After that one request,
-while access is still ungranted, the button stays in place, disabled, and the status says macOS asks only once per launch and
-points to Settings, so a refused dialog doesn't leave the view looking broken. A false answer is not a
-denial, because macOS may still be
-showing its dialog or may apply the grant only after a relaunch. The view rechecks with the
-nonprompting `CGPreflightScreenCaptureAccess` when it opens and whenever its window becomes
-active, never per frame.
+- **Kumochi says why first, in its own window.** The row names the permission and what it's for.
+- **Only a press asks.** Nothing asks at start-up, from a hold, from a send or because a page
+  opened. macOS is asked through `CGRequestScreenCaptureAccess` only by the row's **Allow** or
+  **Ask macOS instead**.
+- **A click on the button is the person's press.** A row's press is sent only from a focused
+  window, with a claim its section revokes when the window loses focus, and the pump checks the
+  claim and the page again when a new attempt's read lands. A click that brings Kumochi's
+  window forward and lands on **Allow** or **Ask macOS instead** counts too: it is that
+  person's press on a button that says what it does, it asks once, and it captures nothing.
+  The old shell's view asked for a second press there; no row of this machine does. Once the
+  ask is out, a window that loses focus before the system call doesn't stop it.
+- **One launch asks at most once.** No read says whether macOS can still show its alert, so the
+  machine counts: after one request every press only opens System Settings, and reopening or
+  redrawing the row can't ask again.
+- **False isn't a refusal.** macOS may still be showing its alert, or may apply a grant only after
+  a relaunch, so the request's answer isn't kept. A request from an idle row leaves the row
+  saying it was requested and is still off, with the path and **Open Settings**, so a refused
+  alert doesn't leave it looking broken. One made while System Settings is open leaves that
+  handoff open, with **Show System Settings** and **Not now**.
+- **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
+  shows, when its window takes focus again and while the helper sits beside System Settings,
+  never per frame and never from a page that doesn't draw it.
+- **The link is best effort.** It opens only when pressed, and a link that opened proves only
+  that something handled it, so the path in words, **System Settings › Privacy & Security ›
+  Screen & System Audio Recording**, shows whenever System Settings is involved. After a link
+  that didn't open, the row shows the path too, with **Open Settings** to try again and
+  **Ask macOS instead** while macOS can still ask; nothing asks by itself. Apple's guide for
+  macOS 14, the oldest the capturer opens on, gives the pane that name.
 
-While access isn't granted, the view offers **Open Screen Recording settings**, which opens the
-privacy pane's URL only when pressed. That URL is best effort, and `open_url` returns no receipt,
-so the manual path **System Settings → Privacy & Security → Screen & System Audio Recording**
-(or **Screen Recording** if that's the label shown) is always shown. macOS decides whether and
-where its dialog appears and when a grant takes effect, and only the person grants access. A grant
-here doesn't start or enable capture: the worker's own checks above still decide, and this view
-doesn't show that the packaged worker sees the grant the Kumochi window asked for.
+macOS decides whether and where its alert appears and when a grant takes effect, and only the
+person grants access. A grant doesn't start or enable capture: the worker's own checks above
+still decide, at every capture. The row reads the shell's process, and nothing yet shows that
+the packaged worker sees the grant the Kumochi window asked for.
 
-Before making the view reachable, verify that a queued action can't request access after the exact
-window loses key status. GPUI's active flag is a cached window event, not a live focus receipt.
+The frozen GPUI shell's own view (`crates/shell/src/screen_access.rs`) isn't carried over:
+nothing constructs it, and it goes with that shell.
 
 ## Masking and encoding
 

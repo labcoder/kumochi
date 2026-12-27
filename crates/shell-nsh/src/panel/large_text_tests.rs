@@ -157,6 +157,7 @@ fn keys_off() -> GrantRow {
             },
             failed: false,
             witness: Witness::None,
+            unopened: false,
             revision: 1,
             prompt: false,
             open: None,

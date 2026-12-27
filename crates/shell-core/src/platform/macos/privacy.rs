@@ -1,7 +1,7 @@
 //! System Settings' Privacy & Security panes, each opened by its fixed link. Opening one changes
 //! no permission: only the person can, there. Apple publishes no list of anchors, and a wrong one
-//! still opens System Settings. Input Monitoring's and the microphone's were seen landing on their
-//! panes on macOS 26.5.1; the other apps' pane wasn't, on any macOS.
+//! still opens System Settings. Input Monitoring's, the microphone's and Screen Recording's were
+//! seen landing on their panes on macOS 26.5.1; the other apps' pane wasn't, on any macOS.
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
@@ -14,6 +14,8 @@ pub enum Pane {
     InputMonitoring,
     /// Reading and using other apps, whatever this macOS calls its pane.
     Control,
+    /// Screen & System Audio Recording.
+    ScreenRecording,
 }
 
 /// Input Monitoring's list.
@@ -22,6 +24,9 @@ const INPUT_MONITORING: &str =
 /// The list of apps that may read and use other apps.
 const CONTROL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+/// The list of apps that may record the screen.
+const SCREEN_RECORDING: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 /// The Microphone pane's switches.
 const MICROPHONE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
@@ -38,6 +43,7 @@ pub fn open_pane(pane: Pane) -> bool {
     open(match pane {
         Pane::InputMonitoring => INPUT_MONITORING,
         Pane::Control => CONTROL,
+        Pane::ScreenRecording => SCREEN_RECORDING,
     })
 }
 
