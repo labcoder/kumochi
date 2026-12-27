@@ -103,7 +103,7 @@ fn only_the_first_flag_selects_a_route() {
         (&["--speech"], Route::Speech),
         (
             &["--speech", "--parent-bound"],
-            if super::platform::speech_mode() == super::SpeechMode::Leaf {
+            if super::platform::speech_entry_mode() == super::SpeechMode::Leaf {
                 Route::BadArguments
             } else {
                 Route::Speech
@@ -263,7 +263,7 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
         (vec!["--svg-worker".into(), invalid()], Route::BadArguments),
         (
             vec!["--speech".into(), invalid()],
-            if super::platform::speech_mode() == super::SpeechMode::Leaf {
+            if super::platform::speech_entry_mode() == super::SpeechMode::Leaf {
                 Route::BadArguments
             } else {
                 Route::Speech

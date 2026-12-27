@@ -1384,8 +1384,12 @@ arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. 
 normal start offers speech input; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends both path fields
-empty and the leaf refuses anything else. It checks the inherited lock's location and
-edition on fd 4 and uses that edition's `models` folder under Application Support.
+empty and the leaf refuses anything else. On the first valid load, before opening the
+package, the leaf compares the device and inode of the single-link lock on fd 4 with
+the edition's lock under Application Support. They can be the same file even when the
+folder names differ in case. The `models` path uses the OS spelling of Application Support.
+If the lock or package check fails, the worker exits. The installer can retry once,
+then shows a load failure. The replacement waits for a request rather than failing at startup.
 
 The input supervisor allows only `Load` (Parakeet, `speech-input`); a separate voice
 supervisor can use `LoadVoice` (Supertonic, `spoken-replies-multilingual`). The first
@@ -1429,17 +1433,16 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
-- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
-  model, through the same staging, native pins and frees, and speaks one unheard word as its
-  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
-  SHA-256 against the manifest, through the handles that then keep them from changing.
+- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 through the
+  platform's library policy and speaks one unheard word as its warm-up. Unlike Parakeet's,
+  its seven model files are checked at each load, by size and SHA-256 against the manifest,
+  through handles kept until unload.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
   the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
-  interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
-  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
-  policy, so only Windows can load it.
+  interrupted: a caller that gives up leaves the worker to finish the text it began.
+  Only Windows starts [Supertonic's owner](#spanish-french-and-brazilian-portuguese) today.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The

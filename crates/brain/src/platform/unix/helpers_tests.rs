@@ -245,6 +245,58 @@ async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
     }
 }
 
+#[tokio::test]
+async fn refusal_on_each_load_spends_one_retry_then_shows_the_load_failure() {
+    use kumochi_protocol::message::{ErrorKey, PartState};
+    use kumochi_protocol::voice::VoicePart::SpeechInput;
+
+    use crate::platform::native_workers::late_input;
+    use crate::voice::LoadEvent;
+    use crate::voice::installer::Durable::{Absent, Installed};
+    use crate::voice::installer::{Effect, Installer};
+
+    let (_scratch, path, image) = fixture(
+        "speech-refusal",
+        &format!("{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 70\n"),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image, LeafLaunch::fixture()).unwrap());
+    let (input, mut reports) = late_input(Arc::clone(&job));
+    let input = input.unwrap();
+    let (mut installer, mut effects) = Installer::start(
+        [Installed, Absent, Absent, Absent],
+        [Ok(true); 4],
+        [true, false, false, false],
+        &[],
+        true,
+    );
+    for _ in 0..2 {
+        let [Effect::Load { part, ask }] = effects[..] else {
+            panic!("expected one input load");
+        };
+        assert_eq!(part, SpeechInput);
+        input.load(PathBuf::new(), ask);
+        let report = tokio::time::timeout(BOUND, reports.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((report.ask, report.event), (ask, LoadEvent::Lost));
+        effects = installer.reported(SpeechInput, report);
+    }
+    assert_eq!(effects, []);
+    assert_eq!(
+        installer.view().speech_input,
+        PartState::Failed {
+            key: ErrorKey::VoiceLoad,
+            installed: true
+        }
+    );
+    drop(input);
+    tokio::task::spawn_blocking(move || job.terminate())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[cfg(speech_leaf_fixture)]
 #[tokio::test]
 async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
