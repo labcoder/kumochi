@@ -419,6 +419,13 @@ fn each_state_says_what_it_shows_and_why_a_button_is_off() {
             Some(Text::AttachPreparing),
         ),
         (
+            shown(None, Some(NoPick::Capturing), Press::Plain),
+            "look",
+            (Text::AttachOffCapturing, true),
+            (Text::MessageSend, false),
+            None,
+        ),
+        (
             shown(ready(), None, Press::Attached),
             "look",
             (Text::AttachReplace, false),

@@ -233,7 +233,7 @@ impl Blocked {
                 | SealError::Lost
                 | SealError::TimedOut
                 | SealError::Cancelled
-                | SealError::Unreadable(Unread::Changed | Unread::Failed)
+                | SealError::Unreadable(Unread::Linked | Unread::Changed | Unread::Failed)
                 | SealError::Refused(Refusal::Encode | Refusal::OutputTooLarge),
             ) => Text::AttachFailed,
             Self::Removed(Removed::Changed) => Text::AttachRemovedChanged,
@@ -312,6 +312,8 @@ pub enum NoPick {
     /// One is still being prepared, here or in another conversation: a worker may take 512 MiB, so
     /// the app runs one at a time.
     Preparing,
+    /// A screenshot could still capture the file window.
+    Capturing,
     /// Its model isn't known yet, or not whether it takes an image.
     ModelUnknown,
     NoModel,

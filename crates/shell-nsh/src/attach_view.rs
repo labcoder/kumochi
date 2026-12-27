@@ -403,6 +403,7 @@ fn pick_off(c: &Composer, image: &ImageShown) -> Option<String> {
         None => return None,
         Some(NoPick::Offline) => Text::AttachOffOffline,
         Some(NoPick::Preparing) => Text::AttachOffPreparing,
+        Some(NoPick::Capturing) => Text::AttachOffCapturing,
         Some(NoPick::ModelUnknown) => Text::AttachOffModelUnknown,
         Some(NoPick::NoModel) => Text::AttachOffNoModel,
         Some(NoPick::Screen) => Text::AttachOffScreen,

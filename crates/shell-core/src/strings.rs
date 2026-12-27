@@ -313,6 +313,7 @@ texts! {
     AttachOffNoModel => "attach-off-no-model",
     AttachOffTextOnly => "attach-off-text-only",
     AttachOffPreparing => "attach-off-preparing",
+    AttachOffCapturing => "attach-off-capturing",
     AttachOffPicking => "attach-off-picking",
     AttachOffScreen => "attach-off-screen",
     AttachWindowTitle => "attach-window-title",
