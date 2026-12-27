@@ -99,7 +99,7 @@ fn the_jpeg_sealed_from_a_single_read_is_exactly_the_one_sent() {
         unreachable!();
     };
     assert_eq!(*last, submit(to));
-    assert!(images.shown(slot).is_empty());
+    assert_eq!(images.shown(slot), []);
 }
 
 /// Mutation: images are offered whatever the system can cap.
