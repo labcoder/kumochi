@@ -12,6 +12,7 @@ use crate::{
     theme::Theme,
     three::{Transform, view::ViewGeometry},
 };
+pub use place::RecoveryFit;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,

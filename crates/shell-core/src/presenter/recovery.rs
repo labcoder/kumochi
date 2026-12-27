@@ -193,6 +193,14 @@ impl Presenter {
                 state.header(),
                 self.display,
             );
+            if let Some((_, fit)) = self
+                .recovery_fits
+                .iter()
+                .flatten()
+                .find(|(id, _)| *id == scene)
+            {
+                view.restore_fit(*fit);
+            }
             if let Some((stage, band)) = self.recovery_stage_for(scene, state.header(), &view) {
                 view.set_band(stage, band);
             }
@@ -275,6 +283,7 @@ impl Presenter {
     /// Recovery is installed: the held live frames apply in arrival order, or go with every
     /// scene when a clear came first.
     pub(super) fn go_live(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
+        self.recovery_fits.fill(None);
         self.phase = Phase::Live;
         if !std::mem::take(&mut self.clear_after_recovery) {
             return self.drain(now, out);
