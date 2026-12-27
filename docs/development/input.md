@@ -68,14 +68,19 @@ change. While VoiceOver runs and the saved chord holds Control (either side) and
 shortcut section adds one line naming the clash and pointing to Restore default. Nothing changes
 the chord by itself. Windows never sends the event, so its section is unchanged.
 
-`shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
-the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
-an optional function key must make last. The first verified break of a participant ends the
+`shell-core::input::shortcut::Live` recognizes every live `ShortcutChord`, including `DEFAULT`.
+The default's `NativeKeys` translates the two sided slots, tracks other keys until neutral
+and runs the exact re-arm read after a reset or a lost release. It doesn't decide taps or
+holds. The native release still carries the physical keys, not the slots, to the screen watch.
+The default can start a hold at its deadline from the raw edges alone.
+Sided modifiers can arrive in either order; an optional function key must make last.
+The first verified break of a participant ends the
 gesture normally. A repeat is exempt from invalidating a screen watch only when it is the
 same still-held physical key, on the same device; this applies to function keys too.
 
-The reducer starts disarmed at the current input generation, so queued input from before a
-rebind cannot arm it. That generation begins at a positively established neutral boundary.
+For saved custom chords and the shortcut editors, the reducer starts disarmed at the current
+input generation, so queued input from before a rebind cannot arm it. That generation
+begins at a positively established neutral boundary.
 An adapter must certify desktop, layout, right-Alt-up and the complete
 participant set at each eligible edge and deadline. A raw match or a timer alone cannot
 authorize an effect. Missing or conflicting evidence cancels, not releases, and old callbacks
@@ -176,7 +181,7 @@ attempt, even if the focused pad has not yet received a route from the pump.
 
 `Keys::listen_shortcut` (Windows) and `MacKeys::listen_shortcut` read the saved chord beside the
 default's decoding, from any window and with no owner. Each checked edge goes to `Hold::hear`, whose
-`shortcut::Live` is practice's recognizer. From its effects on, a custom hold takes the default's
+`shortcut::Live` uses the same `Shortcut` as practice. A custom hold takes the default's
 path: the same `Fence`, gesture ids, microphone gate, screenshot and `NativeEvent`s, on the
 router's `Legacy::Custom` lease. While that lease is out, `Hold::deliver` ignores the default's
 keys.
@@ -206,12 +211,24 @@ chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
 from when it happened.
 
-A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
-are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
-hold waits for that key's release until the next proof is due. After that, or at a new press or the
-chord's other key coming up, it is cancelled even if the key is down again: neither can undo a lost
-release. Another key down, secure input or a
-changed layout cancels at once. A cancelled hold sends nothing.
+A key-up can go untold. Both the default and a saved chord check their keys every 250 ms
+while holding. The check counts only after one read has seen the whole chord down. Windows'
+[`GetAsyncKeyState`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
+can return zero for a key that's up **or** when access to the foreground thread is denied.
+A remapping tool can also make the state disagree with the raw keys. If no read ever confirms
+the chord, its ordinary release, reset and speech limit still apply. This hasn't been tried
+with a real administrator window or remapping tool.
+
+An administrator window that comes to the front during a confirmed hold and blocks the key
+read ends the hold, since its release can't be heard reliably either.
+
+Once confirmed, a missing key gets until the next check for its release to arrive. A repeat
+of a held modifier doesn't cancel the hold or extend that grace. A new press,
+a different key's release or the next sample cancels the hold even if the key is down again:
+none can undo a lost release. A cancelled hold sends nothing. On cancellation the default
+adapter uses that same sample to forget keys seen up, so the next press is fresh.
+On the Mac, a default recheck during secure input skips the sample. Secure input still resets
+a default chord edge or start deadline and cancels a saved chord as before.
 
 The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
 event that asked for the proof. Keys still queued from before a new route or a reset can't count.
@@ -227,7 +244,7 @@ typing request from the tray doesn't carry a shortcut lease.
 sequenceDiagram
     participant W as Windows (Raw Input)
     participant P as Proxy window procedure (UI thread)
-    participant G as Gesture (shell-core, input.rs)
+    participant G as NativeKeys and Live (shell-core)
     participant O as Presence owner (GPUI)
     W->>P: WM_INPUT (RIDEV_INPUTSINK)
     P->>P: stamp Instant, read make code and E0/E1
@@ -263,8 +280,8 @@ sequenceDiagram
   be remembered; if that also fills, the modifier is refused until restart rather than guessing.
   The reducer doesn't decode Windows scan codes; diagnostics don't print devices, slots,
   layout identifiers or edge values.
-- **Same callback.** The gesture lives in an `Rc<Cell<Gesture>>` shared by the native callback
-  and the owner. The callback installs the shared hold fence and revokes collection before
+- **Same callback.** The native callback keeps `Live` in a `Cell<NativeKeys>`.
+  The callback installs the shared hold fence and revokes collection before
   deferring anything. Voice intents capture the target revision, session generation, choice
   revision and original QPC; double-tap effects retain their ordinary typing path. Key-down's
   gate also freezes the screen offer published for that connection, choice and target
@@ -281,10 +298,10 @@ sequenceDiagram
   the outbox lock; deferred Hold cancellation does not change those paths. If delivery is
   closed, the callback still revokes local input and hands any remaining cancels to the
   background executor without applying owner effects.
-- **Deadlines.** The gesture returns at most one deadline: the 300 ms hold or the double-tap
-  window. The proxy arms it with `SetTimer` after delivery, for the time left from then, rounded
+- **Deadlines.** The gesture returns at most one deadline: the 300 ms hold, the double-tap
+  window or a held-key check. The proxy arms it with `SetTimer` after delivery, rounded
   up to whole milliseconds, so slow delivery never lengthens the hold, and disarms it
-  when it's gone. There's no polling and no timer while nothing is pending. `KillTimer` can leave
+  when it's gone. There's no timer while nothing is pending. `KillTimer` can leave
   a WM_TIMER already queued; delivering it is harmless, because the gesture ignores a deadline it
   hasn't reached and returns the remaining one. Timer resolution is the system tick, about
   16 ms [guess, unmeasured on the reference machine]. WM_TIMER is the lowest priority message, so a
@@ -335,7 +352,7 @@ sequenceDiagram
 ### The Mac's key events
 
 The Mac hears the chord through an event tap (below). Its events reach the same
-`Gesture` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
+`Live` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
 system's tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key
 down or up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure
 input is on, and returns up to four gesture events and the flags to keep.
@@ -348,7 +365,7 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 (`mac_focused`) reads the same table.
 
 - **The chord's edges are flag changes.** The chord's two keys (left Control `0x1` and left
-  Option `0x20` for Control + Option) go down or up when their device-dependent bit changes, so
+  Command `0x8`) go down or up when their device-dependent bit changes, so
   any keyboard event that carries flags, a key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
 - **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
   Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
@@ -367,8 +384,8 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 - **A disabled tap, sleep and the session resigning reset.**
 - **Secure input refuses the chord.** Under secure input a tap still sees modifier changes but
   not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
-  into a password field. While it's on, the chord's edges and the deadline become `Reset`, so
-  neither a hold nor a double tap can start; other keys still pass.
+  into a password field. While it's on, the chord's edges and start deadline become `Reset`, so
+  neither a hold nor a double tap can start. A recheck alone doesn't read the hidden flags.
 - **`Chord::exact`** answers the re-arm read: the chord's two bits set, no other modifier bit,
   and no other keycode reading down. Caps Lock's light isn't a key down.
 
@@ -377,7 +394,7 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 `platform::macos::keys::MacKeys` hears the keyboard through a listen-only session event tap on
 the main run loop, and hands each decoded event to the same `Deliver` Windows' dispatcher feeds.
 The Mac's `REPORT` wires `Keys`, so NativeShell's dock keys make it once, at their watch, and feed
-the shared `Hold`: hold-to-talk and the double tap are the same `Gesture` and `Fence` on both
+the shared `Hold`: hold-to-talk and the double tap use the same `Live` and `Fence` on both
 systems, and shell-core's `platform/keys_conformance_tests.rs` runs one table of key presses
 through each system's decoder and expects the same decisions.
 

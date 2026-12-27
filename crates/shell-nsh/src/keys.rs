@@ -16,7 +16,7 @@ use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::hold::{Delivery, Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::shortcut::{self, Live, Wants};
-use kumochi_shell_core::input::{Effect, Event, Gesture, TalkHeld};
+use kumochi_shell_core::input::{Effect, Event, NativeKeys, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::voice::barge::{self, Entered};
@@ -88,9 +88,7 @@ pub(crate) struct Hold<K: ChordKeys> {
     link: LinkHandle,
     route: Sender<NativeEvent>,
     fence: RefCell<Fence>,
-    gesture: Cell<Gesture>,
-    /// The saved custom chord's recognizer, once a route has named one.
-    custom: Cell<Option<Live>>,
+    gesture: Cell<NativeKeys>,
     presses: Cell<HoldPresses>,
     talk: RefCell<TalkEscape<K::Talk>>,
     /// The hold whose keys took `talk`.
@@ -123,7 +121,6 @@ impl<K: ChordKeys> Hold<K> {
             link,
             route,
             gesture: Cell::default(),
-            custom: Cell::new(None),
             presses: Cell::default(),
             talk: RefCell::default(),
             talking: Cell::new(None),
@@ -149,12 +146,13 @@ impl<K: ChordKeys> Hold<K> {
         self.lost.get()
     }
 
+    pub(crate) fn live(&self) -> Live {
+        self.gesture.get().live
+    }
+
     /// A hold is engaged, or its input is still tracked.
     pub(crate) fn current(&self) -> bool {
-        !self.lost.get()
-            && (self.gesture.get().engaged()
-                || self.custom.get().is_some_and(|live| live.engaged())
-                || self.link.tracks_input())
+        !self.lost.get() && (self.live().engaged() || self.link.tracks_input())
     }
 
     /// Whether the link is on its way out, so no input may start.
@@ -167,17 +165,19 @@ impl<K: ChordKeys> Hold<K> {
     /// that was down through the pull starts one.
     pub(crate) fn pull_escape(&self, stamp: u64, keys: &K, at: EventTime) {
         let mut gesture = self.gesture.get();
-        let custom = (self.custom.get()).is_some_and(|live| matches!(live.wants(), Wants::Keys(_)));
-        if gesture.engaged() || custom {
+        if gesture.live.engaged()
+            || (gesture.live.chord() != shortcut::DEFAULT
+                && matches!(gesture.live.wants(), Wants::Keys(_)))
+        {
             self.deliver(stamp, keys, Event::Escape, at, || None);
             return;
         }
         if self.lost.get() {
             return;
         }
-        let ended = gesture.reset();
+        let ended = gesture.reset(at.instant);
         debug_assert!(
-            ended.iter().all(Option::is_none),
+            ended.effects.iter().all(Option::is_none),
             "a disengaged gesture has nothing to end"
         );
         self.gesture.set(gesture);
@@ -235,33 +235,23 @@ impl<K: ChordKeys> Hold<K> {
             }
             Legacy::Unwired | Legacy::Suspended | Legacy::Custom(_) => None,
         };
-        // The fence ends whichever chord's hold is current; custom keys that are down then have to
-        // come up before they count again.
-        if matches!(event, Event::Reset | Event::Escape)
-            && let Some(mut live) = self.custom.get()
-            && matches!(live.wants(), Wants::Keys(_))
-        {
-            live.observe(shortcut::Event::Uncertain, at.instant, None);
-            self.custom.set(Some(live));
-        }
         let mut presses = self.presses.get();
         presses.record(event, &at);
         let mut state = self.gesture.get();
+        if !event.breaks_continuity() && state.live.chord() != shortcut::DEFAULT {
+            state.live = Live::new(shortcut::DEFAULT);
+        }
         let session = self.link.link_generation();
         // Warm leaves in this reduction. A cut keeps the same read in Entered until recognition.
         let warm_offer = Cell::new(None);
-        let delivery = self.fence.borrow_mut().reduce_with_keyboard_read(
-            &mut state,
-            event,
-            at.instant,
-            at.queued_press.filter(|_| !at.repeated_modifier),
-            || {
+        let delivery = self
+            .fence
+            .borrow_mut()
+            .reduce_native(&mut state, event, at, || {
                 self.enter(session, &warm_offer, || {
                     presses.ready(|press| self.link.voice_ready_before(press))
                 })
-            },
-            || at.recovery_time().ok(),
-        );
+            });
         presses.release(event);
         self.presses.set(presses);
         self.gesture.set(state);
@@ -281,8 +271,8 @@ impl<K: ChordKeys> Hold<K> {
                 permit,
                 at,
                 offer: warm_offer.get(),
-                pressed: state.held(),
-                engaged: state.engaged(),
+                pressed: state.live.pressed(),
+                engaged: state.live.engaged(),
             },
             keys,
             |talk| keys.take_talk(talk, None),
@@ -295,7 +285,9 @@ impl<K: ChordKeys> Hold<K> {
 
     /// Follows `chord` as the saved custom chord, from the next neutral.
     pub(crate) fn follow(&self, chord: ShortcutChord) {
-        self.custom.set(Some(Live::new(chord)));
+        let mut state = self.gesture.get();
+        state.live = Live::new(chord);
+        self.gesture.set(state);
     }
 
     /// Reads `event` for the saved custom chord and tells the pump what it means; returns what the
@@ -303,16 +295,19 @@ impl<K: ChordKeys> Hold<K> {
     /// cancels it; the app in front then gets that Esc too. Without the route's lease nothing
     /// starts and nothing opens.
     pub(crate) fn hear(&self, keys: &K, event: shortcut::Event, mut at: EventTime) -> Wants {
-        let Some(mut live) = self.custom.get().filter(|_| !self.lost.get()) else {
+        let mut state = self.gesture.get();
+        let mut live = state.live;
+        if self.lost.get() || live.chord() == shortcut::DEFAULT {
             return Wants::Neutral;
-        };
+        }
         let permit = match K::legacy() {
             Legacy::Custom(permit) => Some(permit),
             Legacy::Unwired | Legacy::Suspended | Legacy::Active(_) => None,
         };
         let event = live.admit(event, Instant::now());
         let reduced = live.observe(event, at.instant, at.queued_press);
-        self.custom.set(Some(live));
+        state.live = live;
+        self.gesture.set(state);
         at.held = live.held();
         let session = self.link.link_generation();
         let warm_offer = Cell::new(None);
@@ -1154,6 +1149,110 @@ pub(crate) mod tests {
             ));
             CUSTOM.set(None);
         }
+    }
+
+    #[test]
+    fn a_repeat_during_the_release_grace_neither_cancels_nor_renews_it() {
+        for release in [true, false] {
+            let (hold, heard) = wired(ready());
+            let keys = Fake { refuse: false };
+            let due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+            let sample = |due, down| {
+                let mut at = EventTime::new(due);
+                at.default_down = Some(down);
+                hold.deliver(1, &keys, Event::Deadline, at, || None)
+                    .deadline
+            };
+            let check = sample(due, [true; 2]).unwrap();
+            let next = sample(check, [false, true]).unwrap();
+            outcome(&heard);
+            for key in [Key::ChordSecond, Key::ChordFirst] {
+                let mut at = EventTime::new(check + Duration::from_millis(10));
+                at.repeated_modifier = true;
+                let repeat = Event::Key {
+                    key,
+                    edge: Edge::Down,
+                };
+                assert_eq!(
+                    hold.deliver(1, &keys, repeat, at, || None).deadline,
+                    Some(next)
+                );
+            }
+            assert_eq!(outcome(&heard), (vec![], vec![]));
+            if release {
+                chord(&hold, &keys, Edge::Up, check + Duration::from_millis(20));
+            } else {
+                assert_eq!(sample(next, [false, true]), None);
+            }
+            assert_eq!(outcome(&heard).1, [!release]);
+        }
+    }
+
+    #[test]
+    fn a_default_hold_whose_release_is_lost_is_cancelled() {
+        let link = ready();
+        let (hold, heard) = wired(link.clone());
+        let keys = Fake { refuse: false };
+        let mut due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+        let sample = |due, down| {
+            let mut at = EventTime::new(due);
+            at.default_down = down;
+            hold.deliver(1, &keys, Event::Deadline, at, || None)
+                .deadline
+        };
+        let mut next = sample(due, Some([true; 2]));
+        assert!(hold.talk_held());
+        link.track_input(GestureId(1));
+        outcome(&heard);
+        for down in [Some([true, false]), None, Some([false; 2])] {
+            assert_eq!(outcome(&heard), (vec![], vec![]));
+            due += Duration::from_millis(250);
+            assert_eq!(next, Some(due));
+            next = sample(due, down);
+        }
+        assert_eq!(
+            outcome(&heard),
+            (vec![KeyEffect::Ended(GestureId(1))], vec![true])
+        );
+        assert_eq!(next, None);
+        assert!(!link.input_is(GestureId(1)));
+        assert!(!hold.talk_held());
+        assert!(!hold.current());
+    }
+
+    #[test]
+    fn restoring_the_default_needs_a_fresh_chord_and_takes_its_own_escape() {
+        let at = Instant::now();
+        let (hold, heard) = following(ready(), at);
+        let keys = Fake { refuse: false };
+        custom_chord(&hold, Edge::Down, at);
+        deliver(&hold, &keys, Event::Reset, at);
+        CUSTOM.set(None);
+        outcome(&heard);
+        let due = chord(&hold, &keys, Edge::Down, at).unwrap();
+        ASKED.set(ShortcutChord::new(1, Some(6)).ok());
+        deliver(&hold, &keys, Event::Deadline, due);
+        assert_eq!(ASKED.take(), None);
+        assert!(hold.talk_held());
+        assert_eq!(outcome(&heard).0, [KeyEffect::Recognized(GestureId(2))]);
+    }
+
+    #[test]
+    fn a_default_hold_no_sample_can_see_ends_on_release() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        let mut due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+        for _ in 0..4 {
+            let mut at = EventTime::new(due);
+            at.default_down = Some([false, true]);
+            due = hold
+                .deliver(1, &keys, Event::Deadline, at, || None)
+                .deadline
+                .unwrap();
+        }
+        assert!(hold.talk_held());
+        chord(&hold, &keys, Edge::Up, due);
+        assert_eq!(outcome(&heard).1, [false]);
     }
 
     /// A custom hold whose release is never told ends cancelled, so nothing it heard is sent.

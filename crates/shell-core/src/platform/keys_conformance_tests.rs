@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::input::{Edge, Effect, Event, Gesture};
+use crate::input::{Edge, Effect, Event, NativeKeys};
 
 /// A key as the user's finger finds it, whatever the system calls it.
 #[derive(Clone, Copy)]
@@ -134,8 +134,8 @@ trait Keyboard {
 /// The decisions the shared gesture makes from `steps` on `keyboard`.
 fn decisions(keyboard: &mut impl Keyboard, steps: &[Step]) -> Vec<Effect> {
     let start = Instant::now();
-    let (mut gesture, mut now, mut effects) = (Gesture::default(), start, Vec::new());
-    let mut feed = |gesture: &mut Gesture, events: Vec<Event>, at| {
+    let (mut gesture, mut now, mut effects) = (NativeKeys::default(), start, Vec::new());
+    let mut feed = |gesture: &mut NativeKeys, events: Vec<Event>, at| {
         for event in events {
             effects.extend(gesture.handle(event, at).into_iter().flatten());
         }

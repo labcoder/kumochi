@@ -22,7 +22,7 @@ use super::{
 };
 use crate::escape::{SpeechEscapeOwner, SpeechPress};
 use crate::input::{
-    Edge, Effect, Event, Gesture, Key, TalkHeld,
+    Edge, Effect, Event, Key, NativeKeys, TalkHeld,
     hold::{Delivery, Fence, HoldPresses, InputReason, InputStage, Intent},
 };
 use crate::link::output::TurnBlock;
@@ -224,7 +224,7 @@ pub(super) fn deliver(
     let modifier_presses = Cell::new(HoldPresses::default());
     let entered = Cell::new(None::<Entered>);
     let input = Rc::new(Cell::new((0_u64, 0_u64)));
-    let gesture = Cell::new(Gesture::default());
+    let gesture = Cell::new(NativeKeys::default());
     #[cfg(all(test, not(windows)))]
     let detached = cx.has_global::<super::test_fixture::WithoutDesktop>();
     let reduce: Rc<Reduce> = Rc::new(move |event, mut at| {
@@ -282,7 +282,7 @@ pub(super) fn deliver(
                     .borrow_mut()
                     .reduce(&mut state, Event::Reset, at.instant, &paused);
             gesture.set(state);
-            if !state.engaged() {
+            if !state.live.engaged() {
                 gates.disengaged();
                 entered.set(None);
             }
@@ -473,10 +473,10 @@ pub(super) fn deliver(
         }
         // What a key-down saw is that chord's alone: the next chord, even one in this chord's
         // double-tap window, reads the pair afresh.
-        if !state.held() {
+        if !state.live.pressed() {
             entered.set(None);
         }
-        if !state.engaged() {
+        if !state.live.engaged() {
             gates.disengaged();
         }
         if delivery

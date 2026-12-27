@@ -14,6 +14,28 @@ use crate::escape::SpeechEscapeOwner;
 use crate::input::{Edge, Event, Key, PhysicalKey};
 
 #[test]
+fn a_default_deadline_delivers_a_sided_key_sample() {
+    let keys = Keys::default();
+    let sampled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&sampled);
+    assert!(
+        keys.deliver
+            .set(Box::new(move |event, at| {
+                seen.set(event == Event::Deadline && at.default_down.is_some());
+                None
+            }))
+            .is_ok()
+    );
+    keys.on_message(
+        HWND::default(),
+        super::WM_TIMER,
+        WPARAM(super::DEADLINE_TIMER),
+        LPARAM(0),
+    );
+    assert!(sampled.get());
+}
+
+#[test]
 fn wm_input_always_goes_on_to_def_window_proc() {
     let keys = Keys::default();
     let proxy = || keys.on_message(HWND::default(), WM_INPUT, WPARAM(0), LPARAM(0));

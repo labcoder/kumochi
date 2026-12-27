@@ -232,7 +232,14 @@ impl DockHold {
         // through the talk chord, so every Escape is a press.
         let press =
             || (event == Event::Escape).then_some(KeyEffect::Escape(at.speech_escape_owner));
+        let checked = at.default_down.filter(|_| self.hold.live().checking());
         let delivered = self.hold.deliver(stamp, chord, event, at, press);
+        if let Some(down) = checked
+            && !self.hold.live().checking()
+            && let Some(keys) = chord.keys.upgrade()
+        {
+            keys.lost_release(down);
+        }
         if let Some(effect) = delivered.open_input {
             self.hold.send(NativeEvent::Keys { stamp, effect });
         }
@@ -535,6 +542,50 @@ pub(super) mod tests {
     pub(in crate::platform::windows) fn release(keys: &KeysUi, at: Instant) {
         keys.deliver(key(Key::ChordFirst, Edge::Up), at);
         keys.deliver(key(Key::ChordSecond, Edge::Up), at);
+    }
+
+    #[test]
+    fn the_first_raw_pair_after_a_lost_release_starts_a_new_hold() {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+        use windows::Win32::UI::Input::RAWKEYBOARD;
+
+        let told = wired(ready());
+        let keys = KeysUi::new().unwrap();
+        let chord = keys.chord(HWND::default());
+        let send = |event, at| keys.hold.deliver(keys.stamp, &chord, event, at);
+        let press = |now| {
+            [0x1D, 0x38].map(|make| {
+                let mut at = EventTime::new(now)
+                    .with_queued_press(2)
+                    .with_keyboard_read(Ok);
+                let raw = RAWKEYBOARD {
+                    MakeCode: make,
+                    ..Default::default()
+                };
+                let (event, _) = keys
+                    .keys
+                    .input_for_test((HANDLE::default(), raw), &mut at, Some(HKL::default()))
+                    .unwrap();
+                send(event, at)
+            })[1]
+                .expect("the second make starts the chord")
+        };
+        let sample = |now, down| {
+            let mut at = EventTime::new(now);
+            at.default_down = Some(down);
+            send(Event::Deadline, at)
+        };
+        let due = press(Instant::now());
+        let check = sample(due, [true; 2]).unwrap();
+        let last = sample(check, [false; 2]).unwrap();
+        assert_eq!(sample(last, [false; 2]), None);
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(1))), (1, Ended(GestureId(1)))]
+        );
+        sample(press(last + LATER), [true; 2]);
+        assert_eq!(heard(&told), [(1, Recognized(GestureId(2)))]);
     }
 
     #[test]
