@@ -35,7 +35,7 @@ pub use account::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Cleanup, EmailError, MANAGE_USAGE_URL,
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
 };
-pub use attach::{IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK};
+pub use attach::{IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, MAX_IMAGES};
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
     ConnectionsView, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection,
@@ -239,8 +239,8 @@ pub enum ScreenChoice {
     },
     /// Include the display under the pointer, covered as [`TypedRelease`] says. Appended.
     Screen(Box<TypedRelease>),
-    /// Include the image uploaded for this turn by [`DataToBrain::ImageBegin`], for the model the
-    /// shell showed it going to. The brain refuses it in order until it admits attached images.
+    /// Include the images uploaded for this turn by [`DataToBrain::ImageBegin`], for the model the
+    /// shell showed them going to. The brain refuses it in order until it admits attached images.
     /// Appended.
     Attached(ScreenRecipient),
     /// [`Self::Attached`], with words written for the model on this computer that the user sent on
@@ -1473,16 +1473,16 @@ pub enum DataToBrain {
         /// The scene, as a history row's [`SceneId`] names it.
         scene: SceneId,
     },
-    /// Opens the upload of turn `turn`'s attached image, `len` bytes in all. One upload is open
-    /// at a time; its chunks follow, then the turn's submit, within [`IMAGE_UPLOAD_TIME`].
-    /// Appended.
+    /// Opens the upload of turn `turn`'s attached images. One upload is open at a time; its
+    /// chunks follow, each image's before the next one's, then the turn's submit, all within
+    /// [`IMAGE_UPLOAD_TIME`]. Appended.
     ImageBegin {
-        /// The turn whose submit names the image.
+        /// The turn whose submit names the images.
         turn: u32,
-        /// The whole image, 1 to [`MAX_IMAGE_BYTES`] bytes.
-        len: u32,
+        /// Each whole image's bytes, 1 to [`MAX_IMAGE_BYTES`], for 1 to [`MAX_IMAGES`] images.
+        lens: Vec<u32>,
     },
-    /// The next part of turn `turn`'s image, 1 to [`MAX_IMAGE_CHUNK`] bytes. Appended.
+    /// The next part of one of turn `turn`'s images, 1 to [`MAX_IMAGE_CHUNK`] bytes. Appended.
     ImageChunk {
         /// The turn whose upload is open.
         turn: u32,

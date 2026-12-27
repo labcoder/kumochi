@@ -354,7 +354,7 @@ fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
     );
     let image = crate::attach::sealed_of(&[1, 2, 3]);
     let (denied, _) = link
-        .send_attached(&session, from_notes(submit(2, "look")), image)
+        .send_attached(&session, from_notes(submit(2, "look")), vec![image])
         .expect_err("the queue is full");
     assert_eq!(denied, SendDenied::Busy);
     assert!(matches!(queued.try_recv(), Ok(DataOut::Linked(_))));
@@ -5522,12 +5522,15 @@ fn an_attached_turn_written_in_part_ends_the_connection() {
     link.data.set_timeout(Some(PATIENCE));
     let long = attached_text(1, &"x".repeat(Pipe::Data.max_payload()));
     (link.handle)
-        .send_attached(&session, long, crate::attach::sealed_of(&[1, 2, 3]))
+        .send_attached(&session, long, vec![crate::attach::sealed_of(&[1, 2, 3])])
         .expect("queued");
     let read = || frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
     assert_eq!(
         read().expect("the upload"),
-        Some(DataToBrain::ImageBegin { turn: 1, len: 3 })
+        Some(DataToBrain::ImageBegin {
+            turn: 1,
+            lens: vec![3]
+        })
     );
     assert!(matches!(
         read().expect("its one chunk"),
@@ -5564,7 +5567,7 @@ fn an_attached_turn_is_taken_back_only_until_the_brain_answers_it() {
     for (turn, answer) in [(1, Some(refused)), (2, Some(named)), (3, None)] {
         let image = crate::attach::sealed_of(&[1, 2, 3]);
         (link.handle)
-            .send_attached(&session, attached_text(turn, "look"), image)
+            .send_attached(&session, attached_text(turn, "look"), vec![image])
             .expect("queued");
         for _ in 0..3 {
             let frame = frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
@@ -5618,8 +5621,8 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
             .is_err()
     );
     let image = crate::attach::sealed_of(&[1, 2, 3]);
-    let (denied, image) = (link.handle)
-        .send_attached(&session, attached_text(1, "early"), image)
+    let (denied, images) = (link.handle)
+        .send_attached(&session, attached_text(1, "early"), vec![image])
         .expect_err("the same gate as a plain turn");
     assert_eq!(denied, SendDenied::Busy);
     acknowledge_queued(&link.control, output);
@@ -5636,10 +5639,13 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
             .send_data(&session, queued_text(1, "full"))
             .is_err()
     );
-    let (denied, image) = (link.handle)
-        .send_attached(&session, attached_text(1, "full"), image)
+    let (denied, images) = (link.handle)
+        .send_attached(&session, attached_text(1, "full"), images)
         .expect_err("no room for it");
-    assert_eq!((denied, image.jpeg()), (SendDenied::Busy, &[1, 2, 3][..]));
+    assert_eq!(
+        (denied, images[0].jpeg()),
+        (SendDenied::Busy, &[1, 2, 3][..])
+    );
     let on_its_way = link.handle.shared.unnamed.on(session.generation());
     assert_eq!(
         on_its_way, None,

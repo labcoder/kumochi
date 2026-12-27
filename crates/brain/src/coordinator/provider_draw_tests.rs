@@ -4026,11 +4026,11 @@ fn screen_off_ends_an_attached_claude_code_run_saying_its_image_may_have_gone() 
     let (mut core, mut store, snapshot, recipient, _) =
         seed_private_overlay_only(&scratch, ClaudeCode);
     let next = RunId(R.0 + 1);
-    let image = crate::context::Screen::Image(crate::context::Jpeg::sealed(
+    let image = crate::context::Screen::Images(vec![crate::context::Jpeg::sealed(
         zeroize::Zeroizing::new(crate::test_support::sealed_jpeg(8, 8)),
         [8, 8],
         None,
-    ));
+    )]);
     core.submit_typed_picture(2, Some(T), image, recipient.clone());
     store.begin_turn(T, None, next, "words").unwrap();
     let key = core

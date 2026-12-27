@@ -2226,7 +2226,7 @@ impl LinkHandle {
             None
         };
         let queued_turn = match &message {
-            // It goes only with its image, through [`Self::send_attached`].
+            // It goes only with its images, through [`Self::send_attached`].
             DataToBrain::TextSubmit {
                 screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
@@ -2255,19 +2255,19 @@ impl LinkHandle {
         self.queue_data(session, &mut Some(out), queued_turn, mic)
     }
 
-    /// Queues `submit` with the image it names, as [`Self::send_data`] queues a typed turn: one
+    /// Queues `submit` with the images it names, as [`Self::send_data`] queues a typed turn: one
     /// item, all of it or none.
     ///
     /// # Errors
-    /// Why it wasn't queued, as [`Self::send_data`] says it, with the image back.
+    /// Why it wasn't queued, as [`Self::send_data`] says it, with the images back.
     pub fn send_attached(
         &self,
         session: &Session,
         submit: impl Into<Outgoing>,
-        image: Attachment,
-    ) -> Result<(), (SendDenied, Attachment)> {
-        let attached = attached::Attached::new(submit.into(), image)
-            .map_err(|image| (SendDenied::Busy, image))?;
+        images: Vec<Attachment>,
+    ) -> Result<(), (SendDenied, Vec<Attachment>)> {
+        let attached = attached::Attached::new(submit.into(), images)
+            .map_err(|images| (SendDenied::Busy, images))?;
         let turn = attached.turn();
         let mut out = Some(DataOut::Attached(Some(Box::new(attached))));
         // Before it's queued, so no answer or account change can come between.
@@ -2280,7 +2280,7 @@ impl LinkHandle {
                     unreachable!("a refused item is given back")
                 };
                 let kept = kept.take().expect("only the writer sends it");
-                (denied, kept.into_image())
+                (denied, kept.into_images())
             })
     }
 

@@ -1233,9 +1233,9 @@ impl Model {
                     runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
                         let sending = image.take().expect("one write a send");
                         (shell.link)
-                            .send_attached(session, Outgoing::linked(message, app), sending)
-                            .map_err(|(denied, back)| {
-                                image = Some(back);
+                            .send_attached(session, Outgoing::linked(message, app), vec![sending])
+                            .map_err(|(denied, mut back)| {
+                                image = back.pop();
                                 denied
                             })
                     });

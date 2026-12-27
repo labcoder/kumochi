@@ -2460,13 +2460,14 @@ next"
         assert_eq!(cleared(&opened.send("look")), ["look"]);
         let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
         let [
-            DataToBrain::ImageBegin { turn: 1, len: 3 },
+            DataToBrain::ImageBegin { turn: 1, lens },
             DataToBrain::ImageChunk { turn: 1, bytes },
             submit,
         ] = sent.as_slice()
         else {
             panic!("{sent:?}");
         };
+        assert_eq!(lens, &[3]);
         assert_eq!(bytes.0.as_slice(), attach::sealed_for_tests().jpeg());
         let expected = DataToBrain::TextSubmit {
             turn: 1,

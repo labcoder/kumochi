@@ -1,5 +1,5 @@
-//! An image the user attached to a typed turn, uploaded on the data pipe in bounded chunks
-//! before the [`super::DataToBrain::TextSubmit`] that names it. The bytes print only their
+//! The images the user attached to a typed turn, uploaded on the data pipe in bounded chunks
+//! before the [`super::DataToBrain::TextSubmit`] that names them. The bytes print only their
 //! length in `Debug`, and are zeroed when dropped.
 
 use std::fmt;
@@ -9,6 +9,8 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
+/// The most images one typed turn carries.
+pub const MAX_IMAGES: usize = 5;
 /// The largest attached image, a sealed JPEG, in bytes: the brain's picture cap.
 pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// The largest chunk of one, in bytes, so a chunk frame fits the data pipe with room to spare.
@@ -90,7 +92,13 @@ mod tests {
             text: "x".into(),
         };
         for (message, bytes) in [
-            (DataToBrain::ImageBegin { turn: 1, len: 2 }, &[14, 1, 2][..]),
+            (
+                DataToBrain::ImageBegin {
+                    turn: 1,
+                    lens: vec![2, 300],
+                },
+                &[14, 1, 2, 2, 0xAC, 0x02][..],
+            ),
             (
                 DataToBrain::ImageChunk {
                     turn: 1,

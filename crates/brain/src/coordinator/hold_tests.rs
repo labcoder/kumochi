@@ -2541,11 +2541,11 @@ fn a_typed_pictures_request_is_a_holds_but_for_its_line() {
 /// A file the user attached, as its run carries it.
 fn attached_image() -> crate::context::Screen {
     let jpeg = crate::test_support::sealed_jpeg(8, 8);
-    crate::context::Screen::Image(crate::context::Jpeg::sealed(
+    crate::context::Screen::Images(vec![crate::context::Jpeg::sealed(
         zeroize::Zeroizing::new(jpeg),
         [8, 8],
         None,
-    ))
+    )])
 }
 
 /// Whether `effects` fail run `R` with `ImageUnavailable`.
@@ -2618,7 +2618,7 @@ fn an_attached_image_goes_with_its_own_line_and_waits_for_its_grant() {
     assert!(!image_unavailable(&effects) && !screen_unavailable(&effects));
     assert!(matches!(
         core.current_screen(),
-        Some(crate::context::Screen::Image(_))
+        Some(crate::context::Screen::Images(_))
     ));
     assert_eq!(core.current_run(), Some(R));
 }
