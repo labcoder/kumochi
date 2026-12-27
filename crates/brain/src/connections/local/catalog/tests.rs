@@ -485,6 +485,8 @@ async fn only_a_confirmed_current_ollama_is_asked_to_pull_an_absent_file() {
     let mut malformed = empty_ollama("0.40.13");
     malformed.truncate(2);
     malformed[1] = ok(r#"{"models":null}"#);
+    let mut positional = empty_ollama("0.40.13");
+    positional[3] = ok(r#"["0.40.13"]"#);
     let mut present = empty_ollama("0.40.13");
     present[1] = tags(model.tag(), r#","remote_host":"somewhere""#);
     let mut fresh = empty_ollama("0.40.13");
@@ -494,6 +496,7 @@ async fn only_a_confirmed_current_ollama_is_asked_to_pull_an_absent_file() {
     for (answers, expected) in [
         (wrong, PullState::Failed),
         (malformed, PullState::Failed),
+        (positional, PullState::Failed),
         (empty_ollama("unknown"), PullState::Failed),
         (empty_ollama("0.40.12"), PullState::Update),
         (present, PullState::Finished),

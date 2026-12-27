@@ -8,7 +8,8 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{
     About, Ask, Body, Budget, CATALOG_DEADLINE, Failure, Fence, LoopbackEndpoint,
-    MAX_CATALOG_BYTES, MAX_LISTED, ModelTuning, Offered, answer, asked, open, release, with_tags,
+    MAX_CATALOG_BYTES, MAX_LISTED, ModelTuning, Offered, answer, json_object, open, release,
+    with_tags,
 };
 
 pub(crate) async fn discover(
@@ -28,7 +29,15 @@ pub(crate) async fn discover(
     {
         return Ok((offers, None));
     }
-    let Ok(about) = asked::<About>(endpoint, fence, budget, by, Ask::Get("/api/version")).await
+    let Ok(about) = answer(
+        endpoint,
+        fence,
+        budget,
+        by,
+        Ask::Get("/api/version"),
+        json_object::<About>,
+    )
+    .await
     else {
         return Ok((offers, None));
     };
@@ -142,10 +151,7 @@ impl Stream {
     }
 
     fn event(&mut self, update: &impl Fn(PullState)) -> Result<(), PullState> {
-        if !self.line.trim_ascii_start().starts_with(b"{") {
-            return Err(PullState::Interrupted);
-        }
-        let item: Event = serde_json::from_slice(&self.line).map_err(|_| PullState::Interrupted)?;
+        let item: Event = json_object(&self.line).ok_or(PullState::Interrupted)?;
         if let Some(reason) = item.error {
             let reason = reason.to_ascii_lowercase();
             let has = |words: &[&str]| words.iter().any(|word| reason.contains(word));

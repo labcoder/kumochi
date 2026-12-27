@@ -202,12 +202,20 @@ async fn with_tags(
             .ok()
             .map(Some)
             .or_else(|| {
-                let Empty { object, data: () } = serde_json::from_slice(bytes).ok()?;
-                (bytes.trim_ascii_start().starts_with(b"{") && object == "list").then_some(None)
+                let Empty { object, data: () } = json_object(bytes)?;
+                (object == "list").then_some(None)
             })
     };
     let listing = answer(endpoint, fence, budget, by, Ask::Get("/v1/models"), parse).await?;
-    let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+    let tags = answer(
+        endpoint,
+        fence,
+        budget,
+        by,
+        Ask::Get("/api/tags"),
+        json_object::<Tags>,
+    )
+    .await;
     let tags = known(tags)?;
     let Some(listing) = listing else {
         return match tags {
@@ -478,6 +486,14 @@ impl Ask {
         });
         [head, rest].concat().into_bytes()
     }
+}
+
+/// Serde also reads a struct from a positional array, which isn't an Ollama API response.
+fn json_object<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The server's answer to `ask`, read as `T` before `by` and while `fence` stays open.
