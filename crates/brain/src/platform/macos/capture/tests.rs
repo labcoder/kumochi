@@ -513,7 +513,12 @@ fn a_job_ended_while_its_callback_is_out_takes_no_screenshot() {
         } else {
             &fake.queries
         };
+        let until = Instant::now() + LONG;
         while out.load(Ordering::SeqCst) == 0 {
+            assert!(
+                !shot.is_finished() && Instant::now() < until,
+                "the capture never reached its callback"
+            );
             std::thread::yield_now();
         }
         phase.end();
