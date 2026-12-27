@@ -14,6 +14,7 @@ use super::{LiveText, answer, caret, stream_update};
 use crate::ui::theme::{Size, length};
 
 const OPEN_BLOCK_BYTES: usize = 2_048;
+const ITEM_INDENT: f32 = 10.0;
 
 #[cfg(test)]
 #[path = "writing_tests.rs"]
@@ -639,7 +640,7 @@ impl Tail {
                 .line_height(|| px(length(Size::LeadingCode, 20.0)))
                 .bg(|| theme().card),
             Kind::List => words
-                .ps(px(answer::ITEM_INDENT))
+                .ps(px(ITEM_INDENT))
                 .mt(move || {
                     px(if self.step.is_some() {
                         answer::item_margin()
@@ -760,7 +761,8 @@ pub(super) fn show(
                     });
                     answer::Open::new(document, &live.c.strings.get())
                 });
-                return answer::writing(markdown, block.margin(live), block.kind == Kind::List)
+                let indent = (block.kind == Kind::List).then_some(ITEM_INDENT);
+                return answer::writing(markdown, block.margin(live), indent)
                     .accessibility_elements_hidden(true)
                     .label(move || name.get())
                     .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))

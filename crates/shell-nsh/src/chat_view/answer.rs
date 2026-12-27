@@ -372,7 +372,7 @@ pub(super) fn rich<S>(
 where
     S: Fn(Input) + 'static,
 {
-    styles(false);
+    styles(None);
     let notes = Notes::new(NOTE_FOR);
     let links = computed(move || document.with(link_urls));
     let preview_strings = Rc::clone(strings);
@@ -403,7 +403,7 @@ pub(super) fn prefix(
     read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
-    styles(false);
+    styles(None);
     let notes = Notes::new(NOTE_FOR);
     let caption = notes.caption(Rc::clone(&strings));
     view()
@@ -529,10 +529,12 @@ impl Open {
     }
 }
 
-pub(super) const ITEM_INDENT: f32 = 10.0;
-
-pub(super) fn writing(source: Memo<Open>, top: f32, list_item: bool) -> nsh_core::element::View {
-    styles(list_item);
+pub(super) fn writing(
+    source: Memo<Open>,
+    top: f32,
+    indent: Option<f32>,
+) -> nsh_core::element::View {
+    styles(indent);
     view().mt(px(top)).child(
         text_view()
             .document(move || Some(source.get().0))
@@ -582,12 +584,12 @@ pub(super) fn reading_width<S: Styled>(prose: S) -> S {
     }
 }
 
-fn styles(list_item: bool) {
+fn styles(indent: Option<f32>) {
     let mut parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, reading_width)
     });
-    if list_item {
-        parts = parts.part(TextViewPart::Paragraph, |style| style.ps(px(ITEM_INDENT)));
+    if let Some(indent) = indent {
+        parts = parts.part(TextViewPart::Paragraph, move |style| style.ps(px(indent)));
     }
     provide_context(
         parts
