@@ -1211,6 +1211,18 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
     let dense = "Some **warm** words with `code` and [tea](https://example.org). ";
     for (kind, above) in [
         ("plain", words.clone()),
+        ("switch", words.clone()),
+        (
+            "bullet",
+            format!("- {}", "still boiling with the lid on ".repeat(12)),
+        ),
+        (
+            "numbered",
+            format!(
+                "1. First\n2. {}",
+                "still boiling with the lid on ".repeat(12)
+            ),
+        ),
         ("complete", format!("**{words}end**")),
         ("unfinished", format!("**{words}")),
         (
@@ -1238,6 +1250,9 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
             m.core.set_viewport(Size::new(Points(width), Points(500.0)));
             m.settle();
             let mut body = format!("{above}\nKettle\n{}End.", "Cold water.\n".repeat(40));
+            if matches!(kind, "bullet" | "numbered") {
+                body = format!("{above}Kettle {}End.", "Cold water.\n".repeat(40));
+            }
             if kind == "ordinary" {
                 body.truncate(1000);
             } else if kind == "dense" {
@@ -1276,6 +1291,26 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
             m.scroll_to(line(&m).0 - 5.0);
             let before = line(&m);
             assert!((before.0 - 5.0).abs() < 1.0, "{before:?}");
+            if matches!(kind, "switch" | "bullet" | "numbered") {
+                for delta in [" and **bo", "ld** then `code`", " and `a | b`"] {
+                    m.shell.chat.fixture_update(|_, runs| {
+                        runs.apply_data(
+                            DataToShell::AssistantText {
+                                run: RunId(7),
+                                delta: delta.into(),
+                            },
+                            1,
+                        );
+                    });
+                    m.tell(|conversation, _| conversation.changed());
+                    assert!(!m.says("**"));
+                    let now = line(&m);
+                    assert!(
+                        (before.0 - now.0).abs() < 1.0,
+                        "{kind}, {width}: {before:?} to {now:?}"
+                    );
+                }
+            }
             if kind == "dense" {
                 assert!(!m.says("**"));
                 m.shell.chat.fixture_update(|_, runs| {

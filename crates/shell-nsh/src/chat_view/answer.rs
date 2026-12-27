@@ -436,49 +436,115 @@ pub(super) fn streaming() -> MarkdownOptions {
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) enum Open {
-    Markdown(SharedString),
-    Drawn(Document),
-}
+pub(super) struct Open(Document);
 
 impl std::fmt::Debug for Open {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Markdown(words) => f
-                .debug_struct("Markdown")
-                .field("bytes", &words.len())
-                .finish(),
-            Self::Drawn(document) => f
-                .debug_struct("Drawn")
-                .field("blocks", &document.blocks.len())
-                .finish(),
-        }
+        f.debug_struct("Open")
+            .field("blocks", &self.0.blocks.len())
+            .field("footnotes", &self.0.footnotes.len())
+            .finish()
     }
 }
 
 impl Open {
-    fn markdown(&self) -> Option<SharedString> {
-        match self {
-            Self::Markdown(words) => Some(words.clone()),
-            Self::Drawn(_) => None,
+    pub(super) fn new(mut document: Document, strings: &Strings) -> Self {
+        fn blocks(list: &mut [Block], strings: &Strings) {
+            for block in list {
+                match block {
+                    Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                        spans(content, strings, None);
+                    }
+                    Block::Blockquote { children, .. } => blocks(children, strings),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            blocks(&mut item.children, strings);
+                        }
+                    }
+                    Block::Table(table) => {
+                        for cell in table.head.iter_mut().chain(table.rows.iter_mut().flatten()) {
+                            spans(&mut cell.content, strings, None);
+                        }
+                    }
+                    Block::Details {
+                        summary, children, ..
+                    } => {
+                        spans(summary, strings, None);
+                        blocks(children, strings);
+                    }
+                    Block::CodeBlock(code) => spans(&mut code.content, strings, None),
+                    Block::Custom(node) => {
+                        spans(&mut node.content, strings, None);
+                        blocks(&mut node.children, strings);
+                    }
+                    _ => {}
+                }
+            }
         }
-    }
-
-    fn document(&self) -> Option<Document> {
-        match self {
-            Self::Drawn(document) => Some(document.clone()),
-            Self::Markdown(_) => None,
+        fn spans(list: &mut [Inline], strings: &Strings, target: Option<&str>) {
+            for inline in list {
+                match inline {
+                    Inline::Link { content, url, .. } => {
+                        spans(content, strings, Some(url));
+                        *inline = Inline::Underline {
+                            content: std::mem::take(content),
+                        };
+                    }
+                    Inline::Image(image) => {
+                        let address = shown_address(target.unwrap_or(&image.src));
+                        *inline = Inline::Underline {
+                            content: vec![Inline::text(format!(
+                                "{} {address}",
+                                strings.picture(&image.alt)
+                            ))],
+                        };
+                    }
+                    Inline::FootnoteReference { index, .. } => {
+                        *inline = Inline::Superscript {
+                            content: vec![Inline::text(index.to_string())],
+                        };
+                    }
+                    Inline::Strong { content }
+                    | Inline::Emphasis { content }
+                    | Inline::Strikethrough { content }
+                    | Inline::Underline { content }
+                    | Inline::Highlight { content, .. }
+                    | Inline::TextStyle { content, .. }
+                    | Inline::Superscript { content }
+                    | Inline::Subscript { content }
+                    | Inline::Small { content } => spans(content, strings, target),
+                    Inline::Custom(node) => {
+                        spans(&mut node.content, strings, target);
+                        blocks(&mut node.children, strings);
+                    }
+                    _ => {}
+                }
+            }
         }
+        blocks(&mut document.blocks, strings);
+        for note in &mut document.footnotes {
+            blocks(&mut note.children, strings);
+        }
+        Self(document)
     }
 }
 
-pub(super) fn writing(source: Memo<Open>, top: f32, strings: Rc<Strings>) -> impl IntoElement {
+pub(super) fn writing(source: Memo<Open>, top: f32) -> nsh_core::element::View {
     styles();
-    let notes = Notes::new(NOTE_FOR);
-    view()
-        .mt(px(top))
-        .child(formatted(Source::Writing(source), &strings, notes, |_| {}))
-        .child(notes.caption(strings))
+    view().mt(px(top)).child(
+        text_view()
+            .document(move || Some(source.get().0))
+            .selectable(true)
+            .streaming_caret(super::row::caret())
+            .classes(TextViewClasses {
+                underline: Some("text-info".into()),
+                ..TextViewClasses::default()
+            })
+            .gap(|| px(length(Size::LeadingBody, 20.0)))
+            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .line_height(|| px(length(Size::LeadingBody, 20.0)))
+            .text_color(|| theme().foreground),
+    )
 }
 
 #[derive(Clone, PartialEq)]
@@ -501,7 +567,6 @@ pub(super) fn item_margin() -> f32 {
 enum Source {
     Settled(Memo<Document>, picture::Row),
     Prefix(SharedString, f32, Option<Step>, bool),
-    Writing(Memo<Open>),
 }
 
 /// `prose` at an answer's reading width: a share of the block it is in, and in the docked panel no more
@@ -621,11 +686,6 @@ where
             .with_label(strings.get(Text::ChatCopyLink)),
     ];
     let body = match source {
-        Source::Writing(source) => text_view()
-            .options(streaming())
-            .streaming_caret(super::row::caret())
-            .markdown(move || source.with(Open::markdown))
-            .document(move || source.with(Open::document)),
         Source::Settled(document, row) => {
             menu.push(
                 TextViewMenuItem::new(LOAD_PREVIEW).with_label(strings.get(Text::ChatLoadPreview)),
@@ -959,10 +1019,8 @@ mod tests {
     #[test]
     fn debugging_an_open_answer_omits_its_words() {
         let marker = "private phrase";
-        let words = super::Open::Markdown(marker.into());
-        let drawn = super::Open::Drawn(super::read(marker));
-        assert_eq!(format!("{words:?}"), "Markdown { bytes: 14 }");
-        assert_eq!(format!("{drawn:?}"), "Drawn { blocks: 1 }");
+        let open = super::Open::new(super::read(marker), &super::Strings::english());
+        assert_eq!(format!("{open:?}"), "Open { blocks: 1, footnotes: 0 }");
     }
 
     /// Mutations: the look for a diagram's name minds its case, or skips a name written with a

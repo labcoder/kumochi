@@ -2483,14 +2483,16 @@ falls back to code. Cross-range references, previews and the
 finished-diagram pass wait for settle.
 
 Plain prose uses `append_text` with the caret. Inline marks switch the open range to
-`TextView` with streaming repair. Once an open paragraph exceeds 2,048 UTF-8 bytes,
-it goes back to plain text until it closes. Check the length before looking for marks.
+`TextView` with streaming repair. Check the length before looking for marks. Above
+2,048 UTF-8 source bytes the open block goes back to plain text until it closes.
 Showing link addresses again can push a paused line down several lines; closing the
-paragraph moves it back up. A selection defers the switch until release.
-A partial link shows its label without an action.
-A bare address waits for a boundary. The repair never changes the source. A heading
-takes the pin's type and top margin, including across ranges. An unfinished fence
-appends the code in mono, holding the opening line and any possible closer. A bullet replaces its typed
+paragraph moves it back up. A selection keeps the formatted words in place and adds
+the excess as plain text until release.
+The open block draws link labels and addresses as styled words, with no press, menu,
+Tab stop or preview. Only closing the block gives them actions. The repair never changes
+the source. A heading takes the pin's type and top margin, including across ranges.
+An unfinished fence appends the code in mono, holding the opening line and any
+possible closer. A bullet replaces its typed
 marker once the space arrives. A sibling starts when its marker has the same delimiter
 and starts before the previous item's content column. The previous step formats, including
 its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
@@ -2498,11 +2500,17 @@ Across a split, retain the list's loose spacing and the displayed number, not ne
 the number typed in the Markdown. Apply that number after parsing so a wider number never
 changes the indentation needed by a child.
 If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
-The open item uses one `TextView` from its first marker so a later bold word doesn't
-replace its selectable paragraph. Unmarked lines skip the Markdown parser.
-Table rows stay literal until the block ends. Selecting holds the split and the formatting
+The open item starts with one `TextView` and the same ten-point indent as the plain
+item so a later bold word doesn't replace its selectable paragraph. Only siblings
+take the running number. Unmarked lines skip the Markdown parser.
+The limit counts the whole step, including nested items, paragraphs and fences.
+Above it, the append cursor keeps the bullet or running number. The next step
+starts with a fresh limit.
+Recognize a table by its delimiter row, including after prose. Keep the open block
+literal until it ends. Selecting holds the split and the formatting
 already drawn, not arriving words. Releasing the selection catches up with the source.
-The row exposes one answer name on the 500 ms clock, not another name per appended word.
+Both open renderers hide their changing words from screen readers and report focus
+to the row. The row exposes one answer name on the 500 ms clock, not another per word.
 Retirement still clears it immediately.
 
 The live scan recognizes top-level markers, not every Markdown container. Indented markers

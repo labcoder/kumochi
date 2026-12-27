@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::fmt::Write as _;
+
 use nsh_base::text_view::{Block, Document, Inline, Parser};
 use nsh_base::theme;
 use nsh_core::element::{
@@ -10,7 +13,7 @@ use super::answer::Step;
 use super::{LiveText, answer, caret, stream_update};
 use crate::ui::theme::{Size, length};
 
-const OPEN_PARAGRAPH_BYTES: usize = 2_048;
+const OPEN_BLOCK_BYTES: usize = 2_048;
 
 #[cfg(test)]
 #[path = "writing_tests.rs"]
@@ -313,7 +316,7 @@ impl Scan {
             }
             self.inspect(source, None);
             let tail = self.sibling.unwrap_or(self.tail);
-            let start = if tail == old {
+            let start = if tail == old && self.format != Format::Table {
                 source
                     .floor_char_boundary(self.seen.saturating_sub(3))
                     .max(tail.start)
@@ -321,15 +324,12 @@ impl Scan {
                 self.format = Format::Plain;
                 tail.start
             };
-            if tail.kind == Kind::Prose && source.len() - tail.start > OPEN_PARAGRAPH_BYTES {
+            if source.len() - tail.start > OPEN_BLOCK_BYTES {
                 self.format = Format::Plain;
-            } else if tail.kind != Kind::Code && self.format != Format::Table {
+            } else if tail.kind != Kind::Code {
                 let suffix = &source[start..];
-                if suffix.contains('|')
-                    && source[tail.start..]
-                        .lines()
-                        .next()
-                        .is_some_and(|line| line.contains('|'))
+                if suffix.contains(['|', '-', ':', '\n'])
+                    && source[tail.start..].lines().skip(1).any(table_delimiter)
                 {
                     self.format = Format::Table;
                 } else if self.format == Format::Plain
@@ -403,38 +403,19 @@ impl Heading {
     }
 }
 
-fn looks_like_address(text: &str) -> bool {
-    text.contains("://") || text.contains('@') || text.contains("www.")
-}
-
-fn pending_address(source: &str) -> Option<&str> {
-    fn unfinished(destination: &str) -> bool {
-        let mut bytes = destination.bytes();
-        let mut depth = 0;
-        while let Some(byte) = bytes.next() {
-            match byte {
-                b'\\' => _ = bytes.next(),
-                b'(' => depth += 1,
-                b')' if depth == 0 => return false,
-                b')' => depth -= 1,
-                _ => {}
-            }
-        }
-        true
+fn table_delimiter(line: &str) -> bool {
+    let row = line.trim_start_matches([' ', '\t', '>']).trim_end();
+    if !row.contains(['|', ':']) {
+        return false;
     }
-    if let Some((_, tail)) = source.rsplit_once('[') {
-        let (label, rest) = tail.split_once(']').unwrap_or((tail, ""));
-        if looks_like_address(label)
-            && (rest.is_empty() || rest.strip_prefix('(').is_some_and(unfinished))
-        {
-            return Some(label);
-        }
-    }
-    let word = source.rsplit(char::is_whitespace).next()?;
-    if word.ends_with('>') || (word.contains("](") && word.ends_with(')')) {
-        return None;
-    }
-    looks_like_address(word).then_some(word)
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let row = row.strip_suffix('|').unwrap_or(row);
+    row.split('|').all(|cell| {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        !cell.is_empty() && cell.bytes().all(|b| b == b'-')
+    })
 }
 
 fn last_line(blocks: &mut [Block]) -> Option<&mut Vec<Inline>> {
@@ -446,37 +427,7 @@ fn last_line(blocks: &mut [Block]) -> Option<&mut Vec<Inline>> {
     }
 }
 
-fn streaming_words(parser: &Parser, source: &str) -> Document {
-    fn hold(content: &mut [Inline], pending: &str) {
-        for span in content.iter_mut().rev() {
-            match span {
-                Inline::Strong { content }
-                | Inline::Emphasis { content }
-                | Inline::Strikethrough { content } => hold(content, pending),
-                Inline::Link { content, url, .. }
-                    if let [Inline::Text { text }] = content.as_slice()
-                        && (url == text
-                            || url.strip_prefix("mailto:") == Some(text)
-                            || url.strip_prefix("http://") == Some(text))
-                        && pending.contains(text.as_str()) =>
-                {
-                    *span = Inline::text(text.clone());
-                    break;
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut doc = parser.markdown(source);
-    if let Some(pending) = pending_address(source)
-        && let Some(content) = last_line(&mut doc.blocks)
-    {
-        hold(content, pending);
-    }
-    doc
-}
-
-fn inline_lines(parser: &Parser, source: &str, mut step: Option<u32>, out: &mut Vec<Inline>) {
+fn inline_lines(parser: &Parser, source: &str, list: &mut Option<List>, out: &mut Vec<Inline>) {
     let mut code = None;
     for (i, line) in source.split('\n').enumerate() {
         if i > 0 {
@@ -492,7 +443,9 @@ fn inline_lines(parser: &Parser, source: &str, mut step: Option<u32>, out: &mut 
                     code: line.to_owned(),
                 });
             }
-        } else if let Some(run) = fence(line) {
+        } else if let Some(run) = fence(line)
+            && (run.0 != b'`' || !line.trim_start_matches(' ')[run.1..].contains('`'))
+        {
             code = Some(run);
         } else if !line.is_empty() && !matches!(line, "-" | "*" | "+") {
             let mut rest = line.trim_start();
@@ -503,9 +456,17 @@ fn inline_lines(parser: &Parser, source: &str, mut step: Option<u32>, out: &mut 
             if let Some(mark) = List::at(rest, 0)
                 && let Some((_, words)) = rest.split_once([' ', '\t'])
             {
-                if let Some(number) = mark.step.number {
-                    let number = step.unwrap_or(number);
-                    step = Some(number + 1);
+                if let Some(mut number) = mark.step.number {
+                    if let Some(parent) = list
+                        && parent.delimiter == mark.delimiter
+                        && indent.len() < parent.content
+                        && !indent.contains('\t')
+                        && let Some(next) = &mut parent.step.number
+                    {
+                        number = *next;
+                        *next += 1;
+                        parent.content = indent.len() + mark.content;
+                    }
                     out.push(Inline::text(format!("{number}. ")));
                 } else {
                     out.push(Inline::text("• "));
@@ -516,7 +477,7 @@ fn inline_lines(parser: &Parser, source: &str, mut step: Option<u32>, out: &mut 
                 out.push(Inline::text(rest));
                 continue;
             }
-            let mut doc = streaming_words(parser, rest);
+            let mut doc = parser.markdown(rest);
             match doc.blocks.pop() {
                 Some(Block::Paragraph { content, .. }) => out.extend(content),
                 Some(_) => out.push(Inline::text(rest)),
@@ -527,38 +488,90 @@ fn inline_lines(parser: &Parser, source: &str, mut step: Option<u32>, out: &mut 
 }
 
 fn marked(body: &str) -> bool {
-    body.contains(['*', '_', '~', '`', '[', '<']) || looks_like_address(body)
+    body.contains(['*', '_', '~', '`', '[', '<', '@'])
+        || body.contains("://")
+        || body
+            .as_bytes()
+            .windows(4)
+            .any(|word| word.eq_ignore_ascii_case(b"www."))
+}
+
+fn list_update(
+    cursor: &Cell<usize>,
+    prior: Option<usize>,
+    body: &str,
+    step: Option<Step>,
+) -> TextUpdate {
+    let prior = prior.filter(|_| body.is_char_boundary(cursor.get()));
+    let start = prior.map_or(0, |_| cursor.get());
+    let mut at = start;
+    let mut suffix = String::new();
+    for line in body[start..].split_inclusive('\n') {
+        if at == 0
+            && let Some(mark) = List::at(line, 0)
+            && let Some((_, rest)) = line.trim_start_matches(' ').split_once([' ', '\t'])
+        {
+            match step.unwrap_or(mark.step).number {
+                Some(n) => write!(suffix, "{n}. ").expect("writing to a string"),
+                None => suffix.push_str("• "),
+            }
+            suffix.push_str(rest);
+            at += line.len();
+            continue;
+        }
+        if (at == 0 || body.as_bytes()[at - 1] == b'\n') && line.starts_with(['-', '*', '+']) {
+            if line.len() == 1 {
+                break;
+            }
+            if marker(line) == Kind::List {
+                suffix.push('•');
+                suffix.push_str(&line[1..]);
+                at += line.len();
+                continue;
+            }
+        }
+        suffix.push_str(line);
+        at += line.len();
+    }
+    cursor.set(at);
+    match prior {
+        None => TextUpdate::Replace(suffix),
+        Some(_) if suffix.is_empty() => TextUpdate::Unchanged,
+        Some(_) => TextUpdate::Append(suffix),
+    }
 }
 
 impl Tail {
-    fn markdown(self, body: &str, seen: usize) -> answer::Open {
+    fn markdown(self, body: &str, seen: usize) -> Document {
         let (visible, added) = body.split_at(seen.min(body.len()));
-        if self.kind != Kind::List && added.is_empty() && pending_address(body).is_none() {
-            return answer::Open::Markdown(body.to_owned().into());
-        }
         let parser = Parser::new().options(answer::streaming());
-        let number = self
-            .step
-            .or_else(|| List::at(visible, 0).map(|list| list.step))
-            .and_then(|step| step.number);
+        let mut list = List::at(visible, 0);
+        if let (Some(parent), Some(step)) = (&mut list, self.step) {
+            parent.step = step;
+        }
         let mut doc = if self.kind == Kind::List {
             let mut content = Vec::new();
-            inline_lines(&parser, visible, number, &mut content);
+            inline_lines(&parser, visible, &mut list, &mut content);
             Document::new(vec![Block::paragraph(content)])
         } else {
-            streaming_words(&parser, visible)
+            parser.markdown(visible)
         };
         if !added.is_empty() {
             if let Some(content) = last_line(&mut doc.blocks) {
-                inline_lines(&parser, added, number.map(|n| n + 1), content);
+                let room = OPEN_BLOCK_BYTES.saturating_sub(visible.len());
+                let (marked, plain) = added.split_at(added.floor_char_boundary(room));
+                inline_lines(&parser, marked, &mut list, content);
+                if !plain.is_empty() {
+                    content.push(Inline::text(plain));
+                }
             } else {
                 doc.blocks.push(Block::paragraph(vec![Inline::text(added)]));
             }
         }
-        answer::Open::Drawn(doc)
+        doc
     }
 
-    fn update(self, prior: Option<usize>, source: &str) -> TextUpdate {
+    fn update(self, prior: Option<usize>, source: &str, cursor: &Cell<usize>) -> TextUpdate {
         let Some(body) = source.get(self.start..) else {
             return TextUpdate::Replace(String::new());
         };
@@ -582,15 +595,17 @@ impl Tail {
                 )
             }
             Kind::Heading(n) => stream_update(prior, body.get(n + 1..).unwrap_or_default()),
+            Kind::List if !body.is_empty() => list_update(cursor, prior, body, self.step),
             _ => stream_update(prior, body),
         }
     }
 
     fn text(self, live: LiveText) -> nsh_core::element::Text {
         let (epoch, thread) = live.life;
+        let cursor = Cell::new(0);
         let words = append_text(move |prior| {
             live.c.live.get();
-            live.with_part(|source| self.update(prior, source))
+            live.with_part(|source| self.update(prior, source, &cursor))
         })
         .native_id(format!(
             "nsh:append:{epoch}:{}:{}:{}:{}",
@@ -615,6 +630,17 @@ impl Tail {
                 .text_size(|| px(length(Size::TextCode, 13.0)))
                 .line_height(|| px(length(Size::LeadingCode, 20.0)))
                 .bg(|| theme().card),
+            Kind::List => words
+                .ps(px(10.0))
+                .mt(move || {
+                    px(if self.step.is_some() {
+                        answer::item_margin()
+                    } else {
+                        0.0
+                    })
+                })
+                .text_size(|| px(length(Size::TextBody, 14.0)))
+                .line_height(|| px(length(Size::LeadingBody, 20.0))),
             Kind::Heading(level) => {
                 let h = Heading::new(level);
                 let margin = live.with_part(|s| Heading::margin(s, self.start));
@@ -625,7 +651,7 @@ impl Tail {
                     .line_height(px(h.size * h.pitch))
                     .letter_spacing(px(h.size * h.tracking))
             }
-            Kind::Prose | Kind::List => words
+            Kind::Prose => words
                 .text_size(|| px(length(Size::TextBody, 14.0)))
                 .line_height(|| px(length(Size::LeadingBody, 20.0))),
         }
@@ -721,16 +747,22 @@ pub(super) fn show(
             if rich.get() {
                 let markdown = computed(move || {
                     let seen = extent.get().2.saturating_sub(block.start);
-                    live.with_part(|s| {
+                    let document = live.with_part(|s| {
                         block.markdown(s.get(block.start..).unwrap_or_default(), seen)
-                    })
+                    });
+                    answer::Open::new(document, &live.c.strings.get())
                 });
                 let margin = if block.step.is_some() {
                     answer::item_margin()
                 } else {
                     live.with_part(|s| Heading::margin(s, block.start))
                 };
-                return answer::writing(markdown, margin, live.c.strings.get()).into_element();
+                return answer::writing(markdown, margin)
+                    .ps(px(if block.kind == Kind::List { 10.0 } else { 0.0 }))
+                    .accessibility_elements_hidden(true)
+                    .label(move || name.get())
+                    .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))
+                    .into_element();
             }
             block
                 .text(live)

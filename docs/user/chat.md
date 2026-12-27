@@ -22,8 +22,8 @@ again. Where something else fixes it, the line offers that instead: **Sign in ag
 Connections** or **Pick another model**. Kumochi never sends a failed message again by itself.
 
 As Kumo writes, bold, italic and code appear in the paragraph or list item you're reading.
-Very long paragraphs are formatted when they end.
-A link shows its words before you can open it: the address has to be complete first.
+Very long paragraphs and list items are formatted when they end.
+A link shows its words before you can open it: you can open it once its paragraph ends.
 Selecting text holds its formatting in place while new words arrive. Tables stay plain
 until the block ends. When the answer is complete, wide code blocks and tables scroll sideways.
 Hold Shift and press an arrow key to move the end you dragged. On Windows, Shift+Home or End selects to the start or end of the line, and Ctrl+Shift+Home or End to the start or end of the answer. On a Mac, Shift+Home or End selects to the start or end of the answer.

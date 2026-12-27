@@ -224,6 +224,10 @@ impl Mounted {
     }
 
     fn frame(&mut self, delta: &str) -> MountBatch {
+        self.deliver(delta).expect("changed frame")
+    }
+
+    fn deliver(&mut self, delta: &str) -> Option<MountBatch> {
         self.chat.fixture_update(|_, runs| {
             let mut from = 0;
             for part in 1..=3 {
@@ -243,7 +247,7 @@ impl Mounted {
         });
         self.changed.try_send(()).expect("publish");
         self.core.run_component_tasks();
-        self.core.commit().expect("changed frame")
+        self.core.commit()
     }
 }
 
@@ -422,7 +426,7 @@ fn style_at(batch: &MountBatch, word: &str) -> nsh_core::ResolvedTextStyle {
 }
 
 #[test]
-fn marks_format_before_the_paragraph_ends_and_only_complete_links_act() {
+fn marks_format_before_the_paragraph_ends_but_links_wait_for_the_close() {
     let mut m = Mounted::new(Arm::Live);
     let batch = m.frame("Try **warm");
     assert!(batch.items.iter().any(|item| matches!(item,
@@ -433,36 +437,123 @@ fn marks_format_before_the_paragraph_ends_and_only_complete_links_act() {
     assert!(pending.items.iter().any(|item| matches!(item,
         MountItem::Text { text, .. } if text.text == "Try warm water\u{fffc}" && text.links.is_empty()
     )));
-    let linked = m.frame("org)");
-    assert!(linked.items.iter().any(|item| matches!(item,
-        MountItem::Text { text, .. } if text.text == "Try warm water\u{fffc}" && text.links.len() == 1
-    )));
+    let complete = m.frame("org) now");
+    assert!(style_at(&complete, "water").decoration.underline);
+    assert!(links(&complete).is_empty());
+    let closed = m.frame("\n\nNext");
+    assert_eq!(links(&closed), ["https://example.org"]);
+    assert_eq!(
+        style_at(&complete, "water").color,
+        style_at(&closed, "water").color
+    );
+}
+
+fn links(batch: &MountBatch) -> Vec<&str> {
+    let mut links = Vec::new();
+    for item in &batch.items {
+        if let MountItem::Text { text, .. } = item {
+            for i in 0..text.links.len() {
+                if let Some(url) = text.link_href(i) {
+                    links.push(url);
+                }
+            }
+        }
+    }
+    links
 }
 
 #[test]
 fn an_address_stays_inert_until_its_boundary_even_in_a_link_label() {
-    for (start, end) in [
-        ("See https://example.org", " now"),
-        ("See www.example.org", " now"),
-        ("See tea@example.org", " now"),
-        ("See [https://example.org](https://example.", "org)"),
-        ("[https://example.org](https://example.net/a(b)", ")"),
-        ("[https://example.org here](https://example.", "net)"),
-        ("> See https://example.org", " now"),
-        ("> - See https://example.org", " now"),
+    for source in [
+        "See https://example.org now",
+        "See WWW.EXAMPLE.ORG now",
+        "See www.example.org now",
+        "Write **to** first.last@example.org.uk now",
+        "See [https://example.org](https://example.net)",
+        "[https://example.org](https://example.net/a(b))",
+        "[https://example.org here](https://example.net)",
+        "[https://example.org [x]](https://example.net/b)",
+        "> See https://example.org now",
+        "> - See https://example.org now",
+        "> See the [guide][g].\n>\n> [g]: https://example.org",
+        "Tea is **hot**.[^1]\n[^1]: See https://example.org",
+        "Pick **one**:\n| Name | Link |\n| --- | --- |\n| Tea | https://example.org |",
+        "- See [tea](https://example.org/茶)",
+        "See [![alt](https://example.org/a)](https://example.net)",
     ] {
         let mut m = Mounted::new(Arm::Live);
-        let pending = m.frame(start);
-        assert!(pending.items.iter().any(|item| matches!(item,
-            MountItem::Text { text, .. } if text.text.contains("example.org") && text.links.is_empty()
-        )), "{start}");
-        let linked = m.frame(end);
-        assert!(
-            linked.items.iter().any(|item| matches!(item,
-                MountItem::Text { text, .. } if text.links.len() == 1
-            )),
-            "{start}"
-        );
+        for ch in source.chars() {
+            if let Some(batch) = m.deliver(ch.encode_utf8(&mut [0; 4])) {
+                for item in &batch.items {
+                    match item {
+                        MountItem::Text { text, .. } => {
+                            assert!(
+                                text.links.is_empty() && text.focus_links().is_empty(),
+                                "{source}"
+                            );
+                        }
+                        MountItem::ViewProps { props, .. } => assert!(
+                            !matches!(
+                                props.accessibility.role,
+                                AccessibilityRole::Link | AccessibilityRole::ImageButton
+                            ),
+                            "{source}"
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let closed = m.frame("\n\nNext");
+        let finished = Mounted::new(Arm::Whole).frame(source);
+        let expected = links(&finished);
+        assert!(source.contains("![") || !expected.is_empty(), "{source}");
+        assert_eq!(links(&closed), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_held_selection_does_not_turn_part_of_an_email_into_a_link() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("Write **to** f");
+    m.select("Write");
+    let suffix = m.frame("irst.last@example.org.uk now");
+    assert!(links(&suffix).is_empty());
+    m.select("");
+    if let Some(released) = m.core.commit() {
+        assert!(links(&released).is_empty());
+    }
+    assert_eq!(
+        links(&m.frame("\n\nNext")),
+        ["mailto:first.last@example.org.uk"]
+    );
+}
+
+#[test]
+fn the_formatted_tail_is_hidden_and_focus_refreshes_the_answer_name() {
+    let mut m = Mounted::new(Arm::Live);
+    let batch = m.frame("Try **warm** tea");
+    let id = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.hidden && props.accessibility.label.is_some() =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("hidden, named writing tail");
+    assert!(
+        m.core
+            .component_event(id, EventKind::Focus, &EventPayload::None)
+    );
+    let focus = m.core.commit().expect("focus refreshes the name");
+    for expected in [m.selection.unwrap(), id] {
+        assert!(focus.items.iter().any(|item| matches!(item,
+            MountItem::AccessibilityLabel { id, label: Some(label) } if *id == expected && label.contains("warm")
+        )));
     }
 }
 
@@ -481,10 +572,33 @@ fn a_selected_quote_keeps_its_words_and_shows_the_next_ones() {
 
 #[test]
 fn an_open_table_stays_literal_through_inline_marks() {
+    for prefix in ["", "Pick **one**:\n", "> Pick **one**:\n> "] {
+        let quote = if prefix.starts_with('>') { "> " } else { "" };
+        let body =
+            format!("{prefix}| Name | Count |\n{quote}| --- | :---: |\n{quote}| **Tea** | `2` |");
+        let mut m = Mounted::new(Arm::Live);
+        let batch = m.frame(&body);
+        assert!(words(&batch).any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(body.as_str())));
+    }
     let mut m = Mounted::new(Arm::Live);
-    let body = "| Name | Count |\n| --- | --- |\n| **Tea** | `2` |";
-    let batch = m.frame(body);
-    assert!(words(&batch).any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(body)));
+    let prose = m.frame("**Tea** | coffee");
+    assert!(style_at(&prose, "Tea").font_weight >= 600);
+    m.frame("\n--- |");
+    let table = m.frame(" ---\n**Tea** | coffee");
+    assert!(words(&table).any(|(_, s)| s.starts_with("**Tea** | coffee\n--- | ---")));
+    let aligned = "| **Tea** |\n:---:\n| **Kettle** |";
+    assert!(matches!(
+        answer::read(aligned).blocks.first(),
+        Some(Block::Table(_))
+    ));
+    let table = Mounted::new(Arm::Live).frame(aligned);
+    assert!(words(&table).any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(aligned)));
+    for prefix in ["|---|", "A | B\n--- | ---"] {
+        let mut m = Mounted::new(Arm::Live);
+        m.frame(prefix);
+        let prose = m.frame(" is **not** a table");
+        assert!(style_at(&prose, "not").font_weight >= 600);
+    }
 }
 
 #[test]
@@ -578,6 +692,66 @@ fn an_open_heading_already_has_its_finished_type() {
 }
 
 #[test]
+fn only_siblings_take_the_running_number_in_an_open_list() {
+    let mut m = Mounted::new(Arm::Live);
+    let source = "3. Parent\n   1. child a\n   2. child b\n   1987. A good year";
+    let first = m.frame(source);
+    assert!(words(&first).any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(source)));
+    m.select("Parent");
+    let held = m.frame("\n1. Next\n   1. again\n1. Last");
+    assert!(words(&held).any(|(_, s)| s.ends_with("\n4. Next\n   1. again\n5. Last\u{fffc}")));
+}
+
+#[test]
+fn a_pipe_in_code_preserves_the_style_and_the_list_marker() {
+    for (prefix, shown) in [("", ""), ("- ", "• "), ("8. First\n1. ", "9. ")] {
+        let mut m = Mounted::new(Arm::Live);
+        let first = m.frame(&format!("{prefix}Run **this**: `ps aux "));
+        let id = words(&first).find(|(_, s)| s.contains("ps aux")).unwrap().0;
+        let next = m.frame("| grep x` now");
+        let (_, text) = words(&next).find(|(node, _)| *node == id).unwrap();
+        assert!(text.ends_with('\u{fffc}'));
+        assert_eq!(
+            text.replace('\u{fffc}', ""),
+            format!("{shown}Run this: ps aux | grep x now")
+        );
+        assert!(style_at(&next, "this").font_weight >= 600);
+        assert!(style_at(&next, "grep").font_family.is_some());
+    }
+}
+
+#[test]
+fn text_arriving_during_a_selection_stops_formatting_at_the_limit() {
+    let mut m = Mounted::new(Arm::Live);
+    let first = m.frame("**warm** tea");
+    let id = words(&first)
+        .find(|(_, s)| s.starts_with("warm tea"))
+        .unwrap()
+        .0;
+    m.select("warm");
+    let early = m.frame(" with **milk**");
+    assert!(style_at(&early, "milk").font_weight >= 600);
+    let crossed = m.frame(&format!("{} **sugar**", "\nmore **words**".repeat(180)));
+    let (_, text) = words(&crossed).find(|(node, _)| *node == id).unwrap();
+    assert!(text.starts_with("warm tea with milk\nmore words"));
+    assert!(text.ends_with("more **words** **sugar**\u{fffc}"));
+    let later = m.frame("\n**ice**");
+    assert!(words(&later).any(|(node, s)| node == id
+        && s.starts_with(text.trim_end_matches('\u{fffc}'))
+        && s.ends_with("**sugar**\n**ice**\u{fffc}")));
+}
+
+#[test]
+fn a_closed_backtick_span_does_not_hide_the_rest_of_an_item() {
+    let mut m = Mounted::new(Arm::Live);
+    let item = m.frame("- First\n   ```x``` text\n   **next**");
+    let (_, text) = words(&item).find(|(_, s)| s.contains("First")).unwrap();
+    assert_eq!(text.replace('\u{fffc}', ""), "• First\n   x text\n   next");
+    assert!(style_at(&item, "x").font_family.is_some());
+    assert!(style_at(&item, "next").font_weight >= 600);
+}
+
+#[test]
 fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("Start\n\n- café");
@@ -628,7 +802,7 @@ fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
 }
 
 #[test]
-fn a_loose_step_formats_only_after_its_sibling_starts() {
+fn a_loose_step_styles_its_lines_before_its_sibling_starts() {
     for indent in ["", "  "] {
         let mut m = Mounted::new(Arm::Live);
         let first = format!(
@@ -674,7 +848,7 @@ fn a_loose_list_keeps_its_count_across_batches_and_a_selection() {
     let held = m.frame("\n\n1. **Second**\n\n1. **Third**");
     assert!(
         words(&held)
-            .any(|(node, s)| node == id && s.starts_with("3. First") && s.contains("Third"))
+            .any(|(node, s)| node == id && s == "3. First\n\n4. Second\n\n5. Third\u{fffc}")
     );
     for word in ["First", "Second", "Third"] {
         assert!(style_at(&held, word).font_weight >= 600);
@@ -810,6 +984,50 @@ fn copy_has_its_own_space_above_a_long_first_line() {
             button.page.y + button.frame.size.height <= line.page.y,
             "{button:?} {line:?}"
         );
+    }
+}
+
+#[test]
+fn the_inline_limit_counts_nested_lines_and_resets_at_the_next_step() {
+    for (first, marker, expected, next) in
+        [("", "- ", "• ", "• "), ("8. first\n", "1. ", "9. ", "10. ")]
+    {
+        for held in [false, true] {
+            let mut m = Mounted::new(Arm::Live);
+            let mut item = format!(
+                "{marker}**kettle** 🫖\n    - nested {}",
+                "word ".repeat(410)
+            );
+            item.truncate(2043);
+            item.push_str(" warm");
+            assert_eq!(item.len(), 2048);
+            let opened = m.frame(&format!("{first}{item}"));
+            let (id, before) = words(&opened).find(|(_, s)| s.contains("kettle")).unwrap();
+            assert!(before.starts_with(&format!("{expected}kettle 🫖")));
+            assert!(before.ends_with(" warm\u{fffc}"));
+            assert!(style_at(&opened, "kettle").font_weight >= 600);
+            if held {
+                m.select("warm");
+            }
+            let crossed = m.frame(" **tea**");
+            let (node, after) = words(&crossed).find(|(_, s)| s.contains("kettle")).unwrap();
+            assert!(after.ends_with(" warm **tea**\u{fffc}"));
+            let plain = if held {
+                assert_eq!(node, id);
+                assert!(after.starts_with(before.trim_end_matches('\u{fffc}')));
+                assert!(style_at(&crossed, "kettle").font_weight >= 600);
+                m.select("");
+                m.core.commit().expect("release")
+            } else {
+                crossed
+            };
+            assert!(words(&plain).any(|(_, s)| s.starts_with(&format!("{expected}**kettle** 🫖"))));
+            let more = m.frame(" **hot**");
+            assert!(words(&more).any(|(_, s)| s.ends_with(" warm **tea** **hot**\u{fffc}")));
+            let sibling = m.frame(&format!("\n{marker}**next**"));
+            assert!(words(&sibling).any(|(_, s)| s == format!("{next}next\u{fffc}")));
+            assert!(style_at(&sibling, "next").font_weight >= 600);
+        }
     }
 }
 
