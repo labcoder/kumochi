@@ -242,7 +242,9 @@ arrive first. The control reader takes the frame straight after its marker, with
 opener, then forwards the marker; any other marker ends the pair.
 It rechecks the deadline and both fences before every underlying read.
 Framing, deadline, cancellation or opening failure ends the pair; never resume ordinary
-decoding in a partial frame. Only the attempt marker belongs on the control FIFO. The
+decoding in a partial frame. A provider refusal of the old key between Ready and the frame
+counts too: the receiver watches that key's fence, so a frame that still follows ends the
+connection, not just the attempt. Only the attempt marker belongs on the control FIFO. The
 inbox drops with the ready step, even if the receiver or marker outlives it.
 
 Folding the marker, not filling the inbox, releases the guarded body to the attempt once
@@ -264,8 +266,10 @@ send fence, so an earlier provider denial wins even before its notification arri
 
 An accepted job keeps erase busy until settlement, even across disconnect. Only its current
 generation can publish the new authority and checked models; a later Check or exact Remove wins
-publication, not the earlier receipt. A failed save never reopens a retired route. Unknown
-outcomes require a matching local read on the current link before another submission. That read
+publication, not the earlier receipt. A failed save never reopens a retired route. While what is
+saved isn't known (an unknown save, an interrupted read, no revision), Begin answers
+`Failed(Unknown)` until a matching local read on the current link settles it. A save with a
+definite result needs no read of its own, even after its link is gone. The local read
 never checks with the provider or grants a route. Same-link supersession leaves a single failure
 notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
 and resets request numbering, not the local-only recovery policy of the replacement slot.

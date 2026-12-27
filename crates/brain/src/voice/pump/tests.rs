@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
+use kumochi_protocol::message::{
+    OutputGeneration, RunId, SegmentId, SpeechDispatch, SpokenLanguage,
+};
 
 use super::{FIRST_PCM_LIMIT, FirstPcmDeadline, OutputMode, Pump};
 use crate::voice::tts::{Engine, Speak, TtsError, TtsEvent, TtsHandle};
@@ -98,8 +100,7 @@ impl Harness {
 
     /// Speaks `segment` of `run` at 24 kHz and returns the sender that feeds its stream.
     fn speak(&mut self, run: u64, segment: u32) -> std_mpsc::Sender<Frame> {
-        let (frames, stream) = std_mpsc::channel();
-        self.streams.lock().expect("unpoisoned").push_back(stream);
+        let frames = self.stream();
         let _runtime = self.runtime.enter();
         self.pump.speak(
             RunId(run),
@@ -109,6 +110,27 @@ impl Harness {
             SpokenLanguage::English,
             None,
         );
+        frames
+    }
+
+    fn stream(&self) -> std_mpsc::Sender<Frame> {
+        let (frames, stream) = std_mpsc::channel();
+        self.streams.lock().expect("unpoisoned").push_back(stream);
+        frames
+    }
+
+    fn prepare(&mut self, credit: u64) -> std_mpsc::Sender<Frame> {
+        let first = self.speak(1, 0);
+        send(&first, 2);
+        drop(first);
+        self.wait_entered();
+        self.pump.credit(RunId(1), 2 + credit);
+        assert_eq!(self.next(), pcm(1, 0, 2));
+        assert!(matches!(self.next().1, TtsEvent::Done { .. }));
+        let frames = self.stream();
+        let _runtime = self.runtime.enter();
+        self.pump.prepare(SECOND, 24_000, "private marker".into());
+        self.wait_entered();
         frames
     }
 
@@ -156,6 +178,183 @@ impl Harness {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+const SECOND: SpeechDispatch = SpeechDispatch {
+    run: RunId(1),
+    output: OutputGeneration(1),
+    segment: SegmentId(1),
+};
+
+#[test]
+fn held_samples_need_both_matching_permission_and_credit_in_either_order() {
+    for credit in [0, 8] {
+        let mut h = Harness::for_output(OutputMode::Conducted);
+        let frames = h.prepare(credit);
+        assert!(!format!("{:?}", h.pump).contains("private marker"));
+        send(&frames, 4);
+        drop(frames);
+        h.wait_buffered();
+        for key in [
+            SpeechDispatch {
+                run: RunId(2),
+                ..SECOND
+            },
+            SpeechDispatch {
+                output: OutputGeneration(2),
+                ..SECOND
+            },
+            SpeechDispatch {
+                segment: SegmentId(2),
+                ..SECOND
+            },
+        ] {
+            h.pump.release(key);
+        }
+        h.assert_pending();
+        assert_eq!(h.pump.first_pcm_deadline(), None);
+        assert_eq!(h.pump.credit, credit);
+        h.pump.release(SECOND);
+        h.pump.release(SECOND);
+        if credit == 0 {
+            h.assert_pending();
+            h.pump.credit(RunId(1), 4);
+        }
+        assert_eq!(h.next(), pcm(1, 1, 4));
+        assert!(matches!(
+            h.next().1,
+            TtsEvent::Done {
+                segment: 1,
+                total: 4
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_failure_behind_private_audio_follows_it_after_allow_even_with_a_full_channel() {
+    for count in [1, super::CHANNEL + 1] {
+        let mut h = Harness::for_output(OutputMode::Conducted);
+        let frames = h.prepare(0);
+        for _ in 0..count {
+            send(&frames, 2);
+        }
+        frames.send(Err(TtsError::NonFinite)).unwrap();
+        h.wait_buffered();
+        h.assert_pending();
+        h.pump.release(SECOND);
+        h.assert_pending();
+        h.pump.credit(RunId(1), u64::try_from(count * 2).unwrap());
+        for _ in 0..count {
+            assert_eq!(h.next(), pcm(1, 1, 2));
+        }
+        assert_eq!(h.next(), ended(1, 1, TtsError::NonFinite));
+        h.pump.release(SECOND);
+        h.assert_pending();
+    }
+}
+
+#[test]
+fn a_private_stream_closed_before_allow_fails_without_credit() {
+    let mut h = Harness::for_output(OutputMode::Conducted);
+    let frames = h.prepare(0);
+    h.pump.tts.cancel();
+    drop(frames);
+    assert_eq!(h.next(), ended(1, 1, TtsError::Synthesis));
+    h.pump.release(SECOND);
+    h.assert_pending();
+}
+
+#[test]
+fn an_empty_private_speak_and_a_lost_generation_do_not_need_more_audio() {
+    for lost in [false, true] {
+        let mut h = Harness::for_output(OutputMode::Conducted);
+        let frames = h.prepare(if lost { 4 } else { 0 });
+        if lost {
+            send(&frames, 4);
+            h.wait_buffered();
+            h.pump.tts.cancel();
+            h.pump.release(SECOND);
+        }
+        drop(frames);
+        let expected = if lost {
+            ended(1, 1, TtsError::Synthesis)
+        } else {
+            (
+                RunId(1),
+                TtsEvent::Done {
+                    segment: 1,
+                    total: 0,
+                },
+            )
+        };
+        assert_eq!(h.next(), expected);
+    }
+}
+
+#[test]
+fn cancelling_blocked_private_audio_frees_the_owner_for_the_next_speak() {
+    for revoke in [false, true] {
+        let mut h = Harness::for_output(OutputMode::Conducted);
+        let frames = h.prepare(4);
+        for _ in 0..super::CHANNEL + 2 {
+            send_value(&frames, 4, 0.5);
+        }
+        h.wait_buffered();
+        h.assert_pending();
+        let generation = h.pump.tts.generation();
+        if revoke {
+            h.pump.revoke(RunId(1));
+        } else {
+            h.pump.cancel(RunId(1));
+        }
+        h.pump.release(SECOND);
+        assert_eq!(h.pump.tts.generation(), generation + 1);
+        let next = h.speak(2, 0);
+        h.wait_entered();
+        send(&next, 3);
+        h.pump.credit(RunId(2), 3);
+        assert_eq!(h.next(), pcm(2, 0, 3));
+    }
+}
+
+#[test]
+fn an_expired_private_speak_restarts_only_on_allow_and_never_after_first_pcm_failure() {
+    for silent in [true, false] {
+        let mut h = Harness::for_output(OutputMode::Conducted);
+        let frames = h.prepare(4);
+        let due = h.deadline();
+        let generation = h.pump.tts.generation();
+        h.runtime.block_on(async { tokio::time::pause() });
+        if silent {
+            h.advance(FIRST_PCM_LIMIT);
+            assert_eq!(h.expire(due), Some((RunId(1), SegmentId(1))));
+            h.pump.release(SECOND);
+            assert!(h.pump.first_pcm_deadline().is_none());
+            assert_eq!(h.pump.tts.generation(), generation + 1);
+            continue;
+        }
+        send(&frames, 4);
+        h.wait_buffered();
+        h.assert_pending();
+        h.advance(Duration::from_secs(29));
+        h.assert_pending();
+        assert_eq!(h.pump.tts.generation(), generation);
+        h.advance(Duration::from_secs(1));
+        h.assert_pending();
+        assert_eq!(h.pump.tts.generation(), generation + 1);
+        drop(frames);
+        let next = h.stream();
+        {
+            let _runtime = h.runtime.enter();
+            h.pump.release(SECOND);
+            h.pump.release(SECOND);
+        }
+        h.wait_entered();
+        send(&next, 3);
+        h.wait_buffered();
+        assert_eq!(h.next(), pcm(1, 1, 3));
     }
 }
 

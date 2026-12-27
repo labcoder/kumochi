@@ -1117,7 +1117,7 @@ When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), t
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
 `Conducted` where the host speaks replies (`Host::VOICE_MODELS`, so Windows) and the shell draws,
-otherwise `Plain`. On a `Conducted` pair an English drawing step waits for its
+otherwise `Plain`. On a `Conducted` pair a speech-start drawing step waits for its
 sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
 step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
 speech packets, retirement and cancellation. The drawing owner's
@@ -1659,8 +1659,18 @@ The window is shown by core's `SetWindowPos`, not by the framework's own first s
 framework draws after it receives the confirmed geometry. The proxy can own the settled shapes
 before the engine paints them; window bounds do not confirm a rendered frame.
 
+On Windows the link and the first Direct3D device start independently. A `Place` that finds the
+device pending still makes the hidden proxy, tray and keys. It sets no position, so even a
+display change cannot show the dock. Once the UI thread adopts the device, `PlaceReady` lets
+the pump ask for the newest wanted position. Neither readiness nor a settings change by itself
+shows a window. The only default position is still the cold link failure's Retry route.
+
 A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
-position is wanted. A `Hide` is an undo, so it has no deadline: it stays out until it is answered
+position is wanted. The one second includes waiting for graphics. If the device arrives after
+the deadline, or arrives in time but the resumed move then expires, readiness allows one fresh
+placement behind that undo. It never answers the expired request. A failed
+graphics start answers `Os` and leaves the tray available. A `Hide` is an undo, so it has
+no deadline: it stays out until it is answered
 or the surface is gone, its answer counts whenever it comes, and a newer position waits behind it.
 A `Hide` that Windows reads back as still shown answers `Os`, and the dock stays `Uncertain`.
 The quit stops the placing, so a placement out ends and nothing more is asked, and retires the
@@ -2562,8 +2572,10 @@ order (`AttributedText::focus_links`). A linked picture has its own named stop, 
 on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
 Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. If scrolling then
 hides every stretch of the link, Return (or on Windows, Menu or Shift+F10) only brings it back
-(`input::link_ready`). Any part in sight is enough to act. Return uses the same opener and scheme
-check as a click. Space is left to the page. A screen reader's own press doesn't need a reveal.
+(`input::link_ready`). Any part in sight is enough to act. The visible area excludes bars like
+Latest, using the same insets as reveal (`scroll::clear_of_bars`). Return uses the same opener
+and scheme check as a click. Space scrolls the page on a text link, but works like Return on a
+linked picture. A screen reader's own press doesn't need a reveal.
 In UI Automation each link is a Hyperlink element under the text's element, named by its
 words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
 focus to views only, so the text's view holds it and remembers which link it is on. A text with such
@@ -5076,6 +5088,17 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
+one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
+The device is thread-safe; no immediate context crosses threads. The worker sends the device
+to a channel owned by the UI thread and posts a wake. Only that thread creates Direct2D and
+window resources. It never waits for or races the worker with another creation. An early quit
+drops the receiver, a stale generation or removed device is rejected, and loss after adoption
+uses the usual cache invalidation. A paint missed while waiting is requested again for visible
+windows. Welcome and Settings wait to paint before showing; if preparation fails, their first
+paint uses the usual lazy creation path. A window opening hidden doesn't wait for the device
+or force a dock frame.
+
 Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
 controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
 Welcome, both Settings columns, confirmation and erase recovery, and the drawing dismissal choices
@@ -5681,7 +5704,9 @@ greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patc
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
-good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
+good and never showed its failure line. Of the vendored tests, CI runs this backend's graphics
+startup (`gfx::startup_tests` and `app_window::tests::startup_`, including software device
+handoff, first show and missed paints), reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
 (`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
 (`a_closed_windows_`), its backdrop placement reuse
