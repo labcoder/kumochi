@@ -552,7 +552,7 @@ pub(crate) fn extend_by_key(
         let Some(active) = slot.as_mut() else {
             return false;
         };
-        let Some(area) = active.area() else {
+        let Some(area) = active.area().filter(NshView::seen_by_keys) else {
             return false;
         };
         let texts = collect(&area);
