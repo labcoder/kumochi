@@ -23,7 +23,7 @@ ShowUninstDetails nevershow
 ; These two change while Setup runs. Empty keeps NSIS's own.
 MiscButtonText "" "" "$CancelText" "$CloseText"
 ; The headings name the page, so the title is the product's name alone.
-SubCaption 1 " "
+SubCaption 2 " "
 SubCaption 3 " "
 SubCaption 4 " "
 UninstallSubCaption 0 " "
@@ -223,8 +223,8 @@ Function ShowFolder
   !insertmacro Colour $Page 1023 000000 ${CREAM}
   !insertmacro Colour $Page 1024 000000 ${CREAM}
   !insertmacro PlaceControl $Page 1019 41 256 401 24
-  ; The field had scrolled to the path's end while it was narrow.
-  SendMessage $1 ${EM_SETSEL} 0 0
+  ; Selects the path from its end to its start, which brings the start into view.
+  SendMessage $1 ${EM_SETSEL} 32767 0
 FunctionEnd
 
 Function ShowInstall

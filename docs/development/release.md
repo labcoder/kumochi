@@ -230,7 +230,7 @@ under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, 
 fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
 CPL-1.0, which Kumochi doesn't ship.
 System calls Windows to claim the new directory atomically, compare the installed
-path exactly before replacing or deleting files, and replace each one. The compiler itself does not ship. This is not an invitation
+path exactly before replacing or deleting files, replace each one, and lay out and draw the pages. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
 before those DLLs can be added, and model weights are never bundled. Profile
 provisioning, signing and updates are separate work.

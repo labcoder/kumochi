@@ -151,6 +151,8 @@ Function ${callback}
   !insertmacro PlaceControl $HWNDPARENT 65535 0 354 580 2
   !insertmacro PlaceControl $HWNDPARENT 1 380 368 88 28
   !insertmacro PlaceControl $HWNDPARENT 2 476 368 88 28
+  ; NSIS shows Back again on the last page, where it does nothing.
+  !insertmacro PlaceControl $HWNDPARENT 3 0 0 0 0
   !insertmacro HideControl $HWNDPARENT 1028
 
   ; NSIS sets the large icon only, and Windows would shrink that one for the title bar.
