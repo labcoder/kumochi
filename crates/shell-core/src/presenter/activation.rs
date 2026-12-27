@@ -494,11 +494,23 @@ impl Presenter {
     }
 
     pub fn live_work(&self, now: Instant) -> bool {
-        self.frames.borrow().retirement.is_some() || self.moving_runs(now).next().is_some()
+        self.frames.borrow().retirement.is_some() || self.staged_runs(now).next().is_some()
     }
 
-    /// The runs whose drawing moves at `now` or has a step waiting, in no order and with repeats.
+    /// The runs whose drawing moves at `now`, has a step waiting or waits for the first paint its
+    /// motion starts from, in no order and with repeats.
     pub fn moving_runs(&self, now: Instant) -> impl Iterator<Item = RunId> + '_ {
+        let unpainted = self.scenes.iter().filter_map(|(id, scene)| {
+            let kept = self.frames.borrow().kept(*id)?;
+            (scene.cut == Cut::Open && !scene.skipping && !scene.view.at_rest(kept))
+                .then_some(scene.activation.installed?.run)
+                .filter(|run| self.fenced.is_none_or(|f| *run > f))
+        });
+        self.staged_runs(now).chain(unpainted)
+    }
+
+    /// [`Self::moving_runs`] by the staged clock alone, which passes while a first paint is late.
+    fn staged_runs(&self, now: Instant) -> impl Iterator<Item = RunId> + '_ {
         let open_run = |run: &RunId| self.fenced.is_none_or(|f| *run > f);
         let retiring = (self.frames.borrow().retirement.as_ref()).and_then(|retired| retired.run);
         let lane = (self.lane.as_ref())

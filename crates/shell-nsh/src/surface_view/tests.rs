@@ -637,6 +637,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
         drain: None,
         cover: None,
         drawing: None,
+        spares: None,
     };
     post(compose::Input::Stop(stop));
     assert!(link.input_is(held), "the hold keeps its input");

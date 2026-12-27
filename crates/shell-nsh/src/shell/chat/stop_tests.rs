@@ -599,9 +599,8 @@ mod drawing {
             chat
         }
 
-        /// `run`'s answer ends with its drawing's one step still to prepare, which then moves for a
-        /// second.
-        fn outlasted(&mut self, (run, id): (RunId, SceneId)) {
+        /// `run` draws one step, still to prepare, which then moves for a second.
+        fn draws(&mut self, (run, id): (RunId, SceneId)) {
             let moving = step(
                 r#"{"step":{"id":"motion","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"none"}},{"anim":{"target":"r","track":"x","keys":[[0,0],[1000,100]]}}]}}"#,
             );
@@ -612,10 +611,15 @@ mod drawing {
                 step: moving,
                 speech: None,
             };
+            self.shell.apply(begin(1, id, 10));
+            self.shell.apply(scene(1, commit, 20));
+        }
+
+        /// `run`'s answer ends while its drawing still goes on.
+        fn outlasted(&mut self, (run, id): (RunId, SceneId)) {
+            self.shell.apply(run_state(1, run.0, Phase::Answering));
+            self.draws((run, id));
             for event in [
-                run_state(1, run.0, Phase::Answering),
-                begin(1, id, 10),
-                scene(1, commit, 20),
                 run_state(1, run.0, Phase::Done),
                 LinkEvent::Data {
                     generation: 1,
@@ -709,8 +713,9 @@ mod drawing {
     }
 
     /// A send asks before it stops another task's run, so the Stop shown for a drawing beside it
-    /// never does, though its turn went before the press. Mutations: name the working task's run in
-    /// the press; name the newest turn sent.
+    /// never does, nor that run's drawing, though its turn went before the press. Mutations: name the
+    /// working task's run in the press; let its turn count as the work the press was for; name the
+    /// newest drawing that moves.
     #[test]
     fn a_stop_for_a_drawing_leaves_another_tasks_run() {
         const TASK: ThreadId = ThreadId(2);
@@ -734,9 +739,45 @@ mod drawing {
             error: None,
             origin: Some(RunOrigin::Typed { turn: 1 }),
         });
+        chat.draws(NEW);
+        prepare(&mut chat.shell, &jobs);
         let stop = chat.stop_press();
         chat.ask(stop);
         assert_eq!(chat.stopped(), [(OLD.0, true)]);
+        assert_eq!(chat.moving(), [NEW.0]);
         assert_eq!(chat.shell.chat.runs().stoppable(), Some(NEW.0));
+    }
+
+    /// Send and stop it, then Stop before the brain names the new run: the message just sent ends
+    /// with the drawing, whether its run is named before the press lands or after. Mutation: count
+    /// no turn while another task works.
+    #[test]
+    fn a_stop_right_after_send_and_stop_it_ends_the_message_just_sent() {
+        const SENT: RunId = RunId(7);
+        const WORDS: &str = "What is that?";
+        for named_first in [true, false] {
+            let jobs = Jobs::default();
+            let mut chat = Opened::drawing(&jobs);
+            chat.outlasted(OLD);
+            prepare(&mut chat.shell, &jobs);
+            chat.shell.apply(run_state(2, NEW.0.0, Phase::Thinking));
+            chat.press(WORDS);
+            drop(chat.step());
+            chat.confirm(WORDS);
+            assert_eq!(chat.turns().len(), 1, "the message went");
+            let stop = chat.stop_press();
+            if named_first {
+                chat.shell.apply(typed_state(SENT.0, 1, Phase::Thinking));
+                chat.ask(stop);
+            } else {
+                chat.ask(stop);
+                chat.shell.apply(typed_state(SENT.0, 1, Phase::Thinking));
+            }
+            assert_eq!(
+                chat.stopped(),
+                [(OLD.0, true), (SENT, false)],
+                "named first: {named_first}"
+            );
+        }
     }
 }

@@ -2972,9 +2972,12 @@ answer), or with `TYPED_SCREEN` off.
 
   A drawing can outlast its answer: the run ended, or Esc stopped only its voice. Stop shows until
   it rests (`Presenter::moving_runs`), and the drawing's own frames and wakes settle the box then.
+  A step whose first paint is late still counts, since its motion starts from that paint.
   The press names the newest run the brain has named whose drawing moves, and `stop_drawings` ends
-  each one through that run, never a newer one, beside whatever run the press also stops. A send
-  leaves these drawings alone. While another task works, the press names neither its run nor its drawing.
+  each one through that run, never a newer one, beside whatever run the press also stops. A scene is
+  cut whole, so newer steps of the same scene go with the old drawing. A send
+  leaves these drawings alone. While another task works, the press spares that task's run and its
+  drawing, but still ends a message just sent with **Send and stop it**.
 
   The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
   It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes

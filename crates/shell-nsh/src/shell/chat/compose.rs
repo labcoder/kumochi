@@ -84,21 +84,22 @@ pub(crate) struct StopFor {
     pub(crate) cover: Option<u64>,
     /// The newest run the brain has named whose drawing still moves, which can outlast its answer.
     pub(crate) drawing: Option<RunId>,
+    /// Another task's working run, which this press never ends: a send asks before it stops that one.
+    pub(crate) spares: Option<RunId>,
 }
 
 impl StopFor {
-    /// What a Stop pressed `now` on `pair` is for. Another task's run is never part of it: a send
-    /// asks before it stops that one.
+    /// What a Stop pressed `now` on `pair` is for.
     fn shown(pair: u64, shell: &Shell, m: &super::Model, now: Instant) -> Self {
         let custody = &m.compose.boxes.custody;
-        let beside = m.runs.hold_warning().map(|task| task.run);
+        let spares = m.runs.hold_warning().map(|task| task.run);
         Self {
             pair,
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
                 .map(|(gesture, _)| gesture),
-            run: m.runs.stoppable().filter(|run| Some(*run) != beside),
-            newest: beside.map_or_else(|| m.runs.newest_submission(), |_| 0),
+            run: m.runs.stoppable().filter(|run| Some(*run) != spares),
+            newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
             drain: shell.drain_waiting(pair),
             cover: (m.compose.covering.as_ref())
@@ -106,8 +107,9 @@ impl StopFor {
                 .filter(|(covered, _)| *covered == pair)
                 .and_then(|(_, permit)| permit),
             drawing: (shell.drawing_runs(now))
-                .filter(|run| *run <= m.runs.newest_run() && Some(*run) != beside)
+                .filter(|run| *run <= m.runs.newest_run() && Some(*run) != spares)
                 .max(),
+            spares,
         }
     }
 }
@@ -608,7 +610,8 @@ impl Shell {
                 let mut m = self.chat.0.borrow_mut();
                 let run = [stop.hold, hold]
                     .into_iter()
-                    .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture));
+                    .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture))
+                    .filter(|run| Some(*run) != stop.spares);
                 run.and_then(|run| m.runs.fence_run(run))
             };
             if let Some(ControlToBrain::Stop { run, revealed }) = fenced {

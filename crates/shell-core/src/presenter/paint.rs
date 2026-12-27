@@ -707,6 +707,13 @@ impl Frames {
         slot.sampled_ms
     }
 
+    /// The scene time of the first sample `scene` keeps until a shown overlay paints it.
+    pub(super) fn kept(&self, scene: SceneId) -> Option<u64> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.sampled_ms
+            .filter(|_| slot.pending && !slot.frame.items().is_empty())
+    }
+
     /// Ends the scene's pending activation once a shown overlay has painted its kept sample,
     /// returning the scene time of that sample.
     pub(super) fn begin(&mut self, scene: SceneId) -> Option<u64> {
