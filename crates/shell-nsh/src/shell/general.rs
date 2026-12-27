@@ -4,18 +4,33 @@
 use std::time::Instant;
 
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::settings::{AfterSave, Field, Save, TaskbarApplication, TaskbarChoice};
+use kumochi_shell_core::settings::{
+    AfterSave, Error, Field, Save, Settings, TaskbarApplication, TaskbarChoice,
+};
 use kumochi_shell_core::strings::Text;
 
 use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
 use super::{Next, Owed, Page, Pick, Request, Shell};
 use crate::platform::settings_view::{
-    GeneralPress, HelpInput, LoginBusy, NameInput, TaskbarDisplay, TaskbarSaveNotice,
+    GeneralPress, HelpInput, LoginBusy, NameInput, TaskbarDisplay, TaskbarSaveNotice, TextField,
 };
 use crate::platform::{LoginChange, LoginState, SetTaskbar};
 
-pub(super) const NAMES: [Field; 2] = [Field::Assistant, Field::User];
+pub(super) const FIELDS: [TextField; 3] = [
+    TextField::Name(Field::Assistant),
+    TextField::Name(Field::User),
+    TextField::Help,
+];
+
+impl TextField {
+    pub(super) fn error(self, prefs: &Settings) -> Option<&Error> {
+        match self {
+            Self::Name(name) => prefs.field(name).error.as_ref(),
+            Self::Help => prefs.help_error(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Taskbar {
@@ -66,13 +81,18 @@ pub(crate) enum TaskbarRefresh {
 }
 
 impl Shell {
-    pub(super) fn save_edited_names(&mut self, names: impl IntoIterator<Item = Field>) {
+    pub(super) fn save_edited_fields(&mut self, fields: impl IntoIterator<Item = TextField>) {
         if self.page != Page::Hidden || self.inert() || self.quitting_or_restarting() {
             return;
         }
-        for field in names {
-            if self.prefs.editing(field) && self.prefs.field(field).error.is_none() {
-                self.save_name(field);
+        for field in fields {
+            if field.error(&self.prefs).is_some() {
+                continue;
+            }
+            match field {
+                TextField::Name(name) if self.prefs.editing(name) => self.save_name(name),
+                TextField::Help if self.prefs.help_editing() => self.save_help(),
+                _ => {}
             }
         }
     }

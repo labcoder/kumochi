@@ -1123,6 +1123,15 @@ impl Mounted {
         }
     }
 
+    fn close_host(&self, shell: &mut Shell, now: Instant) {
+        let close = match self.window {
+            Some(window) => NativeEvent::Window(WindowEvent::Report(window, WindowReport::Closed)),
+            None => NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        };
+        shell.native(close, now);
+        assert!(self.dismissed(shell));
+    }
+
     /// Presses `keys` where the focus is, when a binding of the window takes them.
     fn bound(&mut self, shell: &mut Shell, keys: &str) -> bool {
         let map = self.items.iter().rev().find_map(|item| match item {
@@ -1171,6 +1180,48 @@ fn shown(shell: &Shell) -> [&str; 3] {
 }
 
 #[test]
+fn closing_either_host_saves_instructions_before_a_late_blur() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, HELP, "Answer in Spanish.");
+        sent(&general.heard);
+        general.close_host(&mut shell, now);
+        let help = HelpInstructions::new("Answer in Spanish.").expect("valid instructions");
+        assert_eq!(
+            sent(&general.heard),
+            [ControlToBrain::Settings(SettingsOp::SetHelpInstructions(
+                Some(help)
+            ))]
+        );
+        general.leaves(&mut shell, HELP);
+        assert_eq!(sent(&general.heard), []);
+    }
+}
+
+#[test]
+fn invalid_or_disconnected_instructions_warn_and_only_unsent_words_retry() {
+    let now = Instant::now();
+    let valid = "Answer in Spanish.";
+    let help = HelpInstructions::new(valid).expect("valid instructions");
+    let retry = ControlToBrain::Settings(SettingsOp::SetHelpInstructions(Some(help)));
+    for (instructions, expected) in [("two\u{c}lines", None), (valid, Some(retry))] {
+        let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+        general.types(&mut shell, HELP, instructions);
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        general.close_host(&mut shell, now);
+        let (_, open) = super::tests::peek_at(1.0);
+        shell.native(NativeEvent::DockPlaced(Some(open)), now);
+        assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == "Settings not saved")));
+        shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+        sent(&general.heard);
+        shell.apply(settings_at(2, DockPosition::Center));
+        shell.apply(settings_at(2, DockPosition::Center));
+        assert_eq!(sent(&general.heard), expected.as_slice());
+    }
+}
+
+#[test]
 fn closing_the_host_saves_or_warns_before_the_name_loses_focus() {
     let now = Instant::now();
     for host in [Host::Dock, Host::Window] {
@@ -1178,14 +1229,7 @@ fn closing_the_host_saves_or_warns_before_the_name_loses_focus() {
             let (mut general, mut shell) = Mounted::on(host, now);
             general.types(&mut shell, "Kumo’s name", name);
             sent(&general.heard);
-            let close = match general.window {
-                Some(window) => {
-                    NativeEvent::Window(WindowEvent::Report(window, WindowReport::Closed))
-                }
-                None => NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
-            };
-            shell.native(close, now);
-            assert!(general.dismissed(&shell));
+            general.close_host(&mut shell, now);
             if name == LONG_NAME {
                 assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
                 assert_eq!(sent(&general.heard), []);
