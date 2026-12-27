@@ -152,6 +152,10 @@ panel. What he already wrote stays. If you had just started holding the shortcut
 ends that too, and nothing you said is sent. While Kumo's question about a working task is up, Esc
 closes the question instead and stops nothing.
 
+**Stop** also shows while a drawing is still moving after its answer is done, and ends the drawing
+where it is. Press Enter to send a message without ending the drawing. While Kumo answers that
+message, **Stop** ends both.
+
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
 that task. Changing your words closes the question the same way as Not now. If the task finishes while you decide, the question goes away and nothing is stopped.
