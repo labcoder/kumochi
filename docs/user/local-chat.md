@@ -46,13 +46,14 @@ server's other models under **Other models**.
 ## What a local model can do
 
 - **Screenshots are off until you allow them.** On Windows, choose **Settings → Models → Let this
-  model see screenshots**. The switch appears only when the server confirms that model can read
+  model see screenshots**. You can turn it on only when the server confirms that model can read
   screenshots. Change the address or model and you'll need to allow them again. You can always
   turn a saved choice off. Mac can't take screenshots yet.
-- With permission, you can [include your screen](chat.md#include-your-screen) or attach one image,
+- With permission, you can [include your screen](chat.md#include-your-screen) or [attach one image](chat.md#attach-an-image),
   not both. [Holding to talk](voice.md#showing-your-screen) also needs screen sharing on in Privacy.
   Without permission a hold sends only your words. If the server can't confirm support again before
   a screenshot goes, Kumochi sends your words alone and says the screen wasn't included.
+  To offer it again, choose **Check again** in Settings.
 - **Only one listed as exactly `gemma4:12b` draws.** Any other is told to say it can't draw here.
   Drawings already in a chat stay.
 - **A model on this computer is best at diagrams and simple shapes.** A picture made of parts that

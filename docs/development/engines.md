@@ -1268,7 +1268,8 @@ sequenceDiagram
     server is asked by the model's own id.
   - **Before a pictured run**, check support again, under the same fence and within 5 s of the
     remaining deadline. Reuse Ollama's `/api/show` below; on other servers reread `/v1/models`
-    once. If it fails or no longer confirms, `local_sized` drops the screenshot before building
+    once. Check once per message, not again for each tool round.
+    If it fails or no longer confirms, `local_sized` drops the screenshot before building
     the request, tells the hold and history `ModelCantSee` and sends the words. Stop offering
     screenshots until another check confirms support. A chosen file isn't silently dropped.
   - **A model that can answer without thinking first is told to.** Ollama lets a model think unless

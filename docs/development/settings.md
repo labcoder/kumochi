@@ -589,8 +589,8 @@ comes or goes, but nothing is written.
 
 `SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
 and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a
-port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
-is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
+port of zero, doesn't decode. After each attempt, even a refusal, the brain checks the server left
+saved; a removed one is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
 again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
 address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
@@ -755,7 +755,8 @@ stateDiagram-v2
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
 - **Ask only where a screenshot can go.** `LocalSection::pictures` shows the switch for a
-  confirmed model on a display-capture host, or for any saved yes so it can be turned off.
+  confirmed model on a display-capture host, or for any saved yes so it can be turned off. A
+  recheck keeps the same pair’s switch and keyboard focus, but can’t accept a new yes until confirmed.
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. A new yes checks
   the same capability as the switch, including any text-only or remote list entry.

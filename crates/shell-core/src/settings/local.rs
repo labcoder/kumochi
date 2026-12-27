@@ -17,6 +17,7 @@ use crate::strings::Text;
 #[derive(Default)]
 pub(super) struct Local {
     saved: Option<LocalServerView>,
+    keep_switch: bool,
     typed: String,
     /// Find was pressed on text that isn't an address.
     wrong: bool,
@@ -55,10 +56,10 @@ impl Local {
         rows.find(|row| row.model == saved.server.model)
     }
 
-    fn can_allow(&self, saved: &LocalServerView) -> bool {
+    fn offers_switch(&self, saved: &LocalServerView) -> bool {
         LOCAL_PICTURES
             && crate::platform::CAPTURES_DISPLAYS
-            && saved.state == LocalServerState::Ready { pictures: true }
+            && (self.keep_switch || saved.state == LocalServerState::Ready { pictures: true })
             && (self.found().is_none_or(Result::is_err)
                 || self
                     .listed(saved)
@@ -68,7 +69,10 @@ impl Local {
     fn picture_note(&self, saved: &LocalServerView) -> Option<Text> {
         if self.listed(saved).is_some_and(|row| row.text_only) {
             Some(Text::LocalPicturesTextOnly)
+        } else if saved.server.pictures && !crate::platform::CAPTURES_DISPLAYS {
+            Some(Text::ScreenNoteCant)
         } else if crate::platform::CAPTURES_DISPLAYS
+            && !self.reading()
             && saved.state == (LocalServerState::Ready { pictures: false })
         {
             Some(Text::LocalPicturesUnknown)
@@ -126,7 +130,7 @@ pub struct LocalSection {
     pub rows: Vec<LocalRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,
-    /// Show the switch when a yes can be given or taken back.
+    /// Keep a confirmed model's switch mounted during a recheck, without accepting a new yes.
     pub pictures: bool,
     /// Why the server isn't offered screenshots, even if a saved yes can still be taken back.
     pub picture_note: Option<Text>,
@@ -251,6 +255,14 @@ impl Settings {
         if saved.is_none() && self.local.saved.is_some() {
             self.local = Local::default();
         }
+        self.local.keep_switch = saved.as_ref().is_some_and(|next| {
+            next.state == LocalServerState::Checking
+                && self.local.saved.as_ref().is_some_and(|old| {
+                    old.server.address == next.server.address
+                        && old.server.model == next.server.model
+                        && self.local.offers_switch(old)
+                })
+        });
         self.local.untold = false;
         self.local.saved = saved;
     }
@@ -389,7 +401,7 @@ impl Settings {
             suggested,
             rows,
             more: list.is_some_and(|list| list.more),
-            pictures: saved.is_some_and(|it| it.server.pictures || local.can_allow(it)),
+            pictures: saved.is_some_and(|it| it.server.pictures || local.offers_switch(it)),
             picture_note: saved.and_then(|it| local.picture_note(it)),
         }
     }
@@ -456,11 +468,10 @@ impl Settings {
                     let pictures = server.pictures;
                     saved.pictures != pictures && LocalServer { pictures, ..saved } == server
                 });
-                let allowed = self
-                    .local
-                    .saved
-                    .as_ref()
-                    .is_some_and(|it| self.local.can_allow(it));
+                let allowed = self.local.saved.as_ref().is_some_and(|it| {
+                    it.state == LocalServerState::Ready { pictures: true }
+                        && self.local.offers_switch(it)
+                });
                 same && (!server.pictures || allowed) && self.save_local(Some(server), send)
             }
             LocalPress::Remove => saved.is_some() && self.save_local(None, send),

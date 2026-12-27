@@ -405,19 +405,27 @@ async fn settings_can_offer_screenshots_before_consent_without_authorizing_a_sen
 }
 
 #[tokio::test]
-async fn queuing_a_local_change_withdraws_the_grant_even_if_a_check_finishes_first() {
-    use kumochi_protocol::message::SettingsOp;
+async fn queuing_a_local_change_withdraws_the_picture_offer_even_if_a_check_finishes_first() {
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::{
+        ControlToShell, LocalServerState, LocalServerView, SettingsOp,
+    };
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::data::DataQueue;
+    use crate::runtime::{Link, settings};
 
     for action in ["off", "remove", "replace"] {
         let scratch = Scratch::new("local-change");
         let (listener, endpoint) = bound().await;
-        serve_list(listener, LLAMA_VISION, 2);
+        serve_list(listener, LLAMA_VISION, 3);
         let mut brain = with_saved(&scratch, endpoint);
         settle(&mut brain).await;
         assert_eq!(now(&brain), seeing(endpoint));
         brain.check_saved_server(None).expect("recheck");
-        let checked = brain.local.generation;
-        let mut change = brain.config.local_server().expect("saved");
+        let generation = brain.local.generation;
+        let saved = brain.config.local_server().expect("saved");
+        let mut change = saved.clone();
         if action == "replace" {
             change.model = id("different");
         }
@@ -425,8 +433,41 @@ async fn queuing_a_local_change_withdraws_the_grant_even_if_a_check_finishes_fir
         let op = SettingsOp::SetLocalServer((action != "remove").then_some(change));
         brain.queue_settings(op, None).expect("queued");
         assert_eq!(now(&brain), ready(endpoint), "{action}");
-        answer(&mut brain, checked, Ok(Listed::Yes));
+        answer(&mut brain, generation, Ok(Listed::Yes));
         assert_eq!(now(&brain), ready(endpoint), "{action}: stale check");
+
+        let blocker = scratch.dir().join(format!("{CONFIG_FILE}.tmp"));
+        std::fs::create_dir(blocker).expect("block the write");
+        brain.pump_settings(None).expect("started");
+        let done = timeout(BOUND, settings::written(&mut brain.config_write))
+            .await
+            .expect("write ended");
+        let (out, mut frames) = mpsc::channel(32);
+        let queue = std::cell::RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready = Notify::new();
+        let mut tap = crate::tap::Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        brain.settings_done(done, Some(&mut link)).expect("settled");
+        let standing = |state| {
+            ControlToShell::LocalServer(Some(LocalServerView {
+                server: saved.clone(),
+                state,
+            }))
+        };
+        assert_eq!(
+            told(&mut frames),
+            [
+                ControlToShell::Error(ErrorKey::SettingsRefused.into()),
+                standing(LocalServerState::Checking),
+            ],
+            "{action}"
+        );
+        checked(&mut brain, &mut link).await;
+        assert_eq!(
+            told(&mut frames),
+            [standing(LocalServerState::Ready { pictures: true })]
+        );
+        assert_eq!(now(&brain), seeing(endpoint), "{action}: failed save");
         brain.close().await;
     }
 }

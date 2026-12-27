@@ -363,6 +363,9 @@ fn pictures(
     });
     let given = move || given.get() == Some(true);
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
+    let checking = shown(screen, |local| {
+        local.status == Some(LocalStatus::Text(Text::LocalChecking))
+    });
     let note = shown(screen, |local| local.picture_note);
     let help =
         caption(move || catalog().get(note.get().flatten().unwrap_or(Text::LocalPicturesHelp)));
@@ -373,6 +376,9 @@ fn pictures(
             // A yes given before the model was known to read text alone can still be taken back.
             move || note.get().flatten().is_some() && !given() || offline(),
             move |pictures| {
+                if pictures && checking.get_untracked() == Some(true) {
+                    return;
+                }
                 press(LocalPress::Pictures(LocalServer {
                     pictures,
                     ..server.clone()

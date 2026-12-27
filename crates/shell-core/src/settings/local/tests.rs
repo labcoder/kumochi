@@ -235,6 +235,43 @@ fn a_saved_server_shows_its_model_and_reads_its_list_once() {
 }
 
 #[test]
+fn only_the_confirmed_pair_keeps_its_switch_during_a_recheck() {
+    let mut host = Host::new();
+    let off = server("eyes", false);
+    let mut elsewhere = off.clone();
+    elsewhere.address = address("127.0.0.1:8080");
+    for next in [server("other", false), elsewhere] {
+        host.told(off.clone(), LocalServerState::Ready { pictures: true });
+        for _ in 0..2 {
+            host.told(off.clone(), LocalServerState::Checking);
+            assert_eq!(host.section().pictures, crate::platform::CAPTURES_DISPLAYS);
+            assert_eq!(host.press(LocalPress::Pictures(server("eyes", true))), []);
+        }
+        host.told(next, LocalServerState::Checking);
+        assert!(!host.section().pictures);
+    }
+}
+
+#[test]
+fn a_pending_list_never_flashes_the_unknown_screenshot_note() {
+    let mut host = Host::new();
+    host.told(server("words", false), LocalServerState::Checking);
+    host.press(LocalPress::Shown);
+    host.answered();
+    host.told(
+        server("words", false),
+        LocalServerState::Ready { pictures: false },
+    );
+    assert_eq!(host.section().picture_note, None);
+    host.settings
+        .set_local_models(address(AT), Ok(list(&["words"])));
+    assert_eq!(
+        host.section().picture_note,
+        Some(Text::LocalPicturesTextOnly)
+    );
+}
+
+#[test]
 fn only_a_confirmed_model_on_a_capture_host_can_gain_screenshot_access() {
     let mut host = Host::new();
     let yes = LocalPress::Pictures(server("m", true));
@@ -247,6 +284,9 @@ fn only_a_confirmed_model_on_a_capture_host_can_gain_screenshot_access() {
         assert_eq!(host.press(yes.clone()), [], "stale press");
         host.told(server("m", true), state);
         assert!(host.section().pictures);
+        if !crate::platform::CAPTURES_DISPLAYS {
+            assert_eq!(host.section().picture_note, Some(Text::ScreenNoteCant));
+        }
         let off = server("m", false);
         assert_eq!(
             host.press(LocalPress::Pictures(off.clone())),
@@ -396,6 +436,14 @@ fn a_refused_save_is_said_and_a_removed_server_leaves_nothing() {
         host.answered();
         assert_eq!(host.status(), Some(LocalStatus::Error(refused)));
         assert!(!host.section().busy, "nothing more is told");
+        for state in [
+            LocalServerState::Checking,
+            LocalServerState::Ready { pictures: true },
+        ] {
+            host.told(server("eyes", true), state);
+            assert_eq!(host.status(), Some(LocalStatus::Error(key.into())));
+            assert_eq!(host.pictures(), (true, true));
+        }
     }
     assert_eq!(host.pictures(), (true, true));
     assert_eq!(

@@ -161,7 +161,7 @@ doesn't if you opened Chat, a task or the window first.
 
 ## Showing your screen
 
-While **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
+On Windows, while **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
