@@ -964,10 +964,13 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
-If either name fails validation or can't be sent, the peek says “Settings not saved” even after
-Settings closes. `Settings::dock_notice` clears it on edit or cancel, or for a send failure on the
-next accepted settings update. It replaces the ordinary glance, not a failure, control, hold warning,
-screen or drawing notice, or answer. A screen reader hears it once per opening, with the keys up.
+Closing the Settings panel or window saves both edited names even if the field never reports
+losing focus. A disconnect also ends the edit. If a name is invalid or can't be sent, the peek
+says “Settings not saved”. Editing or cancelling clears it. On the next accepted settings update,
+the shell retries an unsent name if it still differs. A failed send keeps the warning.
+
+The warning replaces the ordinary glance, not a failure, control, hold warning, screen or drawing
+notice, or answer. A screen reader hears it once per opening, after both hold and keys release.
 
 A notice on the second line (an unsaved name, why a live hold's screen was left out, or what became of a drawing)
 shares the card's 61 points, times the text size, with the state over it. It has two lines. On a work

@@ -14,10 +14,11 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Run;
 use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PeekEvent};
 use kumochi_shell_core::runs::{Registration, RunTail};
-use kumochi_shell_core::settings::Update;
+use kumochi_shell_core::settings::{Error, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 
+use super::general::NAMES;
 use super::{Act, Next, Owed, Scenes, Shell, chat, copy};
 use crate::drawing::SavedDrawingNotice;
 
@@ -27,6 +28,8 @@ impl Shell {
             return;
         }
         let appearance = view.appearance;
+        let unsent = NAMES
+            .map(|field| (self.prefs.field(field).error == Some(Error::Offline)).then_some(field));
         let pair = self
             .session
             .as_ref()
@@ -47,6 +50,7 @@ impl Shell {
             }
             let now = Instant::now();
             self.sync_welcome(now);
+            self.save_edited_names(unsent.into_iter().flatten());
             self.reopen_window(now);
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
@@ -326,6 +330,7 @@ impl Shell {
                 self.session = None;
                 self.forget_scenes();
                 self.prefs.disconnected();
+                self.save_edited_names(NAMES);
                 match state {
                     // A link that can't retry ends the shell on its failure, unless that names a
                     // recovery of its own: the dock shows it with nothing offered, and the user quits.

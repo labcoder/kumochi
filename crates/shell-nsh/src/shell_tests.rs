@@ -970,6 +970,36 @@ fn said(shell: &mut Shell) -> (Vec<String>, Option<String>) {
 }
 
 #[test]
+fn an_unsaved_name_waits_for_both_the_hold_and_the_keys_to_release() {
+    use kumochi_shell_core::settings::Field;
+
+    let now = Instant::now();
+    let (mut shell, _heard) = hold_tests::ready_on(
+        capture_tests::connected(now),
+        settings_at(1, DockPosition::Center),
+    );
+    shell.prefs.change(Field::Assistant, "Momo");
+    assert!(!shell.prefs.save(Field::Assistant, |_| false));
+    let id = hold_tests::G1;
+    hold_tests::warm(&mut shell, id, now);
+    hold_tests::recognize(&mut shell, id, None, now);
+    let (_, open) = peek_at(1.0);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    let warns = |shell: &mut Shell| {
+        said(shell)
+            .0
+            .iter()
+            .any(|s| s.contains("Settings not saved"))
+    };
+    assert!(!warns(&mut shell), "the hold arrived before the keys");
+    keyed(&mut shell, 1, KeyEffect::Recognized(id));
+    hold_tests::keys_up(&mut shell, now);
+    assert!(!warns(&mut shell), "the keys have not reported release");
+    keyed(&mut shell, 1, KeyEffect::Ended(id));
+    assert_eq!(said(&mut shell).0, ["Settings not saved"]);
+}
+
+#[test]
 fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);

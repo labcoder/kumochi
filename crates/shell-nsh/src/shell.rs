@@ -565,7 +565,8 @@ impl Shell {
             _ => None,
         };
         let reason = self.reason_to_say();
-        let spoken = (self.voice).announce(&key, event, reason, &mut self.hold.reasoned, self.keys);
+        let unsaved = self.unsaved_to_say(&key);
+        let spoken = (self.voice).announce(&key, event, reason, &mut self.hold.reasoned, unsaved);
         let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
         let spoken = spoken.map(Next::Announce);
         self.owed

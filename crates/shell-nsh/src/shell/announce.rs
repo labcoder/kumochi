@@ -125,6 +125,14 @@ impl Shell {
         let released = pending.released().map(|_| pending.token().gesture());
         (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
     }
+
+    pub(super) fn unsaved_to_say(&self, key: &copy::Key<'_>) -> Option<Text> {
+        let pending = self.hold.state.pending.as_ref();
+        (key.shows(Text::SettingsNotSaved)
+            && self.keys.current.is_none()
+            && pending.is_none_or(|hold| hold.released().is_some()))
+        .then_some(Text::SettingsNotSaved)
+    }
 }
 
 impl PeekVoice {
@@ -175,7 +183,7 @@ impl PeekVoice {
         event: Option<StatusEvent>,
         reason: Option<(GestureId, Text)>,
         heard: &mut Option<GestureId>,
-        keys: super::KeysRole,
+        unsaved: Option<Text>,
     ) -> Option<Announcement> {
         let said = self.observe(key, event);
         let Self::Open {
@@ -190,9 +198,9 @@ impl PeekVoice {
         let why = if let Some((hold, why)) = fresh {
             *heard = Some(hold);
             why
-        } else if keys.current.is_none() && key.shows(Text::SettingsNotSaved) && !spoken.unsaved {
+        } else if let Some(text) = unsaved.filter(|_| !spoken.unsaved) {
             spoken.unsaved = true;
-            Text::SettingsNotSaved
+            text
         } else {
             return said;
         };
