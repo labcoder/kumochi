@@ -100,8 +100,7 @@ fn kumo_checking() -> ChipShown {
     }
 }
 
-/// The picture button while the model is being checked, only on Windows, where the sealing worker's
-/// memory can be capped.
+/// The picture button while the model is being checked. Mac test builds disable picture workers.
 fn image_checking() -> Option<ImageShown> {
     cfg!(windows).then_some(ImageShown {
         chips: Vec::new(),

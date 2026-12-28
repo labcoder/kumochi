@@ -108,7 +108,7 @@ Kumochi requires macOS 14 or later on Apple silicon.
 - Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
   [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
   on macOS 14 or later.
-- Not yet: attaching images and Claude Code.
+- Not yet: Claude Code.
 
 ### Remove Kumochi from a Mac
 

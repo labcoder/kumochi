@@ -104,9 +104,11 @@ pub(crate) fn start(
         remaining,
         picture_lock()?,
         |pid| {
-            SigningInfo::signed_child(pid, signer, ids.shell, ids.picture)
-                .and_then(|info| info.entitlements())
+            SigningInfo::signed_child(pid, signer, ids.shell, ids.picture)?
+                .entitlements()
                 .is_some_and(|grants| sandbox_only(&grants))
+                .then_some(())
+                .ok_or("grants")
         },
     )
 }
@@ -117,7 +119,7 @@ fn start_with(
     memory: usize,
     remaining: &dyn Fn() -> Option<Duration>,
     lock: File,
-    admit: impl FnOnce(libc::pid_t) -> bool,
+    admit: impl FnOnce(libc::pid_t) -> Result<(), &'static str>,
 ) -> io::Result<ContainedChild> {
     let spawn = spawn_lock_until(remaining)?;
     let (pipes, ends) = pair::pairs()?;
@@ -137,8 +139,8 @@ fn start_with(
         detached: false,
     };
     drop(spawn);
-    let live = || owner.within_budget().is_some_and(|n| n > 0);
-    let admitted = live() && admit(pid) && live();
+    let live = || owner.within_budget().filter(|&n| n > 0).ok_or("footprint");
+    let admitted = live().and_then(|_| admit(pid)).and_then(|()| live());
     let (stop, requested) = mpsc::sync_channel(1);
     let end = Ender {
         stop,
@@ -148,15 +150,19 @@ fn start_with(
     let started = thread::Builder::new()
         .name("picture worker".into())
         .spawn(move || owner.watch(&requested, Owner::within_budget));
-    if started.is_ok() && admitted && remaining().is_some() {
+    if started.is_ok() && admitted.is_ok() && remaining().is_some() {
         return Ok(ContainedChild { stdin, stdout, end });
     }
     end.end();
-    if !end.ended_within(REAP) {
+    let reaped = end.ended_within(REAP);
+    if let Err(rule) = admitted {
+        tracing::warn!(rule, "picture worker refused");
+    }
+    if !reaped {
         return Err(io::Error::other(Unreaped(end)));
     }
     started?;
-    if admitted {
+    if admitted.is_ok() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     Err(io::ErrorKind::PermissionDenied.into())
