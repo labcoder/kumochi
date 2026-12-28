@@ -124,7 +124,8 @@ macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and ru
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-No macOS helper launch is enabled by this tier: a parent-bound brain starts no helper.
+This tier alone starts no helper: a parent-bound brain starts one only through the
+[helpers' gate](#the-helpers-lock), which can admit a speech leaf.
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a

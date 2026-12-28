@@ -93,8 +93,10 @@ then signs the shell. It checks the signed constraint and both sealed file pins 
 usual bare launch. No download, speech request or library load is part of packaging.
 Only the combination of both speech options selects the brain's `speech-leaf-libraries`
 feature, which requires the pair. With `--speech-leaf-fixture`, omit
-`--speech-libraries` for the original empty control. Only the explicitly run signed
-package and model tests load the libraries, on the first valid `Unload` or `Load`.
+`--speech-libraries` for the original empty control. In a fixture build, only the explicitly run
+signed package and model tests load the libraries, on the first valid `Unload` or `Load`. An
+ordinary Dev bundle made with the pair loads them when speech input or the other languages' voice
+first loads.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 

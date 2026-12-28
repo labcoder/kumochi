@@ -103,7 +103,8 @@ If something gets in the way:
   [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check), once you allow
   the microphone.
 - Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
-  [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), on macOS 14 or later.
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
+  on macOS 14 or later.
 - Not yet: screenshots, attaching images and Claude Code.
 
 ## The guide
