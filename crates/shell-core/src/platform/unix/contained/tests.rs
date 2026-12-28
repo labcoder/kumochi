@@ -14,6 +14,38 @@ fn unused_lock() -> File {
     File::open("/dev/null").unwrap()
 }
 
+#[test]
+fn only_dev_can_opt_in_to_picture_workers() {
+    assert_eq!(
+        supported(ProductIdentity::DEV),
+        objc2::available!(macos = 14.0)
+    );
+    assert!(!supported(ProductIdentity::RELEASE));
+    assert!(!supported(ProductIdentity::GATE));
+}
+
+#[test]
+fn without_picture_workers_the_picker_and_both_starts_refuse() {
+    assert!(!crate::attach::Attachments::default().offered());
+    for arg in [
+        kumochi_protocol::constants::SEAL_WORKER_ARG,
+        kumochi_protocol::constants::SVG_WORKER_ARG,
+    ] {
+        let worker = ContainedWorker {
+            exe: Path::new("not a helper"),
+            arg,
+            profile: "",
+            memory: 0,
+        };
+        assert_eq!(
+            start(&worker, &|| Some(BY))
+                .expect_err("before path lookup")
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
 impl Ender {
     pub(crate) fn pending() -> (Self, Arc<OnceLock<bool>>) {
         let (stop, _) = mpsc::sync_channel(1);
@@ -115,7 +147,7 @@ fn an_expired_start_does_not_hand_out_pipes() {
 
 #[test]
 fn picture_spawn_resets_an_ignored_and_blocked_cpu_signal() {
-    signal_fixture(b'P');
+    isolated(b'P');
 }
 
 const SIGNAL_ARGS: [&str; 4] = [
@@ -125,14 +157,27 @@ const SIGNAL_ARGS: [&str; 4] = [
     "--nocapture",
 ];
 
-fn signal_fixture(role: u8) {
+fn isolated(role: u8) {
+    let exe = std::env::current_exe().unwrap();
+    let mut args = Vec::new();
+    let program = if role == b'L' {
+        args.extend([
+            OsStr::new("-c"),
+            OsStr::new("exec \"$0\" \"$@\" 4<&- 2>&1"),
+            exe.as_os_str(),
+        ]);
+        Path::new("/bin/sh")
+    } else {
+        &exe
+    };
+    args.extend(SIGNAL_ARGS.map(OsStr::new));
     let ContainedChild {
         mut stdin,
         mut stdout,
         end,
     } = start_with(
-        &std::env::current_exe().unwrap(),
-        &SIGNAL_ARGS.map(OsStr::new),
+        program,
+        &args,
         usize::MAX,
         &|| Some(BY),
         unused_lock(),
@@ -147,13 +192,16 @@ fn signal_fixture(role: u8) {
 }
 
 #[test]
-#[ignore = "isolated entries for cargo test -p kumochi-shell-core picture_spawn_resets"]
+#[ignore = "isolated entries for cargo test -p kumochi-shell-core platform::unix::contained::tests"]
 fn picture_signal_entry() {
     if !std::env::args_os().skip(1).eq(SIGNAL_ARGS) {
         return;
     }
     let mut role = [0];
     std::io::stdin().read_exact(&mut role).unwrap();
+    if role == *b"L" {
+        return exchange_from_four();
+    }
     let mut mask = 0;
     if role == *b"P" {
         for signal in [libc::SIGXCPU, libc::SIGUSR1] {
@@ -168,7 +216,7 @@ fn picture_signal_entry() {
             libc::pthread_sigmask(libc::SIG_BLOCK, &raw const mask, std::ptr::null_mut())
         };
         assert_eq!(result, 0);
-        signal_fixture(b'C');
+        isolated(b'C');
     } else {
         assert_eq!(role, *b"C");
         // SAFETY: a null input reads this thread's mask into a writable set.
@@ -190,14 +238,19 @@ fn picture_signal_entry() {
 
 #[test]
 fn a_real_exchange_needs_a_clean_exit_and_reaps_once() {
+    isolated(b'L');
+}
+
+fn exchange_from_four() {
     use std::os::fd::AsRawFd as _;
+
     let mut pid = 0;
     let scratch = crate::scratch::dir("picture-child");
     let path = scratch.join("lock");
     let witness = File::create(&path).unwrap();
     let lock = File::open(path).unwrap();
     lock.try_lock_shared().unwrap();
-    let source = lock.as_raw_fd();
+    assert_eq!(lock.as_raw_fd(), 4);
     let command = "read -r line && test ! -e /dev/fd/3 && test -f /dev/fd/4 && test ! -e /dev/fd/5 && printf '%s' \"$line\"";
     let ContainedChild {
         mut stdin,
@@ -217,7 +270,7 @@ fn a_real_exchange_needs_a_clean_exit_and_reaps_once() {
     .expect("bounded stand-in");
     assert!(
         matches!(witness.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
-        "the worker must hold the lock inherited from fd {source}"
+        "the worker must hold the lock inherited from fd 4"
     );
     stdin.write_all(b"hello\n").expect("send request");
     assert!(end.ended_within(BY));

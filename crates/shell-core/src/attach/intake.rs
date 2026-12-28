@@ -42,7 +42,7 @@ pub fn seal_file(
     deadline: Instant,
     cancel: &SealCancel,
 ) -> Result<Attachment, SealError> {
-    if !crate::platform::CAPS_WORKERS {
+    if !crate::platform::picture_workers() {
         return Err(SealError::Unavailable);
     }
     let stop = Stop {
