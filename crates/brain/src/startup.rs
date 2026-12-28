@@ -680,13 +680,16 @@ pub(crate) fn install_update(asked: kumochi_protocol::update::Install) -> bool {
     let run = platform::installer();
     // The profile's lock is custody's where a brain serves only its parent, as on the Mac, and
     // the lock file beside the store elsewhere. The Mac's brain installs by itself, so its log
-    // opens too, for the step a refused install stopped at.
+    // opens too, for the step a refused install stopped at: not while an erase is owed, when
+    // nothing is installed and nothing may be written into what is to be deleted.
     let (profile, _log) =
         if platform::admits_parent_bound(kumochi_protocol::constants::ProductIdentity::ACTIVE) {
             let Ok(custody) = custody::SessionCustody::bootstrap(StartMode::Normal) else {
                 return false;
             };
-            let log = custody.lock().map(|lock| platform::brain_log(lock, None));
+            let free = |lock: &&platform::InstanceLock| matches!(erase::owed_held(lock), Ok(None));
+            let log = custody.lock().filter(free);
+            let log = log.map(|lock| platform::brain_log(lock, None));
             let log = log.and_then(Result::ok).and_then(|start| start().ok());
             (custody.lend(), log)
         } else {

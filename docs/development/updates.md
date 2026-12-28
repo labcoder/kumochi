@@ -383,8 +383,9 @@ sequenceDiagram
   and About says: "Kumochi can't update itself from this folder. Move it to your
   Applications folder and open it again, or get the latest version below.", with the link to
   the download page under it.
-- **Why a try failed** is in the brain's log, which this one-shot opens: one word for the
-  step it stopped at (`unpack`, `seal`, `system`, `check` or `exchange`), and never a path.
+- **Why a try failed** is in the brain's log, which this one-shot opens unless an erase is
+  owed: one word for the step it stopped at (`unpack`, `seal`, `system`, `check` or
+  `exchange`), and never a path.
 - **Opening again is the shell's.** After 81 the shell asks for the app to be opened once this
   process has ended, with the arguments it was started with itself, and exits. The brain
   starts nothing on the Mac.
