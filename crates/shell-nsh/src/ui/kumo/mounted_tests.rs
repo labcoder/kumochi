@@ -935,58 +935,46 @@ fn a_cold_peek_mounts_plain_art_with_the_shader_before_the_card_moves() {
 }
 
 #[test]
-fn a_warm_peek_swaps_the_moving_body_in_one_commit_after_two_frames() {
-    DRAWS.set(false);
-    let (mut peek, _) = mount("working", &[0, 100]);
-    peek.step_by(Duration::ZERO);
-    let first = peek.step_by(Duration::from_millis(100));
-    let (id, revision) = cloud_layer(&first);
-    let pieces = plain_pieces(&first, id);
-    assert_eq!(shading(id, &first).to_bits(), 0.0_f32.to_bits());
-    let travel = peek.step_by(Duration::from_millis(40));
-    let [Some(moving)] = &layers(&travel)[..] else {
-        panic!("Kumo is travelling");
-    };
-    let payload = peek
-        .core
-        .shader_first_frame(id, revision)
-        .expect("the first submitted frame");
-    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
-    peek.core.run_component_tasks();
-    let ready = peek.core.commit().map_or_default(|batch| batch.items);
-    for items in [ready, peek.step()] {
-        assert!(!items.iter().any(|item| matches!(
-            item,
-            MountItem::ViewStyle { id: layer, style } if *layer == id && style.opacity > 0.0
-        )));
-        assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+fn ready_during_travel_waits_two_frames_at_the_final_peek_or_chat_before_shading() {
+    let mut rest = open();
+    rest.visibility = Some(Visibility::Rest);
+    let mut panel = open();
+    panel.panel = Some(11);
+    for (chat, ready) in [(false, 40), (true, 40), (true, 80)] {
+        let mut changes = vec![(0, Some(rest)), (100, Some(open()))];
+        if chat {
+            changes.push((160, Some(panel)));
+        }
+        DRAWS.set(false);
+        let (mut peek, _) = mount_placed("quiet", changes);
+        peek.step_by(Duration::ZERO);
+        let first = peek.step_by(Duration::from_millis(100));
+        let (id, _) = cloud_layer(&first);
+        let pieces = plain_pieces(&first, id);
+        let land = if chat { 210 } else { 150 };
+        let mut last = 0;
+        for ms in [40, 60, 80, 100, land, land + 16, land + 32] {
+            DRAWS.set(ms >= ready);
+            let items = peek.step_by(Duration::from_millis(ms - last));
+            last = ms;
+            if ms == ready || ms == land {
+                assert!(!layers(&items).is_empty(), "a new placement at {ms} ms");
+            }
+            let shaded = items.iter().any(|item| {
+                matches!(
+                    item,
+                    MountItem::ViewStyle { id: layer, style } if *layer == id && style.opacity > 0.0
+                )
+            });
+            assert!(!shaded, "shaded at {ms} ms, chat {chat}, Ready at {ready}");
+            assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+        }
+        let halfway = peek.step_by(Duration::from_millis(60));
+        assert!((shading(id, &halfway) - 0.5).abs() < 0.001);
+        let shaded = peek.step_by(Duration::from_millis(60));
+        assert_eq!(shading(id, &shaded).to_bits(), 1.0_f32.to_bits());
+        assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
     }
-    let swap = peek.step();
-    let [Some(later)] = &layers(&swap)[..] else {
-        panic!("the card is still moving");
-    };
-    assert!(f32::from_bits(later[34]) > f32::from_bits(moving[34]));
-    assert_eq!(shading(id, &swap).to_bits(), 1.0_f32.to_bits());
-    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
-}
-
-#[test]
-fn a_card_that_leaves_mid_fade_travels_with_one_body() {
-    let (mut peek, first) = mount("quiet", &[65]);
-    let (id, _) = cloud_layer(&first);
-    let pieces = plain_pieces(&first, id);
-    peek.step_by(Duration::ZERO);
-    let halfway = peek.step_by(Duration::from_millis(60));
-    assert!((shading(id, &halfway) - 0.5).abs() < 0.001);
-    let closing = peek.step_by(Duration::from_millis(5));
-    let leaving = peek.step();
-    assert!(!layers(&leaving).is_empty(), "the body is moving");
-    assert!(closing.iter().chain(&leaving).any(|item| matches!(
-        item,
-        MountItem::ViewStyle { id: layer, style }
-            if *layer == id && style.opacity.to_bits() == 1.0_f32.to_bits()
-    )));
-    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
 }
 
 #[test]

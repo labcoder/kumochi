@@ -1781,8 +1781,7 @@ An opening mounts and first lays out what it shows in the turn that asks for it,
 moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
 line, and the surface itself (`Reveal::bounds` gives an asked peek or panel its starting bounds
 before its picture moves: the bar's, or the whole card's under reduced motion). On a peek,
-the plain body travels with the card from its first frame. The [handoff](kumo.md) swaps
-to the shaded body in motion and fades in the shading only at rest. The path's frames
+plain Kumo travels with the card and [takes on shading at rest](kumo.md). The path's frames
 then move and fade a card whose words stay as they are; a row or a line that changes while it
 opens still mounts then. Mounted inside the motion, Kumo on its first frame and the words about
 60 ms in, they cost it frames: on a 120 Hz MacBook Pro display an opening's largest frame gap was

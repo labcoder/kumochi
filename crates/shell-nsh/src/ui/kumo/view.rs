@@ -558,11 +558,12 @@ pub(super) fn cloud(
                             .collect(),
                     )
                 });
-            let shading =
-                matches!(late_frame, LateFrame::Dock(_, reveal) if untracked(|| reveal.open()))
-                    .then(|| signal(0.0));
+            let shading = match late_frame {
+                LateFrame::Dock(_, reveal) if untracked(|| reveal.open()) => Some(shading(reveal)),
+                _ => None,
+            };
             let cloud = match shading {
-                Some(opacity) => cloud.opacity(move || opacity.get()),
+                Some((opacity, _)) => cloud.opacity(move || opacity.get()),
                 None => cloud,
             };
             let ready = signal(false);
@@ -582,10 +583,7 @@ pub(super) fn cloud(
                                 late.set(true);
                             });
                         }
-                        when(
-                            move || shading.is_some() || late.get(),
-                            move || fallback().absolute(),
-                        )
+                        when(move || late.get(), move || fallback().absolute())
                     },
                 )),
             };
@@ -596,9 +594,6 @@ pub(super) fn cloud(
                     if let LateFrame::Dock(late, reveal) = late_frame
                         && late.get()
                     {
-                        if shading.is_some() && !reveal.peek_at_rest() {
-                            late.set(false);
-                        }
                         finish_handoff(ready, shading, reveal);
                     } else {
                         ready.set(true);
@@ -611,34 +606,55 @@ pub(super) fn cloud(
     .otherwise(fallback)
 }
 
-fn finish_handoff(ready: Signal<bool>, shading: Option<Signal<f32>>, reveal: Reveal) {
-    let start = now();
-    let mut moving = false;
-    let mut advance = move |at: Instant, protected: bool| {
-        let Some(opacity) = shading else {
+fn shading(reveal: Reveal) -> (Signal<f32>, Signal<Option<Instant>>) {
+    let opacity = signal(0.0);
+    let landed = signal(None);
+    let first = Cell::new(true);
+    effect(move || {
+        if opacity.get_untracked() > 0.0 {
+            return;
+        }
+        let mounted = first.replace(false);
+        landed.set(None);
+        if reveal.card_at_rest() {
+            if mounted || reveal.reduced() {
+                landed.set(Some(now()));
+            } else {
+                spawn(async move {
+                    next_frame().await;
+                    landed.set(Some(next_frame().await));
+                });
+            }
+        }
+    });
+    (opacity, landed)
+}
+
+fn finish_handoff(
+    ready: Signal<bool>,
+    shading: Option<(Signal<f32>, Signal<Option<Instant>>)>,
+    reveal: Reveal,
+) {
+    let submitted = now();
+    let advance = move |at: Instant| {
+        let Some((opacity, landed)) = shading else {
             return true;
         };
-        moving |= !reveal.peek_at_rest();
-        let elapsed = at.saturating_duration_since(start).as_secs_f32();
-        let progress = if reveal.reduced() {
-            1.0
-        } else if moving {
-            f32::from(protected)
-        } else {
-            (elapsed * 1000.0 / LIGHT_MS).min(1.0)
+        let Some(start) = landed.get() else {
+            return false;
         };
-        if progress > opacity.get_untracked() {
-            opacity.set(progress);
-        }
+        let elapsed = at.saturating_duration_since(start.max(submitted));
+        let amount = (elapsed.as_secs_f32() * 1000.0 / LIGHT_MS).min(1.0);
+        let progress = if reveal.reduced() { 1.0 } else { amount };
+        opacity.set(progress);
         progress >= 1.0
     };
-    let mut shaded = advance(start, false);
+    let mut shaded = advance(submitted);
     spawn(async move {
         for frame in 1.. {
             let at = next_frame().await;
-            let protected = frame >= 2;
-            shaded = shaded || advance(at, protected);
-            if protected && shaded {
+            shaded = shaded || advance(at);
+            if frame >= 2 && shaded {
                 ready.set(true);
                 break;
             }

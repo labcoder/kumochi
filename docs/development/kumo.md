@@ -839,17 +839,13 @@ flowchart LR
   December 2026), so the chord's head start no longer covers it all. A pointer opening has no
   head start at all. Once no view has held or taken the Windows device across two of the
   surface's 60-second checks, it is released, so the next peek opens it again.
-- **The first peek frame.** The opaque plain body and both eyes mount with the live shader
-  before the card moves. Both take their floor and size from the same `Place`. The plain
-  body and eyes follow the same mood lift as the shader. Ready means the renderer submitted
-  a frame, not that the screen shows it yet. Keep the plain body for at least two display
-  callbacks after Ready. In motion the last shaded picture can trail the card, so release
-  the pose at Ready and swap the two bodies in one commit after those callbacks. At rest
-  hold the pose and trail and fade in the shading over 120 ms from Ready. Moving again
-  ends the fade. Reduced motion takes full shading at Ready. A pull never waits.
-  A refusal keeps Kumo plain for the rest of the mount. Closing removes the handoff with
-  the view. Opening directly into Chat and the fixed faces still wait up to 500 ms
-  (`FIRST_FRAME_WITHIN`) before showing plain art.
+- **The first peek frame.** Plain Kumo mounts with the live shader, sharing its `Place` and
+  mood lift. Ready means submitted, not visible: the shaded picture can trail the card.
+  Keep him plain through travel and two display callbacks at the final peek or Chat position.
+  Once both that wait and Ready have passed, fade in the shading over 120 ms. Moving again
+  restarts the wait, not a fade already underway. Reduced motion takes full shading at rest.
+  Keep the plain body beneath it for at least two callbacks after Ready. A pull never waits.
+  Refusal leaves him plain. Direct Chat and fixed faces keep their 500 ms wait for plain art.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;

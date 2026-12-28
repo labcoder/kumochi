@@ -437,8 +437,9 @@ impl Reveal {
         self.target.get() == Target::Peek
     }
 
-    pub(crate) fn peek_at_rest(self) -> bool {
-        self.open() && self.picture.get() == Target::Peek.picture()
+    pub(crate) fn card_at_rest(self) -> bool {
+        let target = Target::from_geometry(self.geometry.get());
+        matches!(target, Target::Peek | Target::Panel) && self.picture.get() == target.picture()
     }
 
     pub(crate) fn preset_placed(self, preset: Preset) -> bool {
