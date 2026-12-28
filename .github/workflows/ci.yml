@@ -73,7 +73,7 @@ jobs:
             while IFS= read -r -d '' path; do
               [[ "$path" != vendor/* ]] || vendor=true
               case "$path" in
-                xtask/src/voice_engine.rs|xtask/src/voice_engine/*|xtask/src/file_digest.rs|xtask/src/windows_imports.rs|.github/actions/voice-engine/*|.github/workflows/ci.yml|.github/workflows/windows-installer.yml)
+                xtask/src/voice_engine.rs|xtask/src/voice_engine/*|xtask/src/file_digest.rs|xtask/src/windows_imports.rs|.github/actions/voice-engine/*|.github/workflows/ci.yml|.github/workflows/windows-installer*.yml)
                   voice=true ;;
               esac
               case "$path" in
