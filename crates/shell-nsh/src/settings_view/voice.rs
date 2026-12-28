@@ -1724,7 +1724,7 @@ mod tests {
         assert_eq!(&text.text[range], local(Text::VoiceRuntimePackage));
         let mut opens = Vec::new();
         core.take_url_opens(&mut opens);
-        assert!(opens.is_empty());
+        assert_eq!(opens.len(), 0);
         assert!(core.component_event(
             link.node,
             EventKind::Press,
