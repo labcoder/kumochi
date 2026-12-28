@@ -518,9 +518,17 @@ compile on every system, though only Windows runs them yet, and their headless t
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
-**English text.** `words::catalog` parses the English catalog once per thread and hands out a
-shared `Rc<Strings>`; every view, row and helper formats through it instead of building a catalog
-at its call site. It is immutable once built, so sharing it takes no lock and no mutable global.
+**App text.** English is the only shipped language. At the first root mount, `words` takes
+NativeShell's ordered system UI language subtags. Shell-core picks the first shipped match,
+or English. The choice lasts until the next full start, independent of Voice and chat.
+`words::catalog` builds one immutable `Rc<Strings>` per thread, not per view. The two calendar
+labels (chat days and About's last update check) share `words::date_label`.
+
+`strings/catalog.rs` rejects an invalid Fluent resource as a whole. A missing or broken message
+is formatted again from English with the original arguments and English tray and store names.
+Only the ID is logged. `strings/comparison.rs` tests translations without fallback: match IDs,
+terms, placeables and select branches, allowing reordered words and explicitly unchanged names.
+Until another language ships, synthetic catalogs exercise the comparison and fallback.
 
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,

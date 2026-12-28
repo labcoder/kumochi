@@ -196,14 +196,14 @@ impl Said {
 
 /// `said` of a hold's words, then that its picture wasn't kept.
 pub(crate) fn and_picture(strings: &Strings, said: &str) -> String {
-    format!("{said} {}", strings.get(Text::PictureNotKept))
+    strings.notice_pair(said, &strings.get(Text::PictureNotKept))
 }
 
 /// `text` about words that are kept, then the brain's reason for turning them down.
 pub(crate) fn kept_line(strings: &Strings, text: Text, reason: Option<ErrorKey>) -> String {
     let kept = strings.get(text);
     match reason {
-        Some(key) => format!("{kept} {}", strings.error(&key.into())),
+        Some(key) => strings.notice_pair(&kept, &strings.error(&key.into())),
         None => kept,
     }
 }

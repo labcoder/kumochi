@@ -93,6 +93,8 @@ If something gets in the way:
 
 ## On a Mac
 
+Kumochi requires macOS 14 or later on Apple silicon.
+
 **There's no Mac download yet**, and a build you make yourself runs only when
 [signed for your Mac](../development/mac-dev-bundle.md). Where these pages differ on a Mac:
 
@@ -107,6 +109,30 @@ If something gets in the way:
   [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
   on macOS 14 or later.
 - Not yet: attaching images and Claude Code.
+
+### Remove Kumochi from a Mac
+
+Moving the app to the Trash alone leaves your connections and data on the Mac.
+If Kumochi opens at login, turn it off under **Login Items** in System Settings.
+Then choose one of these:
+
+- **Keep my chats and settings.** In **Settings → Connections**, choose **Disconnect** for each
+  account and key. Wait for each to finish and retry any failed cleanup. For a local model
+  server, choose **Remove** in **Settings → Models → On this computer**.
+  ChatGPT can keep an app registration without a sign-in. If the Keychain won't remove a
+  sign-in or key, Kumochi stops using it and tries again the next time it opens;
+  **Delete everything** checks that it's gone.
+- **Remove everything.** Stop any answer in progress. In **Settings → Privacy → Delete everything**,
+  choose **Delete…**, tick **Also remove downloaded voice models** and confirm. Wait for Welcome
+  to say “This profile’s local data was deleted.” Check for a notice about
+  [sign-ins left behind](accounts.md#if-delete-everything-leaves-connections-behind).
+  If deletion stops, choose **Try again** before removing the app.
+
+Quit Kumochi from its menu bar icon, then move **Kumochi.app** to the Trash in Finder.
+After Delete everything, `Kumochi` (a fresh profile), `Kumochi Host Anchor` (a random identifier)
+and lock files can remain in `~/Library/Application Support`, and macOS can keep the picture
+helper's `~/Library/Containers/ai.kumochi.picture` folder; Kumochi doesn't save sign-ins, chats
+or pictures in the anchor or the helper folder.
 
 ## The guide
 

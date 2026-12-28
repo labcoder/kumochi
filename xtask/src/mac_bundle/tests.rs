@@ -284,6 +284,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
             "CFBundlePackageType": "APPL",
             "CFBundleVersion": "1765920000",
             "CFBundleShortVersionString": version,
+            "LSMinimumSystemVersion": "14.0",
         })
     };
     let mut background = base(BRAIN, "kumochid");
@@ -1689,7 +1690,7 @@ fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
     // The Dev bundle's arguments are exactly those it was signed with before notarization
     // existed, so its designated requirement, TCC grants and keychain items still match.
     assert_eq!(
-        sign_args("e.plist", SHA1, Timestamp::Omitted),
+        sign_args("e.plist", SHA1, Mode::Dev),
         [
             "--force",
             "--timestamp=none",
@@ -1702,7 +1703,7 @@ fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
         ]
     );
     assert_eq!(
-        sign_args("e.plist", SHA1, Timestamp::Secure),
+        sign_args("e.plist", SHA1, Mode::Beta),
         [
             "--force",
             "--timestamp",
@@ -1730,6 +1731,7 @@ fn the_nested_dev_picture_app_has_only_the_sandbox() {
     let info = to_json(&std::fs::read(contents.join("Info.plist")).unwrap()).unwrap();
     assert_eq!(info["CFBundleIdentifier"], AppleIds::DEV.picture);
     assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
+    assert_eq!(info["LSMinimumSystemVersion"], "14.0");
     assert_eq!(info["LSBackgroundOnly"], true);
     assert!(info.get("NSMicrophoneUsageDescription").is_none());
     let (signed, display) = signature(&app).unwrap();
