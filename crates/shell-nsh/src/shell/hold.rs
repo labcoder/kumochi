@@ -456,6 +456,7 @@ impl Shell {
             HoldKey::Recognized {
                 gesture,
                 generation,
+                released_at,
                 qpc,
                 checked,
                 pointer,
@@ -483,6 +484,11 @@ impl Shell {
                         self.show_stopped(now);
                     }
                     return;
+                }
+                if generation.is_ok()
+                    && let Scenes::Drawn(drawings) = &mut self.scenes
+                {
+                    drawings.line_end = Some((gesture, released_at));
                 }
                 let generation = match (cut, generation) {
                     (Some(cut), Ok(token)) => {

@@ -718,6 +718,7 @@ fn a_refused_newer_hold_leaves_esc_with_the_waiting_question() {
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
     let refused = HoldKey::Recognized {
         gesture: G2,
+        released_at: std::sync::Arc::default(),
         generation: Err(MicError::Unavailable),
         qpc: 4,
         checked: None,

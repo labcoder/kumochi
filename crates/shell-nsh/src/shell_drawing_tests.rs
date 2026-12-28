@@ -4752,6 +4752,7 @@ fn a_peek_stop_ends_the_hold_it_marked_and_the_drawing() {
             (shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
             let recognized = HoldKey::Recognized {
                 gesture: hold,
+                released_at: Arc::default(),
                 generation: shell.link.microphone_gate().arm(hold),
                 qpc: 2,
                 checked: None,

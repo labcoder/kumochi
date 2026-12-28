@@ -276,6 +276,12 @@ impl Drawings {
                     self.stop_line();
                     return false;
                 };
+                if let Some((gesture, edge)) = &self.line_end
+                    && *gesture == line.sampler.gesture()
+                    && edge.get().is_some_and(|at| *at <= read_at)
+                {
+                    return true;
+                }
                 line.last_read = Some(read_at);
                 if line.sampler.sample(point, now.min(read_at))
                     && !line.sampler.timed(line.start, &mut self.points)
