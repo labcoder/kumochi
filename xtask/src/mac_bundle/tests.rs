@@ -276,7 +276,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
         ..role(BRAIN, BRAIN_EXE)
     };
     let shell = role("ai.kumochi.dev.shell", SHELL_EXE);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = env!("CARGO_PKG_VERSION").split(['-', '+']).next().unwrap();
     let base = |id: &str, exe: &str| {
         json!({
             "CFBundleIdentifier": id,
