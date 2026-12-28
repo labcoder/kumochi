@@ -249,29 +249,29 @@ or if the generated file is missing or stale. This is a source-package notice, n
 complete audit of the linked product. Before any distribution, packaging must audit
 the actual linked installer and bundled files and close any remaining notice gaps.
 
-The Windows closure starts at `kumochi-shell-nsh` and `kumochi-brain` (`SHIPPED_PACKAGES` in `notices.rs`,
-which `package-windows` builds too), with their shipped
-default features. Locked, platform-filtered Cargo metadata supplies package identities
-and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell-nsh
--p kumochi-brain --edges normal` supplies the production-root selection: workspace
-metadata alone unifies development features and otherwise includes test-only optional
-dependencies. Build/dev edges and workspace-owned packages are not included. The
-normal-edge graph deliberately keeps proc-macro crates and their host dependencies,
-since code expanded by those macros ships. Ambiguous name/version identities fail
-rather than guessing a package source.
+Both closures start at `kumochi-shell-nsh` and `kumochi-brain`, the same roots used by
+packaging. The Windows x64 installer uses their default features; the Apple silicon
+beta adds `kumochi-protocol/mac-bundle-release`, not the Dev bundle's extra features.
+Locked, target-filtered Cargo metadata supplies package identities and license paths.
+`cargo tree --edges normal` with each package and target selection supplies the
+production graph: workspace metadata alone unifies development features and brings
+in test-only optional dependencies. Build/dev edges and workspace-owned packages
+are not included. The normal-edge graph deliberately keeps proc-macro crates and
+their host dependencies, since code expanded by those macros ships. Ambiguous
+name/version identities fail rather than guessing a package source.
 
-The file is the same on every host. `cargo tree` resolves a proc-macro's own dependencies
-for the machine it runs on, so a Mac or Linux host drops the ones gated on `cfg(windows)`
-(`windows-sys` 0.48, for one). The generator adds them back: a second tree without
-proc-macros names the target-side packages, and the Windows-filtered metadata, whose
-edges Cargo evaluates for Windows on any host, supplies the cfg-gated edges of the
-host-side rest and everything those reach. Because that metadata unifies features across
-the whole workspace, only gated edges are followed from the tree's own packages. Two
-limits remain, and `cargo xtask notices --check` on macOS and Windows shows either one. A
-dependency of a proc-macro that only a non-Windows host would add isn't removed. A package
-on both the target side and the host side keeps only its target-side gated edges, so a
-`cfg(windows)` optional dependency that only its host-side features turn on is missed
-on a non-Windows host.
+The one file is a union: platform-specific notices do not claim that the other
+package includes the same code. Both platforms' CI run the same `--check`.
+`cargo tree` resolves a proc-macro's own dependencies for the current build host,
+so a Mac host drops edges gated on `cfg(windows)`. For each target, a second tree
+without proc macros identifies target-side packages. Target-filtered metadata
+supplies gated edges for the remaining host-side packages and everything those
+edges reach. Package identities come from both metadata catalogs, since a Mac
+tree on Windows can name a proc-macro dependency absent from Mac metadata.
+Following only gated edges from the initial set avoids pulling in unrelated
+workspace features. The tree can still include extra current-host
+dependencies, and the recovery can miss a gated edge activated only by host-side
+features of a crate that also appears on the target side.
 
 The generator reads `deny.toml`'s license allow list, named exceptions and confidence
 threshold. SPDX expressions select one permitted OR branch and every required AND
@@ -292,8 +292,9 @@ headers are considered in crates with a Cargo build target, not in unrelated C
 tools packaged with Rust-only crates. This doesn't resolve every compilation
 condition. Versioned exclusions in `notices/sources.rs` name known nonshipping inputs.
 Versioned entries in `notices/sources/scoped.rs` retain specific non-leading grants
-and the Perl sources for two ring Windows x64 objects. Missing or ambiguous selected
-text, or a rule for a crate that no longer ships, fails the check.
+and grants from the Perl sources of ring's Windows x64 and Apple silicon objects.
+Missing or ambiguous selected text, or a rule for a crate that no longer ships,
+fails the check.
 
 Other non-leading comments, embedded shaders and data loaded by `include_str!` or
 `include_bytes!`, symlinked directories, folders named `fixtures`, `examples` or

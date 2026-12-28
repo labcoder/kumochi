@@ -32,7 +32,11 @@ jobs:
             xcrun --sdk macosx metal --version
           fi
       - name: Fetch locked dependencies
-        run: cargo fetch --locked --target aarch64-apple-darwin
+        run: cargo fetch --locked --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
+      - name: Check third-party notices
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo xtask notices --check
       - name: Clippy
         env:
           CARGO_NET_OFFLINE: 'true'
