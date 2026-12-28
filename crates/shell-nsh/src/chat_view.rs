@@ -24,7 +24,7 @@ use nsh_core::{
     EdgeInsets, KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
-use time::{Date, UtcDateTime, macros::format_description};
+use time::{Date, UtcDateTime};
 
 use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
@@ -114,12 +114,7 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
             .ok()
             .and_then(|days| EPOCH_DAY.checked_add(days))
             .and_then(|julian| Date::from_julian_day(julian).ok())
-            .and_then(|date| {
-                date.format(format_description!(
-                    "[month repr:short] [day padding:none], [year]"
-                ))
-                .ok()
-            })
+            .and_then(crate::words::date_label)
             .unwrap_or_default()
     }
 }

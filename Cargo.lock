@@ -4385,6 +4385,7 @@ dependencies = [
  "cc",
  "cpal",
  "fluent-bundle",
+ "fluent-syntax",
  "keyring",
  "kumochi-attach-seal",
  "kumochi-audio",
