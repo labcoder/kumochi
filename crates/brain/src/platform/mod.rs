@@ -382,7 +382,7 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use erase_files::{EraseFiles, Removal};
-pub(crate) use model_files::ModelFiles;
+pub(crate) use model_files::{ModelFiles, Unpinned};
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
 #[cfg(all(target_os = "macos", not(test)))]

@@ -50,6 +50,8 @@ pub(crate) enum TtsError {
     Load,
     #[error("the speech model path is unsafe")]
     ModelPath,
+    #[error("a spoken replies file missed its pin")]
+    Corrupt,
     #[error("speech synthesis failed")]
     Synthesis,
     #[error("the GPU voice missed its opening deadline")]
@@ -315,6 +317,7 @@ impl Owner {
                             let event = match rejected {
                                 Ok(_) => LoadEvent::Discarded,
                                 Err(TtsError::ModelPath) => LoadEvent::ModelPath,
+                                Err(TtsError::Corrupt) => LoadEvent::Corrupt,
                                 Err(_) => LoadEvent::Failed,
                             };
                             // The model drops while its ask is still current, so nothing
@@ -322,8 +325,10 @@ impl Owner {
                             drop(rejected);
                             self.control.update(|state| {
                                 state.current = None;
-                                if matches!(event, LoadEvent::Failed | LoadEvent::ModelPath)
-                                    && wants(state, ask)
+                                if matches!(
+                                    event,
+                                    LoadEvent::Failed | LoadEvent::ModelPath | LoadEvent::Corrupt
+                                ) && wants(state, ask)
                                 {
                                     state.want = None;
                                 }

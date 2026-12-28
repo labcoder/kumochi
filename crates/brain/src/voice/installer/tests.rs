@@ -192,23 +192,18 @@ fn an_unsupported_platform_never_restarts_downloads() {
 
 #[test]
 fn a_load_that_finds_a_changed_file_says_corrupt_and_keeps_the_part_installed() {
-    let mut installer = both_loading();
-    assert_eq!(
-        installer.reported(SpeechInput, report(1, LoadEvent::Corrupt)),
-        []
-    );
-    assert_eq!(
-        installer.view().speech_input,
-        failed(ErrorKey::VoiceCorrupt)
-    );
-    assert_eq!(
-        installer.reported(SpeechInput, report(1, LoadEvent::Loaded)),
-        []
-    );
-    assert_eq!(
-        installer.view().speech_input,
-        failed(ErrorKey::VoiceCorrupt)
-    );
+    for part in [SpeechInput, SpokenReplies] {
+        let mut installer = both_loading();
+        let ask = u64::try_from(super::index(part)).unwrap() + 1;
+        for event in [LoadEvent::Corrupt, LoadEvent::Loaded] {
+            assert_eq!(installer.reported(part, report(ask, event)), []);
+            assert_eq!(
+                installer.parts[super::index(part)].state(),
+                failed(ErrorKey::VoiceCorrupt),
+                "{part:?} after {event:?}"
+            );
+        }
+    }
 }
 
 #[test]
