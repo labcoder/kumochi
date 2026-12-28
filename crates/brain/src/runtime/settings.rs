@@ -27,11 +27,8 @@ pub(super) enum Change {
     VoiceInstallCancelled(VoiceView),
     Voice(VoiceWrite),
     GitHub(GitHubWrite),
-    /// What a read update answer leaves behind: its serial and when it was read.
-    Update {
-        serial: u64,
-        checked: Option<u64>,
-    },
+    /// What a read update answer leaves behind.
+    Update(crate::config::UpdateState),
 }
 
 #[derive(Clone, Debug)]
@@ -537,9 +534,7 @@ impl Brain {
                     None,
                     Some(write),
                 ),
-                Change::Update { serial, checked } => {
-                    (self.config.stage_update(serial, checked), None, None)
-                }
+                Change::Update(state) => (self.config.stage_update(&state), None, None),
             };
             match staged {
                 Ok(pending) => {

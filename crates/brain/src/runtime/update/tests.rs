@@ -6,10 +6,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kumochi_protocol::message::{ControlToShell, ErrorKey, SettingsOp, UpdateCheck, UpdateView};
+use kumochi_protocol::update::Version;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, timeout};
 
 use super::{Brain, Updates};
+use crate::config::UpdateState;
 use crate::config::tuning::UpdateTuning;
 use crate::runtime::Link;
 use crate::runtime::data::DataQueue;
@@ -35,6 +37,21 @@ fn updating(scratch: &Scratch, source: Source, first_check: Duration) -> Brain {
     };
     brain.update = Updates::new(Some(source), tuning, brain.config.update_state(), Some(NOW));
     brain
+}
+
+/// What the profile keeps after an answer with `serial`, read at `NOW`, that offered `newer`.
+fn kept(serial: u64, newer: Option<&str>) -> UpdateState {
+    UpdateState {
+        serial,
+        checked: Some(NOW),
+        newer: newer.map(|version| Version::parse(version).expect("a version")),
+    }
+}
+
+/// Forgets what the brain holds in memory about updates, as a restart at `now` does.
+fn restart(brain: &mut Brain, now: u64) {
+    let (source, tuning) = (brain.update.source.take(), brain.update.tuning);
+    brain.update = Updates::new(source, tuning, brain.config.update_state(), Some(now));
 }
 
 /// Every update view and error sent so far.
@@ -106,7 +123,8 @@ async fn pressed(
 
 /// Nothing is asked before the first check is due, and one request is made once it is. What the
 /// answer leaves is saved, so a brain started later waits out the rest of the day. Without the
-/// wait in `Updates::next`, the request comes at start.
+/// wait in `Updates::next`, the request comes at start. A last answer in the future, left by a
+/// clock that was wrong once, doesn't put the next check off by a day at every start.
 #[tokio::test]
 async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     let server = Server::start(vec![served(&answer(3, "9.0.0"))]);
@@ -121,7 +139,7 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     assert!(brain.update.check.is_none());
 
     timeout(BOUND, async {
-        while brain.update.checked.is_none() {
+        while brain.update.state.checked.is_none() {
             assert!(timeout(QUIET / 10, brain.idle()).await.is_err());
         }
     })
@@ -129,18 +147,18 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     .expect("the check was made");
     assert!(timeout(QUIET, brain.idle()).await.is_err());
     assert_eq!(server.accepted.load(Ordering::SeqCst), 1, "asked once");
-    assert_eq!(brain.config.update_state(), (3, Some(NOW)));
+    assert_eq!(brain.config.update_state(), kept(3, Some("9.0.0")));
     assert!(brain.update.due > Instant::now() + DAY - BOUND);
 
-    let later = Updates::new(
-        None,
-        brain.update.tuning,
-        brain.config.update_state(),
-        Some(NOW + 60),
-    );
-    let passed = DAY.saturating_sub(later.due - Instant::now());
+    restart(&mut brain, NOW + 60);
+    let passed = DAY.saturating_sub(brain.update.due - Instant::now());
     let minute = Duration::from_mins(1);
     assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
+    restart(&mut brain, NOW - 60);
+    assert!(
+        brain.update.due <= Instant::now() + brain.update.tuning.first_check,
+        "a last answer in the future counts as none"
+    );
     brain.close().await;
 }
 
@@ -259,6 +277,8 @@ async fn only_a_pressed_check_says_that_it_got_no_answer() {
 
 /// An answer is told with its time, and a version only when it's higher than this copy's. One
 /// older than the profile accepted changes nothing: not the serial, the time or the version.
+/// The version is kept, so a copy that restarts within the day doesn't say it's up to date, and
+/// forgotten once this copy has reached it.
 #[tokio::test]
 async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
     let server = Server::start(vec![
@@ -278,16 +298,25 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
         pressed(&mut brain, &mut link, &mut frames).await,
         view(Some(NOW), Some("9.0.0"), UpdateCheck::Idle)
     );
+    restart(&mut brain, NOW);
+    brain.open(&mut link).expect("a shell connected");
+    assert!(
+        told(&mut frames).contains(&view(Some(NOW), Some("9.0.0"), UpdateCheck::Idle)),
+        "a restarted copy still knows of the newer version"
+    );
     assert_eq!(
         pressed(&mut brain, &mut link, &mut frames).await,
         view(Some(NOW), Some("9.0.0"), UpdateCheck::Failed)
     );
-    assert_eq!(brain.config.update_state(), (6, Some(NOW)));
+    assert_eq!(brain.config.update_state(), kept(6, Some("9.0.0")));
     assert_eq!(
         pressed(&mut brain, &mut link, &mut frames).await,
         view(Some(NOW), None, UpdateCheck::Idle)
     );
-    assert_eq!(brain.config.update_state(), (7, Some(NOW)));
+    assert_eq!(brain.config.update_state(), kept(7, None));
+    let reached = kept(7, Some(env!("CARGO_PKG_VERSION")));
+    let installed = Updates::new(None, brain.update.tuning, reached, Some(NOW));
+    assert_eq!(installed.state.newer, None, "this copy is that version now");
     brain.close().await;
 }
 

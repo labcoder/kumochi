@@ -15,8 +15,8 @@ use tokio::time::Instant;
 
 use super::settings::{BRAIN, Change, Queued};
 use super::{Brain, Full, Link};
-use crate::config::Config;
 use crate::config::tuning::UpdateTuning;
+use crate::config::{Config, UpdateState};
 use crate::update::{CheckError, Source};
 
 /// This copy's updates. Without a `source` it doesn't update itself: nothing is asked, nothing
@@ -29,14 +29,16 @@ pub(super) struct Updates {
     due: Instant,
     /// The check asking now, and who asked for it.
     check: Option<(JoinHandle<Result<Answer, CheckError>>, Asked)>,
-    /// The highest serial of an answer this profile accepted.
-    serial: u64,
-    /// When an answer was last read, in Unix seconds.
-    checked: Option<u64>,
-    /// The version the last answer named, when it's higher than this copy's.
-    newer: Option<Version>,
+    /// What the answers so far left: the serial, the time, and the version when it's higher
+    /// than this copy's.
+    state: UpdateState,
     /// The last check the person pressed for brought no answer.
     failed: bool,
+}
+
+/// The version of this copy.
+fn running() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version")
 }
 
 /// Who asked for a check: the day, or the person with Check for updates. Only the person's
@@ -51,18 +53,22 @@ pub(super) enum Asked {
 pub(super) type Checked = Option<(Result<Answer, CheckError>, Asked)>;
 
 impl Updates {
-    /// `state` is the profile's serial and when it last read an answer; `now` is the wall clock.
-    /// The first check waits `first_check`, and longer while the last answer is under a
-    /// `check_every` old.
+    /// `state` is what the profile kept; `now` is the wall clock. The first check waits
+    /// `first_check`, and longer while the last answer is under a `check_every` old. A last
+    /// answer in the future, left by a clock that was wrong, counts as none. A kept version this
+    /// copy has reached since is forgotten.
     pub(super) fn new(
         source: Option<Source>,
         tuning: UpdateTuning,
-        (serial, checked): (u64, Option<u64>),
+        mut state: UpdateState,
         now: Option<u64>,
     ) -> Self {
+        state.newer = state
+            .newer
+            .filter(|newer| newer.cmp_precedence(&running()).is_gt());
         let since = now
-            .zip(checked)
-            .map(|(now, checked)| now.saturating_sub(checked));
+            .zip(state.checked)
+            .and_then(|(now, checked)| now.checked_sub(checked));
         let wait = since.map_or(tuning.first_check, |since| {
             let left = tuning
                 .check_every
@@ -74,9 +80,7 @@ impl Updates {
             tuning,
             due: Instant::now() + wait,
             check: None,
-            serial,
-            checked,
-            newer: None,
+            state,
             failed: false,
         }
     }
@@ -130,7 +134,7 @@ impl Brain {
         let Some(source) = update.source.clone() else {
             return Ok(());
         };
-        let (accepted, within) = (update.serial, update.tuning.answer);
+        let (accepted, within) = (update.state.serial, update.tuning.answer);
         let check = tokio::spawn(async move { source.check(accepted, within).await });
         update.check = Some((check, asked));
         update.failed &= !pressed;
@@ -145,22 +149,16 @@ impl Brain {
     ) -> Result<(), Full> {
         match result {
             Ok(answer) => {
-                let running =
-                    Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version");
-                let system = crate::update::system();
-                let checked = self.account.net.clock.unix_seconds();
-                let update = &mut self.update;
-                update.newer = answer
-                    .newer(&running, &system)
-                    .map(|_| answer.version.clone());
-                update.serial = answer.serial;
-                update.checked = checked;
-                update.failed = false;
+                let offered = answer.newer(&running(), &crate::update::system());
+                let state = UpdateState {
+                    serial: answer.serial,
+                    checked: self.account.net.clock.unix_seconds(),
+                    newer: offered.map(|_| answer.version.clone()),
+                };
+                self.update.state = state.clone();
+                self.update.failed = false;
                 self.settings_ops.push_back(Queued {
-                    change: Change::Update {
-                        serial: answer.serial,
-                        checked,
-                    },
+                    change: Change::Update(state),
                     epoch: BRAIN,
                 });
             }
@@ -193,8 +191,8 @@ impl Brain {
         };
         link.control(&ControlToShell::Update(UpdateView {
             automatic: self.config.auto_update(),
-            checked: update.checked,
-            newer: update.newer.as_ref().map(Version::to_string),
+            checked: update.state.checked,
+            newer: update.state.newer.as_ref().map(Version::to_string),
             check: match (&update.check, update.failed) {
                 (Some(_), _) => UpdateCheck::Running,
                 (None, true) => UpdateCheck::Failed,

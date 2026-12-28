@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_protocol::voice::VoicePart;
 
-use super::{Config, ConfigError, Pending};
+use super::{Config, ConfigError, Pending, UpdateState};
 use crate::connections::github::device::DefaultRepo;
 use crate::test_support::Scratch;
 
@@ -2029,7 +2029,7 @@ fn a_chosen_language_is_saved_by_its_tag_beside_the_other_voice_settings() {
 
 /// The update switch is on unless the file says `false`; anything else there, or a file that
 /// can't be read, may have said off, so nothing is asked. What an answer leaves is kept beside
-/// the keys other code owns, and a value that isn't a whole number reads as none.
+/// the keys other code owns, and a value of the wrong kind reads as none.
 #[test]
 fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
     let scratch = Scratch::new("config-update");
@@ -2049,22 +2049,27 @@ fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
 
     std::fs::write(
         &path,
-        "future_key = 7\n[update]\nserial = -1\nchecked = \"x\"\n",
+        "future_key = 7\n[update]\nserial = -1\nchecked = \"x\"\nnewer = \"soon\"\n",
     )
     .expect("seeded");
     let mut config = load();
-    assert_eq!(config.update_state(), (0, None));
+    assert_eq!(config.update_state(), UpdateState::default());
     let pending = config
         .stage(SettingsOp::SetAutoUpdate(false))
         .expect("staged");
     pending.write().expect("written");
     config.commit(pending);
-    let pending = config.stage_update(9, Some(1_800_000_000)).expect("staged");
+    let state = UpdateState {
+        serial: 9,
+        checked: Some(1_800_000_000),
+        newer: Some("1.1.0-beta.2".parse().expect("a version")),
+    };
+    let pending = config.stage_update(&state).expect("staged");
     pending.write().expect("written");
     config.commit(pending);
     for config in [config, load()] {
         assert!(!config.auto_update());
-        assert_eq!(config.update_state(), (9, Some(1_800_000_000)));
+        assert_eq!(config.update_state(), state);
     }
     assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
     let unchanged = load().stage(SettingsOp::CheckForUpdates).expect("staged");

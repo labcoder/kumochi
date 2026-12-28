@@ -475,7 +475,7 @@ than growing the window with the text. The existing Settings content region owns
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `auto_update` | boolean | `true`; anything else there, or a file that can't be read, counts as `false` ([updates](updates.md#the-check)) |
-| `[update] serial`, `checked` | integers the brain writes: the highest serial of an update answer this profile accepted, and when one was last read, in Unix seconds | absent |
+| `[update] serial`, `checked`, `newer` | written by the brain: the highest serial of an update answer this profile accepted, when one was last read in Unix seconds, and the version the last answer offered this computer, if any | absent |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |

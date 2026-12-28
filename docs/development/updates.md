@@ -116,9 +116,12 @@ flowchart TD
   (`SettingsOp::SetAutoUpdate`). Off: no daily check, a check that is asking is ended, and
   `CheckForUpdates` is refused, because the approved privacy sentence allows only a check the
   person can switch off. A file that can't be read counts as off.
-- **What is kept.** `[update] serial` and `checked` in `config.toml`: the highest serial
-  accepted and when an answer was last read. The serial is what `Answer::open` is given next
-  time, so a replay stays refused across restarts. The answer itself isn't kept.
+- **What is kept.** `[update] serial`, `checked` and `newer` in `config.toml`: the highest
+  serial accepted, when an answer was last read, and the version the last answer offered this
+  computer. The serial is what `Answer::open` is given next time, so a replay stays refused
+  across restarts. The version keeps a copy that restarts from calling itself up to date; it
+  is forgotten once the copy has reached it. A `checked` in the future, left by a clock that
+  was wrong, counts as no last answer. The answer itself isn't kept.
 - **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
   change: the switch, when an answer was last read, the version when it is higher than this
   copy's, whether a check is asking or the pressed one got no answer, and the page to get the
