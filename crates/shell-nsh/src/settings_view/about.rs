@@ -13,10 +13,10 @@ use nsh_core::element::{
     Accessible, Element as _, ElementRef, IntoElement, ParentElement, SharedString, Signal, Styled,
     computed, element_ref, px, reduce_motion, signal, view, when,
 };
-use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
+use nsh_core::{RevealOptions, ScrollAlignment};
 
 use super::super::erase::Screen;
-use super::{PreferencePress, PrivacyPress};
+use super::{PreferencePress, PrivacyPress, problem};
 use crate::platform::chat_view::{COPIED_FOR, Note, Notes, copy};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, compact_link_with_confirmation, growing};
@@ -145,14 +145,10 @@ pub(super) fn content(
                 licenses(found.get(), move |doc| open(PreferencePress::Open(doc)))
             },
         ))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(when(
-                    move || failed.get() || link_failed.get(),
-                    move || caption(strings.get(Text::AboutOpenFailed)),
-                )),
-        )
+        .child(problem(
+            move || failed.get() || link_failed.get(),
+            Text::AboutOpenFailed,
+        ))
         .children(target.map(|target| {
             when(visible, move || {
                 let press = press.clone();
@@ -177,12 +173,6 @@ fn draft(details: &str) -> String {
         }
     }
     url
-}
-
-fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElement {
-    view()
-        .accessibility_live_region(|| LiveRegion::Polite)
-        .child(when(shown, move || caption(catalog().get(message))))
 }
 
 fn report(
