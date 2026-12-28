@@ -175,7 +175,7 @@ fn measure(path: &Path) -> Result<(u64, String)> {
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut hash = Context::new(&SHA256);
     let mut size = 0;
-    let mut chunk = [0; 64 * 1024];
+    let mut chunk = [0; 8 * 1024];
     loop {
         let read = file.read(&mut chunk)?;
         if read == 0 {
