@@ -125,6 +125,11 @@ jobs:
           Add-Type @'
           using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
           public struct Box { public int Left, Top, Right, Bottom; }
+          [StructLayout(LayoutKind.Sequential)] public struct Startup {
+            public int Size; public IntPtr Reserved, Desktop, Title; public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
+            public short Show, More; public IntPtr Rest, Input, Output, Error;
+          }
+          [StructLayout(LayoutKind.Sequential)] public struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
           public static class Ui {
             delegate bool Each(IntPtr window, IntPtr unused);
             [DllImport("user32")] static extern bool EnumWindows(Each each, IntPtr unused);
@@ -136,6 +141,16 @@ jobs:
             [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr window, uint which);
             [DllImport("user32")] public static extern bool GetWindowRect(IntPtr window, out Box box);
             [DllImport("user32")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint how);
+            [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string program, StringBuilder line, IntPtr first, IntPtr second, bool inherit, int how, IntPtr variables, string folder, ref Startup startup, out Started started);
+            // Starts `line` with `input` as its standard input (0x100), the one way Kumochi's brain
+            // hands Setup the install's lock, and gives its process id. Its handle stays open, so
+            // the id is its own until this script ends.
+            public static int StartWithInput(string line, IntPtr input) {
+              var startup = new Startup { Flags = 0x100, Input = input };
+              startup.Size = Marshal.SizeOf(startup);
+              Started started;
+              return CreateProcessW(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref startup, out started) ? started.Id : 0;
+            }
             public static List<KeyValuePair<IntPtr, string>> Parts(uint process) {
               var parts = new List<KeyValuePair<IntPtr, string>>();
               Each add = (window, unused) => {
@@ -503,9 +518,11 @@ jobs:
           $lock = "$userData\updates\install.lock"
           function Locked { try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Dispose(); $false } catch { $true } }
           function Update($reopens = $true, $folder = $installed, $hold, $share, $during) {
-            if (-not (Test-Path $lock)) { $null = New-Item $lock -Force }
+            $null = New-Item (Split-Path $lock) -ItemType Directory -Force
+            $mine = [IO.FileStream]::new($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
             $began = Get-Date
-            $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /UPDATE /D=$folder" -PassThru -RedirectStandardInput $lock
+            $setup = [Diagnostics.Process]::GetProcessById([Ui]::StartWithInput("`"$package\Kumochi-Setup.exe`" /S /UPDATE /D=$folder", $mine.SafeFileHandle.DangerousGetHandle()))
+            $mine.Dispose()
             # A virus scanner's hold on a new program, from when it is unpacked until Setup ends.
             $held = $null
             while ($hold -and -not $held -and -not $setup.HasExited) {
