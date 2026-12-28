@@ -1,17 +1,17 @@
 name: Windows installer check
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
-# Server, and not on a computer someone uses. Nothing is signed in to or asked of a model, and only
-# pictures of Setup's and the uninstaller's windows are uploaded on a direct run.
+# Server, and not on a computer someone uses. Nothing is signed in to or asked of a model.
+# Both callers upload test pictures. Only Release also uploads unsigned Setup and its checksum.
 on:
   workflow_call:
     inputs:
       destination:
         type: string
         required: true
-      draft:
-        type: string
-        default: ''
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,9 +21,8 @@ jobs:
   installer:
     name: Setup installs, starts and uninstalls
     if: >-
-      ${{ (inputs.destination == 'test' && inputs.draft == '') || (
-        ((inputs.destination == 'unsigned' && inputs.draft == '') ||
-         (inputs.destination == 'draft' && inputs.draft != '')) &&
+      ${{ inputs.destination == 'test' || (
+        inputs.destination == 'unsigned' &&
         github.event_name == 'workflow_dispatch' && github.repository_id == '1437879604' &&
         github.workflow_ref == 'labcoder/kumochi/.github/workflows/release.yml@refs/heads/main' &&
         github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id &&
@@ -746,43 +745,6 @@ jobs:
           path: |
             ${{ runner.temp }}/release/package/Kumochi-Setup.exe
             ${{ runner.temp }}/release/SHA256SUMS
-      - name: Stage the tested Windows files in the draft
-        if: inputs.destination == 'draft'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DRAFT: ${{ inputs.draft }}
-        run: |
-          if ($env:DRAFT -notmatch '^[1-9][0-9]+$') { throw 'Expected a numeric draft ID' }
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $repo = "repos/$env:GITHUB_REPOSITORY/releases/$env:DRAFT"
-          $draft = Invoke-RestMethod "https://api.github.com/$repo" -Headers $headers
-          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if (!$draft.draft -or $draft.target_commitish -cne $env:GITHUB_SHA -or $draft.tag_name -cne "v$version") {
-            throw 'Expected an unpublished draft for this commit and version'
-          }
-          Set-Location "$env:RUNNER_TEMP\release"
-          $symbols = 'Debug-symbols-only-windows-x64.zip'
-          Compress-Archive -LiteralPath 'package.symbols' -DestinationPath $symbols
-          $hashes = foreach ($file in @('package/Kumochi-Setup.exe', $symbols)) {
-            $name = Split-Path $file -Leaf
-            $digest = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
-            $asset = Invoke-RestMethod "https://uploads.github.com/$repo/assets?name=$name" `
-              -Headers $headers -Method Post -InFile $file -ContentType application/octet-stream
-            if ($asset.state -ne 'uploaded' -or $asset.digest -cne "sha256:$digest") {
-              throw "The uploaded $name differs from the tested bytes"
-            }
-            "$digest  $name"
-          }
-          $hashes | Set-Content windows.sha256 -Encoding ascii
-      - name: Pass only the Windows hashes to the signing job
-        if: inputs.destination == 'draft'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: windows-hashes-${{ github.run_attempt }}
-          retention-days: 1
-          if-no-files-found: error
-          path: ${{ runner.temp }}/release/windows.sha256
       - name: Show what stopped it
         if: failure()
         run: |
