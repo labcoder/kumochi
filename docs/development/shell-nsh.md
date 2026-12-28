@@ -2664,8 +2664,9 @@ the focused link, or makes it or a focused view no stop, clears that focus and r
 #### Diagram pictures
 
 While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
-alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
-so every diagram stays code there. They count as written, across all the
+alike, show as pictures on Windows; everything else stays code. The
+[Mac picture helper](processes.md#the-dormant-mac-picture-helper) is off, so every diagram
+stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -5394,8 +5395,11 @@ On macOS `file_requests::pick_owned` shows an `NSOpenPanel` sheet on the request
 window only. A missing or hidden owner or an existing sheet means refusal, not another window.
 It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
 file URL can give a path. On both systems a chosen file that gives none fails the whole choice, so none
-is left out unsaid. Kumochi's picker code doesn't read the file. Before enabling attaching,
-check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
+is left out unsaid. Kumochi's picker code doesn't read the file or save a last folder.
+[AppKit runs the panel separately](https://developer.apple.com/documentation/appkit/nsopenpanel)
+and can [remember folders in user defaults](https://developer.apple.com/documentation/appkit/nssavepanel/identifier).
+We set no panel identifier. Apple doesn't specify the defaults domain or keys for this case.
+Copies with the same bundle ID share app preferences. Delete everything doesn't clear them.
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
 the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
