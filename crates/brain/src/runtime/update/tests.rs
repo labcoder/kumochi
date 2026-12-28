@@ -487,10 +487,11 @@ async fn fetched(
     }
 }
 
-/// Waits until the unfinished file `part` holds `arrived`.
-async fn arrived(part: &Path, arrived: &[u8]) {
+/// Waits until the unfinished file `part` holds `arrived` bytes. Only its length is asked:
+/// Windows lets no one else read a part while its download holds it.
+async fn arrived(part: &Path, arrived: u64) {
     timeout(BOUND, async {
-        while std::fs::read(part).ok().as_deref() != Some(arrived) {
+        while std::fs::metadata(part).map_or(0, |part| part.len()) != arrived {
             tokio::time::sleep(QUIET / 10).await;
         }
     })
@@ -702,7 +703,7 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
 
     pressed(&mut brain, &mut link, &mut frames).await;
     let part = held(&scratch, b"abcdef").1;
-    arrived(&part, b"abc").await;
+    arrived(&part, 3).await;
     let fetching = |brain: &Brain| {
         let download = brain.update.download.as_ref().expect("a download");
         download.task.abort_handle()
@@ -736,7 +737,7 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
         let mut link = Link::new(&out, &queue, &ready, &mut tap);
         pressed(&mut brain, &mut link, &mut frames).await;
         let part = held(&scratch, b"abcdef").1;
-        arrived(&part, b"abc").await;
+        arrived(&part, 3).await;
         let task = fetching(&brain);
         // As far as its first wait: by then nothing of updates is left running.
         let mut closing = way(brain);
@@ -838,7 +839,7 @@ async fn ready_is_said_only_of_the_file_offered_now() {
     let address = server.base.join("file").expect("address");
 
     pressed(&mut brain, &mut link, &mut frames).await;
-    arrived(&held(&scratch, b"abcdef").1, b"abc").await;
+    arrived(&held(&scratch, b"abcdef").1, 3).await;
     let download = brain.update.download.as_ref().expect("a download");
     let older = download.task.abort_handle();
     let newer = named(&address, b"uvwxyz");
@@ -864,7 +865,7 @@ async fn ready_is_said_only_of_the_file_offered_now() {
         .update_event(brought(6, "9.0.1", Some(&other)), Some(&mut link))
         .expect("handled");
     settle(&mut brain, &mut link).await;
-    arrived(&held(&scratch, b"123456").1, b"123").await;
+    arrived(&held(&scratch, b"123456").1, 3).await;
     drop(server);
     change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(false)).await;
     let off = UpdateView {

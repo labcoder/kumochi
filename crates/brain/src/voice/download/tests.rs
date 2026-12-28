@@ -184,12 +184,17 @@ impl Drop for Server {
         match self.release.send(()) {
             Ok(()) | Err(_) => {}
         }
-        self.worker
+        let ended = self
+            .worker
             .take()
             .expect("valid voice fixture")
             .join()
-            .expect("valid voice fixture")
             .expect("valid voice fixture");
+        // A test that is already failing keeps its own panic: a second one here would end the
+        // whole run and hide it.
+        if !thread::panicking() {
+            ended.expect("valid voice fixture");
+        }
     }
 }
 
