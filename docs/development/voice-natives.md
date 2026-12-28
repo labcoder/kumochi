@@ -284,6 +284,33 @@ the two DLLs.
   dedication;
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
+### The Mac's two dylibs
+
+A Mac build made with `--speech-libraries` carries `libsherpa-onnx-c-api.dylib` and
+`libonnxruntime.dylib` from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2`
+(see [the fixture](#offline-mac-arm64-abi-fixture) for its SHA-256), under the
+`protocol::voice::mac_arm64` pins. Their row in `assets/licenses/inventory.json` is
+`voice-native-runtime-mac`, with its own note and one text of its own. The sources are those of
+the two tables above at the same tags, so the Windows row's texts cover them. What differs:
+
+| Component, version | License | Why it differs on the Mac | Allow list |
+|---|---|---|---|
+| kaldifst 1.8.0's `basic-filebuf.h`, a modified copy of libc++'s `basic_filebuf` | MIT OR NCSA; taken under MIT | `kaldi-pipebuf.h` includes it only under `_LIBCPP_VERSION`, so the Windows DLL doesn't compile it | yes; its notice and credits are `kaldifst-libcxx-LICENSE.txt` |
+| ONNX Runtime 1.28.2, universal build | MIT | sherpa-onnx's `cmake/onnxruntime-osx-universal.cmake` takes `onnxruntime-osx-universal2-1.28.2.zip` (SHA-256 `b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191`) from csukuangfj/onnxruntime-libs, and `macos.yaml` thins each dylib to arm64 and signs it ad hoc | yes |
+| coremltools 7.1 (ORT's `cmake/deps.txt`) | BSD-3-Clause | that build passes `--use_coreml`, which compiles the Core ML provider with coremltools' model format and helpers | yes; in ORT's retained notice |
+| Core ML, Foundation and the system's libc++ | Apple's, not redistributed | linked from macOS | n/a |
+
+**What was checked**, 2026-12-27, all from public sources at the pinned tags: the two cmake pins
+above, kaldi-decoder 0.3.0's kaldifst pin, the include guard in `kaldi-pipebuf.h`, the notice
+at the end of `basic-filebuf.h`, and coremltools' entry in ORT's `deps.txt` and notice.
+
+**What that doesn't prove:** nothing ties the published dylibs to those inputs. Neither dylib's
+imports or strings were read, and there's no per-file upstream hash, SBOM or link map.
+
+**Owed before a Mac build with these dylibs ships:** the exact-build evidence, the notice-bundle
+check and the owner's two decisions listed for the DLLs above, and whether any compiled Core ML
+source includes FP16 (MIT), which ORT's `deps.txt` lists and its notice doesn't.
+
 ## The GPU runtime
 
 The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
