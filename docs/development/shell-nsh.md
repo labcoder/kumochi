@@ -2479,11 +2479,21 @@ keeps earlier ranges mounted by their starts: appending to a single Markdown vie
 read its last paragraph again and could change earlier links when a definition arrived.
 The views share the settled styles, safe link and image handlers, Copy code and one status
 note. Copy has its own row above the horizontally scrolling code, including when a picture
-falls back to code. There is no marker repair. Cross-range references, previews and the
+falls back to code. Cross-range references, previews and the
 finished-diagram pass wait for settle.
 
-The open block is one `append_text` with the caret. A heading takes the pin's type and
-top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
+Plain prose uses `append_text` with the caret. Inline marks switch the open range to
+`TextView` with streaming repair. Check the length before looking for marks. Above
+2,048 UTF-8 source bytes the open block goes back to plain text until it closes.
+Showing link addresses again can push a paused line down several lines; closing the
+paragraph moves it back up. A selection keeps the formatted words in place and adds
+the excess as plain text. After the limit, the next paragraph or sibling starts a
+separate append cursor in the same selection area and takes the one writing caret.
+The open block draws link labels and addresses as styled words, with no press, menu,
+Tab stop or preview. Only closing the block gives them actions. The repair never changes
+the source. A heading takes the pin's type and top margin, including across ranges.
+An unfinished fence appends the code in mono, holding the opening line and any
+possible closer. A bullet replaces its typed
 marker once the space arrives. A sibling starts when its marker has the same delimiter
 and starts before the previous item's content column. The previous step formats, including
 its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
@@ -2491,9 +2501,17 @@ Across a split, retain the list's loose spacing and the displayed number, not ne
 the number typed in the Markdown. Apply that number after parsing so a wider number never
 changes the indentation needed by a child.
 If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
-Inline marks and table rows stay literal until the block or step ends. Selecting across the two
-parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
-The row exposes one answer name on the 500 ms clock, not another name per appended word.
+The open item starts with one `TextView` and the same ten-point indent as the plain
+item so a later bold word doesn't replace its selectable paragraph. Only siblings
+take the running number. Unmarked lines skip the Markdown parser.
+The limit counts the whole step, including nested items, paragraphs and fences.
+Above it, the append cursor keeps the bullet or running number. The next step
+starts with a fresh limit.
+Recognize a table by its delimiter row, including after prose. Keep the open block
+literal until it ends. Selecting holds the split and the formatting
+already drawn, not arriving words. Clearing the selection catches up with the source.
+Both open renderers hide their changing words from screen readers and report focus
+to the row. The row exposes one answer name on the 500 ms clock, not another per word.
 Retirement still clears it immediately.
 
 The live scan recognizes top-level markers, not every Markdown container. Indented markers
@@ -2541,6 +2559,8 @@ comparison replace `--profile bundle` with `--release` and these three Cargo arg
 Use `--release` alone in place of `--profile bundle` on macOS. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
+growth after mouse-up with words still selected. Without a block boundary, one long
+unbroken paragraph still lays out its entire selected text on each update. Include
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
 For list comparisons use the same test file on both revisions. Compare `loose steps live`
 (12 items with four fences) and `tight steps live` (40 short items) between builds, not
@@ -4724,6 +4744,8 @@ line under the row until the next press or Settings visit.
 - The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
   connections help each show a labelled link below the help text (`erase::Guide`). The controls
   expose the Link accessibility role and keep the shared button's Enter and Space activation.
+  If a focused guide link scrolls out of sight, the first Enter or Space reveals it
+  without opening it. Press again to open it.
   A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
   `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
   `about-open-failed`. Nothing is fetched or opened until a press.

@@ -145,6 +145,7 @@ pub(in super::super) struct Mounted<T: nsh_core::TextEngine = ApproxTextEngine> 
     pub(in super::super) sent: Sent,
     pub(in super::super) props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
+    layouts: HashMap<NodeId, nsh_core::TextLayout>,
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
     axes: HashMap<NodeId, bool>,
     content: HashMap<NodeId, Size<Points>>,
@@ -267,6 +268,7 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             sent,
             props: HashMap::new(),
             text: HashMap::new(),
+            layouts: HashMap::new(),
             parents: HashMap::new(),
             axes: HashMap::new(),
             content: HashMap::new(),
@@ -329,9 +331,9 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
                         props.accessibility.label = label;
                     }
                 }
-                MountItem::Text { id, text, .. } => {
-                    self.text.insert(id, text.text.clone());
-                }
+                MountItem::Text {
+                    id, text, layout, ..
+                } => self.record_text(id, text.text.clone(), layout),
                 MountItem::Image { id, source, .. } => {
                     let data = source.and_then(|source| source.data);
                     let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
@@ -409,11 +411,17 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
     fn delete(&mut self, id: NodeId) {
         self.props.remove(&id);
         self.text.remove(&id);
+        self.layouts.remove(&id);
         self.images.remove(&id);
         self.videos.remove(&id);
         self.fills.remove(&id);
         self.applied.remove(&id);
         self.layers.retain(|&layer| layer != id);
+    }
+
+    fn record_text(&mut self, id: NodeId, text: String, layout: nsh_core::TextLayout) {
+        self.text.insert(id, text);
+        self.layouts.insert(id, layout);
     }
 
     /// Makes a dialog as large as its window, as the system does.
@@ -1192,6 +1200,163 @@ fn selecting(answer: &str) -> Mounted<nsh_platform_windows::DWriteTextEngine> {
     m
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
+    use crate::platform::TextEngine;
+
+    let words = "still boiling with the lid on ".repeat(17);
+    let ordinary = "Start by **warming the cup** with hot water, then empty it. For a lighter brew, use **fresh water** and change `steep_minutes` to three. Check the [tea guide](https://example.org) for the amount of leaf. ";
+    let dense = "Some **warm** words with `code` and [tea](https://example.org). ";
+    for (kind, above) in [
+        ("plain", words.clone()),
+        ("switch", words.clone()),
+        (
+            "bullet",
+            format!("- {}", "still boiling with the lid on ".repeat(12)),
+        ),
+        (
+            "numbered",
+            format!(
+                "1. First\n2. {}",
+                "still boiling with the lid on ".repeat(12)
+            ),
+        ),
+        ("complete", format!("**{words}end**")),
+        ("unfinished", format!("**{words}")),
+        (
+            "ordinary",
+            format!(
+                "{ordinary}{}",
+                "Let the water cool a little before pouring it over the leaves. ".repeat(5)
+            ),
+        ),
+        ("dense", dense.repeat(16)),
+    ] {
+        for width in [420.0, 480.0, 575.0, 680.0] {
+            let mut m = Mounted::unsettled(TextEngine::default(), Some, None, |threads| {
+                let ask = PageEvent {
+                    id: EventId(1),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::User,
+                    text: "Tea".to_owned(),
+                    cut: false,
+                    written: true,
+                };
+                serve(threads, &[ask], None);
+            });
+            m.core.set_viewport(Size::new(Points(width), Points(500.0)));
+            m.settle();
+            let mut body = format!("{above}\nKettle\n{}End.", "Cold water.\n".repeat(40));
+            if matches!(kind, "bullet" | "numbered") {
+                body = format!("{above}Kettle {}End.", "Cold water.\n".repeat(40));
+            }
+            if kind == "ordinary" {
+                body.truncate(1000);
+            } else if kind == "dense" {
+                body.push_str(&"word ".repeat(120));
+                body.truncate(2048);
+            }
+            m.shell.chat.fixture_update(|_, runs| {
+                let run = RunId(7);
+                runs.apply_state(run, MAIN, Phase::Answering, None);
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run,
+                        delta: body.into(),
+                    },
+                    1,
+                );
+            });
+            m.tell(|conversation, _| conversation.changed());
+            m.look();
+            check_paused_line(&mut m, kind, width);
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn check_paused_line(m: &mut Mounted<crate::platform::TextEngine>, kind: &str, width: f32) {
+    use crate::platform::TextEngine;
+    use nsh_core::TextEngine as _;
+
+    let line = |m: &Mounted<TextEngine>| {
+        let id = m.text_of("Kettle").expect("the paragraph");
+        let text = &m.text[&id];
+        let utf =
+            u32::try_from(text[..text.find("Kettle").unwrap()].encode_utf16().count()).unwrap();
+        let lines = TextEngine::default().lines(&m.layouts[&id]);
+        let i = lines
+            .iter()
+            .position(|l| l.start <= utf && l.end > utf)
+            .expect("the line");
+        let view = m.core.measure(id).unwrap();
+        let top = view.page.y.0 - m.core.measure(m.list()).unwrap().page.y.0;
+        (top + lines[i].y.0, lines[i + 1].y.0 - lines[i].y.0)
+    };
+    m.scroll_to(0.0);
+    m.scroll_to(line(m).0 - 5.0);
+    let before = line(m);
+    assert!((before.0 - 5.0).abs() < 1.0, "{before:?}");
+    let append = |m: &mut Mounted<TextEngine>, delta: &str| {
+        m.shell.chat.fixture_update(|_, runs| {
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run: RunId(7),
+                    delta: delta.into(),
+                },
+                1,
+            );
+        });
+        m.tell(|conversation, _| conversation.changed());
+    };
+    if matches!(kind, "switch" | "bullet" | "numbered") {
+        for delta in [" and **bo", "ld** then `code`", " and `a | b`"] {
+            append(m, delta);
+            assert!(!m.says("**"));
+            let now = line(m);
+            assert!(
+                (before.0 - now.0).abs() < 1.0,
+                "{kind}, {width}: {before:?} to {now:?}"
+            );
+        }
+    }
+    let before = if matches!(kind, "bullet" | "numbered") {
+        append(
+            m,
+            if kind == "bullet" {
+                "\n- Next"
+            } else {
+                "\n3. Next"
+            },
+        );
+        let closed = line(m);
+        assert!(
+            (before.0 - closed.0).abs() <= before.1 + 1.0,
+            "{kind}, {width}: {before:?} to {closed:?}"
+        );
+        closed
+    } else {
+        before
+    };
+    if kind == "dense" {
+        assert!(!m.says("**"));
+        append(m, "t");
+        assert!(m.says("**"));
+    }
+    m.shell.chat.fixture_update(|_, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+    });
+    m.tell(|conversation, _| conversation.changed());
+    let after = line(m);
+    let allowed = if kind == "unfinished" { before.1 } else { 0.0 };
+    assert!(
+        (before.0 - after.0).abs() <= allowed + 1.0,
+        "{kind}, {width}: {before:?} to {after:?}"
+    );
+}
+
 #[cfg(windows)]
 fn finish_selection(m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>) {
     m.shell.chat.fixture_update(|_, runs| {
@@ -1389,6 +1554,148 @@ fn selecting_a_finished_answer_omits_its_loaded_preview() {
         }],
     });
     assert_eq!(native.selected(), "Read the guide today.");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_selection_keeps_its_words_when_new_blocks_move_to_the_append_cursor() {
+    use nsh_core::keymap::Key;
+
+    for (lead, shown, gap) in [("", "", "\n\n"), ("- ", "• ", "\n")] {
+        let mut m = streaming(&format!("{lead}**warm** tea"));
+        let native = m.selection.as_ref().unwrap();
+        let x = m.left("warm").0;
+        let y = m.top("warm") + 9.0;
+        native.down(x + 1.0, y);
+        native.drag(x + 175.0, y);
+        native.up();
+        let before = native.selected();
+        assert_eq!(before, format!("{shown}warm tea"));
+        let id = m.text_of("warm").unwrap();
+        let area = std::iter::successors(Some(id), |n| m.parents.get(n).copied())
+            .filter(|n| m.props.get(n).is_some_and(|p| p.selectable_view))
+            .last()
+            .unwrap();
+        let select = |m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>, words: &str| {
+            assert!(m.core.component_event(
+                area,
+                EventKind::SelectionChange,
+                &EventPayload::Map(vec![
+                    ("text", PayloadValue::Str(words.into())),
+                    ("dragging", PayloadValue::Bool(false)),
+                ])
+            ));
+            m.settle();
+        };
+        let append = |m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>, delta: &str| {
+            m.shell.chat.fixture_update(|_, runs| {
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run: RunId(7),
+                        delta: delta.into(),
+                    },
+                    1,
+                );
+            });
+            m.tell(|conversation, _| conversation.changed());
+        };
+        select(&mut m, &before);
+        let fill = "more ".repeat(420);
+        append(&mut m, &format!(" {fill}end{gap}{lead}**fresh**"));
+        let tail = m.text_of("fresh").unwrap();
+        assert_ne!(id, tail, "new blocks have their own append cursor");
+        assert!(
+            m.props[&tail]
+                .native_id
+                .as_deref()
+                .unwrap()
+                .starts_with("nsh:append:")
+        );
+        assert!(
+            std::iter::successors(Some(tail), |n| m.parents.get(n).copied()).any(|n| n == area)
+        );
+        let frozen = m.text[&id].clone();
+        append(&mut m, " water");
+        assert_eq!(m.text_of("warm"), Some(id));
+        assert_eq!(m.text_of("fresh"), Some(tail));
+        assert_eq!(frozen, format!("{before} {fill}end"));
+        assert_eq!(m.text[&id], frozen);
+        assert_eq!(m.text[&tail], format!("{lead}**fresh** water\u{fffc}"));
+        let native = m.selection.as_ref().unwrap();
+        assert_eq!(native.selected(), before);
+        assert!(native.shift(Key::End, true));
+        let all = format!("{frozen}{gap}{lead}**fresh** water");
+        assert_eq!(native.selected(), all);
+        assert!(native.shift(Key::Left, false));
+        assert_ne!(native.selected(), all);
+        native.mount(&nsh_core::MountBatch {
+            items: vec![MountItem::Command {
+                id,
+                command: Command::SelectAll,
+            }],
+        });
+        assert_eq!(native.selected(), all);
+        select(&mut m, "");
+        assert_eq!(
+            m.text[&m.text_of("fresh").unwrap()],
+            format!("{shown}fresh water\u{fffc}")
+        );
+        let caught = m
+            .text
+            .iter()
+            .filter(|(n, _)| {
+                std::iter::successors(Some(**n), |n| m.parents.get(n).copied()).any(|n| n == area)
+            })
+            .map(|(_, s)| s.as_str())
+            .collect::<String>();
+        for part in ["warm", "end", "fresh", "water", "\u{fffc}"] {
+            assert_eq!(caught.matches(part).count(), 1, "{part}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_selected_bold_run_never_turns_into_other_words_at_done() {
+    for closer in ["**", ""] {
+        let mut m = streaming("**kettle 🫖 kettle");
+        let native = m.selection.as_ref().unwrap();
+        let x = m.left("kettle").0;
+        let y = m.top("kettle") + 9.0;
+        native.down(x + 240.0, y);
+        native.drag(x, y);
+        native.up();
+        let before = native.selected();
+        assert_eq!(before, "kettle 🫖 kettle");
+        let text = m.text_of("kettle").unwrap();
+        let area = std::iter::successors(Some(text), |id| m.parents.get(id).copied())
+            .filter(|id| m.props.get(id).is_some_and(|p| p.selectable_view))
+            .last()
+            .unwrap();
+        assert!(m.core.component_event(
+            area,
+            EventKind::SelectionChange,
+            &EventPayload::Map(vec![("text", PayloadValue::Str(before.clone()))])
+        ));
+        m.shell.chat.fixture_update(|_, runs| {
+            let delta = format!("{closer}\n\nOne more kettle").into();
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run: RunId(7),
+                    delta,
+                },
+                1,
+            );
+        });
+        m.tell(|conversation, _| conversation.changed());
+        m.look();
+        assert_eq!(m.text_of("One more"), Some(text));
+        assert_eq!(m.top("kettle") + 9.0, y);
+        assert_eq!(m.selection.as_ref().unwrap().selected(), before);
+        finish_selection(&mut m);
+        let after = m.selection.as_ref().unwrap().selected();
+        assert!(after == before || (closer.is_empty() && after.is_empty()));
+    }
 }
 
 #[cfg(windows)]
