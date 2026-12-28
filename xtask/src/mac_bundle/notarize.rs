@@ -1,6 +1,7 @@
-//! Notarizing a `--beta` bundle and stapling the ticket. The task passes notarytool only the
+//! Notarizing a `--beta` bundle and its disk image. The task passes notarytool only the
 //! keychain profile's name, never the credentials.
 
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -10,6 +11,7 @@ use kumochi_protocol::constants::ProductIdentity;
 use serde_json::Value;
 
 use super::process::{bounded, command, output};
+use super::{disk_image, private_output};
 
 /// How notarytool reports a profile name the keychain doesn't hold, before it contacts Apple.
 const MISSING: &[u8] = b"No Keychain password item found for profile";
@@ -70,26 +72,82 @@ fn readiness(output: &Output) -> Result<()> {
     )
 }
 
-/// Zips the signed `app` beside it in `out`, submits the zip with `profile` and waits for Apple's
-/// verdict, which must be Accepted, then staples the ticket to `app` and validates it.
-pub(super) fn notarize(app: &Path, out: &Path, profile: &str) -> Result<()> {
-    let zip = out.join("notarize.zip");
+pub(super) fn package(app: &Path, out: &Path, profile: &str, identity: &str) -> Result<()> {
+    downloads(
+        app,
+        out,
+        identity,
+        disk_image::build,
+        |file| {
+            let mut submit = Command::new("/usr/bin/xcrun");
+            submit.args(submit_args(profile)).arg(file);
+            accepted(
+                &output("notarytool", &mut submit, None, NOTARY_WAIT)?,
+                profile,
+            )
+        },
+        command,
+    )
+}
+
+fn downloads(
+    app: &Path,
+    out: &Path,
+    identity: &str,
+    build_image: impl FnOnce(&Path, &Path) -> Result<()>,
+    submit: impl Fn(&Path) -> Result<()>,
+    run: impl Fn(&str, &[&str], &Path) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let staple = |path: &Path| -> Result<()> {
+        run("/usr/bin/xcrun", &["stapler", "staple"], path).context("stapling the ticket")?;
+        run("/usr/bin/xcrun", &["stapler", "validate"], path)
+            .context("validating the stapled ticket")?;
+        Ok(())
+    };
+    let upload = out.join("notarize.zip");
+    zip(app, &upload)?;
+    let verdict = submit(&upload);
+    fs::remove_file(upload).context("removing the notarization zip")?;
+    verdict.context("notarizing the app")?;
+    staple(app)?;
+
+    let work = out.join("package.work");
+    private_output(&work)?;
+    let name = ProductIdentity::RELEASE.display_name;
+    zip(app, &work.join(format!("{name}-arm64.zip")))?;
+    let image = work.join(format!("{name}-arm64.dmg"));
+    build_image(app, &image)?;
+    run(
+        "/usr/bin/codesign",
+        &["--timestamp", "--sign", identity],
+        &image,
+    )
+    .context("signing the disk image")?;
+    run("/usr/bin/codesign", &["--verify", "--strict"], &image)
+        .context("verifying the disk image signature")?;
+    submit(&image).context("notarizing the disk image")?;
+    staple(&image)?;
+    fs::rename(work, out.join("package")).context("naming the finished downloads folder")
+}
+
+fn zip(app: &Path, file: &Path) -> Result<()> {
     let mut ditto = Command::new("/usr/bin/ditto");
-    ditto.args(["-c", "-k", "--keepParent"]).arg(app).arg(&zip);
-    bounded("ditto", &mut ditto, None, ZIP_WAIT).context("zipping the app for notarization")?;
-    let mut submit = Command::new("/usr/bin/xcrun");
-    submit.args(submit_args(profile)).arg(&zip);
-    let verdict = output("notarytool", &mut submit, None, NOTARY_WAIT)
-        .context("submitting the app for notarization");
-    std::fs::remove_file(&zip).context("removing the notarization zip")?;
-    accepted(&verdict?, profile)?;
-    command("/usr/bin/xcrun", &["stapler", "staple"], app).context("stapling the ticket")?;
-    command("/usr/bin/xcrun", &["stapler", "validate"], app)
-        .context("validating the stapled ticket")?;
+    ditto
+        .args([
+            "-c",
+            "-k",
+            "--keepParent",
+            "--rsrc",
+            "--extattr",
+            "--sequesterRsrc",
+        ])
+        .arg(app)
+        .arg(file);
+    bounded("ditto", &mut ditto, None, ZIP_WAIT).context("zipping the app")?;
     Ok(())
 }
 
-/// notarytool's arguments before the zip's path.
+/// notarytool's arguments before the zip or disk image path.
 fn submit_args(profile: &str) -> [&str; 7] {
     [
         "notarytool",
@@ -129,6 +187,7 @@ fn accepted(verdict: &Output, profile: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::ExitStatus;
 
@@ -139,6 +198,91 @@ mod tests {
             status: ExitStatus::from_raw(code << 8),
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn both_downloads_need_the_stapled_app_and_a_verified_notarized_image() {
+        for fail in ["app", "sign", "verify", "image", "staple", "validate", ""] {
+            let root = crate::scratch::dir("mac-downloads");
+            let app = root.join("Kumochi.app");
+            let exe = app.join("Contents/program");
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            fs::write(&exe, b"program").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            symlink("program", app.join("Contents/link")).unwrap();
+            if fail.is_empty() {
+                command("/usr/bin/xattr", &["-w", "com.example.mark", "kept"], &exe).unwrap();
+            }
+            let ticket = app.join("Contents/ticket");
+            let package = root.join("package");
+            let build = |source: &Path, image: &Path| {
+                fs::copy(source.join("Contents/ticket"), image)?;
+                Ok(())
+            };
+            let submit = |file: &Path| {
+                let step = if file == root.join("notarize.zip") {
+                    assert!(!ticket.exists());
+                    "app"
+                } else {
+                    assert_eq!(fs::read(file)?, b"verified");
+                    "image"
+                };
+                ensure!(step != fail, "submission refused");
+                Ok(())
+            };
+            let run = |tool: &str, args: &[&str], file: &Path| {
+                let target = if file == app { ticket.as_path() } else { file };
+                let (step, before, after) = match (tool, args) {
+                    ("/usr/bin/codesign", ["--timestamp", "--sign", "identity"]) => {
+                        ("sign", "validated", "signed")
+                    }
+                    ("/usr/bin/codesign", ["--verify", "--strict"]) => {
+                        ("verify", "signed", "verified")
+                    }
+                    ("/usr/bin/xcrun", ["stapler", "staple"]) => ("staple", "", "stapled"),
+                    ("/usr/bin/xcrun", ["stapler", "validate"]) => {
+                        ("validate", "stapled", "validated")
+                    }
+                    _ => panic!("unexpected command"),
+                };
+                ensure!(file == app || step != fail, "failed {step}");
+                if !before.is_empty() {
+                    assert_eq!(fs::read_to_string(target)?, before);
+                }
+                fs::write(target, after)?;
+                Ok(Vec::new())
+            };
+            let result = downloads(&app, &root, "identity", build, submit, run);
+            assert!(!root.join("notarize.zip").exists());
+            if !fail.is_empty() {
+                assert!(result.is_err() && !package.exists(), "failed {fail}");
+                continue;
+            }
+            result.unwrap();
+            assert_eq!(package.read_dir().unwrap().count(), 2);
+            assert_eq!(
+                fs::read(package.join("Kumochi-arm64.dmg")).unwrap(),
+                b"validated"
+            );
+            let unpack = root.join("unpacked");
+            let mut ditto = Command::new("/usr/bin/ditto");
+            ditto
+                .args(["-x", "-k"])
+                .arg(package.join("Kumochi-arm64.zip"))
+                .arg(&unpack);
+            bounded("ditto", &mut ditto, None, ZIP_WAIT).unwrap();
+            assert_eq!(unpack.read_dir().unwrap().count(), 1);
+            let contents = unpack.join("Kumochi.app/Contents");
+            assert_eq!(fs::read(contents.join("ticket")).unwrap(), b"validated");
+            assert_eq!(
+                fs::read_link(contents.join("link")).unwrap(),
+                Path::new("program")
+            );
+            let program = contents.join("program");
+            assert_eq!(program.metadata().unwrap().mode() & 0o777, 0o755);
+            let mark = command("/usr/bin/xattr", &["-p", "com.example.mark"], &program).unwrap();
+            assert_eq!(mark, b"kept\n");
         }
     }
 

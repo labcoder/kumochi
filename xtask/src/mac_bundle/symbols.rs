@@ -11,11 +11,17 @@ pub(super) fn archive(
     shell: &Path,
     brain: &Path,
 ) -> Result<()> {
-    crate::release_paths::check(
-        &shell.join("Contents/MacOS").join(SHELL_EXE),
-        &brain.join("Contents/MacOS").join(BRAIN_EXE),
-        &shell.join("Contents/Resources"),
-    )?;
+    let shell_exe = shell.join("Contents/MacOS").join(SHELL_EXE);
+    let brain_exe = brain.join("Contents/MacOS").join(BRAIN_EXE);
+    for exe in [&shell_exe, &brain_exe] {
+        ensure!(
+            command("/usr/bin/lipo", &["-archs"], exe)? == b"arm64\n",
+            "release downloads require arm64 programs"
+        );
+    }
+    let installed =
+        crate::release_paths::check(&shell_exe, &brain_exe, &shell.join("Contents/Resources"))?;
+    println!("installed core: {installed} bytes");
     let images = built.into_iter().map(|(name, path)| {
         let app = if name == BRAIN_EXE { brain } else { shell };
         (path, app.join("Contents/MacOS").join(name))

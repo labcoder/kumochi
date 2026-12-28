@@ -87,7 +87,8 @@ pub(crate) const USAGE: &str =
                     A Release pair opens the real Kumochi data of the macOS login that
                     launches it.
                     --beta requires notarytool's kumochi-notary keychain profile
-                    to notarize, staple and validate the bundle;
+                    to notarize, staple and validate the app and disk image.
+                    The finished disk image and update zip go in package under --out;
                     prints no team, identity, profile or path";
 
 /// Which identity and profiles sign the bundle.
@@ -213,7 +214,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         notarize::check(&notary)?;
     }
 
-    if args.speech_libraries.is_some() {
+    if args.mode == Mode::Beta || args.speech_libraries.is_some() {
         private_output(&args.out)?;
     } else {
         std::fs::create_dir(&args.out)
@@ -279,8 +280,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     launch(&mut brain_run, LAUNCH_WAIT)?;
     println!("signed and verified the bundle; the detached brain refused launch as expected");
     if args.mode == Mode::Beta {
-        notarize::notarize(&shell_app, &args.out, &notary)?;
-        println!("notarized the bundle and stapled its ticket");
+        notarize::package(&shell_app, &args.out, &notary, &args.identity)?;
+        println!("notarized and stapled the app and disk image; the downloads are in package");
     }
     if let Some(count) = args.live_budget {
         println!(
