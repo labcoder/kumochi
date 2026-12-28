@@ -332,16 +332,44 @@ stays as it is.
 ## Making and checking one
 
 ```console
+cargo xtask update-answer make <new-file> <version> <serial> <notes-url>
+                               (--after <published-answer> | --first) --models <file>
+                               [<system>=<file>=<url>]...
 cargo xtask update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
-                               [--models <file>] [<system>=<file>=<url>]...
+                               [--after <published-answer>] [--models <file>]
+                               [<system>=<file>=<url>]...
 cargo xtask update-answer check [--rehearsal] <answer> <running-version> [<system>=<file>]...
+cargo xtask update-answer public
 ```
 
 `make` measures each file's size and SHA-256, takes the model IDs from a file with one ID a line,
-signs, reads its own answer back and writes it as a new file. It refuses an address that isn't
-`https://` with a host, a system listed twice, an answer over 64 KiB and an output that exists. Until the
-release keys exist it signs only with `--rehearsal`: for `Kumochi Gate`, with the first stand-in
-key.
+signs, reads its own answer back as a copy would and writes it as a new file. It prints one
+line, `<new-file>: Kumochi <version> serial <n>`. It refuses an address that isn't `https://`
+with a host, a system listed twice, an answer over 64 KiB and an output that exists, and a
+refusal writes nothing. It makes no network call: fetching the published answer and seeing
+that each file can be reached are the release workflow's.
+
+**An answer for Kumochi** needs more, because every installed copy acts on it:
+
+- `<version>` is the version of the checkout the task runs from, prerelease part included. An
+  answer that takes a version back names the last good one, so it is made from that
+  version's tag.
+- `<serial>` is higher than the serial of `--after <published-answer>`, the answer copies
+  fetch now, which a key of Kumochi must have signed. `--first` stands for it only when
+  nothing was published yet.
+- `--models <file>` is always given. The file may be empty.
+- `<system>` is `windows-x86_64` or `macos-aarch64`.
+
+**The secret key** is the Ed25519 seed as 64 lowercase hex digits, in `KUMOCHI_UPDATE_KEY` or,
+when that isn't set, on the first line of standard input. It is never an argument, which other
+programs on the computer can read, and the task never prints it or repeats it in an error.
+`public` prints the public half of that key, as `constants.rs` lists an update key. Either of
+Kumochi's keys signs, and the task doesn't know which is in use. An answer signed with any
+other key is refused before it is written, since no copy would take it; until Kumochi's keys
+are compiled in, that is every key.
+
+With `--rehearsal` the answer is for `Kumochi Gate`, signed with the first stand-in key, and
+only the first paragraph's rules apply. `--after` works there too.
 
 `check` reads an answer as a fresh profile would: for Kumochi, or for Kumochi Gate with
 `--rehearsal`. It prints the version, the serial, the number of models and, for each system,
