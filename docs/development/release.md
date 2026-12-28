@@ -352,5 +352,8 @@ The full retained ONNX Runtime notice includes optional components; carrying tha
 does not establish their presence or an exact-build SBOM. The additional prerequisites
 in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.
 
-Output keeps handwritten source notices first, asset notices second and grouped crate
-license texts last. CI checks freshness; this is the notice file for packaging and About.
+Output keeps handwritten source notices first, followed by asset notices, an entry for
+Rust's statically linked standard library and compiler builtins, and grouped Cargo crate
+license texts. The toolchain entry is outside Cargo metadata; when changing the pinned
+toolchain, retain its runtime texts in `assets/licenses/rust-runtime-<version>.txt`.
+CI checks freshness; this is the notice file for packaging and About.

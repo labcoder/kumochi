@@ -72,6 +72,7 @@
     ],
     "notices": [
       "voice-native-runtime-mac.txt",
+      "fp16-LICENSE.txt",
       "kaldifst-libcxx-LICENSE.txt"
     ]
   },

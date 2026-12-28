@@ -206,7 +206,7 @@ must never be captured or routed anywhere.
 |---|---|---|---|
 | sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
-| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | MIT yes; the Unicode data notice isn't the Unicode-3.0 text the list names, an open owner decision |
+| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | yes; keep the exact Unicode notice, including the description of the derived data |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
@@ -250,7 +250,7 @@ unchanged and Kumochi retains.
 | Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
 | HowardHinnant/date v3.0.1 | MIT | header-only | yes |
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
-| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
+| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain; the MIT statement in ORT's notice refers to the SMHasher test suite | seen | keep the dedication in ORT's notice; no exception needed |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
@@ -280,8 +280,6 @@ the two DLLs.
   above come from the pinned build scripts and string searches, not from the builds' own records;
 - a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
   `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
-- the owner's decisions on utf8proc's Unicode data notice and MurmurHash3's public-domain
-  dedication;
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
 ### The Mac's two dylibs
@@ -298,6 +296,7 @@ the two tables above at the same tags, so the Windows row's texts cover them. Wh
 | kaldifst 1.8.0's `basic-filebuf.h`, a modified copy of libc++'s `basic_filebuf` | MIT OR NCSA; taken under MIT | `kaldi-pipebuf.h` includes it only under `_LIBCPP_VERSION`, so the Windows DLL doesn't compile it | yes; its notice and credits are `kaldifst-libcxx-LICENSE.txt` |
 | ONNX Runtime 1.28.2, universal build | MIT | sherpa-onnx's `cmake/onnxruntime-osx-universal.cmake` takes `onnxruntime-osx-universal2-1.28.2.zip` (SHA-256 `b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191`) from csukuangfj/onnxruntime-libs, and `macos.yaml` thins each dylib to arm64 and signs it ad hoc | yes |
 | coremltools 7.1 (ORT's `cmake/deps.txt`) | BSD-3-Clause | that build passes `--use_coreml`, which compiles the Core ML provider with coremltools' model format and helpers | yes; in ORT's retained notice |
+| FP16 `0a92994d` (ORT's `cmake/deps.txt`) | MIT | may be included in the Core ML build; the dependency pin does not establish which compiled files include it | yes; the Mac notice carries the pinned MIT text |
 | Core ML, Foundation and the system's libc++ | Apple's, not redistributed | linked from macOS | n/a |
 
 **What was checked**, 2026-12-27, all from public sources at the pinned tags: the two cmake pins
@@ -307,9 +306,10 @@ at the end of `basic-filebuf.h`, and coremltools' entry in ORT's `deps.txt` and 
 **What that doesn't prove:** nothing ties the published dylibs to those inputs. Neither dylib's
 imports or strings were read, and there's no per-file upstream hash, SBOM or link map.
 
-**Owed before a Mac build with these dylibs ships:** the exact-build evidence, the notice-bundle
-check and the owner's two decisions listed for the DLLs above, and whether any compiled Core ML
-source includes FP16 (MIT), which ORT's `deps.txt` lists and its notice doesn't.
+**Owed before a Mac build with these dylibs ships:** the exact-build evidence and the notice-bundle
+check. The FP16 text is included even though the pin alone does not prove inclusion. The
+existing utf8proc notice describes the data derived by processing Unicode data files, and the
+retained ORT notice carries MurmurHash3's public-domain statement.
 
 ## The GPU runtime
 
