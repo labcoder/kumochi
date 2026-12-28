@@ -25,7 +25,8 @@ const ENABLED: bool = false;
 
 pub(crate) fn picture_workers() -> bool {
     ENABLED
-        && !cfg!(any(test, feature = "test-support", feature = "first-light"))
+        && !cfg!(any(test, feature = "test-support"))
+        && !cfg!(feature = "first-light")
         && supported(ProductIdentity::ACTIVE)
 }
 
