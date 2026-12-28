@@ -2787,6 +2787,7 @@ async fn a_claude_code_task_answers_once_and_keeps_its_first_words_as_the_title(
     let title = "Plan a trip";
     let mut rig = Rig::new("first-words", &synthetic_signed_in().post_tools(BOTH_TOOLS)).await;
     let scratch = Scratch::new("first-words");
+    fs::create_dir_all(scratch.dir()).expect("the test profile");
     fs::write(
         scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
         "[default_model]\nmodel = 'haiku'\neffort = 'Low'\nconnection = 'ClaudeCode'\n",
