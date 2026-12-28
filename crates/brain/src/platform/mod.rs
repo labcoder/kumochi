@@ -382,6 +382,7 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use erase_files::{EraseFiles, Removal};
+pub(crate) use library::check_pin;
 pub(crate) use model_files::{ModelFiles, Unpinned};
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
@@ -449,6 +450,17 @@ pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
 } else {
     kumochi_protocol::constants::UPDATE_ARCHIVE
 };
+/// Opens `path`, made if it's missing, for this process and whatever inherits the handle: no one
+/// else can open it on Windows or lock it elsewhere until the last of them has ended.
+pub(crate) fn open_alone(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let file = options.open(path)?;
+    file.try_lock()?;
+    Ok(file)
+}
 /// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
 #[cfg(not(windows))]
 pub(crate) use config_dir as account_config_dir;

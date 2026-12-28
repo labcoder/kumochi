@@ -63,8 +63,11 @@ Var OpenBox
 ; makes no new copy, waits for Kumochi to close, asks both new programs whether they run here,
 ; keeps the pair it replaces, and opens Kumochi again however it ends.
 Var Update
-; How many more half seconds an update waits for Kumochi to close.
+; How many more half seconds an update waits for Kumochi to close: 15 s in all, before it
+; replaces anything and before it opens Kumochi again.
 Var Waits
+; How long a new program has to answer an update's check before it is ended, in milliseconds.
+!define CHECK_LIMIT 30000
 
 ; Every file but the brain, which Uninstall keeps until last.
 !macro PayloadButBrain operation
@@ -123,10 +126,21 @@ Var Waits
   StrCmp $0 0 halfway
 !macroend
 
-; Copies an installed program aside while it is still in place, so its place is never empty.
+; Copies an installed program aside while it is still in place, so its place is never empty. The
+; name an earlier update kept goes first, as itself, and the copy is made only where no name is:
+; a link there is removed and never written through.
 !macro KeepFile name
-  System::Call 'kernel32::CopyFileW(w "$INSTDIR\${name}", w "$INSTDIR\${PREVIOUS}\${name}", i 0) i .r0'
+  System::Call 'kernel32::DeleteFileW(w "$INSTDIR\${PREVIOUS}\${name}")'
+  System::Call 'kernel32::CopyFileW(w "$INSTDIR\${name}", w "$INSTDIR\${PREVIOUS}\${name}", i 1) i .r0'
   StrCmp $0 0 failed
+!macroend
+
+; Asks a staged program whether it runs here, and goes to `failed` unless it says so in time. Its
+; time over, it is ended before Setup goes on.
+!macro CheckStaged name
+  nsExec::Exec /TIMEOUT=${CHECK_LIMIT} '"$INSTDIR\${STAGED}\${name}" ${CHECK_ARG}'
+  Pop $0
+  StrCmp $0 ${CHECK_OK} 0 failed
 !macroend
 
 !macro RemoveStagedFile name
@@ -282,6 +296,7 @@ Function ShowInstalled
 FunctionEnd
 
 Function .onInit
+  StrCpy $Waits 30
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "${SETUP_UPDATE_FLAG}" $1
@@ -290,10 +305,22 @@ Function .onInit
 FunctionEnd
 
 ; An update opens Kumochi again, with the flag that keeps that start from installing: after one
-; that failed, the old copy opens as usual and tries again at a later start.
+; that failed, the old copy opens as usual and tries again at a later start. The Kumochi that
+; asked may still be closing when Setup stops early, and one opened beside it would end at once,
+; so it gets the rest of its 15 s to go first.
 Function Reopen
-  StrCmp $Update 1 0 +2
-    Exec '"$INSTDIR\${SHELL_EXE}" ${SHELL_AFTER_UPDATE}'
+  StrCmp $Update 1 0 reopened
+  closed:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  Goto reopen
+  open:
+    IntOp $Waits $Waits - 1
+    IntCmp $Waits 0 reopen reopen
+    Sleep 500
+    Goto closed
+  reopen:
+  Exec '"$INSTDIR\${SHELL_EXE}" ${SHELL_AFTER_UPDATE}'
+  reopened:
 FunctionEnd
 
 ; Runs when the person leaves the done page, and at the end of a silent Setup.
@@ -396,20 +423,17 @@ Section
   StrCmp $0 "${PAYLOAD_BYTES}" 0 failed
   WriteUninstaller "$INSTDIR\${STAGED}\${UNINSTALL_EXE}"
   IfErrors failed
-  StrCpy $Waits 30
   closed:
   !insertmacro RequireClosed "${SHELL_EXE}"
   !insertmacro RequireClosed "${BRAIN_EXE}"
   StrCmp $Update 1 0 replace
   ; Before an update replaces anything, both new programs must load on this computer, and the new
   ; brain must know this profile's store, which it can read only once the old brain has closed.
-  ClearErrors
-  ExecWait '"$INSTDIR\${STAGED}\${SHELL_EXE}" ${CHECK_ARG}' $0
-  IfErrors failed
-  StrCmp $0 ${CHECK_OK} 0 failed
-  ExecWait '"$INSTDIR\${STAGED}\${BRAIN_EXE}" ${CHECK_ARG}' $0
-  IfErrors failed
-  StrCmp $0 ${CHECK_OK} 0 failed
+  ; Nobody watches a silent Setup, so Windows shows no box of its own for a program that can't
+  ; load or that crashes (0x8003), and neither check waits without an end.
+  System::Call 'kernel32::SetErrorMode(i 0x8003)'
+  !insertmacro CheckStaged "${SHELL_EXE}"
+  !insertmacro CheckStaged "${BRAIN_EXE}"
   !insertmacro RefuseLink "$INSTDIR\${PREVIOUS}" failed
   CreateDirectory "$INSTDIR\${PREVIOUS}"
   !insertmacro KeepFile "${SHELL_EXE}"
@@ -454,7 +478,7 @@ Section
     ; Kumochi is closing when it asks for an update: Setup gives it 15 s.
     StrCmp $Update 1 0 ask
     IntOp $Waits $Waits - 1
-    StrCmp $Waits 0 failed
+    IntCmp $Waits 0 failed failed
     Sleep 500
     Goto closed
   ask:
@@ -472,6 +496,10 @@ Section
   halfway:
     StrCpy $Reason "$(UpdateFilesRemain)"
     MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
+    ; The brain goes last, so it is still the old one. An update puts the shell it kept back
+    ; beside it: the pair that opens next is one build, and its About says the update failed.
+    StrCmp $Update 1 0 failed
+    System::Call 'kernel32::CopyFileW(w "$INSTDIR\${PREVIOUS}\${SHELL_EXE}", w "$INSTDIR\${SHELL_EXE}", i 0)'
   failed:
     SetErrorLevel 2
     Abort
@@ -589,9 +617,13 @@ Section "Uninstall"
   !insertmacro RefuseStaged staged_kept
   !insertmacro RemoveStaged
   staged_kept:
-  Delete "$INSTDIR\${PREVIOUS}\${SHELL_EXE}"
-  Delete "$INSTDIR\${PREVIOUS}\${BRAIN_EXE}"
+  ; The kept pair goes by its own two names in Setup's own folder: behind a link nothing is
+  ; removed, and a name that is a link goes as itself.
+  !insertmacro RefuseLink "$INSTDIR\${PREVIOUS}" previous_kept
+  System::Call 'kernel32::DeleteFileW(w "$INSTDIR\${PREVIOUS}\${SHELL_EXE}")'
+  System::Call 'kernel32::DeleteFileW(w "$INSTDIR\${PREVIOUS}\${BRAIN_EXE}")'
   RMDir "$INSTDIR\${PREVIOUS}"
+  previous_kept:
   ClearErrors
   !insertmacro PayloadButBrain RemoveFile
   IfErrors failed

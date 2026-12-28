@@ -23,7 +23,7 @@ use crate::coordinator::EraseKey;
 use crate::runtime::Link;
 use crate::runtime::data::DataQueue;
 use crate::test_support::{self, Scratch};
-use crate::update::tests::{Reply, Server, answer, held, named, offer, served, source};
+use crate::update::tests::{Reply, Server, answer, held, named, offer, replace, served, source};
 use crate::update::{FOLDER, OFFER, Source};
 use crate::voice::download::{FetchPhase, Progress};
 
@@ -589,7 +589,7 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
     assert!(!whole.exists(), "nothing newer: the download goes");
     // A newer offer the profile would accept, and no file of its own where the download goes.
     let folder = brain.update.folder.clone();
-    std::fs::write(folder.join(OFFER), offer(5, "9.0.0", &file)).expect("an offer");
+    replace(&folder.join(OFFER), offer(5, "9.0.0", &file).as_bytes());
     for why in ["an offer alone", "a folder in the file's place"] {
         restart(&mut brain, NOW + 120);
         assert_eq!(brain.update.file, UpdateDownload::None, "{why}");
@@ -619,6 +619,60 @@ async fn restart_to_update_is_kept_for_the_quit_that_follows() {
     assert!(!brain.restarts_to_update(), "nobody asked");
     brain.control_offline(ControlToBrain::RestartToUpdate, 1, &mut tap);
     assert!(brain.restarts_to_update());
+    // That connection is lost without its Quit, and another takes its place.
+    let (out, _frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    brain.open(&mut link).expect("a shell connected");
+    assert!(
+        !brain.restarts_to_update(),
+        "kept for another connection's Quit"
+    );
+    brain.close().await;
+}
+
+/// A later answer that offers the same file while it is on its way is the one kept beside it
+/// once it is whole: an install trusts only an offer at least as late as the last answer the
+/// profile accepted. Without `later` the first answer stays, so About says the file is ready
+/// and no start installs it.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn the_answer_kept_beside_a_file_is_the_latest_that_offered_it() {
+    let server = offering("a newer version", vec![served("a newer version")]);
+    let scratch = Scratch::trusted("update-later-answer");
+    let mut brain = updating(&scratch, source(&server), Duration::ZERO);
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let known = view(Some(NOW), Some("9.0.0"), UpdateCheck::Idle);
+
+    assert_eq!(
+        pressed(&mut brain, &mut link, &mut frames).await,
+        with(known.clone(), UpdateDownload::Fetching(0))
+    );
+    let file = brain.update.offer.clone().expect("offered");
+    brain
+        .update_event(brought(6, "9.0.0", Some(&file)), Some(&mut link))
+        .expect("handled");
+    settle(&mut brain, &mut link).await;
+    assert_eq!(
+        fetched(&mut brain, &mut link, &mut frames).await,
+        with(known, UpdateDownload::Ready)
+    );
+    assert_eq!(brain.config.update_state().serial, 6);
+    let folder = brain.update.folder.clone();
+    assert!(
+        crate::update::kept(&folder, 6).is_some(),
+        "ready, with an offer older than the last answer"
+    );
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 2, "the file once");
     brain.close().await;
 }
 
@@ -642,6 +696,7 @@ async fn the_shell_hears_how_much_of_the_download_is_here() {
     brain.update.download = Some(Download {
         task: tokio::spawn(std::future::pending()),
         progress: shown,
+        later: None,
     });
 
     progress.send_modify(|progress| progress.done = 21);
@@ -850,6 +905,7 @@ async fn a_download_belongs_to_the_file_the_last_answer_offered() {
     brain.update.download = Some(Download {
         task,
         progress: shown,
+        later: None,
     });
     offered(&mut brain, "9.0.1", Some(&other));
     tokio::time::sleep(QUIET / 10).await;
@@ -951,6 +1007,7 @@ async fn a_fenced_delete_everything_tells_what_it_ended_and_checks_again_soon() 
     brain.update.download = Some(Download {
         task,
         progress: shown,
+        later: None,
     });
 
     let told = brain.fence_updates();

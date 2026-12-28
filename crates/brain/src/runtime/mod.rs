@@ -1876,6 +1876,8 @@ impl Brain {
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
+        // Restart to update was the last connection's: a Quit on this one is a plain Quit.
+        self.update.restart = false;
         self.tell_update(Some(link)).map_err(|Full| Ended::Lost)?;
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;

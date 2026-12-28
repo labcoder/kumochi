@@ -43,6 +43,8 @@ mod keys;
     reason = "reads and writes this edition's Run value in the user's registry"
 )]
 mod login;
+#[expect(unsafe_code, reason = "shows Windows' own message box")]
+mod repair;
 #[expect(
     unsafe_code,
     reason = "reads the apps' and taskbar's color scheme from the registry"
@@ -158,6 +160,10 @@ impl super::Host for Windows {
         }
     }
 
+    fn repair(sentence: &str) -> bool {
+        repair::ask(sentence)
+    }
+
     fn run(root: Root) -> ExitCode {
         run(root)
     }
@@ -179,12 +185,13 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     })
     .map_err(Refused::exit_code)?;
     // The first act, with the lock held and no brain started: a copy that updates itself hands
-    // a newer version it holds to the brain's one-shot, and ends when Setup runs.
-    if let (Some(_), Some(asked), Some(data)) =
-        (constants::UPDATE_SOURCE, launch.install, data_dir())
-        && startup::installing(&data, constants::UPDATE_SETUP, || run_brain(asked.args()))
-    {
-        return Err(ExitCode::SUCCESS);
+    // a newer version it holds to the brain's one-shot. Every copy ends while Setup runs.
+    if let (Some(asked), Some(data)) = (launch.install, data_dir()) {
+        let wait = constants::UPDATE_INSTALL_WAIT;
+        let install = constants::UPDATE_SOURCE.map(|_| || run_brain(asked.args(), wait));
+        if startup::installing(&data, constants::UPDATE_SETUP, install) {
+            return Err(ExitCode::SUCCESS);
+        }
     }
     Ok((launch, held))
 }

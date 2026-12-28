@@ -792,6 +792,28 @@ async fn extract(
 }
 
 /// Deletes each partial, logging only that one stayed.
+/// Keeps `bytes` as the file `name` in `dir`, a folder a download made, through the storage a
+/// download uses: written whole beside it and then put in its place, so nothing is written
+/// through a link and no reader finds half of it.
+pub(crate) fn keep_whole(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), DownloadError> {
+    let held = create_model_dir(dir).map_err(path_error)?;
+    let parent = held.last().ok_or(DownloadError::ModelPath)?;
+    let (path, part) = (dir.join(name), dir.join(format!("{name}.part")));
+    let mut file = match optional_file(open_model_write(&part))? {
+        Some(file) => resume_model_write(file, &part).map_err(path_error)?,
+        None => create_model_write(&part).map_err(path_error)?,
+    };
+    let written = file.set_len(0).and_then(|()| file.rewind());
+    written
+        .and_then(|()| file.write_all(bytes))
+        .map_err(|_| DownloadError::Io)?;
+    if let Some(old) = optional_file(model_final(&path))? {
+        discard_model(old, parent, &path).map_err(|_| DownloadError::Io)?;
+    }
+    let kept = publish_model(file, parent, &path);
+    kept.map(drop).map_err(|_| DownloadError::Io)
+}
+
 fn discard_all(partials: Vec<(PathBuf, PartialFile)>, parent: &File) {
     for (path, file) in partials {
         if discard_model_partial(file, parent, &path).is_err() {

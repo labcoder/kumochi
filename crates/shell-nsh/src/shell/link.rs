@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
-use kumochi_shell_core::link::{LinkEvent, LinkState, Session, policy, scene_naming};
+use kumochi_shell_core::link::{LinkEvent, LinkState, Refusal, Session, policy, scene_naming};
 use kumochi_shell_core::onboarding::NameAdvance;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Run;
@@ -332,6 +332,9 @@ impl Shell {
                 self.prefs.disconnected();
                 self.save_edited_fields(FIELDS);
                 match state {
+                    // No Retry is offered for a pair an install left mixed: it would start the
+                    // same brain again.
+                    LinkState::Failed if self.failed == Some(Refusal::MixedPair) => Some(Act::Repair),
                     // A link that can't retry ends the shell on its failure, unless that names a
                     // recovery of its own: the dock shows it with nothing offered, and the user quits.
                     LinkState::Failed if !self.link.retries() && copy::has_recovery(self.failed) => {

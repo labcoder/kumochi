@@ -568,6 +568,14 @@ pub const UPDATE_SETUP: &str = "Setup.exe";
 /// The name the Mac's download is kept under: the zipped app.
 pub const UPDATE_ARCHIVE: &str = "app.zip";
 
+/// The file in [`UPDATE_FOLDER`] that stays open, shared with no one, from the moment an install
+/// is decided until the installer has ended. A start that finds it held ends at once.
+pub const UPDATE_LOCK: &str = "install.lock";
+
+/// How long a starting shell waits for the brain's install before it ends that brain and goes on
+/// [guess]: checking the file takes a second or two, and a start is waiting.
+pub const UPDATE_INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How many times the installer is started for one download: About says "the next time" after
 /// the first and "the next version" after the second, so this isn't a tuning key.
 pub const UPDATE_INSTALL_TRIES: u8 = 2;

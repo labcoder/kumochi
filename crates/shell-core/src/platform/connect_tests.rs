@@ -95,6 +95,47 @@ fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
     assert!(outcomes.next().is_none());
 }
 
+/// A power cut between an install's two renames leaves a new shell beside an old brain. Two
+/// brains this shell started itself, one after the other, each say they are another build:
+/// the attempt ends there with its own reason, not at the deadline as a failure Retry could
+/// mend. One such answer alone is an older brain still leaving, and the next start connects.
+#[test]
+fn a_second_started_brain_of_another_build_ends_the_attempt_as_a_mixed_pair() {
+    let launches = std::cell::Cell::new(0);
+    let mut outcomes = [
+        (0, LinkError::BuildMismatch),
+        (0, LinkError::NoBrain),
+        (1, LinkError::BuildMismatch),
+        (1, LinkError::NoBrain),
+        (2, LinkError::BuildMismatch),
+    ]
+    .into_iter();
+    let started = Instant::now();
+    let result = connect_with(
+        started + Duration::from_secs(30),
+        || false,
+        |_| panic!("not quitting"),
+        |_| {
+            let (count, error) = outcomes.next().expect("no attempt after the second");
+            assert_eq!(launches.get(), count);
+            Err(error)
+        },
+        || {
+            launches.set(launches.get() + 1);
+            Ok(|| None)
+        },
+    );
+    assert!(matches!(result, Err(LinkError::MixedPair)));
+    assert_eq!(
+        result.err().map(|error| error.refusal()),
+        Some(Refusal::MixedPair)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "not the deadline"
+    );
+}
+
 fn probe_legs(name: &str) -> [(PipeClient, PipeClient); 2] {
     ["first", "probe"].map(|leg| {
         let name = format!(

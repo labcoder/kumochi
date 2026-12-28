@@ -54,8 +54,9 @@ pub(super) struct Updates {
     download: Option<Download>,
     /// Where it stands once nothing is on its way.
     file: UpdateDownload,
-    /// The person chose Restart to update: the Quit that follows ends with a fresh shell.
-    restart: bool,
+    /// The person chose Restart to update: the Quit that follows on that connection ends with a
+    /// fresh shell.
+    pub(super) restart: bool,
 }
 
 impl std::fmt::Debug for Updates {
@@ -68,6 +69,9 @@ impl std::fmt::Debug for Updates {
 struct Download {
     task: JoinHandle<Result<(), DownloadError>>,
     progress: watch::Receiver<Progress>,
+    /// A later answer that offered this same file: once the file is whole it is kept beside it
+    /// in the first one's place, since an install trusts only the latest.
+    later: Option<Vec<u8>>,
 }
 
 impl Drop for Download {
@@ -208,7 +212,11 @@ impl Updates {
         let Some(source) = self.source.clone() else {
             return;
         };
-        if self.download.is_some() || self.file == UpdateDownload::Refused {
+        if let Some(download) = &mut self.download {
+            download.later = Some(signed);
+            return;
+        }
+        if self.file == UpdateDownload::Refused {
             return;
         }
         let (progress, shown) = watch::channel(Progress {
@@ -224,6 +232,7 @@ impl Updates {
         self.download = Some(Download {
             task,
             progress: shown,
+            later: None,
         });
     }
 }
@@ -348,7 +357,8 @@ impl Brain {
         result: Result<(), DownloadError>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        self.update.download = None;
+        let download = self.update.download.take();
+        let later = download.and_then(|mut download| download.later.take());
         self.update.file = match result {
             Ok(()) => UpdateDownload::Ready,
             Err(DownloadError::NoSpace { .. }) => UpdateDownload::NoSpace,
@@ -357,6 +367,9 @@ impl Brain {
         };
         if let Err(error) = result {
             tracing::warn!(?error, "the newer version wasn't downloaded");
+        } else if let (Some(signed), Some(file)) = (later, self.update.offer.clone()) {
+            // The file is whole, so this only reads it once more and keeps the later answer.
+            self.update.fetch(&file, signed);
         }
         self.tell_update(link)
     }

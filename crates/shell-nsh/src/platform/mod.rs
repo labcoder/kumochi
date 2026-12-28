@@ -247,6 +247,12 @@ pub(crate) trait Host {
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
     fn watch_normal_windows(_windows: impl Fn() -> NormalWindows + Clone + 'static) {}
 
+    /// Shows `sentence` in the system's own box with OK and Cancel and waits for the answer, off
+    /// the engine thread: whether OK was chosen. Only Windows' install can leave a mixed pair.
+    fn repair(_sentence: &str) -> bool {
+        false
+    }
+
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();

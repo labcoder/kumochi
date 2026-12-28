@@ -181,7 +181,7 @@ pub fn launch_detached(_: &Path, _: &[&str], _: &[(&str, &str)]) -> io::Result<C
 ///
 /// # Errors
 /// Returns `Unsupported` without creating a process.
-pub fn run_installer(_: &Path, _: &std::fs::File) -> io::Result<()> {
+pub fn run_installer(_: &Path, _: &std::fs::File, _: std::fs::File) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

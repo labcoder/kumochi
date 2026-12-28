@@ -497,21 +497,40 @@ jobs:
           Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
 
           # Kumochi updating itself: its brain starts Setup like this once a download has passed its
-          # check. Setup then opens Kumochi again however it ended, told not to install at that start;
-          # Start-Process would wait for that Kumochi too, so Setup alone is waited for.
-          function Update($reopens = $true, $folder = $installed, $hold, $share) {
-            $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /UPDATE /D=$folder" -PassThru
+          # check, with the install's lock open to no one else and handed on to Setup, the only thing
+          # Setup inherits that matters here. Setup then opens Kumochi again however it ended, told not
+          # to install at that start. `$during` runs while Setup works, and `$took` says how long it did.
+          $lock = "$userData\updates\install.lock"
+          function Locked { try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Dispose(); $false } catch { $true } }
+          function Update($reopens = $true, $folder = $installed, $hold, $share, $during) {
+            $null = New-Item (Split-Path $lock) -ItemType Directory -Force
+            $mine = [IO.FileStream]::new($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
+            $start = [Diagnostics.ProcessStartInfo]::new("$package\Kumochi-Setup.exe", "/S /UPDATE /D=$folder")
+            $start.UseShellExecute = $false
+            $began = Get-Date
+            $setup = [Diagnostics.Process]::Start($start)
+            $mine.Dispose()
             # A virus scanner's hold on a new program, from when it is unpacked until Setup ends.
             $held = $null
             while ($hold -and -not $held -and -not $setup.HasExited) {
               try { $held = [IO.File]::Open("$folder\Kumochi.update\$hold", 'Open', 'Read', $share) } catch {}
             }
-            if (-not $setup.WaitForExit(120000)) { $setup.Kill(); throw 'failed: an update still ran after 120 s' }
+            if ($during) { & $during }
+            # Setup has no wait without an end. One that goes on is ended here, so the rest is still tried.
+            $ended = $setup.WaitForExit(120000)
+            Assert $ended 'an update ends by itself within 120 s'
+            if (-not $ended) {
+              $setup.Kill()
+              $setup.WaitForExit()
+              Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            }
+            $script:took = [int]((Get-Date) - $began).TotalSeconds
             if ($hold) { Assert $held "something held the new $hold"; if ($held) { $held.Dispose() } }
             if ($reopens) {
               for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
               $line = (Get-CimInstance Win32_Process -Filter "Name = 'kumochi.exe'").CommandLine
               Assert ($line -eq "`"$installed\kumochi.exe`" --after-update") "an update opens Kumochi again, told not to install (it ran: $line)"
+              Assert (-not (Locked)) "and the install's lock is free while that Kumochi runs"
               Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
               Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
               # Windows can keep a stopped program's file a moment longer than its process.
@@ -547,24 +566,47 @@ jobs:
           $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=45000' -PassThru
           Start-Sleep 5
           Assert ((Update $false) -eq 2) 'an update gives up on a Kumochi that stays open'
+          Assert ($took -ge 13) "after waiting its 15 s for it (Setup ran for $took s)"
           Assert (-not $app.HasExited) 'which was open all that time'
           Assert ((Files $installed) -eq $old) 'and replaces nothing'
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           Assert ((Update $false "$env:RUNNER_TEMP\No Kumochi") -eq 2) "an update is refused where Kumochi isn't installed"
           Assert (-not (Test-Path "$env:RUNNER_TEMP\No Kumochi")) 'and makes nothing there'
+          # Setup stops before its wait for Kumochi, which is still closing: a copy's record in the
+          # staging folder is such a stop. Opened beside the one that is closing, Kumochi would end
+          # at once, so Setup opens it only when that one has gone.
+          $null = New-Item "$installed\Kumochi.update" -ItemType Directory
+          Set-Content "$installed\Kumochi.update\Kumochi.install.ini" 'not staged by Setup'
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=8000' -PassThru
+          Start-Sleep 3
+          Assert ((Update) -eq 2) 'an update that stops early opens Kumochi again once the closing one has gone'
+          Assert ($app.HasExited -and $took -ge 4) "which it waited for (Setup ran for $took s)"
+          Remove-Item "$installed\Kumochi.update" -Recurse
           # Closed to everyone, a new program can't be started; open to readers, it can't be put in place.
           $rest = Files $installed 'kumochi.exe'
           Assert ((Update $true $installed 'kumochi.exe' 'None') -eq 2) "an update fails when a new kumochi.exe can't be started"
           Assert ((Files $installed 'kumochi.exe') -eq $rest) 'and replaces and keeps nothing'
+          # The shell an update replaces, told from the new one by bytes after its end, which Windows
+          # doesn't load.
+          Add-Content "$installed\kumochi.exe" 'an older kumochi.exe' -NoNewline
+          $shell = (Get-FileHash "$installed\kumochi.exe").Hash
           Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite') -eq 2) "an update stops when a new kumochid.exe can't be put in place"
+          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -eq $shell) 'and puts the shell it kept back beside the brain that stayed'
           Assert ((Get-Content "$installed\LICENSE.txt" -TotalCount 1) -ne 'an older LICENSE.txt') 'by then the files before it are the new ones'
           Assert (Test-Path "$installed\Kumochi.previous\kumochid.exe") 'and the pair it began to replace is kept'
           # The update below is the repair: every file the new one, and nothing staged left.
           # Older bytes in the pair's place show which pair is kept.
+          # One of the kept pair's names is a link to a file that isn't Setup's.
           $pair = 'kumochi.exe', 'kumochid.exe'
           $null = Age $installed $pair
+          $outside = "$env:RUNNER_TEMP\not-kumochi.txt"
+          Set-Content $outside "not Kumochi's"
+          Remove-Item "$installed\Kumochi.previous\kumochi.exe"
+          $null = New-Item "$installed\Kumochi.previous\kumochi.exe" -ItemType SymbolicLink -Target $outside
           Assert ((Update) -eq 0) 'Kumochi updates itself'
+          Assert ((Get-Content $outside) -eq "not Kumochi's") "a link in a kept program's place isn't written through"
+          Assert (-not (Get-Item "$installed\Kumochi.previous\kumochi.exe").LinkType) 'and gives way to the kept program'
           foreach ($name in $pair) {
             Assert ((Get-Content "$installed\Kumochi.previous\$name") -eq "an older $name") "the $name it replaced is kept beside the new one"
           }
@@ -580,6 +622,59 @@ jobs:
             $kept = (Get-Item "$apps\$edition").GetValue('') -eq 'mine' -and (Get-Content "$start\$edition.lnk") -eq 'mine'
             Assert $kept "$edition keeps its entries"
           }
+
+          # The kept pair's folder is a link to a folder that isn't Setup's: nothing behind it is
+          # written by an update or removed by the uninstaller.
+          $other = "$env:RUNNER_TEMP\Not Kumochi"
+          $null = New-Item $other -ItemType Directory
+          foreach ($name in $pair) { Set-Content "$other\$name" "not Kumochi's" }
+          $theirs = Files $other
+          $null = New-Item "$installed\Kumochi.previous" -ItemType Junction -Target $other
+          Assert ((Update) -eq 2) "an update is refused when the kept pair's folder is a link"
+          Assert ((Files $other) -eq $theirs) 'and writes nothing behind it'
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          $null = Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed"
+          Assert (-not (Test-Path "$installed\kumochi.exe")) "the uninstaller removes Kumochi beside a kept pair's folder that is a link"
+          Assert ((Files $other) -eq $theirs) 'and removes nothing behind it'
+          (Get-Item "$installed\Kumochi.previous").Delete()
+          Remove-Item $installed -Recurse -ErrorAction SilentlyContinue
+          Assert ((Install) -eq 0) 'Setup installs again'
+
+          # One owner until Setup ends, and no wait without an end. A new program that never answers
+          # Setup's check takes the staged shell's place while Setup waits for the open Kumochi to
+          # close. While Setup waits for its answer, the uninstaller and a second start both find the
+          # install's lock held.
+          Set-Content "$env:RUNNER_TEMP\waits.rs" 'fn main() { std::thread::sleep(std::time::Duration::from_secs(3600)) }'
+          rustc "$env:RUNNER_TEMP\waits.rs" -o "$env:RUNNER_TEMP\waits.exe"
+          $old = Files $installed
+          $app = Start-Process "$installed\kumochi.exe" -PassThru
+          Start-Sleep 5
+          $staged = "$installed\Kumochi.update"
+          function Asked { Get-Process kumochi -ErrorAction SilentlyContinue | Where-Object Path -eq "$staged\kumochi.exe" }
+          $code = Update $true $installed $null $null {
+            for ($try = 0; -not (Test-Path "$staged\Uninstall.exe") -and $try -lt 240; $try++) { Start-Sleep -Milliseconds 250 }
+            Copy-Item "$env:RUNNER_TEMP\waits.exe" "$staged\kumochi.exe" -Force
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            for ($try = 0; -not (Asked) -and $try -lt 80; $try++) { Start-Sleep -Milliseconds 250 }
+            Assert (Asked) 'an update goes on when the open Kumochi closes within its 15 s, and asks the new program'
+            Assert (Locked) "the install's lock is held while Setup works"
+            Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+            Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller doesn't remove a Kumochi that is being updated"
+            $whole = Test-Path "$installed\kumochi.exe"
+            Assert ($whole -and (Test-Path "$installed\kumochid.exe")) 'and removes nothing'
+            if ($whole) {
+              $again = Start-Process "$installed\kumochi.exe" -PassThru
+              $quiet = $again.WaitForExit(15000) -and $again.ExitCode -eq 0
+              Assert $quiet 'Kumochi started again while Setup works ends at once'
+              Assert (-not (Get-Process kumochid -ErrorAction SilentlyContinue)) 'and starts no brain'
+              if (-not $quiet) { Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Where-Object Path -like "$installed\kumochi*.exe" | Stop-Process -Force }
+            }
+            Assert (Asked) 'all that while Setup still waited for the new program'
+          }
+          Assert ($code -eq 2) 'an update gives up on a new program that never answers its check'
+          Assert ($took -ge 25 -and $took -lt 100) "after its 30 s (Setup ran for $took s)"
+          Assert (-not (Asked)) 'and ends that program first'
+          Assert ((Files $installed) -eq $old) 'and replaces and keeps nothing'
           if ($script:failed) { throw "$($script:failed) checks failed" }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() }}

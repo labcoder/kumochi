@@ -424,6 +424,15 @@ async fn a_whole_older_file_goes_when_the_next_one_is_fetched() {
     assert!(held(&scratch, b"uvwxyz").0.exists());
 }
 
+/// Puts `bytes` where the kept file `path` is, as another program of this account could: the
+/// kept one is sealed, so it goes first, and what replaces it is sealed as it was.
+pub(crate) fn replace(path: &std::path::Path, bytes: &[u8]) {
+    let kept = std::fs::metadata(path).expect("the file").permissions();
+    std::fs::remove_file(path).expect("removed");
+    std::fs::write(path, bytes).expect("other bytes");
+    std::fs::set_permissions(path, kept).expect("as it was");
+}
+
 /// What an install finds in `scratch`, asked as `asked`: where the installer it would run is and
 /// what the handle it is given reads, or none when it runs nothing. Each call reads the
 /// settings afresh, as each start does.
@@ -435,13 +444,18 @@ fn installed(scratch: &Scratch, asked: Install) -> Option<(PathBuf, Vec<u8>)> {
         .join(kumochi_protocol::constants::SESSION_LOCK);
     let profile = crate::profile_lock(&lock).expect("the profile");
     let mut ran = None;
-    let started = install(&scratch.config(), &profile, asked, |path, mut held| {
-        let mut bytes = Vec::new();
-        held.rewind()?;
-        held.read_to_end(&mut bytes)?;
-        ran = Some((path.to_owned(), bytes));
-        Ok(())
-    });
+    let started = install(
+        &scratch.config(),
+        &profile,
+        asked,
+        |path, mut held, _lock| {
+            let mut bytes = Vec::new();
+            held.rewind()?;
+            held.read_to_end(&mut bytes)?;
+            ran = Some((path.to_owned(), bytes));
+            Ok(())
+        },
+    );
     assert_eq!(started, ran.is_some());
     ran
 }
@@ -520,22 +534,147 @@ async fn the_installer_runs_only_for_the_file_the_signed_offer_names() {
         ),
         (signed.to_ascii_uppercase(), "not signed"),
     ] {
-        std::fs::write(&kept_offer, unsigned).expect("replaced");
+        replace(&kept_offer, &unsigned);
         assert_eq!(installed(&scratch, Install::Start), None, "{why}");
     }
+    let sealed = std::fs::metadata(&kept_offer)
+        .expect("the offer")
+        .permissions();
     std::fs::remove_file(&kept_offer).expect("removed");
     assert_eq!(installed(&scratch, Install::Start), None, "no offer");
     std::fs::write(&kept_offer, &signed).expect("put back");
-    let kept = std::fs::metadata(&whole).expect("the file").permissions();
-    std::fs::remove_file(&whole).expect("removed");
-    std::fs::write(&whole, b"abcdeX").expect("other bytes");
-    std::fs::set_permissions(&whole, kept).expect("as it was");
+    std::fs::set_permissions(&kept_offer, sealed).expect("as it was");
+    replace(&whole, b"abcdeX");
     assert_eq!(installed(&scratch, Install::Start), None, "other bytes");
     assert_eq!(
         scratch.config().update_state(),
         state(0, None),
         "not counted"
     );
+}
+
+/// Delete everything comes first. While an erase is owed, whichever it does with the speech
+/// models, or its markers can't be read as one erase, neither a start nor Restart to update
+/// runs the installer, and no try is counted. Without the look at the marker in `install` a
+/// newer version's Setup would run before the erase the person asked for.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn nothing_is_installed_while_an_erase_is_owed() {
+    use crate::erase::Models;
+
+    let server = Server::start(vec![served("abcdef"), served("abcdef")]);
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    for (first, then) in [
+        (Models::Keep, Models::Remove),
+        (Models::Remove, Models::Keep),
+    ] {
+        let scratch = Scratch::trusted("update-erase-owed");
+        assert_eq!(fetch(&source(&server), &scratch, &file, 6).await, Ok(()));
+        for (models, why) in [(first, "an erase is owed"), (then, "two erases at once")] {
+            let lock = scratch
+                .dir()
+                .join(kumochi_protocol::constants::SESSION_LOCK);
+            let profile = crate::profile_lock(&lock).expect("the profile");
+            crate::erase::mark_profile(&profile, models).expect("marked");
+            drop(profile);
+            for asked in [Install::Start, Install::Pressed] {
+                assert_eq!(installed(&scratch, asked), None, "{why}, {first:?} first");
+            }
+        }
+        let counted = scratch.config().update_state().tried;
+        assert_eq!(counted, None, "a try was counted");
+    }
+}
+
+/// One owner until Setup ends. The installer is given the lock to inherit, and while anything
+/// holds it a start counts no try and runs nothing, pressed or not. Once it is let go the next
+/// start installs. Without the lock a second start would run a second Setup beside the first
+/// and spend the file's last try.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_start_while_the_installer_lives_counts_nothing_and_runs_nothing() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-one-owner");
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch(&source(&server), &scratch, &file, 6).await, Ok(()));
+    let lock = scratch
+        .dir()
+        .join(kumochi_protocol::constants::SESSION_LOCK);
+    let profile = crate::profile_lock(&lock).expect("the profile");
+    let mut setup = None;
+    let started = install(&scratch.config(), &profile, Install::Start, |_, _, lock| {
+        setup = Some(lock);
+        Ok(())
+    });
+    assert!(started && setup.is_some(), "the first start installs");
+    drop(profile);
+
+    let once = scratch.config().update_state();
+    assert_eq!(once.tried, Some((file.sha256.clone(), 1)));
+    for asked in [Install::Start, Install::Pressed] {
+        assert_eq!(installed(&scratch, asked), None, "while Setup lives");
+    }
+    assert_eq!(scratch.config().update_state(), once, "a try was counted");
+    drop(setup);
+    assert!(installed(&scratch, Install::Start).is_some(), "Setup ended");
+}
+
+/// The signed offer and the installer's folder go through the storage a download uses. An
+/// offer that is another name of a file outside is replaced, never written into; the offer is
+/// put in place whole, with nothing left beside it; and a file whose folder is a link to one
+/// outside is neither called ready nor run. With a plain write the file outside would get the
+/// offer's bytes, and with a look at the file alone the link's folder would pass.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn the_offer_and_the_installers_folder_go_through_no_link() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-offer-linked");
+    let source = source(&server);
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
+    let folder = scratch.dir().join(FOLDER);
+    let (kept_offer, outside) = (folder.join(OFFER), scratch.dir().join("outside"));
+    let signed = std::fs::read(&kept_offer).expect("the offer");
+
+    std::fs::write(&outside, b"not Kumochi's").expect("a file outside");
+    std::fs::remove_file(&kept_offer).expect("removed");
+    std::fs::hard_link(&outside, &kept_offer).expect("another name for it");
+    let again = fetch(&source, &scratch, &file, 6).await;
+    let refused = Err(DownloadError::ModelPath);
+    assert!(again.is_ok() || again == refused, "{again:?}");
+    let other = std::fs::read(&outside).expect("the file outside");
+    assert_eq!(other, b"not Kumochi's", "written through the offer's name");
+    std::fs::remove_file(&kept_offer).expect("removed");
+    assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
+    assert_eq!(std::fs::read(&kept_offer).expect("the offer"), signed);
+    assert!(
+        !folder.join(format!("{OFFER}.part")).exists(),
+        "a part stays"
+    );
+    assert!(super::kept(&folder, 0).is_some(), "whole and offered");
+
+    let (own, moved) = (folder.join(&file.sha256), scratch.dir().join("moved"));
+    std::fs::rename(&own, &moved).expect("moved outside");
+    crate::platform::test_symlink_dir(&moved, &own).expect("a link of the test's own");
+    assert!(super::kept(&folder, 0).is_none(), "ready behind a link");
+    assert_eq!(
+        installed(&scratch, Install::Start),
+        None,
+        "run behind a link"
+    );
+    assert_eq!(scratch.config().update_state().tried, None, "counted");
 }
 
 /// Every way a download ends without a file, and nothing of it is kept where what came isn't

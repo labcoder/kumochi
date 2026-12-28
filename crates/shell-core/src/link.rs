@@ -910,6 +910,8 @@ pub enum Refusal {
     EraseOwed,
     /// The attempt's deadline passed.
     Expired,
+    /// The brain beside this shell is another build: an install stopped between the two.
+    MixedPair,
     /// Any other connection failure.
     Connect,
     /// The connection was lost once connected.

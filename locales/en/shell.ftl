@@ -724,6 +724,7 @@ about-update-yesterday = Up to date · checked yesterday at { $when }
 about-update-on = Up to date · checked { $when }
 about-update-off = Updates are off. { $app } doesn't check or download.
 about-update-get = Get the latest version ↗
+update-repair = The last update didn't finish. Run Kumochi Setup again to repair it. Your chats and settings stay. Choose OK to open the download page.
 about-update-failed = Couldn't check for updates
 about-update-failed-help = You're offline, or the update check got no answer.
 about-update-downloading = Downloading { $version } · { $percent }%

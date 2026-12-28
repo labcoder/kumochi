@@ -16,14 +16,13 @@ use kumochi_protocol::update::{
 };
 use reqwest::header::ACCEPT_ENCODING;
 use ring::signature::{ED25519, UnparsedPublicKey};
-use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use url::Url;
 
 use crate::config::Config;
 use crate::platform::{self, TrustDiagnostics};
-use crate::voice::download::{DownloadError, Downloader, Progress, Wanted, hash_matches};
+use crate::voice::download::{DownloadError, Downloader, Progress, Wanted, keep_whole};
 
 /// The most redirects one check follows.
 const MAX_REDIRECTS: usize = 5;
@@ -36,6 +35,11 @@ pub(crate) const FOLDER: &str = constants::UPDATE_FOLDER;
 /// The file in [`FOLDER`] that holds the signed answer whose file is whole there. An install
 /// reads it again and trusts its signature: nothing else a profile keeps says what to run.
 pub(crate) const OFFER: &str = "offer";
+
+/// The file in [`FOLDER`] an install owns from its decision until Setup has ended: the brain
+/// opens it alone and Setup inherits it. While it is held nothing else installs, counts a try
+/// or uninstalls, and a start ends at once, since Setup opens Kumochi again.
+pub(crate) const LOCK: &str = constants::UPDATE_LOCK;
 
 /// The version of this copy.
 pub(crate) fn running() -> Version {
@@ -253,8 +257,7 @@ impl Source {
         Downloader::for_update(folder.clone(), self.clone())?
             .fetch_wanted(&[wanted], file.size.saturating_mul(2), progress, &cancel)
             .await?;
-        let _held = hold(&folder).map_err(|_| DownloadError::ModelPath)?;
-        std::fs::write(folder.join(OFFER), signed).map_err(|_| DownloadError::Io)
+        keep_whole(&folder, OFFER, signed)
     }
 }
 
@@ -264,7 +267,7 @@ impl Source {
 fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
     let mut signed = Vec::new();
     let most = u64::try_from(MAX_BYTES).ok()? + 1;
-    let offer = std::fs::File::open(folder.join(OFFER)).ok()?;
+    let offer = platform::model_file(&folder.join(OFFER)).ok()?;
     offer.take(most).read_to_end(&mut signed).ok()?;
     let answer = Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()?;
     let file = answer.newer(&running(), &system())?.clone();
@@ -274,32 +277,28 @@ fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
 
 /// The newer version an earlier run left whole in `folder`, for a brain to say so from its
 /// start: what the signed offer names, when a file is where a download is put only once it
-/// passed its check. Nothing is read or hashed here; an install checks it all again.
+/// passed its check, in a folder that is the download's own. Nothing is read or hashed here; an
+/// install checks it all again.
 pub(crate) fn kept(folder: &Path, accepted: u64) -> Option<(Version, File)> {
     let _held = hold(folder).ok()?;
     let (version, file, path) = offered(folder, accepted)?;
-    let whole = std::fs::symlink_metadata(path).ok()?;
-    whole.is_file().then_some((version, file))
+    platform::ModelFiles::open(path.parent()?, &[platform::UPDATE_FILE]).ok()?;
+    Some((version, file))
 }
 
-/// Opens `file`, the download kept at `path`, so that nothing changes it before it runs: none
-/// unless it has the size and SHA-256 the signed offer names, read from the handle this returns.
-fn whole(file: &File, path: &Path) -> Option<std::fs::File> {
-    let mut held = platform::model_file(path).ok()?;
-    let (mut hash, mut size, mut chunk) = (Sha256::new(), 0, vec![0; 64 * 1024]);
-    loop {
-        let read = held.read(&mut chunk).ok()?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&chunk[..read]);
-        size += u64::try_from(read).ok()?;
-    }
-    (size == file.size && hash_matches(hash, &file.sha256)).then_some(held)
+/// Opens `file`, the download kept at `path`, with every folder above it held, so that nothing
+/// changes it before it runs: none unless it has the size and SHA-256 the signed offer names,
+/// read from the handle this returns.
+fn whole(file: &File, path: &Path) -> Option<platform::ModelFiles> {
+    let mut held = platform::ModelFiles::open(path.parent()?, &[platform::UPDATE_FILE]).ok()?;
+    platform::check_pin(held.files.first_mut()?, file.size, &file.sha256, None).ok()?;
+    Some(held)
 }
 
 /// Starts the installer for the newer version `profile` holds, with `run`, which is given the
-/// file and the handle that holds it: true once it runs. This is the moment of use, so
+/// file, the handle that holds it and the [`LOCK`] for the installer to inherit: true once it
+/// runs. Nothing is looked at while an erase is owed or its marker can't be read: Delete
+/// everything comes first. Nor while another install holds the lock. This is the moment of use, so
 /// everything is asked again here: the switch unless the person pressed Restart to update, the
 /// signed offer ([`offered`]) and the file's size and SHA-256 ([`whole`]). A file whose
 /// installer was started [`constants::UPDATE_INSTALL_TRIES`] times already is left for the
@@ -309,13 +308,17 @@ pub(crate) fn install(
     config: &Config,
     profile: &platform::SessionLock,
     asked: Install,
-    run: impl FnOnce(&Path, &std::fs::File) -> std::io::Result<()>,
+    run: impl FnOnce(&Path, &std::fs::File, std::fs::File) -> std::io::Result<()>,
 ) -> bool {
-    if asked == Install::Start && !config.auto_update() {
+    let owed = crate::erase::owed_profile(profile);
+    if !matches!(owed, Ok(None)) || asked == Install::Start && !config.auto_update() {
         return false;
     }
     let (mut state, folder) = (config.update_state(), profile.data_dir().join(FOLDER));
     let Ok(_held) = hold(&folder) else {
+        return false;
+    };
+    let Ok(lock) = platform::open_alone(&folder.join(LOCK)) else {
         return false;
     };
     let Some((_, file, path)) = offered(&folder, state.serial) else {
@@ -333,5 +336,5 @@ pub(crate) fn install(
     let counted = config
         .stage_update(&state)
         .and_then(|pending| pending.write_for(profile));
-    counted.is_ok() && run(&path, &held).is_ok()
+    counted.is_ok() && run(&path, &held.files[0], lock).is_ok()
 }

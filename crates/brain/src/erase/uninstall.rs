@@ -73,7 +73,9 @@ pub(crate) fn run<S: CredentialStore>(
     }
     let held = files.hold_folder(local).map_err(|_| Stopped::Unknown)?;
     // The profile lock keeps every brain out. A shell holds its own lock even with no brain.
-    if shell_runs(&files).map_err(|_| Stopped::Unknown)? {
+    // Setup holds an update's lock while it replaces the programs this uninstall would remove.
+    let update = local.join(crate::update::FOLDER).join(crate::update::LOCK);
+    if shell_runs(&files).map_err(|_| Stopped::Unknown)? || locked(&update) {
         return Err(Stopped::Open);
     }
     let mut left = connections(&files, lock, &open, service);
@@ -126,21 +128,23 @@ pub(crate) fn run<S: CredentialStore>(
     Ok(left)
 }
 
-/// Whether a shell holds its lock. One that can't be opened or tried may be held, so it counts.
+/// Whether a shell holds its lock.
 fn shell_runs(files: &EraseFiles<'_>) -> Result<bool, Untrusted> {
     for name in files.names(files.local())? {
         let name = name?;
-        if name.to_str().is_some_and(shell_lock_name) {
-            let held = match File::open(files.local().join(&name)) {
-                Ok(lock) => lock.try_lock().is_err(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
-            };
-            if held {
-                return Ok(true);
-            }
+        if name.to_str().is_some_and(shell_lock_name) && locked(&files.local().join(&name)) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the lock at `path` is held. One that can't be opened or tried may be held, so it counts.
+fn locked(path: &Path) -> bool {
+    match File::open(path) {
+        Ok(lock) => lock.try_lock().is_err(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// Removes the profile's connections, each kind even when another stays, and proves them gone. An

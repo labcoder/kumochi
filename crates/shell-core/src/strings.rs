@@ -673,6 +673,7 @@ texts! {
     AboutUpdateOn => "about-update-on",
     AboutUpdateOff => "about-update-off",
     AboutUpdateGet => "about-update-get",
+    UpdateRepair => "update-repair",
     AboutUpdateFailed => "about-update-failed",
     AboutUpdateFailedHelp => "about-update-failed-help",
     AboutUpdateDownloading => "about-update-downloading",
