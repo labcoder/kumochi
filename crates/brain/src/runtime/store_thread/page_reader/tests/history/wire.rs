@@ -315,6 +315,7 @@ fn compact_quoted_reply(store: &mut Store, quote: &str) {
                 connection: ConnectionTag(0),
                 help_instructions: None,
             }),
+            picture_models: Vec::new(),
             compact_at: 0,
         },
         ContextTuning::default(),

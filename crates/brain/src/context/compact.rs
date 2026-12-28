@@ -8,24 +8,22 @@ use kumochi_protocol::constants::DISPLAY_NAME;
 use kumochi_protocol::message::{EventId, ThreadId, ThreadKind};
 
 use super::bound::{escaped, fixed_bytes, item_bytes};
-use super::build::{fill, render};
+use super::build::{HistoryWindow, earlier, fill, render};
 use super::{
-    Body, BuildError, Built, InputItem, Item, ModelRequest, Origin, Role, RunSnapshot, Summary,
-    note_item, summary_item,
+    BOUND, Body, BuildError, Built, InputItem, Item, ModelRequest, Origin, PictureRecipient, Role,
+    RunSnapshot, Summary, note_item, summary_item,
 };
-use crate::store::Generation;
 use crate::store::context::{Snapshot, Speaker};
+use crate::store::{Generation, Reader, StoreError};
 
 const SUMMARY_PROMPT: &str = include_str!("../../prompts/summary.md");
-/// The uncovered backlog, in estimated tokens, at which a task compacts after a run [guess].
+/// Extra history beyond the newest runs, in estimated tokens [guess].
 pub(crate) const COMPACT_AT: u64 = 24_000;
 /// The default background compaction input budget, in estimated bytes.
 #[cfg(test)]
 pub(crate) const SUMMARY_INPUT: usize = 96 * 1024;
 /// The longest summary stored, in bytes [guess].
 pub(crate) const MAX_SUMMARY: usize = 8 * 1024;
-/// Bytes per estimated token, until the catalog carries context sizes [guess].
-const BYTES_PER_TOKEN: u64 = 4;
 
 /// A summary request, the events the summary will cover and the deletion generation it was read
 /// in.
@@ -36,8 +34,8 @@ pub(crate) struct Compaction {
     pub(crate) built: Built,
 }
 
-/// The background summary request for `thread`, once its uncovered backlog reaches `compact_at`
-/// estimated tokens. It takes the longest prefix of eligible whole runs that fits the input
+/// The background summary request for `thread`, once its history spills out of the replay window.
+/// It takes the longest prefix of eligible whole runs that fits the input
 /// estimate: JSON-escaped strings plus fixed body and item allowances, not provider wire bytes.
 /// The estimate includes instructions, the previous summary and the closing message. Coverage
 /// starts at the previous summary or the first included run and ends at the last included run.
@@ -51,6 +49,7 @@ pub(crate) fn compaction(
     run: &RunSnapshot,
     thread: ThreadId,
     compact_at: u64,
+    picture: Option<&PictureRecipient>,
 ) -> Result<Option<Compaction>, BuildError> {
     let Some(generation) = owned(snapshot, run, thread)? else {
         return Ok(None);
@@ -58,13 +57,12 @@ pub(crate) fn compaction(
     let previous = snapshot.summary(thread)?;
     let after = previous.as_ref().map(|summary| summary.last);
     let uncovered = snapshot.uncovered(thread, after)?;
-    let backlog = uncovered.iter().map(|run| run.bytes).sum::<u64>() / BYTES_PER_TOKEN;
     let tuning = snapshot.tuning();
     let eligible = &uncovered[..uncovered.len().saturating_sub(tuning.raw_runs)];
     let Some(newest) = eligible.last() else {
         return Ok(None);
     };
-    if backlog < compact_at {
+    if !overflowed(snapshot, run, thread, after, compact_at, picture)? {
         return Ok(None);
     }
     let (said, unread) = snapshot.span(thread, after, newest.last, tuning.summary_input)?;
@@ -153,6 +151,42 @@ pub(crate) fn compaction(
             sources: sources.into_iter().collect(),
         },
     }))
+}
+
+/// Measure what the next turn could replay. Only the separate text span goes to the summarizer.
+fn overflowed(
+    snapshot: &Snapshot<'_>,
+    run: &RunSnapshot,
+    thread: ThreadId,
+    after: Option<EventId>,
+    compact_at: u64,
+    picture: Option<&PictureRecipient>,
+) -> Result<bool, StoreError> {
+    if compact_at == 0 {
+        return Ok(true);
+    }
+    let (items, stopped) = snapshot.newest(thread, Reader::Cloud, after, BOUND)?;
+    if stopped {
+        return Ok(true);
+    }
+    let tuning = snapshot.tuning();
+    let mut notes = snapshot.notes(thread, after, tuning.notes)?;
+    let mut window = HistoryWindow::new(tuning.raw_runs, compact_at);
+    for segment in items.chunk_by(|a, b| a.run == b.run).rev() {
+        snapshot.check()?;
+        let rendered = earlier(
+            snapshot,
+            run,
+            segment,
+            picture,
+            &mut notes,
+            &mut BTreeSet::new(),
+        )?;
+        if !window.take(rendered.iter().map(item_bytes).sum()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The model's answer as a summary: trimmed, cut to `max` bytes on a character boundary. `None`

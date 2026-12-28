@@ -20,6 +20,7 @@ use crate::test_support::Scratch;
 const TIME: &str = "Tuesday 4 November 2026, 09:30";
 
 mod app;
+mod history_window;
 mod image;
 mod key_rounds;
 mod local;
@@ -1212,12 +1213,12 @@ fn an_oversized_summary_or_turn_ends_with_too_large() {
 }
 
 #[test]
-fn at_most_the_newest_eight_runs_stay_raw_and_a_dropped_runs_sources_dont_count() {
+fn an_older_exchange_over_the_extra_budget_takes_its_sources_with_it() {
     let mut world = world("ctx-runs");
     let main = world.main;
     let (b, _) = world.run(None, "b text", None);
     let b_ids = world.events(b);
-    let (_, first) = world.run(Some(main), "ask 0", None);
+    let (_, first) = world.run(Some(main), &"a".repeat(96_000), None);
     let first_event = *world.events(main).last().expect("an event");
     // A gap of b's events keeps the first run's history items before the next run's.
     world.run(Some(b), "gap", None);
@@ -1270,6 +1271,7 @@ fn tuned_context_keeps_two_raw_runs_and_truncates_an_older_reference() {
             .unwrap()
             .with_tuning(crate::config::tuning::ContextTuning {
                 raw_runs: 2,
+                compact_at: 1,
                 reread: 16_384,
                 ..Default::default()
             });
@@ -1483,7 +1485,7 @@ impl World {
     fn compact(&self, run: &RunSnapshot, thread: ThreadId, compact_at: u64) -> Option<Compaction> {
         let reader = Connection::open(self.scratch.db()).expect("reader");
         let snapshot = Snapshot::begin(&reader).expect("snapshot");
-        compaction(&snapshot, run, thread, compact_at).expect("read")
+        compaction(&snapshot, run, thread, compact_at, None).expect("read")
     }
 }
 
@@ -1495,9 +1497,9 @@ fn compaction_waits_for_the_backlog_and_keeps_the_newest_eight_runs_raw() {
     let (task, _) = world.run(None, &"a".repeat(400), Some(&"b".repeat(400)));
     world.runs(task, 8, 400);
     let run = snapshot(Origin::Task(task), Some("Oscar"));
-    // Nine runs of 800 bytes: a backlog of 1,800 estimated tokens.
-    assert_eq!(world.compact(&run, task, 1801), None);
-    let found = world.compact(&run, task, 1800).expect("due");
+    // Beyond the newest seven, two exchanges cost 932 rendered bytes each.
+    assert_eq!(world.compact(&run, task, 466), None);
+    let found = world.compact(&run, task, 465).expect("due");
     let events = world.events(task);
     assert_eq!(found.covers, (events[0], events[1]), "only the oldest run");
     assert_eq!(found.built.sources, [task]);
@@ -1521,9 +1523,9 @@ fn many_small_runs_outside_the_window_reach_the_threshold() {
     let (task, _) = world.run(None, "aaaa", Some("bbbb"));
     world.runs(task, 19, 4);
     let run = snapshot(Origin::Task(task), None);
-    // Twenty runs of 8 bytes: 40 estimated tokens, though the newest eight hold only 16.
-    assert_eq!(world.compact(&run, task, 41), None);
-    let found = world.compact(&run, task, 40).expect("due");
+    // Thirteen earlier exchanges of 140 rendered bytes fit exactly at 455 tokens.
+    assert_eq!(world.compact(&run, task, 455), None);
+    let found = world.compact(&run, task, 454).expect("due");
     let events = world.events(task);
     assert_eq!(
         found.covers,
@@ -1583,7 +1585,7 @@ fn tuned_compaction_covers_only_the_whole_prefix_that_fits_its_lower_input_cap()
                 summary_input: 49_152,
                 ..Default::default()
             });
-    let found = compaction(&read, &snapshot(Origin::Task(task), None), task, 1)
+    let found = compaction(&read, &snapshot(Origin::Task(task), None), task, 1, None)
         .unwrap()
         .unwrap();
     let events = world.events(task);

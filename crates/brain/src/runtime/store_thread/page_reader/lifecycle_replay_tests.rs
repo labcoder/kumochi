@@ -130,6 +130,7 @@ fn lifecycle_background_compaction_remains_text_only_with_an_inactive_handler() 
         kind: JobKind::Compact,
         origin: Origin::Kumo,
         snapshot: Some(snapshot()),
+        picture_models: Vec::new(),
         compact_at: 0,
     };
     let built = super::context::read_job(Some(&side), read, ContextTuning::default(), || {
@@ -220,6 +221,7 @@ fn lifecycle_expired_barrier_answers_remain_budget_errors() {
         kind: JobKind::Compact,
         origin: Origin::Kumo,
         snapshot: Some(snapshot()),
+        picture_models: Vec::new(),
         compact_at: 0,
     };
     let job = super::context::read_job(None, job, ContextTuning::default(), || {

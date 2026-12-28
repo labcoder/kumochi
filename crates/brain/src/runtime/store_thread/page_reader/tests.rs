@@ -567,6 +567,7 @@ fn a_saved_route_reaches_the_build_and_the_jobs_read() {
                 kind,
                 origin: Origin::Task(ThreadId(12)),
                 snapshot: snapshot.clone(),
+                picture_models: Vec::new(),
                 compact_at: 1,
             })));
             let Input::JobBuilt(JobBuilt {

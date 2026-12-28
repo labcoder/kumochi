@@ -164,16 +164,21 @@ last_retry_ms = 30000
 
 These change how much history goes into requests. They don't delete stored history or let a
 model read anything it couldn't read before. A saved recall result keeps its original selection.
+On cloud connections, `compact_at_token_count` sets how much older history fits beyond the newest
+turns and when Kumochi starts a background summary on connections that allow one.
+By default the current turn and seven earlier exchanges come first. Then Kumochi adds whole
+exchanges, newest first, up to 96,000 more bytes or the request limit, whichever comes first.
+The estimate counts four bytes per token, including formatting. It isn't a provider token count.
 The background compaction budget estimates JSON-escaped text and request overhead. It doesn't
 apply to a summary rewritten during an answer.
 
 ```toml
 [tuning.context]
-# 24000–48000 estimated tokens: uncovered history required to start background compaction.
+# 24000–48000 estimated tokens of extra history.
 compact_at_token_count = 24000
 # 49152–98304 estimated bytes: background compaction input, including instructions and the previous summary.
 summary_input_bytes = 98304
-# 2–8: the newest runs kept raw when they fit.
+# 2–8: turns kept before counting extra history, including the current one.
 raw_runs_count = 8
 # 16–32: the newest deletion notes considered by the context builder.
 notes_count = 32

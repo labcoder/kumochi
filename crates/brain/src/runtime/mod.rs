@@ -2022,7 +2022,7 @@ impl Brain {
             }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
-                read.snapshot = Some(self.snapshot(read.origin));
+                self.coordinator.seed_job(read, self.snapshot(read.origin));
                 read.compact_at = self.compact_at;
             }
             _ => {}
@@ -2115,7 +2115,6 @@ impl Brain {
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
             choice: self.default_model(),
-            // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
     }

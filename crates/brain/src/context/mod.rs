@@ -839,7 +839,7 @@ pub(crate) struct Built {
     pub(crate) request: ModelRequest,
     /// Sorted, each once.
     pub(crate) sources: Vec<ThreadId>,
-    /// Older turns didn't fit a local model's context, which the chat says.
+    /// Older turns with no summary didn't fit, which the chat says.
     pub(crate) left_out: bool,
 }
 

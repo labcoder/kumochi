@@ -103,7 +103,7 @@ impl Store {
         Ok(thread.map(|thread| ThreadId(row_id(thread))))
     }
 
-    /// Says in a live `thread` that its older turns no longer fit the context of the local model
+    /// Says in a live `thread` that its older turns no longer fit the context of the model
     /// `run` answers on, once until its model changes, and never after a change made since that
     /// run's turn. Whether it was said now.
     ///

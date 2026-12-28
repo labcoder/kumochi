@@ -593,7 +593,7 @@ pub enum StoreOp {
     /// Note the user's committed default model in Kumo's conversation; `LineNoted`
     /// answers once it's stored.
     NoteDefaultModel(ModelChoice),
-    /// Say in this thread that older turns don't fit the context of the local model `run` answers
+    /// Say in this thread that older turns don't fit the context of the model `run` answers
     /// on, once until the thread's model changes; `LineNoted` answers once it's stored.
     NoteOlderLeftOut {
         /// The run's thread.

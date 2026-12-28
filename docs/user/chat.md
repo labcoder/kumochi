@@ -15,6 +15,10 @@ text. Moving between the panel and the window, or closing and reopening them, ke
 If an answer ends with an unclosed formatting mark, the passage you're reading in that paragraph may shift by one line.
 If messages can't load, **Try again** reads them again; it never resends a message.
 
+In long chats, Kumo gets the newest exchanges that fit. ChatGPT and a connected Anthropic key
+can also summarize earlier messages. If older exchanges don't fit and no summary covers them,
+the chat says so once, until you change models. Those messages stay in your history.
+
 When a message fails, a line under it says so, and why if Kumochi knows. If the newest one was never
 sent, **Try again** sends it again. If the model may already have read it, the button says **Ask
 again**, and asking can repeat earlier work, including what tools did. Neither sends its picture

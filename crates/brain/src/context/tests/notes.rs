@@ -238,8 +238,5 @@ fn a_reopened_note_is_not_a_reply_search_hit_recall_event_or_summary_input() {
     );
     let uncovered = snapshot.uncovered(thread, None).expect("uncovered");
     assert_eq!(uncovered.len(), 1);
-    assert_eq!(
-        uncovered[0].bytes,
-        3 + 8 + 7 + u64::try_from(NOTE.len()).expect("fixture size")
-    );
+    assert_eq!((uncovered[0].first, uncovered[0].last), (ask, answer));
 }

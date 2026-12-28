@@ -114,6 +114,7 @@ fn read_job(key: JobKey, kind: JobKind) -> Effect {
             Origin::Task(key.thread)
         },
         snapshot: None,
+        picture_models: Vec::new(),
         compact_at: COMPACT_AT,
     }))
 }
