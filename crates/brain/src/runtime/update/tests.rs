@@ -24,7 +24,7 @@ use crate::runtime::Link;
 use crate::runtime::data::DataQueue;
 use crate::test_support::{self, Scratch};
 use crate::update::tests::{Reply, Server, answer, held, named, offer, served, source};
-use crate::update::{FOLDER, Source};
+use crate::update::{FOLDER, OFFER, Source};
 use crate::voice::download::{FetchPhase, Progress};
 
 /// How long a test waits to be sure something didn't happen.
@@ -574,8 +574,8 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
     );
     assert_eq!(server.accepted.load(Ordering::SeqCst), 3, "the file once");
 
-    let sha256 = brain.update.offer.as_ref().expect("offered").sha256.clone();
-    for (of, tried) in [(sha256, 2), ("another file".to_owned(), 0)] {
+    let file = brain.update.offer.clone().expect("offered");
+    for (of, tried) in [(file.sha256.clone(), 2), ("another file".to_owned(), 0)] {
         brain.update.state.tried = Some((of, 2));
         brain.tell_update(Some(&mut link)).expect("told");
         let Some(ControlToShell::Update(view)) = told(&mut frames).pop() else {
@@ -587,8 +587,14 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         .update_event(brought(5, "0.0.1", None), Some(&mut link))
         .expect("handled");
     assert!(!whole.exists(), "nothing newer: the download goes");
-    restart(&mut brain, NOW + 120);
-    assert_eq!(brain.update.file, UpdateDownload::None, "an offer alone");
+    // A newer offer the profile would accept, and no file of its own where the download goes.
+    let folder = brain.update.folder.clone();
+    std::fs::write(folder.join(OFFER), offer(5, "9.0.0", &file)).expect("an offer");
+    for why in ["an offer alone", "a folder in the file's place"] {
+        restart(&mut brain, NOW + 120);
+        assert_eq!(brain.update.file, UpdateDownload::None, "{why}");
+        std::fs::create_dir_all(&whole).expect("a folder");
+    }
     brain.close().await;
 }
 
