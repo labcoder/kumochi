@@ -195,7 +195,9 @@ impl Chord {
 
     /// The gesture events `raw` means, in order, given the flags last seen and whether secure
     /// input is on now, and the flags to keep for the next event. The chord's edges are the
-    /// flags' change, so any keyboard event repairs a missed one. A posted event's flags say
+    /// flags' change, so any keyboard event repairs a missed press. A missed release can't be
+    /// repaired as one: nothing heard when the key rose, so it becomes `Reset`, which cancels a
+    /// hold where a release would send it. A posted event's flags say
     /// nothing of the keyboard's modifiers, so it keeps the flags last seen and gives only its own
     /// key's edges. While secure input is on, the keys typed may be hidden and can't cancel the
     /// chord, so its edges and the deadline become `Reset`.
@@ -250,7 +252,20 @@ impl Chord {
                 },
             })
         });
-        let chord = if secure && chord.iter().any(Option::is_some) {
+        // One keyboard event is one key's edge. A chord key that reads up in another key's
+        // event, or goes down again while it reads down, lost its release.
+        let own = match raw {
+            Raw::FlagsChanged {
+                keycode,
+                posted: false,
+                ..
+            } => Some(keycode),
+            _ => None,
+        };
+        let lost = self.keys.iter().any(|&(keycode, bit)| {
+            prev.0 & bit != 0 && (own == Some(keycode)) == (flags.0 & bit != 0)
+        });
+        let chord = if lost || secure && chord.iter().any(Option::is_some) {
             [Some(Event::Reset), None]
         } else {
             chord

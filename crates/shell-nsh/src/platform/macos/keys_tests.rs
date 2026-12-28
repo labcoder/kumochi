@@ -248,6 +248,64 @@ fn a_secure_deadline_skips_a_real_hold_check_but_not_the_start_check() {
     assert!(!hold.current());
 }
 
+/// A default hold through the dock's keys with no tap: left Control and left Command go down,
+/// each deadline's fresh read gives the next of `reads`, then `last`'s modifier change arrives.
+/// Gives each end the pump was told.
+fn ended(reads: &[u64], last: (u16, u64)) -> Vec<HoldEnd> {
+    let _ratchet = Ratchet::at(0, 0);
+    let (route, heard) = async_channel::unbounded();
+    watch_with(
+        ready(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
+    );
+    let keys = super::dock_keys().unwrap();
+    let start = Instant::now();
+    keys.hear_for_test(Some(59), 0x1, start);
+    let mut due = keys.hear_for_test(Some(55), 0x9, start).unwrap();
+    let mut read = start;
+    for &flags in reads {
+        read = due;
+        due = keys.hear_for_test(None, flags, read).unwrap();
+    }
+    keys.hear_for_test(Some(last.0), last.1, read + Duration::from_millis(10));
+    told(&heard)
+        .into_iter()
+        .filter_map(|event| match event {
+            NativeEvent::Hold {
+                key: HoldKey::End { reason, .. },
+                ..
+            } => Some(reason),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Left Control's release is lost before the hold's first check, so the microphone opens after
+/// the person let go. Left Command's release then shows both keys up: the pump is told a
+/// cancelled end, which sends no `KeyUp` and asks for no picture. Mutation: take any cleared
+/// flag for a release.
+#[test]
+fn a_release_lost_before_the_first_check_cancels_the_hold() {
+    assert_eq!(ended(&[0x8], (55, 0)), [HoldEnd::Cancelled]);
+}
+
+/// The same loss after a check saw the whole chord, with Command released inside the grace a
+/// queued release gets. Mutation: let the other key's event stand in for the missing release.
+#[test]
+fn a_release_lost_after_a_whole_check_cancels_the_hold() {
+    assert_eq!(ended(&[0x9, 0x8], (55, 0)), [HoldEnd::Cancelled]);
+}
+
+/// Control's own release, heard after a check already read it up, still sends. Mutation: cancel
+/// whenever a check saw a key up first.
+#[test]
+fn a_release_a_check_read_before_its_event_still_releases() {
+    assert_eq!(ended(&[0x9, 0x8], (59, 0x8)), [HoldEnd::Released]);
+}
+
 /// A talk Esc press ends the tracked hold through the keys, and a loss meanwhile drops them.
 /// Mutations: an empty `talk_pressed`; an empty `drop_keys`.
 #[test]
