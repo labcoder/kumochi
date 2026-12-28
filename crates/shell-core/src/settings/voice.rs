@@ -35,6 +35,14 @@ pub enum VoiceAction {
     Remove,
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum TalkBackDefault {
+    #[default]
+    None,
+    Installing,
+    Deferred,
+}
+
 impl VoiceIntent {
     /// An intent the shell's views offer, for their tests.
     #[cfg(any(test, feature = "test-support"))]
@@ -190,8 +198,33 @@ impl Settings {
     }
 
     pub fn talk_back_restart_needed(&self) -> bool {
-        self.talk_back_deferred
+        self.talk_back_default == TalkBackDefault::Deferred
             && self.voice_part_state(self.spoken_part()) == Some(PartState::Ready)
+            && !self.voice_setup_in_progress()
+    }
+
+    pub(super) fn voice_setup_in_progress(&self) -> bool {
+        self.pending.iter().any(|pending| {
+            matches!(
+                pending.slot,
+                Slot::Voice(_, VoiceAction::Install | VoiceAction::Retry)
+            )
+        }) || VoicePart::ALL.into_iter().any(|part| {
+            matches!(
+                self.voice_part_state(part),
+                Some(PartState::Verifying | PartState::Downloading { .. } | PartState::Loading)
+            )
+        })
+    }
+
+    /// Releases the first install's automatic offer once, on a voice report.
+    /// The Install answer comes before its first report and cannot settle the install.
+    pub fn finish_talk_back_setup(&mut self) -> bool {
+        if self.talk_back_default != TalkBackDefault::Installing || self.voice_setup_in_progress() {
+            return false;
+        }
+        self.talk_back_default = TalkBackDefault::Deferred;
+        true
     }
 
     /// The part whose voice speaks answers: the saved language's, or English while the brain doesn't
@@ -306,7 +339,10 @@ impl Settings {
     /// the default, so its answer reconnects in the saved mode. A busy pair sends nothing and
     /// shows no error; the restart note stays.
     pub fn send_deferred_talk_back(&mut self, send: impl FnOnce() -> Result<(), Denied>) -> bool {
-        if !self.talk_back_deferred || self.talk_back_pending() || send().is_err() {
+        if self.talk_back_default != TalkBackDefault::Deferred
+            || self.talk_back_pending()
+            || send().is_err()
+        {
             return false;
         }
         self.pending.push_back(Pending {

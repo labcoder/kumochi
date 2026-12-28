@@ -640,7 +640,10 @@ write is still active. It supersedes older queued installs and manual speech-inp
 Replies keep their original order; a newer Install or manual Load can still start. A
 commit in flight isn't cancelled, and neither is a removal. An install during a removal starts
 once the removal finishes, unless Cancel drops the deferred install. Installs keep going while
-no shell is connected. Quit tells the running fetch to stop and starts no other, so an install
+the same brain waits for a shell. The automatic first-voice switch waits for other installs.
+Changing **Speak answers aloud** by hand can still reconnect immediately: Windows keeps
+the brain, but Mac replaces it, stopping any download. Press Install again to resume from
+the retained partial if the server supports ranges. Quit tells the running fetch to stop and starts no other, so an install
 still waiting never downloads; a commit already queued still lands. A model lost after Quit
 fails instead of reloading.
 

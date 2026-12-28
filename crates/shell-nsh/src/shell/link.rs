@@ -487,11 +487,13 @@ impl Shell {
                 None
             }
             LinkEvent::Voice { generation, view } => {
-                self.prefs.receive_voice(
+                if self.prefs.receive_voice(
                     self.session.as_ref().filter(|s| s.open()).map(Session::generation),
                     generation,
                     view,
-                );
+                ) && self.prefs.finish_talk_back_setup() {
+                    self.offer_deferred_talk_back(generation);
+                }
                 self.ask_fixture();
                 None
             }
