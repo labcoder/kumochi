@@ -669,6 +669,9 @@ For a live admission refusal the shell logs the rule, not the path, team or name
 `lookup`, `certificate` (including team), `identifier`, `status`, `debugged`, `runtime`,
 `grants` or `footprint`. The certificate and identifier share one requirement. Only
 after it fails does the shell compare the signed identifier to diagnose a mismatch.
+The word can be about the shell itself or the helper; `certificate` is every failed
+signature check that isn't an identifier mismatch, and `footprint` also covers a helper
+that had already exited.
 
 A refusal after spawn needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
