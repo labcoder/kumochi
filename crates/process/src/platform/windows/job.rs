@@ -17,8 +17,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
+    CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOB_OBJECT_UILIMIT_DESKTOP,
     JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
@@ -72,7 +73,16 @@ impl Job {
     /// # Errors
     /// Fails when the OS refuses to create or configure the job.
     pub fn new() -> io::Result<Self> {
-        Self::with_limits(None, None)
+        Self::with_limits(0, None, None)
+    }
+
+    /// Creates an empty job as [`Job::new`] does that holds only the processes started into it:
+    /// what they start runs outside it, and outlives it unless another job holds them.
+    ///
+    /// # Errors
+    /// As [`Job::new`].
+    pub fn root_only() -> io::Result<Self> {
+        Self::with_limits(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, None, None)
     }
 
     /// Creates an empty job as [`Job::new`] does that also refuses to run more than `processes`
@@ -81,7 +91,7 @@ impl Job {
     /// # Errors
     /// As [`Job::new`].
     pub fn limited(processes: u32) -> io::Result<Self> {
-        Self::with_limits(Some(processes), None)
+        Self::with_limits(0, Some(processes), None)
     }
 
     /// Creates an empty job as [`Job::limited`] does that also refuses to commit more than `bytes`
@@ -93,7 +103,7 @@ impl Job {
     /// # Errors
     /// As [`Job::new`].
     pub fn capped(processes: u32, bytes: usize) -> io::Result<Self> {
-        let job = Self::with_limits(Some(processes), Some(bytes))?;
+        let job = Self::with_limits(0, Some(processes), Some(bytes))?;
         // shortcut: Windows refuses to start a process in this job when an outer job restricts the
         // desktop too, so there it runs no worker; a private window station needs no job, once
         // someone runs Kumochi that way.
@@ -115,7 +125,11 @@ impl Job {
         Ok(job)
     }
 
-    fn with_limits(processes: Option<u32>, bytes: Option<usize>) -> io::Result<Self> {
+    fn with_limits(
+        flags: JOB_OBJECT_LIMIT,
+        processes: Option<u32>,
+        bytes: Option<usize>,
+    ) -> io::Result<Self> {
         // SAFETY: no attributes (so the handle isn't inheritable) and no name.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
@@ -128,7 +142,7 @@ impl Job {
             shut: AtomicBool::new(false),
         };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | flags;
         if let Some(processes) = processes {
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             limits.BasicLimitInformation.ActiveProcessLimit = processes;
