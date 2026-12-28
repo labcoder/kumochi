@@ -322,8 +322,9 @@ over sixty seconds. CPU is percent of one core; memory is endpoint private bytes
 set or peak memory. `--duration 1..60` shortens a harness smoke check, not an acceptance run.
 `--onboarding` leaves onboarding owed, so the sample covers the shell with the onboarding window
 open; a gate launch is otherwise onboarded.
-The task checks that the same shell, brain and both workers survive the sample and waits for all
-four to exit. Run only in an agreed quiet window; the benchmark sends no input.
+The task checks that the same shell, brain, screen worker and (with Windows speech) speech
+worker survive the sample and waits for all of them to exit. Run only in an agreed quiet
+window; the benchmark sends no input.
 `--baseline <checkout>` builds and samples older Gate source with the same counters and settle; the
 checkout must have NativeShell, and both quit through `--quit-after-ms`.
 

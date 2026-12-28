@@ -12,8 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::voice::{
-    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES,
-    NativeFile, mac_arm64,
+    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NativeFile, mac_arm64,
 };
 use serde_json::Value;
 
@@ -23,6 +22,8 @@ pub(crate) const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 pub(crate) const BRAIN_PACKAGE: &str = "kumochi-brain";
 pub(crate) const SHIPPED_PACKAGES: [&str; 2] = [SHELL_PACKAGE, BRAIN_PACKAGE];
 pub(crate) const MAC_BETA_FEATURE: &str = "kumochi-protocol/mac-bundle-release";
+pub(crate) const WINDOWS_SPEECH: &str = "kumochi-brain/windows-speech";
+const SPEECH_SOURCES: &str = "https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock";
 
 /// The Mac's two speech libraries, which only a build made with them carries.
 const MAC_NATIVE_FILES: [NativeFile; 2] = [mac_arm64::SHERPA, mac_arm64::ORT];
@@ -126,17 +127,18 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
         root.join("assets/licenses/inventory.json"),
     )?)?;
     let mut seen = BTreeSet::new();
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/voice_engine/engine.lock");
+    let speech = format!("static:speech:{}", crate::file_digest::measure(&lock)?.1);
     let expected: BTreeSet<_> = MODEL_FILES
         .iter()
         .map(|file| format!("model:{}:{}", file.name, file.sha256))
         .chain(
-            NATIVE_FILES
+            GPU_NATIVE_FILES
                 .iter()
-                .chain(GPU_NATIVE_FILES)
                 .chain(&MAC_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
-        .chain([INSTALLER.to_owned()])
+        .chain([INSTALLER.to_owned(), speech.clone()])
         .collect();
     let mut output = String::new();
     for entry in inventory
@@ -168,14 +170,10 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
                     "model provenance differs from the inventory"
                 );
             } else if let Some(pin) = file.strip_prefix("native:") {
-                let among = |files: &[NativeFile]| {
-                    files
-                        .iter()
-                        .any(|n| format!("{}:{}", n.name, n.sha256) == pin)
-                };
-                let archive = if among(NATIVE_FILES) {
-                    NATIVE_ARCHIVE_URL
-                } else if among(&MAC_NATIVE_FILES) {
+                let archive = if MAC_NATIVE_FILES
+                    .iter()
+                    .any(|n| format!("{}:{}", n.name, n.sha256) == pin)
+                {
                     MAC_NATIVE_ARCHIVE
                 } else {
                     GPU_NATIVE_ARCHIVE.url
@@ -183,6 +181,11 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
                 ensure!(
                     source == archive,
                     "native archive differs from the inventory"
+                );
+            } else if file == speech {
+                ensure!(
+                    name == "voice-native-runtime" && source == SPEECH_SOURCES,
+                    "static speech sources differ from the inventory"
                 );
             } else {
                 ensure!(
@@ -360,11 +363,11 @@ mod tests {
         let licenses = dir.join("assets/licenses");
         fs::create_dir_all(&licenses).unwrap();
         fs::write(licenses.join("fixture.txt"), "Fixture notice").unwrap();
-        let file = &NATIVE_FILES[0];
+        let file = &MAC_NATIVE_FILES[0];
         let partial = serde_json::json!([{
-            "name": "voice-native-runtime",
+            "name": "voice-native-runtime-mac",
             "license": "MIT",
-            "source": NATIVE_ARCHIVE_URL,
+            "source": MAC_NATIVE_ARCHIVE,
             "files": [format!("native:{}:{}", file.name, file.sha256)],
             "notices": ["fixture.txt"]
         }]);

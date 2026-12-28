@@ -230,7 +230,7 @@ async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
             let voice =
                 SpeechSupervisor::start_for(image, Arc::clone(&job), DEADLINES, SpeechUse::Voice)
                     .unwrap();
-            let wrong = tokio::time::timeout(BOUND, voice.load(PathBuf::new(), PathBuf::new()))
+            let wrong = tokio::time::timeout(BOUND, voice.load(PathBuf::new()))
                 .await
                 .unwrap();
             assert_eq!(wrong, Err(SpeechError::Input));
@@ -317,7 +317,6 @@ fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
 
     let mut load = Vec::new();
     let request = SpeechRequest::LoadVoice {
-        natives: PathBuf::new(),
         models: PathBuf::new(),
     };
     write_message(&mut load, 1, &request, Speech::MAX_REQUEST).unwrap();
@@ -617,7 +616,7 @@ async fn speech_fixture_restarts_after_the_previous_leaf_has_been_reaped() {
     let (send, mut dispatch) = tokio::sync::watch::channel(Dispatch::Pending);
     tokio::select! {
         result = dispatch.changed() => result.unwrap(),
-        _ = speech.load_tracked(PathBuf::new(), PathBuf::new(), send) => panic!("replacement never held the request"),
+        _ = speech.load_tracked(PathBuf::new(), send) => panic!("replacement never held the request"),
     }
     assert_eq!(*dispatch.borrow(), Dispatch::Dispatched(Generation(1)));
     let ending = speech.ending();

@@ -395,8 +395,9 @@ and are `Interrupted` after.
 - **The screen worker** sits in the brain job directly, so ending a run never touches it.
   Its [supervisor](screen.md) owns its pipes, deadlines and respawns. It waits up to 2 s for a lost
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
-- **The speech worker** sits there too, under the same supervisor. It's the only process that
-  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
+- **The speech worker** sits there too, under the same supervisor. Only speech workers
+  call the engine linked into the Windows brain (see [voice.md](voice.md#the-speech-worker)).
+  A second one, for Supertonic's
   voice, runs in a one-process job of its own nested in the brain job. The Mac's job for it has no
   such limit.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. It

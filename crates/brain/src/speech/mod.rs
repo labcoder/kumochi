@@ -4,9 +4,9 @@
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) mod fixture;
-#[cfg(windows)]
-pub(crate) mod staged;
 mod supervisor;
+#[cfg(windows)]
+pub(crate) mod windows;
 use crate::platform::speech_wire as wire;
 #[cfg(has_speech_worker)]
 pub(crate) mod worker;

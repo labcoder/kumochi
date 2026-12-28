@@ -1,5 +1,5 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use kumochi_protocol::frame::FrameError;
@@ -8,8 +8,8 @@ use kumochi_protocol::frame::FrameError;
 use super::reply;
 use super::reply_unloaded;
 use super::wire::{SpeechReply, SpeechRequest};
-use super::worker::{Next, fail_stop, loaded_with, read, send, voiced};
-use crate::platform::sherpa::{NativeError, Sherpa, c_path, staging_root};
+use super::worker::{fail_stop, loaded_with, read, send, voiced};
+use crate::platform::sherpa::{NativeError, Sherpa, c_path};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///
@@ -26,12 +26,14 @@ fn serve_requests() -> Result<(), FrameError> {
     let mut next = read(&mut input)?;
     while let Some((id, request)) = next {
         next = match request {
-            SpeechRequest::Load { natives, models } => {
-                loaded(&mut input, &output, id, &natives, &models, staging_root)?
+            SpeechRequest::Load { models } => {
+                loaded_with(&mut input, &output, id, &models, || {
+                    engine(&models, Sherpa::linked)
+                })?
             }
-            SpeechRequest::LoadVoice { natives, models } => {
+            SpeechRequest::LoadVoice { models } => {
                 voiced(&mut input, &output, id, &models, || {
-                    natives_for(&natives, &models, staging_root)
+                    engine(&models, Sherpa::linked)
                 })?
             }
             SpeechRequest::Decode { .. } | SpeechRequest::Speak { .. } => {
@@ -52,30 +54,12 @@ fn serve_requests() -> Result<(), FrameError> {
     Ok(())
 }
 
-/// Loads, answers, then serves decodes until the pipe closes or a request needs the model gone:
-/// an unload is answered after the natives are freed, and another load is handed back to run
-/// after them.
-pub(super) fn loaded<W: io::Write + Send>(
-    input: &mut impl io::Read,
-    output: &Mutex<W>,
-    id: u64,
-    natives: &Path,
+pub(super) fn engine(
     models: &Path,
-    root: impl FnOnce() -> Result<PathBuf, NativeError>,
-) -> Result<Next, FrameError> {
-    loaded_with(input, output, id, models, || {
-        natives_for(natives, models, root)
-    })
-}
-
-/// Refuses a models path the C API can't take before staging or loading anything.
-fn natives_for(
-    natives: &Path,
-    models: &Path,
-    root: impl FnOnce() -> Result<PathBuf, NativeError>,
+    load: impl FnOnce() -> Result<Sherpa, NativeError>,
 ) -> Result<Sherpa, NativeError> {
     c_path(models)?;
-    Sherpa::load(natives, &root()?)
+    load()
 }
 
 #[cfg(debug_assertions)]

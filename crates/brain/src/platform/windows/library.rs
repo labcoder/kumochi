@@ -1,15 +1,12 @@
 //! Loading a pinned native library by full path, and reading the process's module list.
 
 use std::ffi::{CStr, OsString};
-use std::fs::File;
 use std::io;
 use std::marker::PhantomData;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FreeLibrary, HMODULE};
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -75,15 +72,6 @@ impl std::fmt::Debug for Library {
 /// Whether a load failed because one of the DLL's own imports wasn't found.
 pub(crate) fn missing_dependency(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_MOD_NOT_FOUND.cast_signed())
-}
-
-/// Opens `path` for reading and refuses writers and deleters while it's open, so bytes checked
-/// through this handle are the bytes a load made in that time maps.
-pub(crate) fn open_locked(path: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)
 }
 
 /// The full path of every module loaded in this process. A module unloaded meanwhile is left out.

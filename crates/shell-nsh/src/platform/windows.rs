@@ -99,7 +99,10 @@ impl super::Grants for Windows {}
 
 impl super::Host for Windows {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
-        kumochi_shell_core::settings::VoiceModels::BOTH;
+        kumochi_shell_core::settings::VoiceModels {
+            speech_input: kumochi_protocol::voice::WINDOWS_SPEECH,
+            spoken_replies: true,
+        };
 
     const SET_TASKBAR: Option<super::SetTaskbar> = Some(|attempt| {
         use kumochi_shell_core::settings::TaskbarApplication::{Applied, Refused};

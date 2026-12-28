@@ -168,12 +168,16 @@ windows-sys = { version = "0.61", features = [
 [lints]
 workspace = true
 
+[build-dependencies]
+toml = { version = "1.1", optional = true, default-features = false, features = ["std", "parse", "serde"] }
+
 [features]
 # The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
 picture-helper = []
 speech-leaf-fixture = []
 speech-leaf-libraries = ["speech-leaf-fixture"]
+windows-speech = ["kumochi-protocol/windows-speech", "dep:toml"]
 gate-draw-replay = []
 # An offline Listening state on a desk: ChatGPT reads ready with no account, so a hold is admitted and opens
 # the microphone, and every run fails at once without sending. Only a gate prebuild's command line

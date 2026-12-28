@@ -118,6 +118,9 @@ FunctionEnd
 
 ; Makes the stock window the size of the pages, and lays the sky under it.
 Function ${callback}
+  ; NSIS says so and closes the window if it can't write its plug-in or a picture. Without this it would
+  ; end with 0.
+  SetErrorLevel 2
   StrCpy $CancelText "$(CancelButton)"
   System::Call 'user32::GetDpiForSystem() i .r0'
   StrCpy $Dpi $0
@@ -169,8 +172,6 @@ Function ${callback}
     System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4)'
 
   ; The nearest size, and the larger one halfway: Windows draws a picture better smaller than larger.
-  ; NSIS says so and closes the window if it can't write one. Without this it would end with 0.
-  SetErrorLevel 2
   InitPluginsDir
   IntCmp $Dpi 120 medium 0 more
     !insertmacro Pictures 100 "${un}"
@@ -203,6 +204,7 @@ Function ${callback}
   no_sky:
     StrCpy $Plain 1
   plain:
+    SetErrorLevel -1
 FunctionEnd
 
 ; Lays out what every page has: the heading named on the stack, and the text below it.

@@ -1,6 +1,5 @@
-//! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
-//! this ABI on its resident signed pair and can reuse it across recognizers.
+//! Parakeet and Supertonic through sherpa-onnx's C API, linked into the Windows brain or
+//! resolved from the Mac helper's resident signed pair.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
@@ -10,8 +9,9 @@ mod abi;
 #[cfg(test)]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod arm64_fixture;
-#[cfg(windows)]
-mod staging;
+#[cfg(all(windows, feature = "windows-speech"))]
+mod linked;
+#[cfg(any(not(windows), feature = "windows-speech", test))]
 mod telemetry;
 mod voice;
 // Two attributes, so clippy still sees the module as test code.
@@ -32,7 +32,9 @@ use self::abi::{
     GeneratedAudio, GenerationConfig, RawRecognizer, RawStream, RawTts, RecognizerConfig,
     RecognizerResult, TtsConfig,
 };
-use super::library::{Library, PinError, RawExport, check_pin};
+#[cfg(any(not(windows), test))]
+use super::library::{Library, RawExport};
+use super::library::{PinError, check_pin};
 use super::{ModelFiles, Untrusted};
 
 #[cfg(speech_leaf_fixture)]
@@ -40,17 +42,11 @@ pub(crate) use super::speech_fixture::Models;
 pub(crate) use super::speech_wire::NativeError;
 #[cfg(not(speech_leaf_fixture))]
 pub(crate) type Models = Path;
-#[cfg(windows)]
-pub(crate) use staging::staging_root;
 #[cfg(all(has_speech_worker, not(speech_leaf_fixture)))]
 pub(crate) use voice::Voice;
 
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
-const VERSION: &[u8] = b"2.0.1";
-/// The v2.0.1 release's short commit, as its `SherpaOnnxGetGitSha1` reports it (read on the
-/// reference machine).
-const GIT_SHA1: &[u8] = b"af2d8d81";
 const MODEL_FILES: [&str; 4] = [
     "encoder.int8.onnx",
     "decoder.int8.onnx",
@@ -78,7 +74,6 @@ type Generate = unsafe extern "C-unwind" fn(
     *mut c_void,
 ) -> *const GeneratedAudio;
 type DestroyAudio = unsafe extern "C-unwind" fn(*const GeneratedAudio);
-type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
 
 /// The closed table of the C functions Kumochi calls. Its pointers never leave `Sherpa`.
 struct Fns {
@@ -94,14 +89,21 @@ struct Fns {
     destroy_tts: DestroyTts,
     generate: Generate,
     destroy_audio: DestroyAudio,
-    version: StaticStr,
-    git_sha1: StaticStr,
 }
 
+#[cfg(any(not(windows), test))]
 impl Fns {
     fn resolve(sherpa: &Library) -> Result<Self, NativeError> {
+        type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
+
         let export = |name: &CStr| sherpa.export(name).ok_or(NativeError::Symbol);
-        Ok(Self {
+        let version = export(c"SherpaOnnxGetVersionStr")?;
+        let git_sha1 = export(c"SherpaOnnxGetGitSha1")?;
+        // SAFETY: c-api.h: `const char *SherpaOnnxGetVersionStr()`.
+        let version = unsafe { mem::transmute::<RawExport, StaticStr>(version) };
+        // SAFETY: c-api.h: `const char *SherpaOnnxGetGitSha1()`.
+        let git_sha1 = unsafe { mem::transmute::<RawExport, StaticStr>(git_sha1) };
+        let fns = Self {
             create_recognizer: {
                 let raw = export(c"SherpaOnnxCreateOfflineRecognizer")?;
                 // SAFETY: c-api.h: `const SherpaOnnxOfflineRecognizer *
@@ -175,37 +177,39 @@ impl Fns {
                 // const SherpaOnnxGeneratedAudio *)`.
                 unsafe { mem::transmute::<RawExport, DestroyAudio>(raw) }
             },
-            version: {
-                let raw = export(c"SherpaOnnxGetVersionStr")?;
-                // SAFETY: c-api.h: `const char *SherpaOnnxGetVersionStr()`.
-                unsafe { mem::transmute::<RawExport, StaticStr>(raw) }
-            },
-            git_sha1: {
-                let raw = export(c"SherpaOnnxGetGitSha1")?;
-                // SAFETY: c-api.h: `const char *SherpaOnnxGetGitSha1()`.
-                unsafe { mem::transmute::<RawExport, StaticStr>(raw) }
-            },
-        })
-    }
-
-    fn check_release(&self) -> Result<(), NativeError> {
-        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
-        let version = unsafe { (self.version)() };
-        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
-        let git_sha1 = unsafe { (self.git_sha1)() };
-        if version.is_null() || git_sha1.is_null() {
-            return Err(NativeError::Abi);
-        }
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let version = unsafe { CStr::from_ptr(version) };
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        release(version, git_sha1)
+        };
+        check_release(version, git_sha1)?;
+        Ok(fns)
     }
 }
 
+#[cfg(any(not(windows), feature = "windows-speech", test))]
+fn check_release(
+    version: unsafe extern "C-unwind" fn() -> *const c_char,
+    git_sha1: unsafe extern "C-unwind" fn() -> *const c_char,
+) -> Result<(), NativeError> {
+    // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
+    let version = unsafe { version() };
+    // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
+    let git_sha1 = unsafe { git_sha1() };
+    if version.is_null() || git_sha1.is_null() {
+        return Err(NativeError::Abi);
+    }
+    // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+    let version = unsafe { CStr::from_ptr(version) };
+    // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+    let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
+    release(version, git_sha1)
+}
+
+#[cfg(any(not(windows), feature = "windows-speech", test))]
 fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
-    if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+    let expected = if cfg!(windows) {
+        c"96255a1b"
+    } else {
+        c"af2d8d81"
+    };
+    if version != c"2.0.1" || git_sha1 != expected {
         return Err(NativeError::Abi);
     }
     Ok(())
@@ -215,8 +219,10 @@ fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
 pub(crate) struct Sherpa {
     fns: Fns,
     // Fields drop in order: sherpa-onnx before the ONNX Runtime it imports.
-    _sherpa_dll: Option<Library>,
-    _ort_dll: Option<Library>,
+    #[cfg(target_os = "macos")]
+    _sherpa_library: Library,
+    #[cfg(target_os = "macos")]
+    _ort_library: Library,
     _not_send: PhantomData<*const ()>,
     #[cfg(all(test, windows))]
     _release: Option<tests::Release>,
@@ -225,39 +231,24 @@ pub(crate) struct Sherpa {
 }
 
 impl Sherpa {
+    #[cfg(all(windows, not(feature = "windows-speech")))]
+    pub(crate) fn linked() -> Result<Self, NativeError> {
+        Err(NativeError::Missing)
+    }
+
     #[cfg(target_os = "macos")]
     pub(in crate::platform) fn resident(
         ort: Library,
         sherpa: impl FnOnce() -> Result<Library, NativeError>,
     ) -> Result<Self, NativeError> {
         telemetry::disable(&ort)?;
-        Self::new(sherpa()?, ort)
-    }
-
-    /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
-    /// and resolves the exports Kumochi calls.
-    fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
-        let fns = match Fns::resolve(&sherpa) {
-            Ok(fns) => fns,
-            Err(error) => {
-                // sherpa-onnx imports ONNX Runtime, so it's freed first.
-                drop(sherpa);
-                drop(ort);
-                return Err(error);
-            }
-        };
-        let loaded = Self {
-            fns,
-            _sherpa_dll: Some(sherpa),
-            _ort_dll: Some(ort),
+        let sherpa = sherpa()?;
+        Ok(Self {
+            fns: Fns::resolve(&sherpa)?,
+            _sherpa_library: sherpa,
+            _ort_library: ort,
             _not_send: PhantomData,
-            #[cfg(all(test, windows))]
-            _release: None,
-            #[cfg(all(test, windows))]
-            fake: None,
-        };
-        loaded.fns.check_release()?;
-        Ok(loaded)
+        })
     }
 
     /// Creates Parakeet's recognizer from the model files in `models`, each checked against its
@@ -307,8 +298,6 @@ impl Sherpa {
     fn with_fns(fns: Fns, fake: std::sync::Arc<std::sync::Mutex<tests::Fake>>) -> Self {
         Self {
             fns,
-            _sherpa_dll: None,
-            _ort_dll: None,
             _not_send: PhantomData,
             _release: None,
             fake: Some(fake),
@@ -331,7 +320,7 @@ pub(crate) struct Recognizer<'s> {
     _models: super::ModelFiles,
 }
 
-// SAFETY: sherpa af2d8d81/ORT 33ca9628 CPU NeMo greedy uses per-call streams and concurrent Run;
+// SAFETY: sherpa 2.0.1/ORT 1.28.2 CPU NeMo greedy uses per-call streams and concurrent Run;
 // only the fixed Parakeet constructor without hotwords, ITN or homophone rules is supported.
 // the owner joins every borrow before destruction. Recheck pins, model, provider and normalizers.
 unsafe impl Sync for Recognizer<'_> {}
@@ -476,9 +465,15 @@ fn a_library_without_the_c_api_lacks_its_exports() {
 
 #[test]
 fn both_sherpa_release_identifiers_are_required() {
-    assert_eq!(release(c"2.0.1", c"af2d8d81"), Ok(()));
-    assert_eq!(release(c"2.0.0", c"af2d8d81"), Err(NativeError::Abi));
-    assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
+    let (source, archive) = (c"96255a1b", c"af2d8d81");
+    let (expected, other) = if cfg!(windows) {
+        (source, archive)
+    } else {
+        (archive, source)
+    };
+    assert_eq!(release(c"2.0.1", expected), Ok(()));
+    assert_eq!(release(c"2.0.0", expected), Err(NativeError::Abi));
+    assert_eq!(release(c"2.0.1", other), Err(NativeError::Abi));
 }
 
 #[cfg(target_os = "macos")]

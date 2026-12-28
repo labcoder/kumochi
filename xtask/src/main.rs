@@ -185,10 +185,9 @@ tasks:
                     rehearse the update answer and write SHA256SUMS; publish nothing
   voice-engine build | verify
                     build the Windows x64 CPU speech kit from pinned sources, or verify it offline
-  voice-assets link <models-dir> <natives-dir>
-                    verify the voice models and native runtime already on this machine
-                    against the manifest, then hardlink them into the dev models folder
-                    and beside target\\{{debug,release}}\\kumochid.exe; never copies or downloads
+  voice-assets link <models-dir>
+                    verify and copy the local Parakeet and Phonon models into the dev
+                    models folder; never downloads
 {mac}{}
   pipe-dump <file>  decode a pipe recording; a debug brain writes one when
                     {PIPE_TAP_ENV} names a file

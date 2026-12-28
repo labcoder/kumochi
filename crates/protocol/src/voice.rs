@@ -250,27 +250,8 @@ pub struct NativeFile {
     pub sha256: &'static str,
 }
 
-/// The CPU runtime's whole import closure beyond Windows and the VC runtime, from
-/// [`NATIVE_ARCHIVE_URL`]'s `lib` folder. The audit is in `docs/development/voice-natives.md`.
-pub const NATIVE_FILES: &[NativeFile] = &[
-    NativeFile {
-        name: "sherpa-onnx-c-api.dll",
-        bytes: 3_925_504,
-        sha256: "cf49e9ab5bac5e2d177fe14ae070cc4f52c791490333252150a745f9d03c1111",
-    },
-    NativeFile {
-        name: "onnxruntime.dll",
-        bytes: 17_136_128,
-        sha256: "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9",
-    },
-];
-
-/// The release archive [`NATIVE_FILES`] come from, which nothing downloads at run time.
-pub const NATIVE_ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2";
-
-/// [`NATIVE_ARCHIVE_URL`]'s SHA-256, as GitHub's release page lists it.
-pub const NATIVE_ARCHIVE_SHA256: &str =
-    "c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183";
+/// The Windows shell and brain are built together with `kumochi-brain/windows-speech`.
+pub const WINDOWS_SPEECH: bool = cfg!(feature = "windows-speech");
 
 /// The llama.cpp release archive the GPU voice's natives come from. It's downloaded with that
 /// part's weights, checked by size and hash, and deleted once [`GPU_NATIVE_FILES`] are out of it.
@@ -396,10 +377,7 @@ pub const GPU_NATIVE_FILES: &[NativeFile] = &[
 mod tests {
     use std::collections::HashSet;
 
-    use super::{
-        GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_SHA256, NATIVE_FILES,
-        NativeFile, VoicePart,
-    };
+    use super::{GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NativeFile, VoicePart};
 
     fn is_sha256(hex: &str) -> bool {
         hex.len() == 64
@@ -501,9 +479,7 @@ mod tests {
 
     #[test]
     fn every_native_file_is_pinned_by_size_and_hash() {
-        check_natives(NATIVE_FILES);
         check_natives(GPU_NATIVE_FILES);
-        assert!(is_sha256(NATIVE_ARCHIVE_SHA256), "archive hash");
     }
 
     fn check_natives(files: &[NativeFile]) {

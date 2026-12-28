@@ -115,7 +115,7 @@ fn waiting_out_holds<T>(
 }
 
 /// Whether another handle on the file, opened without the sharing this one needs, blocks it.
-pub(crate) fn is_held(error: &io::Error) -> bool {
+fn is_held(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
 }
 

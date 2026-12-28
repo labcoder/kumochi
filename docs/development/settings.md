@@ -699,8 +699,10 @@ host can use OS reachability; it never probes a remote endpoint for this section
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
 present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
-Windows x64, and in an arm64 debug Dev build on macOS 14 or later, if the app carries the speech
-libraries. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+Windows x64 with `kumochi-brain/windows-speech`, and in an arm64 debug Dev build on macOS 14
+or later with the signed speech libraries. Windows builds without the engine also mark speech
+input unavailable instead of offering to install it. The language saves `SetSpokenLanguage`.
+While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language, or the English one while the saved language's voice isn't offered.
 

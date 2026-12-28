@@ -324,18 +324,15 @@ impl SttHandle {
         })
     }
 
-    /// Starts the owner thread, which has `speech` stage the natives from `natives` and load the
-    /// models when asked to load. `runtime` carries the worker's requests.
+    /// Starts the owner thread. `runtime` carries the worker's requests.
     pub(crate) fn spawn(
         runtime: Handle,
         speech: SpeechHandle,
-        natives: PathBuf,
         reports: Reports,
     ) -> io::Result<Self> {
         Self::spawn_adapter(
             runtime,
             speech,
-            natives,
             reports,
             #[cfg(test)]
             None,
@@ -345,7 +342,6 @@ impl SttHandle {
     fn spawn_adapter(
         runtime: Handle,
         speech: SpeechHandle,
-        natives: PathBuf,
         reports: Reports,
         #[cfg(test)] mut cut: Option<poll_cut::Gate>,
     ) -> io::Result<Self> {
@@ -359,7 +355,7 @@ impl SttHandle {
             let retirement = speech.retirement();
             let (dispatch, mut receipt) = watch::channel(Dispatch::Pending);
             let generation = match runtime.block_on({
-                let request = speech.load_tracked(natives.clone(), models.to_owned(), dispatch);
+                let request = speech.load_tracked(models.to_owned(), dispatch);
                 #[cfg(test)]
                 let request = poll_cut::hold(&mut cut, Cut::Load, request);
                 request

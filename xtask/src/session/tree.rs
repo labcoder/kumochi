@@ -1,12 +1,12 @@
 //! The processes one launch of the product runs, by role.
 
 use anyhow::{Context as _, Result, ensure};
+use kumochi_protocol::voice::WINDOWS_SPEECH;
 
 use crate::platform::Entry;
 
-/// Each role a launch runs, with the exit code a graceful quit gives it: the brain ends its
-/// workers' job, so they exit 1. The workers follow the brain's supervisors (speech input's at
-/// voice start, then the screen's), so a worker added to the brain is one more line here.
+/// The last role starts with Windows speech or in older baselines. The brain ends its
+/// workers' job, so they exit 1.
 pub(crate) const ROLES: [(&str, u32); 4] = [
     ("shell", 0),
     ("brain", 0),
@@ -17,7 +17,7 @@ pub(crate) const ROLES: [(&str, u32); 4] = [
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Startup {
     /// Every role's pid, in [`ROLES`]' order.
-    Complete([(&'static str, u32); ROLES.len()]),
+    Complete(Vec<(&'static str, u32)>),
     /// The first role with no process yet.
     Missing(&'static str),
 }
@@ -60,11 +60,16 @@ pub(crate) fn product_tree(
         unchanged(entries, &found),
         "a product process outside the launched tree is running; refusing a contaminated run"
     );
-    if let Some((role, _)) = tree.iter().find(|(_, pid)| pid.is_none()) {
+    if let Some((role, _)) = tree
+        .iter()
+        .find(|(role, pid)| pid.is_none() && (WINDOWS_SPEECH || *role != "speech-worker"))
+    {
         return Ok(Startup::Missing(role));
     }
     Ok(Startup::Complete(
-        tree.map(|(role, pid)| (role, pid.unwrap_or_default())),
+        tree.into_iter()
+            .filter_map(|(role, pid)| pid.map(|pid| (role, pid)))
+            .collect(),
     ))
 }
 
@@ -110,19 +115,18 @@ mod tests {
         }
     }
 
-    const COMPLETE: Startup = Startup::Complete([
-        ("shell", 10),
-        ("brain", 20),
-        ("screen-worker", 30),
-        ("speech-worker", 40),
-    ]);
-
     #[test]
     fn four_processes_form_the_tree_in_any_enumeration_order() {
+        let complete = Startup::Complete(vec![
+            ("shell", 10),
+            ("brain", 20),
+            ("screen-worker", 30),
+            ("speech-worker", 40),
+        ]);
         let mut entries = launch();
-        assert_eq!(product_tree(10, &entries, identify).unwrap(), COMPLETE);
+        assert_eq!(product_tree(10, &entries, identify).unwrap(), complete);
         entries.reverse();
-        assert_eq!(product_tree(10, &entries, identify).unwrap(), COMPLETE);
+        assert_eq!(product_tree(10, &entries, identify).unwrap(), complete);
         assert!(unchanged(&entries, &[10, 20, 30, 40]));
         assert!(!unchanged(&entries, &[10, 20, 30, 41]));
     }
@@ -147,7 +151,11 @@ mod tests {
         );
         assert_eq!(
             product_tree(10, &without(40), identify).unwrap(),
-            Startup::Missing("speech-worker")
+            if super::WINDOWS_SPEECH {
+                Startup::Missing("speech-worker")
+            } else {
+                Startup::Complete(vec![("shell", 10), ("brain", 20), ("screen-worker", 30)])
+            }
         );
         assert_eq!(
             product_tree(10, &entries[2..3], identify).unwrap(),

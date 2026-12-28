@@ -99,7 +99,7 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
 are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
-Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+Setup includes the CPU engine inside `kumochid.exe`. The GPU part's libraries sit in its own
 folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
@@ -283,10 +283,10 @@ speaks a language, and a run speaks only while that part is ready. The person ch
 language with its right to speak, before its first words. For the other three it's
 Supertonic 3, which Settings offers on Windows x64 and in an arm64 debug Dev build on the Mac.
 
-The brain offers that voice only in an app that carries the two speech libraries
-(`has_speech_libraries` in `platform::native_workers`): beside `kumochid.exe` on Windows, in the brain
-helper's `Contents/Frameworks` on the Mac. It looks only for the files; the worker checks them at each
-load. While the voice isn't offered, a saved language that needs it counts as English and stays saved,
+The brain offers that voice only with the linked Windows engine or, on an admitted Mac,
+both libraries in the brain helper's `Contents/Frameworks`. The Mac checks for the files
+before offering the voice; the worker authenticates them before use.
+While the voice isn't offered, a saved language that needs it counts as English and stays saved,
 so it speaks again once the voice is back (`Installer::spoken`, and `Settings::spoken_part` in the
 shell).
 
@@ -848,20 +848,18 @@ by hashing the downloaded bytes, and their sizes against the blob metadata.
 
 The native runtime and its license audit are in [voice-natives.md](voice-natives.md).
 
-## Local model and native files
+## Local model files
 
 A developer who already has the files copies them instead of downloading them again:
 
 ```text
-cargo xtask voice-assets link <user-models-dir> <user-native-library-dir>
+cargo xtask voice-assets link <user-models-dir>
 ```
 
-Supply your own model directory and the directory containing the native runtime DLLs described
-in [voice-natives.md](voice-natives.md).
+Supply your own Parakeet and Phonon model directory.
 The task checks every source's size and SHA-256 before it copies anything, then copies the
 models into the dev models folder (`Kumochi Dev`, under the local root a dev brain resolves
-without the override pair) and the DLLs beside
-`target\debug\kumochid.exe` and `target\release\kumochid.exe`, checking each copy's size
+without the override pair), checking each copy's size
 and SHA-256 as it writes it. Each file is written under a temporary name beside its destination,
 then linked to its final name, which never replaces an existing file. It doesn't hardlink the
 source, because a hardlink shares the source file's permissions and the brain refuses a model
@@ -872,7 +870,7 @@ conflict: the task checks every destination before it copies anything, and if on
 copies nothing, changes nothing and names the file, to be moved aside by hand. A failed copy
 leaves nothing at its final name, and files already placed stay. A leftover
 `*.voice-assets-*.tmp` in the models folder, from a run that was stopped, is safe to delete by
-hand. Run it again after `cargo clean`.
+hand.
 
 The task refuses while either half of the override pair (`KUMOCHI_GATE_LOCALAPPDATA`,
 `KUMOCHI_GATE_APPDATA`) is set. A brain admits its models folder inside an override profile when
@@ -1307,8 +1305,9 @@ blocked rather than deleting files an unconfirmed worker may still hold.
 
 ### The FFI owner
 
-`platform::sherpa` is the only code that calls sherpa-onnx. Its ten C functions sit in a private
-table resolved once at load, and the `#[repr(C)]` structs are transcribed from v2.0.1's `c-api.h`.
+`platform::sherpa` is the only code that calls sherpa-onnx. It checks two version functions
+and keeps the twelve recognizer and voice functions in a private table. The `#[repr(C)]`
+structs are transcribed from v2.0.1's `c-api.h`.
 The table's functions are declared `extern "C-unwind"`. sherpa-onnx v2.0.1 doesn't catch every C++
 exception (`SherpaOnnxDecodeOfflineStream` reaches ONNX Runtime's throwing `Session::Run`, and
 stream and result creation allocate with `new`), and an exception entering Rust through a plain
@@ -1320,88 +1319,19 @@ machine. Every native object becomes a guard as soon as it's created. The guards
 other, so they're destroyed in order: result, stream, recognizer, sherpa-onnx, then ONNX Runtime.
 Nothing in the module is `Send`.
 
-### The loader policy
+### The Windows engine
 
-`Sherpa::load(source, root)` stops at the first failure:
+With `kumochi-brain/windows-speech`, both worker roles use the same
+[static engine](voice-natives.md#building-the-static-windows-cpu-kit) in `kumochid.exe`.
+They accept only model folders. No CPU DLL is downloaded, copied, searched for or opened.
+The worker disables [ORT telemetry](voice-natives.md#telemetry) before any session and
+checks the C API's version and source stamp (`2.0.1`, `96255a1b`). A failure prevents
+model creation. Model files still have to pass the ordinary path, size and hash checks
+and stay held until their recognizer or voice is destroyed.
 
-1. **Closure check.** If any module named like one the two DLLs import (the list in
-   `NATIVE_CLOSURE`, from [voice-natives.md](voice-natives.md)) is already loaded from anywhere but
-   its place, it refuses with `Conflict` and loads nothing. The pins must be exactly at the natives
-   folder, and everything else directly in the system folder. Windows binds an import to an
-   already-loaded module of that name, whatever folder it came from.
-2. **Staging.** The DLLs are loaded only from `<root>\natives\sherpa-onnx-2.0.1`, never from
-   `source` (the install folder, or the dev link). See [Staging](#staging) below.
-3. **Loads.** ONNX Runtime, then sherpa-onnx, by full path with `LOAD_LIBRARY_SEARCH_SYSTEM32`:
-   sherpa-onnx's `onnxruntime.dll` import binds to the one just loaded, and every other import
-   comes from the system folder, never from the DLL's folder, `PATH` or the current directory. A
-   missing system dependency, most likely the VC++ runtime, is `Dependency`. Between the two,
-   ONNX Runtime's telemetry events are turned off for the process, so before anything can create
-   an `OrtEnv`; if that call can't be made cleanly it's `Telemetry` (see
-   [voice-natives.md](voice-natives.md#telemetry)).
-   Every folder from the volume root down and each verified DLL handle stay open until both
-   loads return.
-4. **Inventory.** The closure check runs again, and every module that appeared must be a pin or a
-   system module, or both DLLs unload and it's `Unexpected`.
-5. **Release check.** `SherpaOnnxGetVersionStr` must be `2.0.1` and `SherpaOnnxGetGitSha1`
-   `af2d8d81`, or it's `Abi`.
-
-### Staging
-
-The threat is code that isn't this user at medium integrity: another account, or a
-lower-integrity process running as this user. Medium-integrity code running as this user can
-already change the brain, so it isn't defended against. `kumochi-storage`'s
-`platform::windows::protected` holds the policy.
-
-- **Root.** In production `root` is Kumochi's folder in the local application data folder that
-  `SHGetKnownFolderPath` reports. The `LOCALAPPDATA` variable isn't consulted, because a value
-  pointing elsewhere would choose which folders are trusted. A Gate or debug build with the
-  override pair set uses the pair's local half, which it admitted at startup.
-- **Held chain.** Each component from the volume root to `root` is opened without delete sharing
-  and with `FILE_FLAG_OPEN_REPARSE_POINT`. Then it's checked through that handle while the
-  components above it stay open:
-  - It isn't a reparse point.
-  - Its final path is the lexical one, compared without case after the `\\?\` form. A UNC or
-    volume-GUID result never matches.
-  - Its owner is this user, SYSTEM, Administrators or `TrustedInstaller`.
-  - No allow entry gives anyone else delete, write-DAC, write-owner, write-data, write-attributes
-    or delete-child. Setting a reparse point needs only write-data or write-attributes, so holding
-    a handle without delete sharing isn't enough on its own.
-  - A mandatory label that applies to it is at least medium and has no-write-up. With no label,
-    Windows applies exactly that. A medium label without no-write-up lets lower-integrity code
-    running as this user write, so it's refused.
-
-  A component that fails is refused (`Reparse` or `Unsafe`), and nothing loads. On the reference
-  machine the temp folder grants other accounts write access, so it can't be a root.
-- **Staging folders.** `natives` and `sherpa-onnx-2.0.1` are created with a protected DACL that
-  has one entry: full access for this user, inherited by their files. An existing folder must
-  pass the same checks as it stands; it's never re-secured in place, because a new DACL doesn't
-  take back rights already granted to open handles. One that fails is refused, so a tampered
-  staging folder has to be removed by hand.
-- **One at a time.** Speech input's worker and Supertonic's start together, so a worker holds
-  `natives\staging.lock` open with no sharing while it stages. Another waits up to 15 s [guess], then
-  finds the copies made. Windows lets go of it if the worker dies.
-- **Files.** A staged DLL that matches its pin is kept. Otherwise it's replaced by a copy of the
-  source, read through a handle that refuses writers, with its size and SHA-256 checked as it
-  streams. A copy that fails or doesn't match is removed, and the load fails as `Load`: only a
-  model file's pin says a voice file changed. Each staged DLL is then held against
-  writers and deleters, checked like a folder (anyone else may not append either), and verified
-  again through that handle.
-
-The tests stage copies of a system DLL in scratch folders under the local application data folder.
-They check that a rename or delete of the DLL is a sharing violation while it's held, and that
-renames of every held folder fail. A non-empty held folder can't be turned into a junction. A
-junction anywhere on the root path, or in the DLL's place, is `Reparse`, with nothing loaded. A
-root others can change is `Unsafe`. An existing empty staging folder others could change is
-`Unsafe` and left as it is, with no pin copied into it; a handle opened on it beforehand can still
-turn it into a junction, and the next stage is `Reparse` with the outside file untouched. A
-staging folder labelled low, or medium without no-write-up, is `Unsafe`; medium with no-write-up
-stages. A bad source leaves nothing staged. A
-copy of the test binary labelled low runs at low integrity and can't open the root, either staging
-folder or the DLL for write-attributes, write-data, delete, write-DAC or write-owner.
-
-The brain [links its C runtime statically](release.md#windows-installer). The voice DLLs
-still import the system's VC++ runtime. Don't install an app-local copy: the speech worker
-refuses a runtime loaded from outside the system folder with `Conflict`.
+Without that feature Windows starts neither owner. Settings offers no speech input
+download or multilingual voice. English replies and the optional graphics card voice
+don't depend on this engine.
 
 ### The speech worker
 
@@ -1421,8 +1351,8 @@ starts only Supertonic's owner; `SpeechMode::Leaf` would start speech input as w
 arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
 normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
-serves. No request or setting can supply a path. The parent sends both path fields
-empty and the leaf refuses anything else. On the first valid load, before opening the
+serves. No request or setting can supply a path. The parent sends an empty model path
+and the leaf refuses anything else. On the first valid load, before opening the
 package, the leaf compares the device and inode of the single-link lock on fd 4 with
 the edition's lock under Application Support. They can be the same file even when the
 folder names differ in case. The `models` path uses the OS spelling of Application Support.
@@ -1442,14 +1372,14 @@ voice. Neither mode enables Hold to talk.
 The separate opt-in
 [Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
-can instead start with `Load`. Both path fields must be empty on every load: the worker
+can instead start with `Load`. The model path must be empty on every load: the worker
 chooses its sealed libraries and derives the disposable profile from the inherited lock
 on fd 4, not the caller's paths or `HOME`. It checks all four Parakeet pins on held files
 under that profile's `models/speech-input` and rechecks the names before native use.
 
 The [model loop](mac-dev-bundle.md#signed-model-loop) runs on one resident pair.
 It shares Windows' recognizer, warm-up, two decode slots and fail-stop boundary, not its
-DLL staging, voices or fault injection. Each of two cycles sends concurrent one-second
+voices or fault injection. Each of two cycles sends concurrent one-second
 and half-second silent clips, unloads after both replies and requires `NotLoaded` on
 another decode. Unload joins the decodes and destroys the recognizer and model holds
 before replying. Model errors can be retried; package failure ends the worker. No microphone,
@@ -1463,17 +1393,16 @@ flowchart LR
   Worker -.->|"stderr disconnected"| Null[" "]
 ```
 
-- **Windows requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
-  contains NUL with `Native(Input)`, before asking for the protected staging root or loading
-  natives. Representable paths keep the existing staging and loader policy: stage from `natives`,
-  load, create the recognizer and run one second of silence as a warm-up. A load while loaded
+- **Windows requests.** `Load { models }` refuses a model-directory path that isn't UTF-8 or
+  contains NUL with `Native(Input)` before calling the engine. It checks the model,
+  creates the recognizer and runs one second of silence as a warm-up. A load while loaded
   drops the old model first, including when its replacement has an invalid path.
   `Decode { rate, pcm }` carries mono 16-bit little-endian PCM. `Unload` frees the
-  recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
+  recognizer and model holds. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
-- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 through the
-  platform's library policy and speaks one unheard word as its warm-up. Like Parakeet's four,
+- **A voice instead.** `LoadVoice { models }` loads Supertonic 3 through the
+  same engine and speaks one unheard word as its warm-up. Like Parakeet's four,
   its seven model files are checked at each load, by size and SHA-256 against the manifest,
   through handles kept until unload. Its changed file gives the same
   `Failed { VoiceCorrupt, installed: true }`.
@@ -1556,26 +1485,22 @@ raised with `RaiseException`, a garbage frame, a panic, and a C++ throw. `tests/
 each of the first six against the real worker. The running request and the one queued behind it
 both get `WorkerLost`, a loss is broadcast, and the next worker answers a real Load with exactly
 `Native(Input)` for a NUL-containing model path. That refusal reaches the worker without opening
-the protected native root, regardless of previously staged pins. The three default speech tests
+any model or calling the engine. The three default speech tests
 run their exact child fixtures with private log and temp directories and an explicit environment.
 Their child jobs, process and output waits are bounded; cleanup waits for zero active processes
-and closed output. An in-memory worker regression uses a root provider that can only refuse, so
-the missing-guard variant cannot obtain storage or load natives. The throw fixture remains
+and closed output. An in-memory worker regression checks that a model path error precedes
+an engine refusal. The throw fixture remains
 ignored and Windows-only. It builds a DLL with `cl /EHs` whose export throws `std::runtime_error`
 and calls it through the worker's boundary. The worker must end before the request's deadline,
-without replying. A fresh worker must then load the real natives and Parakeet and decode.
+without replying. A fresh worker must then load Parakeet and decode with the linked engine.
 
 ### Checks on the reference machine
 
-These are ignored in CI and read the real DLLs (`SHERPA_NATIVES`, by default beside the test
-binary's profile folder), the header (`SHERPA_INCLUDE`), the models (`VOICE_MODELS`) and the clips
+These are ignored in CI. Use `--features windows-speech` and the matching release brain.
+They read the header (`SHERPA_INCLUDE`), the models (`VOICE_MODELS`) and the clips
 (`STT_CLIPS`):
 
 - `measure_sherpa_layout` compiles a probe against `c-api.h` and compares every layout value.
-- `measure_native_imports` checks `NATIVE_CLOSURE` against `dumpbin /dependents` of both DLLs,
-  minus API sets and `KnownDLLs`.
-- `measure_planted_neighbor` stages the pins, plants an `MSVCP140.dll` beside them and checks the
-  system one loads instead.
 - `measure_parakeet` runs the layout check, then times load and release-to-text decodes through
   the owner and the release `kumochid --speech` at 16, 44.1 and 48 kHz, with WER against S5's
   reference transcripts.

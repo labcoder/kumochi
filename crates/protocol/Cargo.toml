@@ -14,6 +14,7 @@ gate-identity = []
 scoped-gate = []
 mac-bundle-dev = []
 mac-bundle-release = []
+windows-speech = []
 
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }

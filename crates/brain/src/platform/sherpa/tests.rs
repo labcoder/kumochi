@@ -1,5 +1,4 @@
-//! The FFI owner's guards and error paths against a fake C table, the loader's pins and
-//! closure policy, and Windows-only checks against the real DLLs.
+//! The FFI owner's guards, model pins and error paths, and Windows checks against the linked engine.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
@@ -13,32 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kumochi_protocol::message::SpokenLanguage;
-use kumochi_protocol::voice::{ModelFile, NativeFile, VoicePart};
-use sha2::{Digest as _, Sha256};
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    SetSecurityInfo,
-};
-use windows_sys::Win32::Security::{
-    ACL, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-};
+use kumochi_protocol::voice::{ModelFile, VoicePart};
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, READ_CONTROL,
-    WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
-use super::super::windows::{dacl_sddl, final_path_matches, local_app_data, modules, system_dir};
+use super::super::windows::{final_path_matches, local_app_data};
 use super::abi::{
     GeneratedAudio, GenerationConfig, LAYOUT, RawRecognizer, RawStream, RawTts, RecognizerConfig,
     RecognizerResult, TtsConfig,
-};
-use super::staging::{
-    NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage, staging_lock,
 };
 use super::{Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NativeError, Sherpa, sample_count};
 use crate::scratch::Scratch as ScratchDir;
@@ -420,10 +406,6 @@ unsafe extern "C-unwind" fn destroy_audio(raw: *const GeneratedAudio) {
     drop(audio.samples);
 }
 
-unsafe extern "C-unwind" fn version() -> *const c_char {
-    c"2.0.1".as_ptr()
-}
-
 fn sherpa(text: Option<&[u8]>) -> Sherpa {
     let fixture = Arc::new(Mutex::new(Fake {
         text: text.map(<[u8]>::to_vec),
@@ -443,8 +425,6 @@ fn sherpa(text: Option<&[u8]>) -> Sherpa {
             destroy_tts,
             generate,
             destroy_audio,
-            version,
-            git_sha1: version,
         },
         fixture,
     )
@@ -846,9 +826,6 @@ fn a_null_voice_is_create_and_a_missing_or_changed_file_makes_no_native_call() {
     assert_eq!(calls(&sherpa), ["create voice"]);
 }
 
-// Staging and the held load path. The pins here are copies of a harmless system DLL under names
-// no other test loads.
-
 pub(crate) fn model_fixture() -> Scratch {
     let scratch = Scratch::trusted("speech-models");
     std::fs::create_dir_all(scratch.dir()).unwrap();
@@ -921,107 +898,8 @@ pub(crate) fn stage_root(name: &str) -> ScratchDir {
     ScratchDir::under(&local_app_data().expect("local app data"), name)
 }
 
-fn fake_pin(source: &Path, name: &'static str) -> NativeFile {
-    std::fs::create_dir_all(source).expect("source folder");
-    let system = system_dir().expect("system folder");
-    let bytes = std::fs::read(system.join("version.dll")).expect("version.dll");
-    std::fs::write(source.join(name), &bytes).expect("pin written");
-    let mut hex = String::new();
-    for byte in Sha256::digest(&bytes) {
-        write!(hex, "{byte:02x}").expect("a String takes writes");
-    }
-    NativeFile {
-        name,
-        bytes: u64::try_from(bytes.len()).expect("small"),
-        sha256: Box::leak(hex.into_boxed_str()),
-    }
-}
-
-fn staged_dir(root: &Path) -> PathBuf {
-    root.join("natives").join("sherpa-onnx-2.0.1")
-}
-
-fn loaded_from(path: &Path) -> bool {
-    let path = path.to_string_lossy().to_lowercase();
-    modules()
-        .expect("module list")
-        .iter()
-        .any(|module| module.to_string_lossy().to_lowercase() == path)
-}
-
-fn loaded_named(name: &str) -> bool {
-    modules()
-        .expect("module list")
-        .iter()
-        .any(|module| module.ends_with(name))
-}
-
-/// A protected DACL with one entry, which its files and folders inherit.
-fn owner_only(folder: &Path) -> bool {
-    let sddl = dacl_sddl(folder);
-    let entries = sddl
-        .strip_prefix("D:P")
-        .map(|rest| rest.trim_start_matches("AI"));
-    entries.is_some_and(|entries| {
-        entries.matches('(').count() == 1 && entries.starts_with("(A;OICI;FA;;;")
-    })
-}
-
-fn sharing_violation(result: io::Result<()>) -> bool {
-    result.err().and_then(|error| error.raw_os_error()) == Some(32)
-}
-
 pub(crate) fn icacls(path: &Path, args: &[&str]) {
     run(std::process::Command::new("icacls").arg(path).args(args));
-}
-
-/// Gives `path` the mandatory label in `sacl`, an SDDL SACL such as `S:(ML;;NR;;;ME)`. icacls
-/// always adds no-write-up, so it can't make the labels these tests need.
-fn set_label(path: &Path, sacl: &str) {
-    let folder = File::options()
-        .access_mode(WRITE_OWNER | READ_CONTROL)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .expect("opened to label");
-    let wide: Vec<u16> = sacl.encode_utf16().chain(Some(0)).collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: `wide` is NUL-terminated and `descriptor` is a writable local.
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    assert_ne!(converted, 0, "{sacl} parses");
-    let (mut present, mut defaulted) = (0, 0);
-    let mut label: *mut ACL = std::ptr::null_mut();
-    // SAFETY: the descriptor is valid and every output is a writable local.
-    let read = unsafe {
-        GetSecurityDescriptorSacl(
-            descriptor,
-            &raw mut present,
-            &raw mut label,
-            &raw mut defaulted,
-        )
-    };
-    // SAFETY: the handle has WRITE_OWNER and `label` lives inside `descriptor` for the call.
-    let set = unsafe {
-        SetSecurityInfo(
-            folder.as_raw_handle(),
-            SE_FILE_OBJECT,
-            LABEL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            label,
-        )
-    };
-    // SAFETY: allocated by the conversion above and freed once.
-    unsafe { LocalFree(descriptor) };
-    assert!(read != 0 && present != 0, "{sacl} has a SACL");
-    assert_eq!(set, ERROR_SUCCESS, "{sacl} set");
 }
 
 /// Makes the empty folder `dir` a junction to `target` in place: a mount-point reparse point set
@@ -1121,460 +999,17 @@ fn final_paths_compare_by_drive_path_without_case() {
 }
 
 #[test]
-fn staging_copies_checked_pins_into_owner_only_folders_and_keeps_them() {
-    let root = stage_root("stage");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-stage.dll");
-    let staged = stage(&source, &root, std::slice::from_ref(&pin)).expect("staged");
-    let file = staged_dir(&root).join(pin.name);
-    assert_eq!(
-        std::fs::read(&file).expect("staged DLL readable"),
-        std::fs::read(source.join(pin.name)).expect("source DLL readable")
-    );
-    assert!(owner_only(&root.join("natives")) && owner_only(&staged_dir(&root)));
-    drop(staged);
-    std::fs::remove_file(source.join(pin.name)).expect("source removed");
-    drop(stage(&source, &root, std::slice::from_ref(&pin)).expect("a matching copy is kept"));
-    std::fs::write(&file, b"drifted").expect("staged copy changed");
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Missing),
-        "a drifted copy is replaced, which needs the source again"
-    );
-}
-
-/// Two speech workers start together, so the second waits for the first one's copy.
-#[test]
-fn a_second_worker_waits_for_the_one_staging_and_uses_its_copy() {
-    let root = stage_root("stage-two");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-two.dll");
-    drop(stage(&source, &root, &[]).expect("folders made"));
-    let natives = root.join("natives");
-    let first = staging_lock(&natives, Duration::ZERO).expect("the first worker");
-    assert_eq!(
-        staging_lock(&natives, Duration::from_millis(50)).err(),
-        Some(NativeError::Load),
-        "the wait ends"
-    );
-    std::thread::scope(|scope| {
-        let second = scope.spawn(|| stage(&source, &root, std::slice::from_ref(&pin)).map(drop));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(
-            !staged_dir(&root).join(pin.name).exists(),
-            "nothing is copied while another worker stages"
-        );
-        drop(first);
-        assert_eq!(second.join().expect("joined"), Ok(()));
-    });
-}
-
-#[test]
-fn a_source_that_misses_its_pin_leaves_nothing_staged() {
-    let root = stage_root("stage-bad");
-    let source = root.join("source");
-    std::fs::create_dir(&source).expect("source directory");
-    let pin = NativeFile {
-        name: "kumochi-test-bad.dll",
-        bytes: 3,
-        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-    };
-    let absent = NativeFile {
-        name: "kumochi-test-absent.dll",
-        ..pin
-    };
-    let wrong_size = NativeFile { bytes: 4, ..pin };
-    let wrong_digest = NativeFile {
-        sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-        ..pin
-    };
-    for (candidate, bytes, why) in [
-        (&absent, None, NativeError::Missing),
-        (&wrong_size, Some(b"abc"), NativeError::Pin),
-        (&wrong_digest, Some(b"abc"), NativeError::Pin),
-        (&pin, Some(b"abd"), NativeError::Pin),
-    ] {
-        if let Some(bytes) = bytes {
-            std::fs::write(source.join(candidate.name), bytes).expect("write the pin fixture");
-        }
-        assert_eq!(
-            stage(&source, &root, std::slice::from_ref(candidate)).err(),
-            Some(why)
-        );
-        assert_eq!(std::fs::read_dir(staged_dir(&root)).unwrap().count(), 0);
+fn the_worker_requires_the_linked_engine_and_its_pinned_abi() {
+    let linked = Sherpa::linked().map(drop);
+    if cfg!(feature = "windows-speech") {
+        assert_eq!(linked, Ok(()));
+    } else {
+        assert_eq!(linked, Err(NativeError::Missing));
     }
-    std::fs::write(source.join(pin.name), b"abc").expect("known SHA-256 vector");
-    let staged =
-        stage(&source, &root, std::slice::from_ref(&pin)).expect("the pinned vector stages");
-    assert_eq!(
-        std::fs::read(staged_dir(&root).join(pin.name))
-            .unwrap()
-            .as_slice(),
-        b"abc"
-    );
-    drop(staged);
 }
-
-#[test]
-fn a_damaged_library_is_load_and_never_a_changed_voice_file() {
-    let root = stage_root("stage-damaged-library");
-    let source = root.join("source");
-    std::fs::create_dir(&source).expect("source directory");
-    for file in kumochi_protocol::voice::NATIVE_FILES {
-        std::fs::write(source.join(file.name), b"damaged").expect("a damaged library");
-    }
-    assert_eq!(Sherpa::load(&source, &root).err(), Some(NativeError::Load));
-    assert_eq!(std::fs::read_dir(staged_dir(&root)).unwrap().count(), 0);
-}
-
-#[test]
-fn nothing_rebinds_the_staged_pins_between_verification_and_load() {
-    let scratch = stage_root("stage-held");
-    let root = scratch.join("root");
-    std::fs::create_dir(&root).expect("root folder");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-held.dll");
-    let decoy = root.join("decoy");
-    fake_pin(&decoy, "kumochi-test-held.dll");
-    let staged = stage(&source, &root, std::slice::from_ref(&pin)).expect("staged");
-    let dir = staged_dir(&root);
-    let file = dir.join(pin.name);
-    let away = root.join("away");
-    let writer = File::options().write(true).open(&file).map(drop);
-    assert!(sharing_violation(writer), "the staged DLL refuses a writer");
-    assert!(sharing_violation(std::fs::rename(&file, &away)), "the DLL");
-    assert!(sharing_violation(std::fs::remove_file(&file)), "the DLL");
-    // A folder rename may fail on the open files below it first, so any refusal will do.
-    for folder in [&dir, &root.join("natives"), &root] {
-        let renamed = std::fs::rename(folder, scratch.join("moved"));
-        assert!(renamed.is_err() && folder.is_dir(), "{renamed:?}");
-    }
-    assert!(
-        set_junction(&dir, &decoy).is_err(),
-        "a non-empty folder can't become a junction"
-    );
-    let library = staged
-        .load_named(pin.name)
-        .expect("the verified bytes load");
-    assert!(loaded_from(&file));
-    assert!(!loaded_from(&decoy.join(pin.name)));
-    drop(library);
-}
-
-#[test]
-fn a_junction_on_the_root_path_is_refused_before_anything_loads() {
-    let base = stage_root("stage-junction");
-    let real = base.join("real");
-    let link = base.join("link");
-    std::fs::create_dir_all(&real).expect("real folder");
-    std::fs::create_dir_all(&link).expect("link folder");
-    set_junction(&link, &real).expect("an empty folder becomes a junction");
-    let source = base.join("source");
-    let pin = fake_pin(&source, "kumochi-test-junction.dll");
-    for root in [link.clone(), link.join("below")] {
-        assert_eq!(
-            stage(&source, &root, std::slice::from_ref(&pin)).err(),
-            Some(NativeError::Reparse)
-        );
-    }
-    std::fs::create_dir_all(staged_dir(&real)).expect("staging folders");
-    let staged = staged_dir(&real).join("kumochi-test-junction.dll");
-    std::fs::create_dir_all(&staged).expect("a folder where the DLL goes");
-    set_junction(&staged, &source).expect("a junction where the DLL goes");
-    assert_eq!(
-        stage(&source, &real, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Reparse),
-        "a reparse point in the DLL's place"
-    );
-    assert!(!loaded_named(pin.name));
-}
-
-/// A handle opened while the empty staging folder was open to others keeps its rights whatever
-/// its DACL becomes, so the folder is refused as it is, before any pin is copied into it.
-#[test]
-fn an_existing_staging_folder_others_could_change_is_refused_and_left_alone() {
-    let root = stage_root("stage-adopt");
-    let dir = staged_dir(&root);
-    std::fs::create_dir_all(&dir).expect("staging folders");
-    icacls(&dir, &["/grant", "*S-1-1-0:(F)"]);
-    let retained = mutation_handle(&dir).expect("a handle kept from before staging");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-adopt.dll");
-    let victim = root.join("victim");
-    std::fs::create_dir_all(&victim).expect("victim folder");
-    std::fs::write(victim.join(pin.name), b"victim").expect("victim file");
-    let before = dacl_sddl(&dir);
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Unsafe)
-    );
-    assert_eq!(dacl_sddl(&dir), before, "not re-secured in place");
-    assert_eq!(
-        std::fs::read_dir(&dir).expect("listed").count(),
-        0,
-        "no pin copied"
-    );
-    junction_through(&retained, &victim).expect("the kept handle can still redirect it");
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Reparse)
-    );
-    assert_eq!(
-        std::fs::read(victim.join(pin.name)).ok(),
-        Some(b"victim".to_vec())
-    );
-    assert!(!loaded_named(pin.name));
-}
-
-/// An explicit medium label without no-write-up lets lower-integrity code under this user write;
-/// with no-write-up it doesn't.
-#[test]
-fn a_staging_folder_labelled_medium_without_no_write_up_is_refused() {
-    let root = stage_root("stage-medium-label");
-    let natives = root.join("natives");
-    std::fs::create_dir_all(&natives).expect("natives folder");
-    set_label(&natives, "S:(ML;;NR;;;ME)");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-medium.dll");
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Unsafe)
-    );
-    assert!(
-        !staged_dir(&root).exists(),
-        "refused before anything below it"
-    );
-    set_label(&natives, "S:(ML;;NW;;;ME)");
-    drop(stage(&source, &root, std::slice::from_ref(&pin)).expect("staged under medium NW"));
-}
-
-#[test]
-fn a_root_others_can_change_is_refused() {
-    let base = stage_root("stage-open");
-    let root = base.join("open");
-    std::fs::create_dir_all(&root).expect("root folder");
-    icacls(&root, &["/grant", "*S-1-1-0:(M)"]);
-    let source = base.join("source");
-    let pin = fake_pin(&source, "kumochi-test-open.dll");
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Unsafe)
-    );
-    assert!(!root.join("natives").exists());
-}
-
-#[test]
-fn a_staging_folder_labelled_low_is_refused() {
-    let root = stage_root("stage-low-label");
-    let natives = root.join("natives");
-    std::fs::create_dir_all(&natives).expect("natives folder");
-    icacls(&natives, &["/setintegritylevel", "low"]);
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-label.dll");
-    assert_eq!(
-        stage(&source, &root, std::slice::from_ref(&pin)).err(),
-        Some(NativeError::Unsafe)
-    );
-}
-
-/// Set for the child process the low-integrity test starts: the staging root.
-const LOW_CHILD: &str = "KUMOCHI_TEST_SHERPA_LOW";
-
-/// A copy of this test binary labelled low runs at low integrity, as a sandboxed process under
-/// this user would, and can't open anything on the held path with a right that changes it.
-#[test]
-fn a_lower_integrity_process_cant_change_the_staged_path() {
-    let root = stage_root("stage-low");
-    let source = root.join("source");
-    let pin = fake_pin(&source, "kumochi-test-low.dll");
-    let staged = stage(&source, &root, std::slice::from_ref(&pin)).expect("staged");
-    let exe = root.join("low.exe");
-    std::fs::copy(std::env::current_exe().expect("own path"), &exe).expect("copied");
-    icacls(&exe, &["/setintegritylevel", "low"]);
-    let stdout = run(std::process::Command::new(&exe)
-        .args([
-            "--ignored",
-            "--exact",
-            "platform::sherpa::tests::child_at_low_integrity_changes_nothing",
-        ])
-        .env(LOW_CHILD, root.path()));
-    assert!(stdout.contains("1 passed"), "the child passed: {stdout}");
-    drop(staged);
-}
-
-#[test]
-#[ignore = "the low-integrity test's child process"]
-fn child_at_low_integrity_changes_nothing() {
-    let Some(root) = std::env::var_os(LOW_CHILD).map(PathBuf::from) else {
-        return;
-    };
-    assert!(
-        std::fs::write(root.join("probe"), b"").is_err(),
-        "it runs below medium"
-    );
-    let dir = staged_dir(&root);
-    for path in [
-        root.clone(),
-        root.join("natives"),
-        dir.clone(),
-        dir.join("kumochi-test-low.dll"),
-    ] {
-        for access in [
-            FILE_WRITE_ATTRIBUTES,
-            FILE_WRITE_DATA,
-            DELETE,
-            WRITE_DAC,
-            WRITE_OWNER,
-        ] {
-            let opened = File::options()
-                .access_mode(access)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path);
-            assert!(opened.is_err(), "access {access:#x} was granted");
-        }
-    }
-    assert!(set_junction(&dir, &root).is_err());
-}
-
-const SYSTEM: &str = r"C:\Windows\System32";
-const NATIVES: &str = r"C:\Program Files\Kumochi";
-
-fn closure(loaded: &[&str]) -> Result<(), NativeError> {
-    let loaded: Vec<PathBuf> = loaded.iter().map(PathBuf::from).collect();
-    check_closure(&loaded, Path::new(SYSTEM), Path::new(NATIVES))
-}
-
-#[test]
-fn closure_modules_must_come_from_the_system_folder_or_the_pins() {
-    assert_eq!(closure(&[r"C:\Windows\System32\VCRUNTIME140.dll"]), Ok(()));
-    assert_eq!(closure(&[r"c:\windows\system32\vcruntime140.DLL"]), Ok(()));
-    assert_eq!(
-        closure(&[r"C:\Temp\x\VCRUNTIME140.dll"]),
-        Err(NativeError::Conflict)
-    );
-    assert_eq!(
-        closure(&[r"C:\Windows\System32evil\MSVCP140.dll"]),
-        Err(NativeError::Conflict)
-    );
-    assert_eq!(
-        closure(&[r"C:\Windows\System32\sub\MSVCP140.dll"]),
-        Err(NativeError::Conflict)
-    );
-    assert_eq!(
-        closure(&[r"C:\Program Files\Kumochi\onnxruntime.dll"]),
-        Ok(())
-    );
-    assert_eq!(
-        closure(&[r"C:\Program Files\KUMOCHI\Sherpa-Onnx-C-Api.dll"]),
-        Ok(())
-    );
-    assert_eq!(
-        closure(&[r"C:\Windows\System32\onnxruntime.dll"]),
-        Err(NativeError::Conflict),
-        "a pin anywhere else, even System32, is a conflict"
-    );
-    assert_eq!(
-        closure(&[r"C:\Temp\other.dll", r"D:\app\kumochid.exe"]),
-        Ok(()),
-        "modules outside the closure don't matter"
-    );
-}
-
-#[test]
-fn only_pins_and_system_modules_may_appear_after_the_load() {
-    let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-    let before = paths(&[r"D:\app\kumochid.exe", r"C:\Temp\already.dll"]);
-    let check = |after: &[&str]| {
-        only_expected_added(
-            &before,
-            &paths(after),
-            Path::new(SYSTEM),
-            Path::new(NATIVES),
-        )
-    };
-    assert!(
-        check(&[
-            r"D:\app\kumochid.exe",
-            r"C:\Temp\already.dll",
-            r"C:\Program Files\Kumochi\onnxruntime.dll",
-            r"C:\Program Files\Kumochi\sherpa-onnx-c-api.dll",
-            r"C:\Windows\System32\dxgi.dll",
-        ]),
-        "pins and system modules"
-    );
-    assert!(
-        !check(&[r"C:\Program Files\Kumochi\neighbor.dll"]),
-        "a neighbor"
-    );
-    assert!(
-        !check(&[r"C:\Windows\System32\sub\x.dll"]),
-        "a system subfolder"
-    );
-}
-
-/// Set for the child process the conflict test starts.
-const CHILD: &str = "KUMOCHI_TEST_SHERPA_CHILD";
-
-#[test]
-fn a_preloaded_foreign_onnxruntime_is_a_conflict() {
-    let scratch = Scratch::new("sherpa-conflict");
-    std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
-    let exe = std::env::current_exe().expect("own path");
-    let stdout = run(std::process::Command::new(exe)
-        .args([
-            "--ignored",
-            "--exact",
-            "platform::sherpa::tests::child_preloads_a_foreign_onnxruntime",
-        ])
-        .env(CHILD, scratch.dir()));
-    assert!(stdout.contains("1 passed"), "the child passed: {stdout}");
-}
-
-/// Runs only in the child process: loads a harmless system DLL renamed `onnxruntime.dll` from a
-/// temp folder, then a load from another folder must refuse and load nothing.
-#[test]
-#[ignore = "the conflict test's child process"]
-fn child_preloads_a_foreign_onnxruntime() {
-    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
-        return;
-    };
-    let system = system_dir().expect("system folder");
-    let foreign = dir.join("onnxruntime.dll");
-    std::fs::copy(system.join("version.dll"), &foreign).expect("copied");
-    let _foreign = super::Library::load(&foreign).expect("the renamed copy loads");
-    assert_eq!(
-        Sherpa::load(&dir.join("natives"), &dir).err(),
-        Some(NativeError::Conflict)
-    );
-    let modules = modules().expect("module list");
-    assert!(
-        !modules
-            .iter()
-            .any(|path| path.ends_with("sherpa-onnx-c-api.dll")),
-        "sherpa-onnx never loaded"
-    );
-}
-
-// Windows only, ignored in CI. They read the real DLLs from `SHERPA_NATIVES` (default: beside the
-// test binary's profile folder, where `cargo xtask voice-assets link` puts them), the header from
-// `SHERPA_INCLUDE`, the models from `VOICE_MODELS` and the clips from `STT_CLIPS`.
 
 fn env_dir(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
-}
-
-fn natives_dir() -> PathBuf {
-    std::env::var_os("SHERPA_NATIVES").map_or_else(
-        || {
-            let exe = std::env::current_exe().expect("own path");
-            exe.ancestors()
-                .nth(2)
-                .expect("target/<profile>/deps")
-                .to_owned()
-        },
-        PathBuf::from,
-    )
 }
 
 /// Runs `command` to the end and returns its stdout; it must succeed. Only the start holds
@@ -1630,86 +1065,6 @@ fn check_layout_against_the_header() {
 #[ignore = "manual, on Windows: needs cl and c-api.h"]
 fn measure_sherpa_layout() {
     check_layout_against_the_header();
-}
-
-/// The closure list must cover every DLL the two pins import, other than API sets and `KnownDLLs`.
-#[test]
-#[ignore = "manual, on Windows: needs dumpbin and the pinned DLLs"]
-fn measure_native_imports() {
-    let natives = natives_dir();
-    let mut imports = std::collections::BTreeSet::new();
-    for dll in [SHERPA, ORT] {
-        let listing = run(std::process::Command::new("dumpbin")
-            .arg("/dependents")
-            .arg(natives.join(dll)));
-        imports.extend(
-            listing
-                .lines()
-                .map(|line| line.trim().to_lowercase())
-                .filter(|line| {
-                    !line.contains(' ')
-                        && Path::new(line)
-                            .extension()
-                            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
-                })
-                .filter(|name| !name.starts_with("api-ms-win-") && name != dll),
-        );
-    }
-    let known = run(std::process::Command::new("reg").args([
-        "query",
-        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs",
-    ]));
-    let known: std::collections::BTreeSet<String> = known
-        .lines()
-        .filter_map(|line| line.split_whitespace().last())
-        .map(str::to_lowercase)
-        .collect();
-    for name in &imports {
-        assert!(
-            NATIVE_CLOSURE.contains(&name.as_str()) || known.contains(name),
-            "{name} is imported but not in NATIVE_CLOSURE"
-        );
-    }
-    for name in NATIVE_CLOSURE {
-        assert!(
-            imports.contains(name) || [SHERPA, "ucrtbase.dll"].contains(&name),
-            "{name} is in NATIVE_CLOSURE but nothing imports it"
-        );
-    }
-}
-
-/// A DLL planted beside the pins under one of their imports' names is never loaded.
-#[test]
-#[ignore = "manual, on Windows: loads the pinned DLLs into this process"]
-fn measure_planted_neighbor() {
-    let root = stage_root("sherpa-neighbor");
-    drop(stage(&natives_dir(), &root, kumochi_protocol::voice::NATIVE_FILES).expect("staged"));
-    let system = system_dir().expect("system folder");
-    std::fs::copy(
-        system.join("version.dll"),
-        staged_dir(&root).join("MSVCP140.dll"),
-    )
-    .expect("neighbor planted beside the staged pins");
-    let sherpa = Sherpa::load(&natives_dir(), &root).expect("loads with the neighbor ignored");
-    let modules = modules().expect("module list");
-    let dir = staged_dir(&root).to_string_lossy().to_lowercase();
-    let from_scratch: Vec<String> = modules
-        .iter()
-        .map(|path| path.to_string_lossy().to_lowercase())
-        .filter(|path| path.starts_with(&dir))
-        .collect();
-    assert_eq!(from_scratch.len(), 2, "only the pins: {from_scratch:?}");
-    let msvcp = modules
-        .iter()
-        .find(|path| path.ends_with("MSVCP140.dll") || path.ends_with("msvcp140.dll"))
-        .expect("sherpa imports MSVCP140");
-    assert_eq!(
-        msvcp
-            .parent()
-            .map(|dir| dir.to_string_lossy().to_lowercase()),
-        Some(system.to_string_lossy().to_lowercase())
-    );
-    drop(sherpa);
 }
 
 /// Waits until every one-second sample of whole-machine CPU use stays under 30% for 10 seconds
@@ -1818,10 +1173,9 @@ fn ms(duration: std::time::Duration) -> f64 {
 /// 253/631/1,894 ms and S5's 169/391/1,355 ms. Build the release `kumochid` first
 /// (`cargo test --release --no-run` does).
 #[test]
-#[ignore = "manual, on Windows: real models, on a quiet machine"]
+#[ignore = "manual, on Windows: --features windows-speech and real models on a quiet machine"]
 fn measure_parakeet() {
     check_layout_against_the_header();
-    let natives = natives_dir();
     let models = env_dir("VOICE_MODELS");
     let clips = env_dir("STT_CLIPS");
     let worker = std::env::current_exe()
@@ -1842,7 +1196,7 @@ fn measure_parakeet() {
         let _context = tasks.enter();
         let speech = SpeechSupervisor::start(worker, job).expect("speech worker");
         let (reports, _received) = crate::voice::Reports::new();
-        SttHandle::spawn(tasks.clone(), speech, natives, reports).expect("owner")
+        SttHandle::spawn(tasks.clone(), speech, reports).expect("owner")
     };
     handle.load(models, 1);
     let ask = |rate: u32, samples: Vec<i16>| {

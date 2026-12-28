@@ -52,8 +52,7 @@ pub(crate) fn serve(
 }
 
 fn fixed_load(request: &SpeechRequest) -> bool {
-    matches!(request, SpeechRequest::Load { natives, models }
-        if natives.as_os_str().is_empty() && models.as_os_str().is_empty())
+    matches!(request, SpeechRequest::Load { models } if models.as_os_str().is_empty())
 }
 
 #[cfg(test)]
@@ -122,10 +121,7 @@ mod tests {
 
     #[test]
     fn speech_fixture_only_a_fixed_load_reaches_the_signed_package() {
-        let load = SpeechRequest::Load {
-            natives: "".into(),
-            models: "".into(),
-        };
+        let load = SpeechRequest::Load { models: "".into() };
         let mut output = Vec::new();
         let result = serve(
             &mut frame(&load).as_slice(),
@@ -146,21 +142,12 @@ mod tests {
     fn speech_fixture_refuses_requests_other_than_unload() {
         for request in [
             SpeechRequest::Load {
-                natives: "unused".into(),
                 models: "unused".into(),
             },
             SpeechRequest::Load {
-                natives: "elsewhere".into(),
-                models: "".into(),
-            },
-            SpeechRequest::Load {
-                natives: "".into(),
                 models: "elsewhere".into(),
             },
-            SpeechRequest::LoadVoice {
-                natives: "".into(),
-                models: "".into(),
-            },
+            SpeechRequest::LoadVoice { models: "".into() },
             SpeechRequest::Speak {
                 text: String::new(),
                 language: kumochi_protocol::message::SpokenLanguage::Spanish,

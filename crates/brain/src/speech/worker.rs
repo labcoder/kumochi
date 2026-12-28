@@ -9,8 +9,6 @@ use kumochi_protocol::frame::FrameError;
 use kumochi_protocol::message::SpokenLanguage;
 
 use super::reply;
-#[cfg(all(test, windows))]
-use super::staged::loaded;
 use super::supervisor::Speech;
 use super::wire::{SpeechReply, SpeechRequest, check_audio};
 #[cfg(not(speech_leaf_fixture))]
@@ -108,7 +106,7 @@ pub(crate) fn loaded_with<W: io::Write + Send, S: Borrow<Sherpa>>(
                 Ok(Some((id, SpeechRequest::Fault(fault)))) => {
                     if slots
                         .start(move || {
-                            super::staged::inject(
+                            super::windows::inject(
                                 fault,
                                 &mut *output.lock().expect("worker output"),
                                 id,
@@ -170,7 +168,7 @@ pub(crate) fn voiced<W: io::Write, S: Borrow<Sherpa>>(
             }
             #[cfg(all(windows, debug_assertions))]
             Some((id, SpeechRequest::Fault(fault))) => {
-                super::staged::inject(fault, &mut *output.lock().expect("worker output"), id)?;
+                super::windows::inject(fault, &mut *output.lock().expect("worker output"), id)?;
             }
             next => break next,
         }

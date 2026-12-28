@@ -243,11 +243,9 @@ fn assert_native_end(ending: usize, result: Result<Next, FrameError>, bytes: &[u
     match ending {
         0 | 2 => assert!(matches!(result, Ok(None))),
         1 => {
-            let Some((30, SpeechRequest::Load { natives, models })) = result.expect("next load")
-            else {
+            let Some((30, SpeechRequest::Load { models })) = result.expect("next load") else {
                 panic!("next load");
             };
-            assert_eq!(natives, Path::new("natives"));
             assert_eq!(models, Path::new("new-models"));
         }
         3 => assert!(matches!(result, Err(FrameError::Truncated))),
@@ -295,7 +293,6 @@ fn native_requests(ending: usize) -> Vec<u8> {
             &mut input,
             30,
             &SpeechRequest::Load {
-                natives: "natives".into(),
                 models: "new-models".into(),
             },
             Speech::MAX_REQUEST,
@@ -446,8 +443,8 @@ fn load_refusal(models: &Path) -> SpeechReply {
         .expect("queued unload");
     let mut input = queued.as_slice();
     let output = Mutex::new(Vec::new());
-    let next = loaded(&mut input, &output, 41, Path::new("\0"), models, || {
-        Err(NativeError::Unsafe)
+    let next = loaded_with(&mut input, &output, 41, models, || {
+        crate::speech::windows::engine(models, || Err(NativeError::Telemetry))
     })
     .expect("load refusal and continuation");
     assert!(
@@ -481,11 +478,11 @@ fn an_unrepresentable_model_path_is_refused_without_native_storage() {
 }
 
 #[test]
-fn representable_model_paths_keep_the_root_refusal() {
+fn representable_model_paths_keep_the_engine_refusal() {
     for models in ["", ".", "models", "modèles", "C:\\models\\音声"] {
         assert_eq!(
             load_refusal(Path::new(models)),
-            SpeechReply::Failed(NativeError::Unsafe)
+            SpeechReply::Failed(NativeError::Telemetry)
         );
     }
 }

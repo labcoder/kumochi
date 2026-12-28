@@ -102,13 +102,7 @@ async fn a_failed_input_load_survives_reconnect_and_cannot_be_replayed_after_res
     let mut brain = test_support::brain(&scratch, "");
     let (speech, mut requests) = SpeechHandle::detached();
     let (reports, heard) = Reports::new();
-    let stt = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        scratch.dir().to_owned(),
-        reports,
-    )
-    .unwrap();
+    let stt = SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).unwrap();
     let (fetch, _results) = held_fetch();
     brain.attach_voice(
         models.clone(),
@@ -121,9 +115,7 @@ async fn a_failed_input_load_survives_reconnect_and_cannot_be_replayed_after_res
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(load, SpeechRequest::Load { natives, models } if natives == scratch.dir() && models == dir)
-    );
+    assert!(matches!(load, SpeechRequest::Load { models } if models == dir));
     answer
         .send(Ok((SpeechReply::Failed(NativeError::Load), Generation(0))))
         .unwrap();

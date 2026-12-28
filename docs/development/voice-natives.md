@@ -1,14 +1,10 @@
 # Voice native runtime
 
-Speech input runs Parakeet through sherpa-onnx's C API, loaded at run time from an owner-only
-copy under the user's local application data folder (see voice.md, "Staging"). Nothing in the app links to it at build time, so ordinary builds and tests never need it, and
-voice stays optional. Loading it at run time doesn't change what shipping it obliges, which is
-what this page records.
+Parakeet (speech input) and Supertonic (multilingual replies) use sherpa-onnx's C
+API. Windows Setup includes the engine in `kumochid.exe`, not the models. Ordinary
+builds and tests don't need it. The Mac keeps its signed libraries.
 
 ## Building the static Windows CPU kit
-
-This is a build check, not yet the app's runtime. No model, microphone, separate runtime
-install or published library bundle is involved. Mac keeps its signed libraries.
 
 Use Visual Studio 2026 (MSVC 14.5x). If the **x64 Native Tools** prompt picks a newer
 SDK, run `vcvars64.bat 10.0.26100.0` from `VC\Auxiliary\Build` in a fresh command prompt.
@@ -17,6 +13,7 @@ Use a short checkout path, 10 GB free and CMake 4, Ninja and Python 3.12–3.15 
 ```text
 cargo xtask voice-engine build
 cargo xtask voice-engine verify
+cargo build -p kumochi-brain -p kumochi-shell-nsh --features kumochi-brain/windows-speech
 ```
 
 `build` checks a present kit or builds once under `target/voice-engine`. It verifies each
@@ -25,6 +22,9 @@ For an offline build, put each archive in `sources/<sha256>` under that folder a
 `CARGO_NET_OFFLINE=true`. `verify` never fetches. Both check every library and link the C
 entry points into a disposable DLL to check its imports. They don't load it. Delete `kit/`
 to rebuild; after a hard interruption remove `work/` only when no build is using it.
+
+Build the programs together so the shell offers speech input only with a linked brain.
+[Packaging](release.md#windows-installer) always verifies the kit and enables the feature.
 
 The native build runs offline. ONNX Runtime's own tool reduces CPU kernels using
 [ops.config](../../xtask/src/voice_engine/ops.config), the union of the raw and optimized
@@ -44,62 +44,15 @@ the actual worker's imports, output, speed, memory and startup before shipping. 
 the operator list after model or optimizer changes. A static fix needs a new app build,
 not a runtime swap.
 
-## The artifact
-
-- **Source:** `sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2` from
-  [sherpa-onnx v2.0.1](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.1), SHA-256
-  `c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183` as the release page
-  lists it. It's the CPU build against the dynamic VC runtime (`/MD`).
-- **Development DLLs, not in Setup:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
-  `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before it loads either one.
-- **ONNX Runtime's provenance:** the archive's `onnxruntime.dll` is ORT 1.28.2 built from
-  Microsoft's source by csukuangfj/onnxruntime-libs, not Microsoft's own binary. sherpa-onnx
-  v2.0.1's `cmake/onnxruntime-win-x64.cmake` takes it from
-  [onnxruntime-libs v1.28.2](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)'s
-  `onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2`, SHA-256
-  `cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58` (GitHub's digest), whose
-  `onnxruntime.dll` is byte-identical to the pin. That repo's `windows-x64.yaml` checks out
-  microsoft/onnxruntime at tag `v1.28.2` (commit `33ca9628233dc8f002435e868d4c2e9f82766ca1`, the
-  tarball's `GIT_COMMIT_ID`) and runs `build.py --build_shared_lib` in Release, with the
-  dependencies `cmake/deps.txt` pins and no extra execution providers. The workflow was read at
-  `5cc3d2e8`, the commit the release's tag points to; `master` has since added only
-  `onnxruntime_BUILD_UNIT_TESTS=OFF` and a post-build test step. Kumochi keeps this build over
-  Microsoft's `onnxruntime-win-x64-1.28.2.zip` for telemetry (below); both serve C API version 28
-  and export `OrtGetApiBase` at ordinal 1. sherpa-onnx imports it by ordinal 1 alone: `objdump -p`
-  of the two pinned DLLs (2026-12-13) shows ordinal base 1 with ordinal 1 = `OrtGetApiBase` in
-  `onnxruntime.dll`, and `sherpa-onnx-c-api.dll`'s only `onnxruntime.dll` import is ordinal 1.
-- **Not shipped:** `sherpa-onnx-cxx-api.dll`, which Kumochi doesn't call, the `.lib` import
-  libraries, and `onnxruntime_providers_shared.dll`, which ORT loads only for shared execution
-  providers such as CUDA and which no import table names.
-
-## Imports
-
-Read with `dumpbin /dependents` on the reference machine, 2026-11-04:
-
-| DLL | Imports beyond Windows |
-|---|---|
-| `sherpa-onnx-c-api.dll` | `onnxruntime.dll`, `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, UCRT `api-ms-win-crt-*` |
-| `onnxruntime.dll` | `MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, UCRT; Windows' `dbghelp.dll`, `SETUPAPI.dll`, `dxgi.dll` |
-
-These DLLs still require the x64 Visual C++ Redistributable. The [shell and brain](release.md#windows-installer)
-link their own runtime statically, so check voice separately from startup on a clean machine.
-Import tables don't show libraries loaded with `LoadLibrary`, so the Parakeet measurement records
-the modules that appear after load, warm-up and decodes. On the reference machine (2026-11-04) every one besides the two
-pins came from `System32`: `combase`, `msvcp_win`, `win32u`, `gdi32`, `gdi32full`, `USER32`, `IMM32`,
-`DEVOBJ`, `cfgmgr32`, `WINTRUST`, `MSASN1`, `dxcore`, `kernel.appcore`, `SETUPAPI`, `MSVCP140`,
-`MSVCP140_1`, `dbghelp`, `OLEAUT32`, `VCRUNTIME140_1`, `dxgi`, `powrprof`, `UMPDC` and
-`directxdatabasehelper`.
-
 ## Loading on each platform
 
-`platform::library` is the part every target shares: a `Library` that loads by absolute path
-(`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` on Windows, `dlopen` with `RTLD_NOW |
-RTLD_LOCAL` on unix, which refuses a relative path so nothing is searched for), and `check_pin`,
-the size and SHA-256 check a pin passes through a held handle before it loads. sherpa-onnx's ABI,
-its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
-from is each platform's load policy: Windows stages the pins and checks the import closure
-(`platform/sherpa/staging.rs`); the Mac worker and its headless Dev fixture check the same
-signed package (`platform/macos/speech_package.rs`). Mac speech input stays off.
+The speech workers share sherpa-onnx's C ABI, model pin checks and the telemetry call.
+Windows binds the functions at link time (`platform/sherpa/linked.rs`). It requires
+version `2.0.1` and `96255a1b`, the stamp in the pinned source's `csrc/version.cc`, not
+the published dylib's stamp. Neither worker accepts a library path. Only the optional
+[graphics card voice](#the-gpu-runtime) still needs Windows DLLs beside its weights.
+On the Mac, the worker and its headless Dev fixture check the same signed package
+(`platform/macos/speech_package.rs`). Mac speech input stays off.
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
@@ -152,8 +105,8 @@ name with `RTLD_NOLOAD`. It opens ORT by absolute path with `NOW | LOCAL | FIRST
 `FIRST` limits symbol lookup, not imports. `dladdr` checks each export's source path
 before use, not the backing file's identity. Only after API 28 disables telemetry
 does the worker open sherpa the same way, resolve the shared table and check
-`2.0.1` / `af2d8d81`. A failed step ends the worker without a successful reply. Windows
-releases its staged DLLs on failure, but the Mac keeps each opened library until
+`2.0.1` / `af2d8d81`. A failed step ends the worker without a successful reply.
+The Mac keeps each opened library until
 exit because ORT registers Objective-C classes and `dlclose` cannot guarantee a clean reload.
 
 ## Offline Mac arm64 ABI fixture
@@ -201,25 +154,24 @@ ORT's Windows build always compiles a TraceLogging provider, `Microsoft.ML.ONNXR
 names of Windows services in the process) and `SessionCreation` (model file name, metadata and
 graph hash). What decides where they can go is the provider's group:
 
-- **This build:** the group GUID after the provider name is all zeros (read from the pinned DLL,
-  2026-12-13). Built without `--use_telemetry`, it takes the public `TraceLoggingConfig.h`, which
+- **This build:** with `onnxruntime_USE_TELEMETRY=OFF`, it takes the public `TraceLoggingConfig.h`, which
   makes a normal provider that joins no ETW provider group. Its events reach only an ETW session
   that enables this provider by GUID on the same machine; nothing collects them by default.
 - **Microsoft's build** joins group `4f50731a-89cf-4782-b3e0-dce8c90476ba`, which public analyses
   identify as the group Windows' diagnostic-data service collects, so its events become eligible
   for Microsoft's telemetry. That's why Kumochi doesn't ship it (owner, 2026-12-13, OSC-1377).
 
-The loader still turns the events off (`platform::sherpa::telemetry`): right after ORT loads and
-before sherpa-onnx does, it calls `OrtGetApiBase()->GetApi(28)->DisableTelemetryEvents(NULL)`.
+The worker still turns the events off (`platform::sherpa::telemetry`): before calling
+sherpa-onnx, it calls `OrtGetApiBase()->GetApi(28)->DisableTelemetryEvents(NULL)`.
 If the export, the table or a slot is missing, or the call returns a status, the load fails with
-`Telemetry` and speech input doesn't start. ORT v1.28.2's source says:
+`Telemetry` and the worker can't start a session. ORT v1.28.2's source says:
 
 - The call ignores its `OrtEnv*` and sets the flag on the platform `Env`
   (`onnxruntime/core/session/onnxruntime_c_api.cc:308–316`). That `Env` is one function-local
   static per process (`onnxruntime/core/platform/windows/env.cc:243–245`, `308–311`), holding one
   `WindowsTelemetry` (`env.h:143`) whose `enabled_` is a class static (`telemetry.cc:145`, set
   false at `238–240`). sherpa-onnx's envs, created with its recognizer (for example
-  `offline-transducer-nemo-model.cc:36` at `af2d8d81`), go through the same module, and
+  `offline-transducer-nemo-model.cc:36` at `v2.0.1`), go through the same module, and
   sherpa-onnx never calls `Enable`/`DisableTelemetryEvents` itself.
 - Each of the provider's 24 event writes sits behind that flag. `ProcessInfo`, logged when the
   first env initializes (`environment.cc:389–391`), returns at `telemetry.cc:247`.
@@ -242,9 +194,8 @@ must never be captured or routed anywhere.
 ### Windows static CPU build
 
 The [runtime notice](../../assets/licenses/voice-native-runtime.txt) covers the sources
-in `xtask/src/voice_engine/engine.lock`. The archive URL in `voice-native-runtime` is
-only for the two development DLL pins checked by `cargo xtask notices`. The static build
-uses neither DLL. The two tables below describe the DLLs, **not** the static link.
+in `xtask/src/voice_engine/engine.lock`. The `voice-native-runtime` inventory row
+pins that lock's SHA-256. A change requires checking the sources and credits again.
 
 For the x64 Release build check, the link map for all 15 entry points showed code or
 data from 34 of the kit's 90 libraries:
@@ -270,7 +221,13 @@ the sources and changes for Galik's string trimming, njuffa's math routines,
 Abseil's division reference and cppreference's `bit_cast`. Recheck these credits,
 source availability, the link map and header dependencies on the final worker.
 
-### `sherpa-onnx-c-api.dll`
+### Shared source audit
+
+The next two tables record the original checks of the upstream shared builds. They're
+retained for the Mac's source and notice comparison, **not** as a Windows link inventory.
+Neither DLL ships.
+
+#### `sherpa-onnx-c-api.dll`
 
 | Component, version | License | How it's known | Allow list |
 |---|---|---|---|
@@ -303,7 +260,7 @@ this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSI
 `Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
 neither `EIGEN_USE_LAPACKE` nor `EIGEN_USE_MKL` is defined.
 
-### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
+#### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
 
 Versions are ORT v1.28.2's `cmake/deps.txt` pins, which a `build.py` build without `--use_vcpkg`
 fetches. Licenses are from its `ThirdPartyNotices.txt`, which the rebuild's tarball carries
@@ -332,8 +289,7 @@ unchanged and Kumochi retains.
 in `xtask/src/notices/licenses.rs` and this page do.
 
 **What was checked:**
-- **Direct imports** of both DLLs, with `dumpbin /dependents` on the reference machine,
-  2026-11-04 (the table above).
+- **Direct imports** of both DLLs, with `dumpbin /dependents`, 2026-11-04.
 - **Strings** of both pinned DLLs, 2026-12-13, for the components marked "seen", and earlier
   (2026-11-04) for what isn't there: **espeak-ng** (GPL-3.0) and piper-phonemize (sherpa-onnx
   dropped espeak-ng in v2.0.0, and only the message saying it's no longer used remains),

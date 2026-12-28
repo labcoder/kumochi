@@ -20,23 +20,19 @@ async fn a_fixed_handle_rejects_the_other_first_load_and_never_sends_paths() {
         for purpose in [Input, Voice] {
             let (mut speech, mut requests) = SpeechHandle::detached();
             speech.fixed = Some(purpose);
-            let input = || speech.load("natives".into(), "models".into());
-            let voice = || speech.load_voice("natives".into(), "models".into());
+            let input = || speech.load("models".into());
+            let voice = || speech.load_voice("models".into());
             let run = async {
                 let (send, _dispatched) = watch::channel(Dispatch::Pending);
                 match purpose {
                     Input => {
                         assert_eq!(voice().await, Err(SpeechError::Input));
-                        speech
-                            .load_tracked("natives".into(), "models".into(), send)
-                            .await
+                        speech.load_tracked("models".into(), send).await
                     }
                     Voice => {
                         assert_eq!(input().await, Err(SpeechError::Input));
                         assert_eq!(
-                            speech
-                                .load_tracked("natives".into(), "models".into(), send)
-                                .await,
+                            speech.load_tracked("models".into(), send).await,
                             Err(SpeechError::Input)
                         );
                         voice().await
@@ -45,12 +41,12 @@ async fn a_fixed_handle_rejects_the_other_first_load_and_never_sends_paths() {
             };
             let answer = async {
                 let (request, answer) = requests.recv().await.unwrap();
-                let ((Input, SpeechRequest::Load { natives, models })
-                | (Voice, SpeechRequest::LoadVoice { natives, models })) = (purpose, request)
+                let ((Input, SpeechRequest::Load { models })
+                | (Voice, SpeechRequest::LoadVoice { models })) = (purpose, request)
                 else {
                     panic!("wrong load reached the worker");
                 };
-                assert_eq!((natives, models), (PathBuf::new(), PathBuf::new()));
+                assert_eq!(models, PathBuf::new());
                 answer
                     .send(Ok((SpeechReply::Loaded, Generation(0))))
                     .unwrap();
@@ -111,13 +107,8 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
         deadlines: DEADLINES,
     };
     let (reports, mut observed) = Reports::new();
-    let owner = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        PathBuf::from("natives"),
-        reports,
-    )
-    .expect("owner starts");
+    let owner =
+        SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).expect("owner starts");
     let (mut installer, effects) = Installer::start(
         [
             Durable::Installed,
@@ -291,13 +282,8 @@ async fn a_load_refused_by_a_fatal_supervisor_reports_speech_input_unavailable()
         deadlines: DEADLINES,
     };
     let (reports, mut observed) = Reports::new();
-    let owner = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        PathBuf::from("natives"),
-        reports,
-    )
-    .expect("owner starts");
+    let owner =
+        SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).expect("owner starts");
     owner.load(PathBuf::from("models"), 1);
     assert_eq!(
         report(&mut observed).await,
@@ -319,13 +305,8 @@ async fn an_unload_reply_from_another_generation_does_not_release_the_loaded_mod
         deadlines: DEADLINES,
     };
     let (reports, mut observed) = Reports::new();
-    let owner = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        PathBuf::from("natives"),
-        reports,
-    )
-    .expect("owner starts");
+    let owner =
+        SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).expect("owner starts");
     owner.load(PathBuf::from("models"), 1);
     let (_, answer) = next(&mut requests).await;
     answer
@@ -370,13 +351,8 @@ async fn a_matching_unload_reply_releases_without_waiting_for_process_exit() {
         deadlines: DEADLINES,
     };
     let (reports, mut observed) = Reports::new();
-    let owner = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        PathBuf::from("natives"),
-        reports,
-    )
-    .expect("owner starts");
+    let owner =
+        SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).expect("owner starts");
     owner.load(PathBuf::from("models"), 1);
     let (_, answer) = next(&mut requests).await;
     answer
@@ -414,13 +390,8 @@ async fn a_native_failed_load_reply_releases_without_waiting_for_process_exit() 
         deadlines: DEADLINES,
     };
     let (reports, mut observed) = Reports::new();
-    let owner = SttHandle::spawn(
-        tokio::runtime::Handle::current(),
-        speech,
-        PathBuf::from("natives"),
-        reports,
-    )
-    .expect("owner starts");
+    let owner =
+        SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports).expect("owner starts");
     owner.load(PathBuf::from("models"), 1);
     let (_, answer) = next(&mut requests).await;
     answer
