@@ -2048,6 +2048,10 @@ async fn stop_under_metadata_pressure(
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one FIFO assertion covers all authored starts with and without revocation"
+)]
 async fn narrated_class_survives_scene_revocation_on_the_shared_fifo() {
     for (authored, class, revoke) in [
         (json!("speech"), SegmentStart::Speech, true),

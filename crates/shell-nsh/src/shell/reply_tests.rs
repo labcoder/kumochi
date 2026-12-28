@@ -878,10 +878,10 @@ fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
                 .map(|shown| shown.part(0).0.to_owned())
         };
         assert_eq!(chat(&spoken).as_deref(), Some(""));
-        assert!(spoken.after(0).said().is_empty());
+        assert_eq!(spoken.after(0).said(), []);
         let heard = spoken.reaches(level(Some(0), None), 0);
         assert_eq!(chat(&spoken).as_deref(), Some(LINE));
-        assert!(heard.said().is_empty());
+        assert_eq!(heard.said(), []);
         if held {
             assert!(
                 spoken.words().is_some(),
@@ -893,7 +893,7 @@ fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
                 "status wins when both won't fit"
             );
             let (_, written) = spoken.written();
-            assert!(written.said().is_empty());
+            assert_eq!(written.said(), []);
             assert_eq!(spoken.words(), Some(LINE));
         } else {
             assert!(spoken.words().is_none());

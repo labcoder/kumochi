@@ -252,12 +252,12 @@ fn narrated(core: &mut Coordinator, store: &mut Store, name: &str, plain: Option
 
 #[test]
 fn a_draw_only_answer_keeps_its_sentence_when_speech_fails() {
-    draw_only_answer_text(Some(false));
+    draw_only_answer_text(Some(0));
 }
 
 #[test]
 fn a_draw_only_answer_keeps_its_sentence_once_when_speech_plays() {
-    draw_only_answer_text(Some(true));
+    draw_only_answer_text(Some(5));
 }
 
 #[test]
@@ -265,11 +265,11 @@ fn a_draw_only_answer_keeps_its_sentence_once_with_speech_off() {
     draw_only_answer_text(None);
 }
 
-fn draw_only_answer_text(plays: Option<bool>) {
+fn draw_only_answer_text(samples: Option<u32>) {
     const LINE: &str = "Look here.";
     let scratch = Scratch::new("draw-only-answer");
     let mut store = open(&scratch);
-    let mut core = if plays.is_some() {
+    let mut core = if samples.is_some() {
         super::speech::queued()
     } else {
         started()
@@ -306,14 +306,14 @@ fn draw_only_answer_text(plays: Option<bool>) {
         }) => Some((*segment, *text_end)),
         _ => None,
     });
-    if let Some(plays) = plays {
+    if let Some(samples) = samples {
         let promise = speech.expect("the drawing offers to speak its line");
         let key = SpeechDispatch {
             run: R,
             segment: promise.segment,
             output: promise.output_generation,
         };
-        let samples = retire_drawing_sentence(&mut core, key, plays, &mut effects);
+        retire_drawing_sentence(&mut core, key, samples, &mut effects);
         assert_eq!(
             range,
             Some((key.segment, u32::try_from(LINE.len()).unwrap()))
@@ -321,7 +321,7 @@ fn draw_only_answer_text(plays: Option<bool>) {
         let heard = core.current(R).unwrap().reply.as_ref().unwrap().heard();
         assert_eq!(
             heard,
-            plays.then_some(Heard {
+            (samples > 0).then_some(Heard {
                 segment: key.segment,
                 sample: samples,
                 text: LINE.len(),
@@ -345,9 +345,9 @@ fn draw_only_answer_text(plays: Option<bool>) {
 fn retire_drawing_sentence(
     core: &mut Coordinator,
     key: SpeechDispatch,
-    plays: bool,
+    samples: u32,
     effects: &mut Vec<Effect>,
-) -> u32 {
+) {
     effects.extend(
         core.handle(Input::SpeechDecision(key, SpeechDecision::Allow))
             .expect("the shell asks to hear the step"),
@@ -362,14 +362,15 @@ fn retire_drawing_sentence(
             .expect("current synthesis"),
         );
     };
-    let samples = if plays {
-        tts(Synthesized::Audio(vec![3; 5]));
-        tts(Synthesized::Done);
-        5
-    } else {
+    if samples == 0 {
         tts(Synthesized::Failed { run: false });
-        0
-    };
+    } else {
+        tts(Synthesized::Audio(vec![
+            3;
+            usize::try_from(samples).unwrap()
+        ]));
+        tts(Synthesized::Done);
+    }
     assert!(
         effects.iter().any(|effect| matches!(
             effect,
@@ -389,7 +390,6 @@ fn retire_drawing_sentence(
         }))
         .expect("the shell retires the step's audio"),
     );
-    samples
 }
 
 fn save_draw_only_reply(store: &mut Store, effects: &[Effect]) -> Vec<String> {
