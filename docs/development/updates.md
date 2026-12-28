@@ -313,6 +313,10 @@ sequenceDiagram
   last act starts a fresh shell with `--update-now`, whose first act asks the one-shot with
   `now`. If the install can't start, that shell opens as usual. If that Quit can't be
   settled, Kumochi stays closed and the next start installs.
+- **A press that didn't install isn't tried again at once.** With the automatic install on,
+  the one-shot leaves the empty file `updates/pressed` before a pressed installer runs and
+  removes it once that ran. A start that finds it removes it and installs nothing by itself,
+  so one press never uses both tries in a row, and the other try is a later start's.
 - **What About says** when a try left this copy as it is: "Kumochi couldn't install 1.1.0.
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
@@ -331,46 +335,67 @@ sequenceDiagram
   participant B as brain one-shot (the app's own, --install-update)
   S->>S: no brain yet: is a whole download in updates/?
   S->>B: run it and wait for its exit code
+  B->>B: note which folder is at the app's place
   B->>B: the profile's custody, no erase owed, the switch, the signed offer, tries left
   B->>B: open app.zip, read its size and SHA-256 from that handle, count the try
-  B->>B: empty .Kumochi.update beside the app, unpack into it from the open handle
-  B->>B: the copy is sealed by this brain's team, and its brain answers --check with 82
-  B->>B: exchange the copy and Kumochi.app in one step
-  B->>B: keep the old app as .Kumochi.previous/app
+  B->>B: empty .ai.kumochi.shell.update beside the app, unpack into it from the open handle
+  B->>B: the copy is sealed by this brain's team and opens on this macOS, and its brain answers --check with 82
+  B->>B: the folder at the app's place is still the one noted: exchange the copy and it in one step
+  B->>B: keep the old app as .ai.kumochi.shell.previous/app
   B-->>S: exit 81
   S-->>S: open the app again once this process has ended, and exit
 ```
 
-- **Beside the app, hidden, never `.app`.** The copy is unpacked into `.Kumochi.update` in
-  the app's own folder, so the exchange stays on one disk, and the old app is kept in
-  `.Kumochi.previous`. In both the app is named `app`: under an `.app` name in a folder that
-  shows, macOS would find a second Kumochi and could open the old one. Each install first
-  removes what an earlier one left in `.Kumochi.update`, so a one-shot that was ended while
-  it unpacked leaves only that folder, which nothing else reads.
+- **Beside the app, hidden, never `.app`.** The copy is unpacked into `.<identifier>.update`
+  in the app's own folder, so the exchange stays on one disk, and the old app is kept in
+  `.<identifier>.previous`. The identifier is the edition's shell's (`ai.kumochi.shell`), not
+  the app's name, which a person can change. These names and `.<identifier>.probe` are
+  Kumochi's: it empties them, and leaves every other folder beside the app alone. In both
+  the app is named `app`: under an `.app` name in a folder that shows, macOS would find a
+  second Kumochi and could open the old one. Each install first removes what an earlier one
+  left in the update folder, so a one-shot that was ended while it unpacked leaves only that
+  folder, which nothing else reads.
 - **Unpacked from the handle that was hashed.** `ditto` reads the open file as its input
   (`/dev/fd/0`), never a path, so what is unpacked is what had the offer's size and SHA-256.
   The archive must hold one folder and nothing beside it.
 - **What may take the app's place.** The unpacked app must be sealed, nested code and every
   architecture included, by the team and the kind of certificate that signed the running
   brain, under the shell's identifier (`AppleSigner::sealed_as_own`, asked without the
-  network). Then its brain must answer `--check` with 82, as on Windows. The new shell isn't
-  started for a check: the seal covers it. Unpacking and the check each get a third of the
-  30 s.
+  network). Its `LSMinimumSystemVersion` must be there and not above this macOS: macOS
+  doesn't open an app below that, though its programs still run when started by path, so
+  the next check can't tell. Then its brain must answer `--check` with 82, as on Windows.
+  The new shell isn't started for a check: the seal covers it. Unpacking and the check each
+  get a third of the 30 s.
 - **One step.** `renameatx_np` with `RENAME_SWAP` exchanges the two folders, so the app's
-  place holds a whole app at every moment and nothing is ever written into a signed app. Until
-  that step the installed app is untouched, and a try that fails removes what it unpacked.
-- **Where that can't work, nothing is fetched.** The exchange needs APFS and a folder this
-  account can write. Before a download the brain tries exactly that with two empty folders
-  beside the app (`can_install`). An app on another kind of disk, in a folder it can't write,
-  or in the read-only place macOS runs a downloaded copy from until it is moved, gets
-  `NoPlace`, and About says: "Kumochi can't update itself from this folder. Move it to your
+  name always leads to a whole app and nothing is ever written into a signed app. Until that
+  step the installed app is untouched, and a try that fails removes what it unpacked. A power
+  cut during an install wasn't tried.
+- **Only the app it decided for.** Two accounts can share one app and hold different
+  downloads, and nothing locks between them. So the one-shot notes the device and number of
+  the folder at the app's place as its first act and looks again right before the exchange.
+  If another folder is there by then, another install was faster: the try ends, and the app
+  that is there stays.
+- **Where that can't work, nothing is fetched.** The exchange needs APFS, a folder this
+  account can write and an app it may write itself. Before a download the brain asks for
+  that right and tries the exchange with two empty folders beside the app (`can_install`). An
+  app on another kind of disk, in a folder it can't write, put there by another account, or
+  in the read-only place macOS runs a downloaded copy from until it is moved, gets `NoPlace`,
+  and About says: "Kumochi can't update itself from this folder. Move it to your
   Applications folder and open it again, or get the latest version below.", with the link to
   the download page under it.
+- **Why a try failed** is in the brain's log, which this one-shot opens: one word for the
+  step it stopped at (`unpack`, `seal`, `system`, `check` or `exchange`), and never a path.
 - **Opening again is the shell's.** After 81 the shell asks for the app to be opened once this
-  process has ended, with no argument, and exits. The brain starts nothing on the Mac.
+  process has ended, with the arguments it was started with itself, and exits. The brain
+  starts nothing on the Mac.
 - **Restart to update** quits as on Windows. Once the Quit has finished and the brain has
   gone, the shell itself runs the one-shot with `now`, and then opens the app again whether
-  it was replaced or not.
+  it was replaced or not. The quit's 15 s would end the shell in the middle of that, so the
+  backstop gets a new end when the install begins: the one-shot's 30 s and 2 s more.
+- **A start's one-shot that is ended at its 30 s right after the exchange** leaves the new
+  app in place and the old shell going on. That shell then starts the new brain, which is
+  another build, and says "Can't reach Kumochi's background process." until the person quits
+  and opens Kumochi again.
 - **Another account's Kumochi** that runs from the same app while it is replaced keeps
   running the old one, and must quit and open again to use the new one.
 

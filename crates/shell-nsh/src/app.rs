@@ -1180,8 +1180,19 @@ fn leave(
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
                 Os::restart();
-            } else if update && matches!(blocking(Os::install_now).await, Ok(true)) {
-                nsh_core::element::desktop::restart();
+            } else if update {
+                // The install has its own limit, past the quit's grace; then the app opens again.
+                let installing = || {
+                    if let Some(backstop) = BACKSTOP.get() {
+                        backstop.tell(Order::Installing(Instant::now()));
+                    }
+                };
+                if matches!(
+                    blocking(move || Os::install_now(installing)).await,
+                    Ok(true)
+                ) {
+                    nsh_core::element::desktop::restart();
+                }
             }
             quit();
         })

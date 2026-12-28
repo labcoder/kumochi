@@ -13,6 +13,11 @@ use std::time::{Duration, Instant};
 // but a slower one ends with 124; revisit it if that happens.
 pub(crate) const GRACE: Duration = Duration::from_secs(15);
 
+/// How long a quit's last act, installing the newer version, may take from when it begins: the
+/// limit of the brain that installs, then `NativeShell`'s quit hooks and the spare [`GRACE`] has.
+const INSTALL: Duration =
+    kumochi_protocol::constants::UPDATE_INSTALL_WAIT.saturating_add(Duration::from_secs(2));
+
 /// How long a shell with no deadline may wait for an open connection, at start and again after a
 /// loss: a brain launch and one connect attempt.
 // shortcut: sized from warm starts that connected in about 1 s, so a slow cold connect can end
@@ -48,6 +53,8 @@ pub(crate) enum Order {
     Quitting(Instant),
     /// The tray shows Retry for a failed link.
     Offered(Instant),
+    /// A quit that has released began to install the newer version.
+    Installing(Instant),
 }
 
 /// The backstop's rules as plain state: when it fires, given the orders so far.
@@ -59,7 +66,8 @@ pub(crate) enum Watch {
     Attempt(Instant),
     /// No flag, and an open connection.
     Connected,
-    /// A quit's grace, or the flag's sooner deadline; nothing disarms it.
+    /// A quit's grace, or the flag's sooner deadline; nothing disarms it, and only the install
+    /// that is its last act gives it a new end, since the shell opens the app again after it.
     Quitting(Instant),
     /// No flag, and the tray shows Retry: the user decides, and a Retry arms the limit again.
     Waiting,
@@ -88,7 +96,8 @@ impl Watch {
         let (Order::Connected(sent)
         | Order::Reconnecting(sent)
         | Order::Quitting(sent)
-        | Order::Offered(sent)) = order;
+        | Order::Offered(sent)
+        | Order::Installing(sent)) = order;
         if self.at().is_some_and(|at| sent >= at) {
             return self;
         }
@@ -102,6 +111,7 @@ impl Watch {
             (Self::Attempt(_) | Self::Connected | Self::Waiting, Order::Quitting(asked)) => {
                 Self::Quitting(asked + grace)
             }
+            (Self::Quitting(_), Order::Installing(began)) => Self::Quitting(began + INSTALL),
             (watch, _) => watch,
         }
     }
@@ -325,6 +335,28 @@ mod tests {
             Watch::Attempt(t0 + ATTEMPT_T),
             "an ask at the limit is too late to change it"
         );
+    }
+
+    /// Restart to update installs after the quit, inside the quit's grace, and the shell then
+    /// opens the app again. With the grace's end kept, an install that outlasts it would end
+    /// the shell first and leave Kumochi closed.
+    #[test]
+    fn an_install_gives_a_quit_in_progress_a_new_end() {
+        let t0 = Instant::now();
+        let began = before(t0 + GRACE_T);
+        let quitting = heard(start(t0), &[Order::Quitting(t0)]);
+        assert_eq!(
+            heard(quitting, &[Order::Installing(began)]),
+            Watch::Quitting(began + INSTALL)
+        );
+        assert!(INSTALL > kumochi_protocol::constants::UPDATE_INSTALL_WAIT);
+        let late = [Order::Installing(t0 + GRACE_T)];
+        assert_eq!(heard(quitting, &late), quitting, "the grace was over");
+        let open = heard(start(t0), &[Order::Connected(t0)]);
+        for watch in [start(t0), open, Watch::Deadline(t0), Watch::Waiting] {
+            let told = [Order::Installing(before(t0))];
+            assert_eq!(heard(watch, &told), watch, "no quit, so no install");
+        }
     }
 
     #[test]

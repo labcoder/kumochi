@@ -175,6 +175,11 @@ fn admit(
 }
 
 fn os_major() -> Option<u32> {
+    major(&os_version()?)
+}
+
+/// This system's product version, NUL-terminated, such as `26.5.1`.
+pub(super) fn os_version() -> Option<Vec<u8>> {
     let mut version = [0_u8; 32];
     let mut len = version.len();
     // SAFETY: The name is NUL-terminated, `version` and `len` describe one writable buffer, and
@@ -188,10 +193,7 @@ fn os_major() -> Option<u32> {
             0,
         )
     };
-    if status != 0 {
-        return None;
-    }
-    major(version.get(..len)?)
+    (status == 0).then(|| version.get(..len).map(<[u8]>::to_vec))?
 }
 
 /// The major number of a NUL-terminated product version such as `26.5.1`.

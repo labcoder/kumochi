@@ -233,12 +233,22 @@ async fn fetch(
     file: &File,
     most: u64,
 ) -> Result<(), DownloadError> {
+    fetch_into(source, scratch.dir(), file, most).await
+}
+
+/// [`fetch`] into the profile whose data folder is `data`.
+async fn fetch_into(
+    source: &Source,
+    data: &std::path::Path,
+    file: &File,
+    most: u64,
+) -> Result<(), DownloadError> {
     let (progress, _) = watch::channel(Progress {
         phase: FetchPhase::Verifying,
         done: 0,
         total: 0,
     });
-    let (folder, signed) = (scratch.dir().join(FOLDER), offer(1, "9.0.0", file));
+    let (folder, signed) = (data.join(FOLDER), offer(1, "9.0.0", file));
     source
         .download(folder, file, signed.as_bytes(), most, &progress)
         .await
@@ -589,6 +599,102 @@ async fn nothing_is_installed_while_an_erase_is_owed() {
         let counted = scratch.config().update_state().tried;
         assert_eq!(counted, None, "a try was counted");
     }
+}
+
+/// A pressed install that fails opens Kumochi again as it was, and that start installs nothing
+/// by itself: the file's other try is a later start's, when a full disk may have room again.
+/// Without the mark one press would spend both tries in a row. A press that installed, and one
+/// with the switch off, when no start installs by itself, mark nothing.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn the_start_after_a_press_that_did_not_install_installs_nothing() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-pressed");
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch(&source(&server), &scratch, &file, 6).await, Ok(()));
+    let failed = || {
+        let lock = scratch
+            .dir()
+            .join(kumochi_protocol::constants::SESSION_LOCK);
+        let profile = crate::profile_lock(&lock).expect("the profile");
+        let refused =
+            |_: &std::path::Path, _: &std::fs::File, _| Err(std::io::ErrorKind::Other.into());
+        install(&scratch.config(), &profile, Install::Pressed, refused)
+    };
+    let tries = || {
+        scratch
+            .config()
+            .update_state()
+            .tried
+            .map(|(_, tries)| tries)
+    };
+    let fresh = |on| {
+        keep(&scratch, |config| {
+            let op = kumochi_protocol::message::SettingsOp::SetAutoUpdate(on);
+            config.stage(op).expect("staged")
+        });
+        keep(&scratch, |config| {
+            let none = UpdateState::default();
+            config.stage_update(&none).expect("staged")
+        });
+    };
+
+    assert!(!failed(), "the installer didn't run");
+    assert_eq!(
+        installed(&scratch, Install::Start),
+        None,
+        "the start that opens Kumochi again"
+    );
+    assert_eq!(tries(), Some(1), "the other try is kept");
+    assert!(installed(&scratch, Install::Start).is_some(), "a later one");
+    fresh(true);
+    assert!(installed(&scratch, Install::Pressed).is_some());
+    assert!(
+        installed(&scratch, Install::Start).is_some(),
+        "it installed"
+    );
+    fresh(false);
+    assert!(!failed(), "with the switch off");
+    fresh(true);
+    assert!(installed(&scratch, Install::Start).is_some(), "switched on");
+}
+
+/// On the Mac the one-shot's profile lock is custody's, lent. Under it an install counts its
+/// try in that profile and waits for an erase owed there, as under the lock file elsewhere:
+/// a loan that named another folder would count nothing and install over an owed erase.
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn an_install_under_custodys_lock_counts_its_try_and_waits_for_an_erase() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    use crate::startup::custody::SessionCustody;
+
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-custody");
+    let mut private = std::fs::DirBuilder::new();
+    private.mode(0o700).create(scratch.dir()).expect("private");
+    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("custody");
+    let profile = custody.lend_fixture().expect("its loan");
+    let data = profile.data_dir();
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch_into(&source(&server), data, &file, 6).await, Ok(()));
+    let config = || {
+        crate::config::Config::load(
+            Some(data.to_owned()),
+            kumochi_protocol::message::ThreadId(1),
+        )
+    };
+    let ran = |asked| install(&config(), &profile, asked, |_, _, _| Ok(()));
+    assert!(ran(Install::Start));
+    let once = Some((file.sha256.clone(), 1));
+    assert_eq!(config().update_state().tried, once);
+    crate::erase::mark_profile(&profile, crate::erase::Models::Keep).expect("marked");
+    assert!(!ran(Install::Pressed), "an erase is owed");
+    assert_eq!(config().update_state().tried, once, "a try was counted");
 }
 
 /// One owner until Setup ends. The installer is given the lock to inherit, and while anything

@@ -214,7 +214,8 @@ impl Host for Mac {
     }
 
     /// However the install ends, the app opens again: updated, or as it was.
-    fn install_now() -> bool {
+    fn install_now(began: impl FnOnce()) -> bool {
+        began();
         let _ended = run_brain(Install::Pressed.args(), constants::UPDATE_INSTALL_WAIT);
         true
     }

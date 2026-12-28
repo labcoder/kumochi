@@ -13,8 +13,6 @@ use super::Mode;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
-pub use super::macos::update::run_installer;
-#[cfg(target_os = "macos")]
 pub use super::unix::process::{Helper, Job};
 #[cfg(windows)]
 pub(crate) use super::windows::spawn_if;

@@ -107,8 +107,12 @@ pub fn installing(
     let folder = data.join(UPDATE_FOLDER);
     let at_work = || match std::fs::File::open(folder.join(UPDATE_LOCK)) {
         Ok(lock) => lock.try_lock().is_err(),
-        // Windows opens it for no one else. A lock this account may not open isn't one.
-        Err(error) => !matches!(error.kind(), NotFound | PermissionDenied),
+        // Windows opens it for no one else. A lock this account may not open isn't one, and
+        // elsewhere no failure to open it is an installer's.
+        Err(error) => {
+            crate::platform::INSTALL_LOCK_OPENS_ALONE
+                && !matches!(error.kind(), NotFound | PermissionDenied)
+        }
     };
     if at_work() {
         return true;
@@ -437,6 +441,18 @@ mod tests {
         assert!(super::installing(&data, "Setup.exe", none), "in every copy");
         drop(setup);
         assert!(!installing(None), "Setup ended");
+    }
+
+    /// Only Windows keeps a lock Setup holds from being opened. Elsewhere a lock that can't
+    /// be opened says nothing of an installer: taken for one, a plain file where the folder
+    /// belongs would end every start at once, with nothing said and nothing to open Kumochi.
+    #[test]
+    fn a_lock_that_cannot_be_opened_ends_no_start() {
+        let data = scratch::dir("startup-update-no-folder");
+        let updates = data.join(kumochi_protocol::constants::UPDATE_FOLDER);
+        fs::write(updates, b"not a folder").expect("a file in the folder's place");
+        let none = None::<fn() -> std::io::Result<Option<i32>>>;
+        assert!(!installing(&data, "Setup.exe", none), "Kumochi opens");
     }
 
     #[test]

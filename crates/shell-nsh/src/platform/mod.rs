@@ -258,9 +258,10 @@ pub(crate) trait Host {
     fn release();
 
     /// Restart to update, once the quit has released, off the engine thread: a shell that
-    /// installs a newer version itself does so now that its brain has gone, and says whether
-    /// the app opens again. Elsewhere the brain's last act starts the shell that installs.
-    fn install_now() -> bool {
+    /// installs a newer version itself does so now that its brain has gone, calling `began`
+    /// first, and says whether the app opens again. Elsewhere the brain's last act starts the
+    /// shell that installs.
+    fn install_now(_began: impl FnOnce()) -> bool {
         false
     }
 

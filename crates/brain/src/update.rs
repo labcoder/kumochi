@@ -40,6 +40,9 @@ pub(crate) const OFFER: &str = "offer";
 /// opens it alone and Setup inherits it. While it is held nothing else installs, counts a try
 /// or uninstalls, and a start ends at once, since Setup opens Kumochi again.
 pub(crate) const LOCK: &str = constants::UPDATE_LOCK;
+/// The mark, in [`FOLDER`], of a pressed Restart to update whose installer didn't run to its
+/// end: the start that opens Kumochi again finds it and installs nothing by itself.
+pub(crate) const PRESSED: &str = "pressed";
 
 /// The version of this copy.
 pub(crate) fn running() -> Version {
@@ -308,6 +311,8 @@ fn whole(file: &File, path: &Path) -> Option<platform::ModelFiles> {
 /// installer was started [`constants::UPDATE_INSTALL_TRIES`] times already is left for the
 /// next version, before a byte of it is read, and each start is counted before it runs, so an
 /// installer that keeps ending badly can't be run at every start.
+/// A press whose installer didn't run leaves [`PRESSED`], which the next start takes instead
+/// of installing: that start only opens Kumochi again, and the other try is a later start's.
 pub(crate) fn install(
     config: &Config,
     profile: &platform::SessionLock,
@@ -325,6 +330,10 @@ pub(crate) fn install(
     let Ok(lock) = platform::open_alone(&folder.join(LOCK)) else {
         return false;
     };
+    let pressed = folder.join(PRESSED);
+    if std::fs::remove_file(&pressed).is_ok() && asked == Install::Start {
+        return false;
+    }
     let Some((_, file, path)) = offered(&folder, state.serial) else {
         return false;
     };
@@ -336,9 +345,21 @@ pub(crate) fn install(
     let Some(held) = whole(&file, &path) else {
         return false;
     };
+    // With the switch off no start installs by itself, so only a press with it on is marked.
+    let marked = asked == Install::Pressed && config.auto_update();
+    if marked && std::fs::File::create_new(&pressed).is_err() {
+        return false;
+    }
     state.tried = Some((file.sha256, count + 1));
     let counted = config
         .stage_update(&state)
         .and_then(|pending| pending.write_for(profile));
-    counted.is_ok() && run(&path, &held.files[0], lock).is_ok()
+    let ran = counted.is_ok() && run(&path, &held.files[0], lock).is_ok();
+    if ran
+        && marked
+        && let Err(error) = std::fs::remove_file(&pressed)
+    {
+        tracing::warn!(%error, "the mark of a pressed install stays for the next start");
+    }
+    ran
 }
