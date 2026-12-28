@@ -5,11 +5,18 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
-use super::{MAC_BETA_FEATURE, MAC_PICTURE_FEATURE, SHIPPED_PACKAGES, WINDOWS_SPEECH};
+use super::{
+    MAC_BETA_FEATURE, MAC_BETA_SPEECH, MAC_PICTURE_FEATURE, SHIPPED_PACKAGES, SPEECH_LIBRARIES,
+    WINDOWS_SPEECH,
+};
 use crate::check_core::{MAC, WINDOWS};
 
 pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
-    let beta = format!("{MAC_BETA_FEATURE},{MAC_PICTURE_FEATURE}");
+    let mut beta = format!("{MAC_BETA_FEATURE},{MAC_PICTURE_FEATURE}");
+    if MAC_BETA_SPEECH {
+        beta.push(',');
+        beta.push_str(SPEECH_LIBRARIES);
+    }
     let targets = [(WINDOWS, WINDOWS_SPEECH), (MAC, beta.as_str())];
     let [windows, mac] = targets.map(|(target, feature)| metadata(root, target, feature));
     let (windows, mac) = (windows?, mac?);

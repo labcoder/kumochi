@@ -233,6 +233,11 @@ const _: () = {
     }
     if cfg!(feature = "mac-bundle-release") {
         require_bundle_identity(ProductIdentity::RELEASE);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(
+            ProductIdentity::ACTIVE.mac_speech() == cfg!(feature = "mac-speech-libraries"),
+            "macOS beta speech libraries do not match speech admission"
+        );
     }
 };
 

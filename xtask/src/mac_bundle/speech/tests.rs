@@ -76,6 +76,18 @@ fn the_sealed_record_is_checked_against_both_final_files_in_order() {
 }
 
 #[test]
+fn a_local_signing_time_is_not_a_timestamp() {
+    check_timestamp(b"Timestamp=28 Dec 2026\n").unwrap();
+    for display in [
+        "Signed Time=28 Dec 2026\n",
+        "Timestamp=\n",
+        "Timestamp=a\nTimestamp=b\n",
+    ] {
+        assert!(check_timestamp(display.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn speech_signatures_must_have_one_unambiguous_native_code_hash() {
     let display = format!(
         "Format=Mach-O thin (arm64)\nCodeDirectory v=20500 flags=0x10000(runtime)\nHash choices=sha256\nTeamIdentifier={TEAM}\nCDHash={HASH}\n"
