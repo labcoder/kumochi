@@ -2,16 +2,16 @@
 //! newer version (`docs/development/updates.md`). Until the release keys exist it signs only
 //! rehearsal answers, with a published test key that Dev and Gate builds alone trust.
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::ProductIdentity;
 use kumochi_protocol::update::{self, Answer, MAX_BYTES, Refusal, Signature, Version};
-use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, Ed25519KeyPair, UnparsedPublicKey};
+
+use crate::file_digest::measure;
 
 pub(crate) const USAGE: &str =
     "  update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
@@ -172,27 +172,6 @@ fn https(url: &str) -> Result<&str> {
         "{url:?} is not an https:// address with a host"
     );
     Ok(url)
-}
-
-/// A file's size and its SHA-256 in lowercase hex.
-fn measure(path: &Path) -> Result<(u64, String)> {
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut hash = Context::new(&SHA256);
-    let mut size = 0;
-    let mut chunk = [0; 8 * 1024];
-    loop {
-        let read = file.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&chunk[..read]);
-        size += u64::try_from(read)?;
-    }
-    let mut sha256 = String::new();
-    for byte in hash.finish().as_ref() {
-        write!(sha256, "{byte:02x}")?;
-    }
-    Ok((size, sha256))
 }
 
 #[cfg(test)]
