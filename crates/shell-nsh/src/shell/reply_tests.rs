@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ControlToBrain, DataToShell, Phase, RunId, SegmentId, ThreadId};
+use kumochi_protocol::message::{
+    ControlToBrain, DataToShell, Phase, RunId, RunOrigin, SegmentId, ThreadId,
+};
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -512,7 +514,10 @@ impl Spoken {
 
     fn of(sentences: &[&str]) -> Self {
         let now = Instant::now();
-        let (mut shell, heard) = answering(now);
+        Self::with_shell(answering(now), sentences, now)
+    }
+
+    fn with_shell((mut shell, heard): (Shell, Heard), sentences: &[&str], now: Instant) -> Self {
         let reached = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
         // This desk's keys have no plain Esc role, so the state would give way to its Stop button.
         shell.plain_escape.failed = false;
@@ -832,15 +837,70 @@ fn a_spoken_answer_s_words_end_with_its_sound() {
     }
 }
 
-/// While the voice says a drawing's line, which isn't in the reply, the card says only that Kumo
-/// is speaking. Mutation: keep the sentence before it.
+/// Without a text range for the current segment, the card says only that Kumo is speaking.
+/// Mutation: keep the sentence before it.
 #[test]
-fn a_drawing_s_spoken_line_leaves_the_state_on_the_card() {
+fn a_segment_without_text_leaves_the_state_on_the_card() {
     let mut spoken = Spoken::new();
     let _ = spoken.reaches(level(Some(0), None), 0);
     assert_eq!(spoken.words(), Some("It"));
     let line = spoken.reaches(level(Some(2), Some(1)), 100);
     assert_eq!(line.lines(), Some((SPEAKING, "Voice on", None)));
+}
+
+#[test]
+fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
+    const LINE: &str = "Look here.";
+    for held in [false, true] {
+        let now = Instant::now();
+        let ready = if held {
+            answering(now)
+        } else {
+            let (mut shell, heard) = placed_ready(now);
+            shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: ANSWER,
+                thread: ThreadId(1),
+                phase: Phase::Answering,
+                error: None,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            });
+            shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+            (shell, heard)
+        };
+        let mut spoken = Spoken::with_shell(ready, &[LINE], now);
+        let chat = |spoken: &Spoken| {
+            spoken
+                .shell
+                .chat
+                .runs()
+                .shown()
+                .map(|shown| shown.part(0).0.to_owned())
+        };
+        assert_eq!(chat(&spoken).as_deref(), Some(""));
+        assert!(spoken.after(0).said().is_empty());
+        let heard = spoken.reaches(level(Some(0), None), 0);
+        assert_eq!(chat(&spoken).as_deref(), Some(LINE));
+        assert!(heard.said().is_empty());
+        if held {
+            assert!(
+                spoken.words().is_some(),
+                "the hold's sentence is being written"
+            );
+            assert_eq!(
+                crate::ui::card::tests::texts(spoken.card.clone(), 1.5),
+                [SPEAKING],
+                "status wins when both won't fit"
+            );
+            let (_, written) = spoken.written();
+            assert!(written.said().is_empty());
+            assert_eq!(spoken.words(), Some(LINE));
+        } else {
+            assert!(spoken.words().is_none());
+            assert!(spoken.shell.hold.answered.is_none());
+            assert_eq!(spoken.card.first.as_str(), SPEAKING);
+        }
+    }
 }
 
 /// With the peek hidden, by Chat or by a fullscreen app, a spoken sentence asks for no wake, and

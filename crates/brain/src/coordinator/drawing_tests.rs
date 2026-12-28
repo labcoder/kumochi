@@ -250,6 +250,158 @@ fn narrated(core: &mut Coordinator, store: &mut Store, name: &str, plain: Option
         .expect("the narrated scene commits")
 }
 
+#[test]
+fn a_draw_only_answer_keeps_its_sentence_when_speech_fails() {
+    draw_only_answer_text(Some(false));
+}
+
+#[test]
+fn a_draw_only_answer_keeps_its_sentence_once_when_speech_plays() {
+    draw_only_answer_text(Some(true));
+}
+
+#[test]
+fn a_draw_only_answer_keeps_its_sentence_once_with_speech_off() {
+    draw_only_answer_text(None);
+}
+
+fn draw_only_answer_text(plays: Option<bool>) {
+    const LINE: &str = "Look here.";
+    let scratch = Scratch::new("draw-only-answer");
+    let mut store = open(&scratch);
+    let mut core = if plays.is_some() {
+        super::speech::queued()
+    } else {
+        started()
+    };
+    let write = step_pending(
+        &mut core,
+        &mut store,
+        &json!({"id":"s1","say":LINE,"start":"speech",
+            "put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+    );
+    let mut effects = settle(&mut core, &mut store, write);
+    let (scene, speech) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Data(DataToShell::SceneStepCommit { scene, speech, .. }) => {
+                Some((*scene, *speech))
+            }
+            _ => None,
+        })
+        .expect("the drawing commits its step");
+    effects.extend(
+        core.handle(Input::Drawing(drawing::Input::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("the shell can show the step"),
+    );
+    let range = effects.iter().find_map(|effect| match effect {
+        Effect::Data(DataToShell::ReplySegment {
+            run: R,
+            segment,
+            text_end,
+        }) => Some((*segment, *text_end)),
+        _ => None,
+    });
+    if let Some(plays) = plays {
+        let promise = speech.expect("the drawing offers to speak its line");
+        let key = SpeechDispatch {
+            run: R,
+            segment: promise.segment,
+            output: promise.output_generation,
+        };
+        effects.extend(
+            core.handle(Input::SpeechDecision(key, SpeechDecision::Allow))
+                .expect("the shell asks to hear the step"),
+        );
+        let tts = |core: &mut Coordinator, made| {
+            core.handle(Input::Tts {
+                run: R,
+                segment: key.segment,
+                made,
+            })
+            .expect("current synthesis")
+        };
+        let samples = if plays {
+            effects.extend(tts(&mut core, Synthesized::Audio(vec![3; 5])));
+            effects.extend(tts(&mut core, Synthesized::Done));
+            5
+        } else {
+            effects.extend(tts(&mut core, Synthesized::Failed { run: false }));
+            0
+        };
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Data(DataToShell::SpeechPcm(pcm)) if pcm.segment == key.segment
+                && pcm.last == Some(samples)
+        )));
+        effects.extend(
+            core.handle(Input::SpeechRetired(SpeechRetirement {
+                run: R,
+                output: key.output,
+                segment: key.segment,
+                retired: samples,
+                heard: samples,
+                final_segment: true,
+            }))
+            .expect("the shell retires the step's audio"),
+        );
+        assert_eq!(
+            range,
+            Some((key.segment, u32::try_from(LINE.len()).unwrap()))
+        );
+        let heard = core.current(R).unwrap().reply.as_ref().unwrap().heard();
+        assert_eq!(
+            heard,
+            plays.then_some(Heard {
+                segment: key.segment,
+                sample: samples,
+                text: LINE.len(),
+            })
+        );
+    } else {
+        assert_eq!((speech, range), (None, None));
+    }
+    effects.extend(finish(&mut core, Finish::Completed));
+    let text = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::EndRun {
+                end: RunEnd::Done,
+                text,
+                ..
+            }) => Some(text),
+            _ => None,
+        })
+        .expect("the draw-only answer ends normally");
+    store
+        .end_run(
+            T,
+            R,
+            &text
+                .as_ref()
+                .map_or_else(Vec::new, crate::coordinator::ReplyText::events),
+            RunEnd::Done,
+        )
+        .expect("save the answer");
+    let (page, _) = store
+        .pages()
+        .events_page(T, None, 20)
+        .expect("read the answer");
+    let saved: Vec<_> = page.iter().filter(|event| event.text == LINE).collect();
+    let live: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::AssistantText { run: R, delta }) => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((live.as_slice(), saved.len()), (&[LINE][..], 1));
+}
+
 #[derive(Clone, Copy)]
 enum SceneRemoval {
     Clear,

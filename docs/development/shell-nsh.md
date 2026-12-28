@@ -4518,8 +4518,9 @@ applies each call's steps at once.
   lost input, but the peek shows `HoldCancelled` for the same linger, even if the microphone's
   cancellation receipt arrived before the key event. Other cancellations
   and holds refused because hold-to-talk is off show nothing more.
-- **A spoken reply.** The card writes the sentence Kumo is saying in the state's place, on the timing
-  Chat uses: `Pacing::sentence` places the segment the speaker last started in the reply, also once a
+- **A spoken reply to a hold.** The card writes the sentence Kumo is saying, including a drawing's
+  line, in the state's place, on the timing Chat uses. A typed reply doesn't take the hold's place.
+  `Pacing::sentence` places the segment the speaker last started in the reply, also once a
   late voice has opened the run, so Chat shows everything and the card still waits for the voice.
   The card only reads the speaker's level. Chat's settle alone feeds it to `Pacing`.
   `Writing::say` writes the sentence from its start at 15 letters a second, an estimate of the
@@ -4528,10 +4529,10 @@ applies each call's steps at once.
   letters wait, and for none between sentences or with the peek hidden. The state, "Speaking · Esc
   to stop", stands under the words, and a screen reader finds it there and isn't told the reply.
   Where the card has no room for both, as with large text on a small desktop, the state has it
-  alone until the voice has finished, also in a pause, when it says what Kumo is doing then. So it
-  does during a drawing's spoken lines, which aren't in the reply. The words go with the sound, and
-  also once the brain withdraws the reply's speech (`ReplySpeech { spoken: false }`), since what
-  still plays may be cut short. Once all of the reply was `heard`, the last words stay through the
+  alone until the voice has finished, also in a pause, when it says what Kumo is doing then.
+  The words go with the sound, and also once the brain withdraws the reply's speech
+  (`ReplySpeech { spoken: false }`), since what still plays may be cut short. Once all of the reply
+  was `heard`, the last words stay through the
   linger, over "Click for the rest in Chat" where that applies.
 - **An unspoken reply.** The card writes out the words after the run's last tool work, without
   their Markdown, and shows the newest two lines, or one where large text leaves room for no

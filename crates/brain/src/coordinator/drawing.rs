@@ -463,10 +463,17 @@ impl Coordinator {
             && let Some(staged) = self
                 .drawing_reply
                 .take_if(|reply| reply.key.run == *run && reply.revision == *index + 1)
-            && let Some(segment) = staged.segment
             && let Some(current) = self.current_attempt(staged.key)
-            && let Some(reply) = &mut current.reply
         {
+            let paragraph = &mut current.progress.paragraph;
+            paragraph.close();
+            let say = staged.say.as_str();
+            let before = paragraph.before(say);
+            let line = format!("{before}{say}");
+            paragraph.close();
+            current.unstored.narrate(&line, staged.call.as_deref());
+            let text_start = current.progress.delivered_bytes;
+            Self::carry_reply_text(current, &line, effects);
             let start = match step.start {
                 Start::Speech if !plain_say => SegmentStart::Speech,
                 Start::Speech | Start::Now | Start::After { .. } => SegmentStart::Plain,
@@ -476,7 +483,15 @@ impl Coordinator {
                 index: *index,
             };
             let mut out = Vec::new();
-            *speech = reply.publish_say(segment, step, start, staged.say.as_str(), &mut out);
+            if let Some(reply) = &mut current.reply {
+                if let Some(segment) = staged.segment.filter(|_| !reply.revoked()) {
+                    reply.unspoken_text(before.len());
+                    *speech = reply.publish_say(segment, step, start, say, &mut out);
+                } else {
+                    reply.unspoken_text(line.len());
+                    speech::unsegmented_hint(current, text_start, effects);
+                }
+            }
             effects.push(effect);
             speech::carry(current, out, effects);
             return;
@@ -550,32 +565,7 @@ impl Coordinator {
         reply: Result<Reply, ()>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        let step = matches!(reply, Ok(Reply::Step(_)));
         let output = self.drawing.handle(Input::Written { serial, reply })?;
-        if step
-            && let Some(held) = self
-                .drawing_reply
-                .take_if(|held| held.serial == serial && held.segment.is_none())
-            && let Some(run) = self.current_attempt(held.key)
-        {
-            // A say is its own item: a paragraph after earlier text and before the next.
-            let paragraph = &mut run.progress.paragraph;
-            paragraph.close();
-            let line = format!(
-                "{}{}",
-                paragraph.before(held.say.as_str()),
-                held.say.as_str()
-            );
-            paragraph.close();
-            // shortcut: a crash before the reply settles loses this line with the unflushed text.
-            run.unstored.narrate(&line, held.call.as_deref());
-            if let Some(reply) = &mut run.reply {
-                reply.unspoken_text(line.len());
-            }
-            let start = run.progress.delivered_bytes;
-            Self::carry_reply_text(run, &line, effects);
-            speech::unsegmented_hint(run, start, effects);
-        }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));
         Ok(())

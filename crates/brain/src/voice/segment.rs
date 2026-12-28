@@ -58,6 +58,14 @@ impl Segmenter {
         self.start += len;
     }
 
+    /// Advances past text that already has its own speech decision.
+    pub(crate) fn skip(&mut self, bytes: usize) -> Range<usize> {
+        debug_assert!(self.pending.is_empty());
+        let start = self.start;
+        self.start += bytes;
+        start..self.start
+    }
+
     /// The producer finished: flushes the tail once. A second call does nothing.
     pub(crate) fn finish(&mut self, out: &mut Vec<Cut>) {
         if !self.finished {

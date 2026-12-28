@@ -53,15 +53,17 @@ app.
 
 ## When the answer is read aloud
 
-With Chat closed, the peek shows the words Kumo is saying, a sentence at a time, with "Speaking ·
-Esc to stop" under them. Sending a message can interrupt him.
+If you held to talk and Chat is closed, the peek shows the words Kumo is saying, a sentence at a
+time, with "Speaking · Esc to stop" under them when both fit. Typed answers show their words in
+Chat, not in the peek. A drawing's spoken sentence is also in Chat, even if the sound fails.
+Sending a message can interrupt him.
 
 ## When the answer isn't read aloud
 
-With Chat closed, the peek writes the answer out, two lines at most. After the last word it stays
-for 6 to 12 seconds, and as long as the pointer is on it. Click it to open Chat with the whole
-answer. A screen reader hears the whole answer once, when it's complete, unless you opened Chat, a
-task or the window first.
+If you held to talk and Chat is closed, the peek writes the answer out, two lines at most. After
+the last word it stays for 6 to 12 seconds, and as long as the pointer is on it. Click it to open
+Chat with the whole answer. A screen reader hears the whole answer once, when it's complete,
+unless you opened Chat, a task or the window first.
 
 ## Other languages
 
