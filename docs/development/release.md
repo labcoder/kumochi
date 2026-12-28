@@ -5,6 +5,26 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Rehearse a Windows release
+
+1. Use a clean checkout with the [Windows installer prerequisites](#windows-installer).
+   Fetch the release tags and main first (`git fetch origin --tags main`). The task checks
+   local Git data, not GitHub. `HEAD` must be on `origin/main`; the workspace version must
+   be higher than every `v<version>` tag by SemVer precedence, including betas.
+2. Run `cargo xtask release --dry-run target/rehearsal` with a new directory under `target`
+   or outside the checkout. Its parent must exist. Avoid `=` in the path: it separates
+   fields in the update task. An untracked output in the source tree fails the final
+   clean-tree check. On failure discard the incomplete output and retry with a new name.
+3. The task checks notice freshness, runs `package-windows` once into `package`, then
+   makes and checks `rehearsal.answer` against that exact Setup. From the output directory
+   run `sha256sum -c SHA256SUMS` in Git Bash. Only Setup and the checksum list are for a
+   tester. Keep `package.symbols` private. The [Gate answer](updates.md) has a public test
+   key and unusable addresses; it is never an update for an installed release.
+
+Setup is **unsigned**. The task does not install, launch, tag or publish anything.
+It does not replace the disposable Windows installer check, a [linked-file notice
+audit](#source-package-notices), or a clean-machine check of Windows warnings and blocks.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
