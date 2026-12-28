@@ -407,6 +407,9 @@ sequenceDiagram
   and opens Kumochi again.
 - **Another account's Kumochi** that runs from the same app while it is replaced keeps
   running the old one, and must quit and open again to use the new one.
+- **A new app whose shell can't begin its start** never runs the one-shot that counts its
+  file as installed. A version before it that a person puts back by hand then installs that
+  file once more, as its second try, and stops there.
 
 ## What a release owes the copies before it
 
