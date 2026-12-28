@@ -678,6 +678,12 @@ fn the_graphics_cards_voice_says_why_it_isnt_speaking() {
             false,
         ),
         (
+            failed(ErrorKey::VoiceRuntimeMissing, false),
+            Text::VoiceNotInstalled,
+            Some(VoiceAction::Retry),
+            false,
+        ),
+        (
             PartState::Unavailable,
             Text::VoiceGraphicsCardRestart,
             None,

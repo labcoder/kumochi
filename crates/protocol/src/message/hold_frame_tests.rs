@@ -239,6 +239,7 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ClaudeCodeOverloaded, 89),
         (ErrorKey::ScreenDisplayChanged, 90),
         (ErrorKey::ScreenMirrored, 91),
+        (ErrorKey::VoiceRuntimeMissing, 92),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }

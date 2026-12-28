@@ -110,6 +110,12 @@ startup never resumes anything automatically. Its only caller is the installer's
 through the `download::Fetch` seam, which makes a `Downloader` for each fetch, so start-up builds
 none. Installing, cancelling, removing and start-up are in [The installer](#the-installer).
 
+Before touching the model folder or making a request, **Install** and **Retry setup** for
+the Windows graphics card voice check `System32` for `msvcp140.dll`, `vcruntime140.dll`
+and `vcruntime140_1.dll`. A missing file gives `VoiceRuntimeMissing`; an I/O error gives
+`VoiceStorage`. This checks presence, not versions or exports. No DLL is loaded by the
+check. Speech input, both CPU voices and the Mac skip it.
+
 The downloader shares the platform TLS config factory but doesn't emit the account client's
 trust diagnostics. Its separate HTTPS client uses no proxy, credentials, cookies, Referer or
 compression, and `Accept-Encoding: identity`. The first URL and up to five redirects must use
@@ -612,7 +618,8 @@ queue order, with the current settings, and progress follows as `Voice`.
    it also waits for the cancelled load's terminal report that the files are free.
 2. The fetch shows `Verifying` while it hashes files already on disk, and
    `Downloading { done, total }` once it requests bytes. A failed fetch is `Failed` with its key
-   (`VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt` or `VoiceStorage`), and nothing is written.
+   (including `VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt`, `VoiceRuntimeMissing` or
+   `VoiceStorage`), and nothing is written to settings.
 3. A fetched part loads. A load that fails, or a fresh install lost twice while loading, is
    `Failed { VoiceLoad, installed: false }`, with nothing written. A load that finds a file
    changed since the fetch is `Failed { VoiceCorrupt, installed: false }`.

@@ -707,7 +707,8 @@ only beside the voice of the saved language, so Install and Retry need that one 
 the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
 graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
-Kumo's voice names it.
+Kumo's voice names it. If setup reports `VoiceRuntimeMissing`, this row offers Microsoft's
+Visual C++ guide and **Retry setup**. Other voice rows have no such prerequisite check.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at

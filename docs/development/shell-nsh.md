@@ -1117,6 +1117,10 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
+Only the Windows graphics card voice can report `VoiceRuntimeMissing`. Its error line links
+the package name to Microsoft's x64 Visual C++ Redistributable guide. A press opens the guide
+in the browser; the app doesn't download or run the installer. **Retry setup** checks again.
+
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
 three. The Mac supplies microphone support only: the speech rows say so instead of
