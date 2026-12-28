@@ -213,10 +213,13 @@ pub(crate) struct Installer {
 }
 
 impl Installer {
-    /// Offers `part` as if its handle had started.
+    /// Offers `part`, which isn't installed, as a start that brought its handle would.
     #[cfg(test)]
     pub(crate) fn offer(&mut self, part: VoicePart) {
-        self.parts[index(part)].available = true;
+        let entry = &mut self.parts[index(part)];
+        assert_eq!(entry.durable, Durable::Absent);
+        entry.available = true;
+        entry.phase = Phase::Idle;
     }
 
     #[cfg(test)]

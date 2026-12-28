@@ -958,7 +958,11 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
-            opening(&mut shell).await;
+            let view = opening(&mut shell).await;
+            assert_eq!(
+                view.multilingual,
+                offered.then_some(PartState::NotInstalled)
+            );
             release.send(()).expect("the load waits");
             assert!(matches!(
                 shell.control().await,

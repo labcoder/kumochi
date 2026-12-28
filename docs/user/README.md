@@ -34,7 +34,7 @@ you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sa
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
 light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
 the sample ends it. Leaving the page stops the sample. Voice
-models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
+models are installed or removed, and the voice language chosen, in [Settings](settings.md), not here. **Shortcut** explains
 screen sharing and lets you set or try the [shortcut](shortcut.md) where it’s supported.
 On **Ready**, **Take a short tour** shows three tips about the dock on the page; press it again
 to hide them. Choose **Finish** when you're done, with or without the tour. Kumo then leaves the
@@ -98,8 +98,9 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies except in English, attaching images and
-  Claude Code.
+- Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
+  [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), on macOS 14 or later.
+- Not yet: screenshots, holding to talk, attaching images and Claude Code.
 
 ## The guide
 
