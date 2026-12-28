@@ -215,7 +215,9 @@ flowchart LR
   V --> K[K-8 checks on the shell and brain]
   K --> L[launch the brain once: exit 69]
   L --> N{--beta?}
-  N -- yes --> NS[notarize, staple, validate]
+  N -- yes --> NS[notarize, staple and validate the app]
+  NS --> Z[make the update zip and disk image]
+  Z --> I[sign, verify, notarize, staple and validate the image]
   N -- no --> D[Dev bundle ready]
 ```
 
@@ -252,8 +254,9 @@ flowchart LR
   keeps the signed executables and matching dSYMs in a new private sibling of
   `--out`, with `.symbols` added to its name. It also checks the signed programs
   and license documents for [local source paths](release.md#source-paths-in-shipped-files).
-  Keep the symbols on the release machine;
-  only the app goes to the notary. See [Private symbols](release.md#private-symbols).
+  Both programs must be arm64. Together with the documents they must total less
+  than 50,000,000 bytes, excluding speech libraries. Keep the symbols on the
+  release machine. See [Private symbols](release.md#private-symbols).
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
@@ -365,7 +368,8 @@ flowchart LR
 - **Before the build** the task runs `xcrun notarytool history --keychain-profile kumochi-notary
   --output-format json`. If the profile is missing, the task stops and names the command to
   create it. With the profile, this call contacts Apple. Any failure stops the task before
-  it creates the output folder. Discard incomplete output if a later step fails.
+  it creates the private output folder. If a later step fails, follow the
+  [disk image cleanup steps](mac-disk-image.md#after-a-failure) before discarding incomplete output.
 - **Signing** a beta uses `--timestamp`, a call to Apple's timestamp
   service, because notarization requires a secure timestamp. Dev bundles, `--first-light`
   included, keep `--timestamp=none` and every other codesign argument, so their designated
@@ -379,3 +383,9 @@ flowchart LR
   submission id when notarytool gave one. The log can quote paths, so the task doesn't fetch it.
   Then `xcrun stapler staple` attaches the ticket and `xcrun stapler validate` checks it, so the
   app opens on another Mac without a network check.
+- **Downloads.** Only after stapling, `ditto -c -k --keepParent` creates a fresh update zip.
+  `ditto -x -k` restores one `Kumochi.app`, including its ticket, links and executable bits.
+  The same app goes into the [disk image](mac-disk-image.md#signing-and-notarizing-the-image).
+  The task renames `package.work` to `package` under `--out` only after the image's own ticket
+  validates. Use just `package/Kumochi-arm64.dmg` for installation and `package/Kumochi-arm64.zip`
+  for updates. Hash the zip as it is, without repacking. Nothing is published by the task.

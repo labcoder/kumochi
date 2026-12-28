@@ -62,7 +62,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 /// Builds `image` from `app`: packed and checked in a work folder, then given its name.
-fn build(app: &Path, image: &Path) -> Result<()> {
+pub(super) fn build(app: &Path, image: &Path) -> Result<()> {
     let name = app.file_name().and_then(|name| name.to_str());
     let named = name.and_then(|name| Some((name, name.strip_suffix(".app")?)));
     let (name, volume) = named.context("the app is a folder named <Name>.app")?;
