@@ -20,10 +20,12 @@ If the model or account changes before you send, your screen comes off the messa
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
 Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
-message yourself, a message tells you when Kumochi detects that the display changed. If you press Esc
-before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
-attached an image or moved to another chat before the words came back, the tag comes off and a line
-says so. If another task is working, stop it first; the tag stays then too.
+message yourself, a message tells you when Kumochi detects that the display changed.
+
+Once you press **Send** or Enter, the model may already have received the screenshot, even if no
+answer shows yet. If Esc cancels the message before it goes, your words and the tag stay. If you
+typed something else, attached an image or moved to another chat before the words came back, the
+tag comes off and a line says so. If another task is working, stop it first; the tag stays then too.
 
 The button is off, and hovering over it says why, while an image is attached, the model can't take
 screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.
@@ -48,11 +50,13 @@ and the model gets the same line on its screenshot. A pointer that stays put dra
 line is drawn on your main display only: if you draw there and let go with the pointer on
 another display, the screenshot is of that other display, without the line.
 
-Nothing is captured while you hold. A hold cancelled before you let go captures nothing, and one
-cancelled after you let go, before the answer starts, sends nothing. A task with its own model sends
-the screenshot to that model. Only your words go if Kumochi can't confirm that the model takes screenshots,
-or if what you say is going to a task's **Needs you** reply or **Carry on**. Changing the model during the hold cancels the
-hold.
+Nothing is captured while you hold. If you cancel before you let go, nothing is captured. After
+you let go, the screenshot may already have reached the model, even if no answer shows yet.
+Changing the model during the hold cancels the hold.
+
+A task with its own model sends the screenshot to that model. Only your words go if Kumochi can't
+confirm that the model takes screenshots, or if what you say is going to a task's **Needs you**
+reply or **Carry on**.
 
 When you change your default model to one that can't take screenshots, the conversation you have
 open says so once, in a quiet line: "Hold to talk can't include a screenshot right now."

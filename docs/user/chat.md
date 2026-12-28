@@ -73,9 +73,9 @@ the connection keeps them. If a message can't be sent, a line says why.
 ## Send and stop
 
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
-panel. What he already wrote stays. If you had just started holding the shortcut to speak, **Stop**
-ends that too, and nothing you said is sent. While Kumo's question about a working task is up, Esc
-closes the question instead and stops nothing.
+panel. What he already wrote stays. If you're still holding the shortcut to speak, **Stop**
+cancels that hold too. While Kumo's question about a working task is up, Esc closes the question
+instead and stops nothing.
 
 **Stop** also shows while a drawing is still moving after its answer is done, and ends the drawing
 where it is. Press Enter to send a message without ending the drawing. While Kumo answers that
@@ -117,5 +117,6 @@ links and titles are left out.
 
 ## Include your screen
 
-The screen button beside the model's name sends one screenshot with your next typed message:
-[Your screen](screen.md#include-your-screen).
+The screen button beside the model's name adds one [screenshot](screen.md#include-your-screen)
+to your next typed message. Once you press **Send** or Enter, the screenshot may already have
+reached the model, even if you press Esc before you see an answer.
