@@ -43,6 +43,7 @@ mod slice2;
 mod stage_nsh;
 #[cfg(any(windows, target_os = "macos"))]
 mod symbols;
+mod update_answer;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;
@@ -176,9 +177,11 @@ tasks:
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
                     and beside target\\{{debug,release}}\\kumochid.exe; never copies or downloads
-{mac}  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
+{mac}{}
+  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
                     {PIPE_TAP_ENV} names a file
-  help              show this message"
+  help              show this message",
+        update_answer::USAGE
     )
 }
 
@@ -193,6 +196,7 @@ fn main() -> Result<()> {
         Some("check-platform-cfg") => check_platform_cfg::run(args),
         Some("check-vendor") => vendor::run(),
         Some("notices") => notices::run(args),
+        Some("update-answer") => update_answer::run(args),
         #[cfg(windows)]
         Some("package-windows") => package_windows::run(args),
         #[cfg(not(windows))]
