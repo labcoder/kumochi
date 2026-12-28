@@ -16,7 +16,7 @@ use std::process::Command;
 use kumochi_brain::{MCP_BRIDGE, PARENT_BOUND, SCREEN_WORKER, SPEECH_WORKER, VOICE_WORKER};
 use kumochi_protocol::constants::{
     CATALOG_PROVENANCE_ARG, DRAW_CHECK_ARG, IMAGE_CHECK_ARG, IMAGE_DIAGNOSTIC_ARG, MARKS_CHECK_ARG,
-    VOICE_FETCH_CHECK_ARG,
+    UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW, VOICE_FETCH_CHECK_ARG,
 };
 
 const DIRECT_LOGGING_CHILD: &str = "KUMOCHI_TEST_DIRECT_LOGGING_CHILD";
@@ -188,6 +188,10 @@ fn native_executable_modes_refuse_without_touching_app_data() {
         (&[DRAW_CHECK_ARG], 69),
         (&[CATALOG_PROVENANCE_ARG], 69),
         (&[VOICE_FETCH_CHECK_ARG], 69),
+        // The install's one-shot serves no shell, so it runs where no brain runs detached too:
+        // the Mac's shell asks it. A copy without an update source installs nothing.
+        (&[UPDATE_INSTALL_ARG], 0),
+        (&[UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW], 0),
         (&[PARENT_BOUND], bare),
         (&[PARENT_BOUND, ""], 64),
         (&[PARENT_BOUND, SCREEN_WORKER], 64),

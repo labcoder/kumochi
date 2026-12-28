@@ -47,6 +47,7 @@ pub mod speech_fixture;
     reason = "Security validates signed speech code and its live status"
 )]
 mod speech_package;
+pub(super) mod update;
 
 /// Serves the screen worker once the brain that started it has admitted it on `socket`, the
 /// inherited admission socket. A refused admission exits without serving. The seat is held while

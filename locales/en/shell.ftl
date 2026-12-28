@@ -738,6 +738,7 @@ about-update-install-waits = It will wait for the next version.
 about-update-cut = The download didn't finish. { $app } will try again tomorrow.
 about-update-refused = The update didn't pass its check. { $version } wasn't installed. You're still on { $current }.
 about-update-no-space = There isn't enough room on this disk to update. Free up some space; { $app } tries again the next time it starts.
+about-update-no-place = { $app } can't update itself from this folder. Move it to your Applications folder and open it again, or get the latest version below.
 stopped-unexpectedly = { $app } stopped unexpectedly.
 report-problem = Report a problem
 report-help = Opens an email draft with your { $app } version and system details. You choose whether to send it.

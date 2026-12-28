@@ -59,6 +59,8 @@ pub enum UpdateDownload {
     Refused,
     /// The disk has no room for it.
     NoSpace,
+    /// This copy can't be replaced where it is, so nothing was asked for. Appended.
+    NoPlace,
 }
 
 #[cfg(test)]
@@ -103,5 +105,7 @@ mod tests {
             postcard::from_bytes::<ControlToShell>(&bytes).expect("decodes"),
             view
         );
+        let last = postcard::to_allocvec(&UpdateDownload::NoPlace).expect("encodes");
+        assert_eq!(last, [6], "after every state an older reader knows");
     }
 }

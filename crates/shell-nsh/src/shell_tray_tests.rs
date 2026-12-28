@@ -179,9 +179,10 @@ fn idle_and_ordinary_chat_quit_without_the_working_question() {
 
 /// About's Restart to update asks its own question every time, also with Quit's warning switched
 /// off, and says whether a task works. Restart tells the brain, which then starts the shell that
-/// installs, and quits; Later tells no one and quits nothing, and a Quit asked after it is a
-/// plain one. Without the telling in `accept_tray_quit` Kumochi would quit and not open again;
-/// without the reset in `ask_tray_quit` a later Quit would restart.
+/// installs, and quits with the act that lets a Mac's shell install once its brain has gone;
+/// Later tells no one and quits nothing, and a Quit asked after it is a plain one. Without the
+/// telling in `accept_tray_quit` Kumochi would quit and not open again; without the reset in
+/// `ask_tray_quit` a later Quit would restart.
 #[test]
 fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     use super::erase_tests::sent;
@@ -204,6 +205,8 @@ fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
     assert_eq!(sent(&heard), [ControlToBrain::RestartToUpdate]);
     assert!(shell.quit);
+    let last = shell.owed.last();
+    assert!(matches!(last, Some(Owed::Act(Act::Update))), "{last:?}");
 
     let (mut shell, heard) = active_panel(now);
     working(&mut shell);
@@ -238,6 +241,9 @@ fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     answer(&mut shell, plain, Decision::Quit { suppress: false }, now);
     assert!(shell.quit);
     assert_eq!(sent(&heard), [], "a Quit after Later is a plain one");
+    let acts = |act: fn(&Owed) -> bool| shell.owed.iter().any(act);
+    assert!(acts(|owed| matches!(owed, Owed::Act(Act::Quit))));
+    assert!(!acts(|owed| matches!(owed, Owed::Act(Act::Update))));
 
     let (mut shell, heard) = active_panel(now);
     drop(shell.end_session());

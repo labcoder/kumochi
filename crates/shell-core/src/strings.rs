@@ -687,6 +687,7 @@ texts! {
     AboutUpdateCut => "about-update-cut",
     AboutUpdateRefused => "about-update-refused",
     AboutUpdateNoSpace => "about-update-no-space",
+    AboutUpdateNoPlace => "about-update-no-place",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",

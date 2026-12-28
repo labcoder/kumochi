@@ -450,6 +450,22 @@ pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
 } else {
     kumochi_protocol::constants::UPDATE_ARCHIVE
 };
+/// Whether this copy can update itself where it is. Only the Mac's app can be somewhere it can't.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn can_install() -> bool {
+    true
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::update::can_install;
+/// What installs the newer version an open, checked file holds, taken as the one-shot's first
+/// act: Windows starts Setup from it, and the Mac's brain notes here which app it replaces.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn installer()
+-> impl FnOnce(&std::path::Path, &std::fs::File, std::fs::File) -> std::io::Result<()> {
+    run_installer
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::update::installer;
 /// Opens `path`, made if it's missing, for this process and whatever inherits the handle: no one
 /// else can open it on Windows or lock it elsewhere until the last of them has ended.
 pub(crate) fn open_alone(path: &std::path::Path) -> std::io::Result<std::fs::File> {
@@ -575,11 +591,13 @@ pub(crate) use process::KillRefused;
 pub use process::group_parent_fixture;
 #[cfg(not(windows))]
 pub use process::quiet_failures;
+#[cfg(not(target_os = "macos"))]
+pub use process::run_installer;
 #[cfg(windows)]
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
-    containment, launch_detached, run_installer, spawn, system_env,
+    containment, launch_detached, spawn, system_env,
 };
 pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]

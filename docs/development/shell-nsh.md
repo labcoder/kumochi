@@ -4656,7 +4656,10 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    (render.md) and does nothing on Windows.
 5. It calls `Host::release` on the blocking pool and waits for it: nothing on Windows, where
    `main` holds the lock until the process ends; the Mac's slot empties.
-6. It calls NativeShell's `quit()`, once.
+6. After Restart to update on the Mac it installs the newer version on the blocking pool
+   (`Host::install_now`, [updates.md](updates.md#on-the-mac)) and asks for the app to be opened
+   again. Nothing on Windows, where the brain's last act starts the shell that installs.
+7. It calls NativeShell's `quit()`, once.
 
 The link's `Restarting` (an erase this shell asked for may be recorded) takes the same one ask
 as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin_quit` or
@@ -4879,7 +4882,9 @@ without running the app.
 
 The grace, 15 s, is a budget, not a bound: 13 s for `finish_quit` (10 s to connect, 3 s to quit),
 200 ms for quit hooks, and the rest spare, which also covers the pin's 10 s wait for a process it
-replaces (only when `NSH_RESTART_AFTER` is set) at a start with the flag. `START_LIMIT`, 30 s,
+replaces (only when `NSH_RESTART_AFTER` is set) at a start with the flag. An install that is a
+quit's last act begins inside the grace and has 30 s of its own, so `Order::Installing` moves a
+quit's end to 32 s after the install began; no other order moves it. `START_LIMIT`, 30 s,
 covers a brain launch and one connect attempt, at start or after a loss. One native run measured
 a warm start connecting in 1.1 s, a reconnect after a killed brain in 0.2 s and a healthy linked
 quit ending 68 ms past its deadline, so both limits have wide margins there; a cold start isn't

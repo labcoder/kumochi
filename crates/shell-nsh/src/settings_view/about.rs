@@ -207,6 +207,10 @@ fn updates(
     // Restart to update takes Check for updates' place while a newer version is here and its
     // installer may still be started.
     let installs = move || update.get().is_some_and(|update| update.installs());
+    let unplaced = move || {
+        let download = update.get().map(|update| update.download);
+        download == Some(UpdateDownload::NoPlace)
+    };
     let (check, restart, flip) = (press.clone(), press.clone(), press);
     view()
         .w_full()
@@ -234,8 +238,10 @@ fn updates(
                     .on_press(move || check(GeneralPress::CheckForUpdates))
             },
         ))
+        // The download page: with updates off, and under the line that says this copy can't
+        // update itself where it is.
         .child(when(
-            move || !automatic(),
+            move || !automatic() || unplaced(),
             move || {
                 let page = update.get_untracked().map(|update| update.page.clone());
                 action(
@@ -304,6 +310,7 @@ fn status_lines(
         (true, UpdateDownload::Cut) => (newer(Text::AboutUpdateCut, 0), None),
         (true, UpdateDownload::Refused) => (newer(Text::AboutUpdateRefused, 0), None),
         (true, UpdateDownload::NoSpace) => (newer(Text::AboutUpdateNoSpace, 0), None),
+        (true, UpdateDownload::NoPlace) => (newer(Text::AboutUpdateNoPlace, 0), None),
         (true, UpdateDownload::None) => (None, None),
         (false, _) => (up_to_date(update, now, local), None),
     }
@@ -689,6 +696,14 @@ mod tests {
                 &format!(
                     "There isn't enough room on this disk to update. Free up some space; \
                      {DISPLAY_NAME} tries again the next time it starts."
+                ),
+                "",
+            ),
+            (
+                newer(UpdateDownload::NoPlace),
+                &format!(
+                    "{DISPLAY_NAME} can't update itself from this folder. Move it to your \
+                     Applications folder and open it again, or get the latest version below."
                 ),
                 "",
             ),

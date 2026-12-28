@@ -5,9 +5,12 @@ use core_foundation::{
     dictionary::{CFDictionary, CFDictionaryRef},
     number::CFNumber,
     string::{CFString, CFStringRef},
+    url::CFURL,
 };
 use security_framework::base::Result as SecResult;
-use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecStaticCode};
+use security_framework::os::macos::code_signing::{
+    Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode,
+};
 
 #[cfg(test)]
 mod tests;
@@ -73,11 +76,7 @@ impl SigningInfo {
         shell: &str,
         child: &str,
     ) -> Result<Self, &'static str> {
-        let own = SecCode::for_self(Flags::NONE).map_err(|_| "lookup")?;
-        let info = Self::information(own.as_CFTypeRef(), SIGNING).ok_or("certificate")?;
-        // SAFETY: Security's immutable key lives for the life of the process.
-        let key = unsafe { kSecCodeInfoTeamIdentifier };
-        let team = info.string(key).ok_or("certificate")?.to_string();
+        let (own, team) = Self::own_team()?;
         let mut attrs = GuestAttributes::new();
         attrs.set_pid(pid);
         let guest =
@@ -109,6 +108,17 @@ impl SigningInfo {
             return Err("certificate");
         }
         Self::valid_status(status).then_some(()).ok_or("status")
+    }
+
+    /// This running process's code and the team that signed it, or the name of the rule that
+    /// refused.
+    fn own_team() -> Result<(SecCode, String), &'static str> {
+        let own = SecCode::for_self(Flags::NONE).map_err(|_| "lookup")?;
+        let info = Self::information(own.as_CFTypeRef(), SIGNING).ok_or("certificate")?;
+        // SAFETY: Security's immutable key lives for the life of the process.
+        let key = unsafe { kSecCodeInfoTeamIdentifier };
+        let team = info.string(key).ok_or("certificate")?.to_string();
+        Ok((own, team))
     }
 
     /// Valid and not debugged, independently of the signed code directory flags.
@@ -204,6 +214,33 @@ impl AppleSigner {
         Some(format!(
             r#"{chain} and certificate leaf[subject.OU] = "{team}" and identifier "{id}""#
         ))
+    }
+
+    /// Whether the app at `app` is sealed as `id`, its nested code too, by the team and the
+    /// certificate class that signed this running process as `own`. Only such an app may take
+    /// this one's place.
+    #[must_use]
+    pub fn sealed_as_own(app: &std::path::Path, own: &str, id: &str) -> bool {
+        let sealed = || {
+            let (code, team) = SigningInfo::own_team().ok()?;
+            let rule = |signer: Self, id| signer.requirement(&team, id)?.parse().ok();
+            let signer = [Self::Development, Self::DeveloperIdApplication]
+                .into_iter()
+                .find(|&signer| {
+                    rule(signer, own).is_some_and(|rule: SecRequirement| {
+                        code.check_validity(Flags::NO_NETWORK_ACCESS, &rule).is_ok()
+                    })
+                })?;
+            let flags = Flags::NO_NETWORK_ACCESS
+                | Flags::STRICT_VALIDATE
+                | Flags::CHECK_ALL_ARCHITECTURES
+                | Flags::CHECK_NESTED_CODE;
+            SecStaticCode::from_path(&CFURL::from_path(app, true)?, Flags::NONE)
+                .ok()?
+                .check_validity(flags, &rule(signer, id)?)
+                .ok()
+        };
+        sealed().is_some()
     }
 }
 

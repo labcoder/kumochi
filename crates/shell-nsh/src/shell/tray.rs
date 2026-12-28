@@ -407,7 +407,8 @@ impl Shell {
         }
         // Restart to update is a Quit only once the brain was told: an untold brain would
         // just quit, and nothing would open again.
-        let told = !std::mem::take(&mut self.tray.update)
+        let update = std::mem::take(&mut self.tray.update);
+        let told = !update
             || self.session.as_ref().is_some_and(|session| {
                 session.open()
                     && self
@@ -415,7 +416,7 @@ impl Shell {
                         .send_control(session, ControlToBrain::RestartToUpdate)
             });
         if told && !self.quitting_or_restarting() {
-            let act = self.ask_quit();
+            let act = self.end(if update { Act::Update } else { Act::Quit });
             self.owed.extend(act.map(Owed::Act));
         }
     }

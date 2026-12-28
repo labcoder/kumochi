@@ -88,8 +88,8 @@ no store yet, or its schema isn't newer than this build knows. It opens the stor
 writes nothing into it (SQLite may leave its empty log beside it); anything else exits 1.
 `--install-update`, with `now` after it when the person pressed Restart to update, exits with 81
 (`UPDATE_INSTALLING`) once it has started Setup for a downloaded version that passed every check
-again, and with 0 when it started nothing: also while an erase is owed or another Setup holds
-`updates/install.lock`.
+again, or on the Mac has put that version's app in the old one's place itself, and with 0 when
+it did neither: also while an erase is owed or another install holds `updates/install.lock`.
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is
@@ -669,6 +669,9 @@ For a live admission refusal the shell logs the rule, not the path, team or name
 `lookup`, `certificate` (including team), `identifier`, `status`, `debugged`, `runtime`,
 `grants` or `footprint`. The certificate and identifier share one requirement. Only
 after it fails does the shell compare the signed identifier to diagnose a mismatch.
+The word can be about the shell itself or the helper; `certificate` is every failed
+signature check that isn't an identifier mismatch, and `footprint` also covers a helper
+that had already exited.
 
 A refusal after spawn needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.

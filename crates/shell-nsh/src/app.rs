@@ -411,6 +411,7 @@ impl Component for EmptyApp {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
             Act::Quit => ask_quit(&owner, root, &natives, &quit_panel, &cleanups),
+            Act::Update => leave(owner.update(), None, root, &natives, &quit_panel, &cleanups),
             Act::TrayQuit(generation) => leave(
                 owner.begin(),
                 Some(generation),
@@ -1152,10 +1153,11 @@ fn leave(
     let cleanups = cleanups.clone();
     root.run(|| {
         spawn(async move {
+            let update = matches!(begun, Begun::Update(_));
             // A restart the link decides while the quit is under way still ends as one.
             let restart = match begun {
                 Begun::Restart => true,
-                Begun::Finish(link) => {
+                Begun::Finish(link) | Begun::Update(link) => {
                     let decided = link.clone();
                     // Quit goes on however the wait ended.
                     let _ended = blocking(move || match GATE_DEADLINE.get() {
@@ -1178,6 +1180,19 @@ fn leave(
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
                 Os::restart();
+            } else if update {
+                // The install has its own limit, past the quit's grace; then the app opens again.
+                let installing = || {
+                    if let Some(backstop) = BACKSTOP.get() {
+                        backstop.tell(Order::Installing(Instant::now()));
+                    }
+                };
+                if matches!(
+                    blocking(move || Os::install_now(installing)).await,
+                    Ok(true)
+                ) {
+                    nsh_core::element::desktop::restart();
+                }
             }
             quit();
         })
