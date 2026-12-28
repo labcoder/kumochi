@@ -1,6 +1,6 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{PartState, SpokenLanguage, SttUnload, UserError};
+use kumochi_protocol::message::{ErrorKey, PartState, SpokenLanguage, SttUnload, UserError};
 use kumochi_protocol::voice::VoicePart;
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
@@ -8,9 +8,10 @@ use kumochi_shell_core::settings::{
     VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::Text;
+use nsh_base::{TextViewLinkPressEvent, TextViewLinks, text_view, theme};
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
-    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
+    Styled, computed, dynamic, element_ref, font_scale, px, signal, view, when,
 };
 
 use super::super::erase::Screen;
@@ -26,8 +27,12 @@ use crate::ui::setting::{
     Placement, action_strip, large_text, row, row_with_placement, saving_notes, title,
 };
 use crate::ui::switch::switch;
-use crate::ui::text::caption;
+use crate::ui::text::{caption, link_classes, link_menu};
+use crate::ui::theme::{Size as ThemeSize, length};
 use crate::words::catalog;
+
+const RUNTIME_GUIDE: &str =
+    "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -703,6 +708,27 @@ pub(super) fn toggle(
     )
 }
 
+fn runtime_guide(message: &str) -> impl IntoElement {
+    let package = local(Text::VoiceRuntimePackage);
+    let linked = message.replacen(&package, &format!("[{package}]({RUNTIME_GUIDE})"), 1);
+    let failed = signal(false);
+    view()
+        .child(
+            text_view()
+                .markdown(Some(linked.into()))
+                .text_size(|| px(length(ThemeSize::TextCaption, 12.0)))
+                .line_height(|| px(length(ThemeSize::LeadingCaption, 16.0)))
+                .text_color(|| theme().muted_foreground)
+                .links(TextViewLinks::Report)
+                .classes(link_classes)
+                .context_menu(Vec::from(link_menu(&catalog())))
+                .on_link_press(move |_: &TextViewLinkPressEvent| {
+                    super::launch(RUNTIME_GUIDE, failed);
+                }),
+        )
+        .child(super::problem(move || failed.get(), Text::AboutOpenFailed))
+}
+
 /// A voice model's row: one line with what it does, its status and its size, which carries the
 /// model's name for screen readers. Its buttons name the model they act on as their hint.
 fn model(
@@ -733,6 +759,10 @@ fn model(
             }
         })
     });
+    let note = computed(move || {
+        let m = read_model()?;
+        Some((m.request_error.or(m.failure), m.notice))
+    });
     let notes = view()
         .child(dynamic(move || match summary.get() {
             Some(summary) => caption(summary)
@@ -748,14 +778,13 @@ fn model(
                 })
             },
         ))
-        .child(line(move || {
-            read_model().and_then(|m| {
-                m.request_error
-                    .as_ref()
-                    .or(m.failure.as_ref())
-                    .map(|error| catalog().error(error))
-                    .or_else(|| m.notice.map(local))
-            })
+        .child(dynamic(move || match note.get() {
+            Some((Some(error), _)) if error.key() == ErrorKey::VoiceRuntimeMissing => {
+                runtime_guide(&catalog().error(&error)).into_element()
+            }
+            Some((Some(error), _)) => caption(catalog().error(&error)).into_element(),
+            Some((None, Some(text))) => caption(local(text)).into_element(),
+            _ => view().into_element(),
         }));
     let buttons = dynamic(move || {
         let press = press.clone();
@@ -1650,6 +1679,148 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn mounted_runtime_guide() -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        use nsh_core::element::Environment;
+
+        struct Missing;
+        impl Component for Missing {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mut voice = VoiceDisplay::with_every_voice();
+                let gpu = voice.graphics_card.as_mut().unwrap();
+                gpu.failure = Some(ErrorKey::VoiceRuntimeMissing.into());
+                let screen = signal(Screen {
+                    voice: Some(Arc::new(voice)),
+                    ..Screen::default()
+                });
+                graphics_card(screen, |_| {})
+            }
+        }
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(332.0), Points(480.0)));
+        core.set_tokens(tokens::tokens().unwrap());
+        core.set_environment(Environment {
+            os: nsh_core::platform::Os::Windows,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<Missing>(|| ()));
+        let mut items = core.commit().unwrap().items;
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        (core, items)
+    }
+
+    fn runtime_message(items: &[MountItem]) -> &nsh_core::AttributedText {
+        let message = "This needs the Microsoft Visual C++ Redistributable (x64). Install it, then try again.";
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { text, .. } if &*text.text == message => Some(text.as_ref()),
+                _ => None,
+            })
+            .expect("the complete message without markup")
+    }
+
+    #[test]
+    fn the_graphics_card_runtime_message_links_only_the_package_name_to_microsoft() {
+        use nsh_core::{EventKind, EventPayload, PressEvent};
+
+        let (mut core, mut items) = mounted_runtime_guide();
+        let text = runtime_message(&items);
+        assert_eq!(text.links.len(), 1);
+        assert_eq!(text.link_href(0), Some(RUNTIME_GUIDE));
+        let link = text.links[0];
+        assert!(link.focus_stop);
+        let range = usize::try_from(link.start).unwrap()..usize::try_from(link.end).unwrap();
+        assert_eq!(&text.text[range], local(Text::VoiceRuntimePackage));
+        let mut opens = Vec::new();
+        core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 0);
+        assert!(core.component_event(
+            link.node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ));
+        core.run_component_tasks();
+        core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].1, RUNTIME_GUIDE);
+        core.answer_open_url(opens[0].0, false);
+        core.run_component_tasks();
+        items.extend(core.commit().unwrap().items);
+        let failure = text_id(&items, &local(Text::AboutOpenFailed));
+        let mut path = Vec::new();
+        core.key_path(failure, &mut path);
+        assert!(
+            items.iter().any(|item| matches!(item,
+                MountItem::ViewProps { id, props } if path.contains(id)
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )),
+            "a failed open is announced"
+        );
+    }
+
+    #[test]
+    fn the_runtime_guide_shows_keyboard_focus_on_the_package_name() {
+        let (mut core, mut items) = mounted_runtime_guide();
+        let link = runtime_message(&items).links[0];
+        let style = |items: &[MountItem]| {
+            runtime_message(items)
+                .spans
+                .iter()
+                .find(|span| span.start <= link.start && link.start < span.end)
+                .unwrap()
+                .style
+        };
+        let resting = style(&items);
+        assert_eq!(resting.background, None);
+        assert_eq!(resting.decoration_color, Some(resting.color));
+        core.set_input_modality(nsh_core::platform::InputModality::Keyboard);
+        core.set_states(link.node, state::FOCUSED);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        let focused = style(&items);
+        assert_eq!(focused.background.map(|b| b.color), Some(resting.color));
+        assert_ne!(focused.color, resting.color);
+        assert_eq!(focused.color.0, 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn the_runtime_guide_menu_offers_only_open_and_copy_link() {
+        use nsh_core::desktop::{DesktopCommand, MenuItem};
+        use nsh_core::{Command, ContextMenuEvent, EventKind, EventPayload};
+
+        let (mut core, items) = mounted_runtime_guide();
+        let link = runtime_message(&items).links[0];
+        assert!(core.component_event(
+            link.node,
+            EventKind::ContextMenu,
+            &EventPayload::ContextMenu(ContextMenuEvent::default())
+        ));
+        let batch = core.commit().unwrap();
+        let menu = batch.items.iter().find_map(|item| {
+            if let MountItem::Command {
+                command: Command::Desktop(command),
+                ..
+            } = item
+                && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+            {
+                Some(&items[..])
+            } else {
+                None
+            }
+        });
+        let Some([MenuItem::Action(open), MenuItem::Action(copy)]) = menu else {
+            panic!("the guide offers two link actions");
+        };
+        assert_eq!(
+            [open.label.as_str(), copy.label.as_str()],
+            [local(Text::ChatOpenLink), local(Text::ChatCopyLink)]
+        );
     }
 
     #[test]

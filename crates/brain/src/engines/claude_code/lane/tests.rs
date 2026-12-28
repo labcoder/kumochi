@@ -52,7 +52,8 @@ pub(crate) const NEWER: kumochi_protocol::message::ClaudeVersion =
 /// bytes), `newer` (`--version` prints [`NEWER`], signed in), `status:N` (the status JSON padded
 /// to N bytes), `stderr:N` (N bytes of stderr first),
 /// `exit:N` (status exits N), `linger:PATH` (leaves a grandchild holding PATH and stdout),
-/// `loginhang` (`auth login` never ends). A question
+/// `loginhang` (`auth login` never ends), `opens:PATH` and `openshang:PATH` (as those two, once
+/// `auth login` has left a program holding PATH, as its opener leaves a browser). A question
 /// (`-p`) runs as [`question`] says, or as [`picture`] says in mode `picture:HOW`. Whatever the
 /// mode, `auth login` leaves a sign-in in the config folder, which `auth status` then reports.
 pub(crate) fn fake(args: Vec<OsString>) -> i32 {
@@ -107,6 +108,10 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
     let profile = store.join("credentials").join("default.json");
     match rest.get(1).map(String::as_str) {
         Some("login") => {
+            let _held = kind.starts_with("opens").then(|| {
+                linger(Path::new(value));
+                locked_new(&Path::new(value).with_extension("claude"))
+            });
             login(kind, Path::new(&config), &store);
             return 0;
         }
@@ -149,7 +154,7 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
 
 /// The fake's `auth login` in `kind`, saving its sign-in in `config` or the profile `store`.
 fn login(kind: &str, config: &Path, store: &Path) {
-    if kind == "loginhang" {
+    if kind.ends_with("hang") {
         std::thread::sleep(Duration::from_secs(60));
     }
     // `hidden` keeps its sign-in only in `.claude.json`, as the
@@ -406,16 +411,57 @@ fn linger(path: &Path) {
     }
 }
 
-fn hold(path: &Path) {
-    let _held = OpenOptions::new()
+/// A new file at `path`, open with no sharing.
+fn locked_new(path: &Path) -> fs::File {
+    OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .share_mode(0)
         .open(path)
-        .expect("hold");
+        .expect("hold")
+}
+
+fn hold(path: &Path) {
+    let _held = locked_new(path);
     fs::write(path.with_extension("ready"), b"").expect("ready");
-    std::thread::sleep(Duration::from_secs(60));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !path.with_extension("done").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The program a sign-in leaves holding this path. Dropping it ends the program, on failure too.
+struct Opened(PathBuf);
+
+impl Opened {
+    fn new(base: &Base) -> Self {
+        Self(base.0.join("opened"))
+    }
+
+    fn runs(&self) -> bool {
+        in_use(&self.0)
+    }
+}
+
+/// Whether a process holds the file at `path` with no sharing.
+fn in_use(path: &Path) -> bool {
+    path.exists()
+        && OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(path)
+            .is_err()
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        fs::write(self.0.with_extension("done"), b"").ok();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.runs() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// A fresh trusted folder for one test's lane, removed on drop. The temp folder won't do: on the
@@ -1478,6 +1524,79 @@ async fn a_newer_generation_ends_a_running_sign_in() {
         "ended by the fence, not the fake's 60 s"
     );
     assert!(lane.close(soon()).await);
+}
+
+/// A browser closed before the sign-in is started by it, in its working folder. It's the user's: it
+/// stays when the sign-in ends or is cancelled and when the brain quits, and never keeps Kumochi's
+/// folder from being deleted.
+#[tokio::test]
+async fn the_browser_a_sign_in_opens_outlives_it_and_lets_kumochis_folder_go() {
+    let base = Base::new("login-opens");
+    let opened = Opened::new(&base);
+    let (host, _switches) = host(&base, &format!("opens:{}", opened.0.display()));
+    let brain_job = Arc::clone(&host.brain_job);
+    let mut lane = Lane::start(host).expect("lane");
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    assert_eq!(call(&mut lane, Work::Login).await, Ok(Outcome::LoginEnded));
+    assert!(opened.runs(), "the sign-in's end left it");
+    assert_eq!(
+        call(&mut lane, Work::Disconnect).await,
+        Ok(Outcome::Removed)
+    );
+    assert!(lane.close(soon()).await);
+    brain_job.terminate().expect("the brain's helpers end");
+    assert!(opened.runs(), "the brain's end left it");
+}
+
+#[tokio::test]
+async fn cancel_and_quit_end_claude_code_and_not_the_browser_its_sign_in_opened() {
+    for quit in [false, true] {
+        let base = Base::new(if quit { "login-quit" } else { "login-cancel" });
+        let opened = Opened::new(&base);
+        let (host, _switches) = host(&base, &format!("openshang:{}", opened.0.display()));
+        let mut lane = Lane::start(host).expect("lane");
+        assert_eq!(
+            call(&mut lane, Work::Version).await,
+            Ok(Outcome::Version(V))
+        );
+        assert!(lane.submit(0, Work::Login));
+        let root = opened.0.with_extension("claude");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !in_use(&root) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sign-in opened its browser");
+        if !quit {
+            lane.fence(1);
+            assert!(lane.submit(1, Work::Status));
+            assert_eq!(next(&mut lane).await.result, Ok(SIGNED_OUT));
+        }
+        assert!(lane.close(soon()).await);
+        assert!(!in_use(&root), "Claude Code ended, quit: {quit}");
+        assert!(opened.runs(), "the browser stays, quit: {quit}");
+    }
+}
+
+/// A sign-in's job isn't in the brain's, which still refuses it once shut down.
+#[tokio::test]
+async fn a_brain_whose_helpers_ended_starts_no_sign_in() {
+    let base = Base::new("login-after-quit");
+    let (host, _switches) = host(&base, "out");
+    let brain_job = Arc::clone(&host.brain_job);
+    let mut lane = Lane::start(host).expect("lane");
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    brain_job.shut_down().expect("the helpers end");
+    call(&mut lane, Work::Login).await.ok();
+    assert!(lane.close(soon()).await);
+    assert_eq!(base.calls(), ["--version"]);
 }
 
 #[tokio::test]

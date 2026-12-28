@@ -1775,7 +1775,7 @@ pub enum DataToShell {
     ReplySegment {
         /// The run whose reply is being shown.
         run: RunId,
-        /// The plain text segment announced next.
+        /// The speech segment announced next.
         segment: SegmentId,
         /// Exclusive end in bytes of the reply text already sent.
         text_end: u32,

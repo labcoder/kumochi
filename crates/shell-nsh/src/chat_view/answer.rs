@@ -30,6 +30,7 @@ use super::row::caption;
 use crate::platform::shell::chat::Input;
 use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::platform::surface_view::HostKind;
+use crate::ui::text::{link_classes, link_menu};
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
@@ -624,13 +625,7 @@ fn styles(indent: Option<f32>) {
                     })
                     .group_focus_visible_named("link", |s| s.bg(link_ink))
             })
-            // A link and its underline read in `info`, apart from the accent the controls use.
-            .part(TextViewPart::Link, |style| {
-                style
-                    .group_named("link")
-                    .text_color(link_ink)
-                    .text_decoration_color(link_ink)
-            })
+            .part(TextViewPart::Link, |style| style.group_named("link"))
             // The library's places for a list's number, its indent of 21 points and its box of 45,
             // grow with the text. A task's box shares the marker's style and keeps its own width.
             .part(TextViewPart::OrderedList, |style| {
@@ -686,12 +681,11 @@ where
     S: Fn(String) + 'static,
 {
     let pictures = Rc::clone(strings);
+    let [open_link, copy_link] = link_menu(strings);
     let mut menu = vec![
         TextViewMenuItem::new(TextViewMenuItem::COPY),
-        TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
-            .with_label(strings.get(Text::ChatOpenLink)),
-        TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
-            .with_label(strings.get(Text::ChatCopyLink)),
+        open_link,
+        copy_link,
     ];
     let body = match source {
         Source::Settled(document, row) => {
@@ -729,21 +723,16 @@ where
                 .document(Some(doc))
         }
     };
-    body
-        .selectable(true)
+    body.selectable(true)
         .links(TextViewLinks::Report)
         // A link tints under the pointer, deepens while pressed and fills when Tab reaches it.
         // Copy code shows quietly at rest and in full under the pointer or with the focus.
         // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
         // its header would also follow a click, until the pin rings the action (OSC-1477).
         .classes(|| TextViewClasses {
-            link: Some(
-                "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
-                    .into(),
-            ),
             code_block_header: Some("focus-within:opacity-100".into()),
             table_grid: Some(format!("auto-cols-[minmax({}px,auto)]", 14.0 * font_scale()).into()),
-            ..TextViewClasses::default()
+            ..link_classes()
         })
         // shortcut: nsh shows an app's menu items everywhere in the view, so Load
         // preview also appears on plain text and does nothing there; scoping items to a

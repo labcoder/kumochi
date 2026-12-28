@@ -168,7 +168,7 @@ pub(crate) enum Body {
     Assistant(String),
     /// Repair text kept distinct from adjacent reply text until replay.
     Note(String),
-    /// An unspoken drawing line, not part of a provider's carried message.
+    /// A drawing line kept as assistant text, not part of a provider's carried message.
     Narration {
         text: String,
         call: CallId,

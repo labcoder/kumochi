@@ -22,8 +22,8 @@ pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
 /// Where Kumochi's user guide is published.
 pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
 
-/// Keep the draft and the crash offer off until the mailbox accepts reports.
-pub const REPORTS_ENABLED: bool = false;
+/// Whether About offers a report draft and Chat offers one after a crash.
+pub const REPORTS_ENABLED: bool = true;
 
 /// The only recipient of an About problem report draft.
 pub const SUPPORT_ADDRESS: &str = "support@kumochi.ai";

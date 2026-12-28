@@ -1,8 +1,8 @@
 # Using Kumochi
 
 Kumochi is a desktop assistant. Its character, Kumo, waits in a short line at the edge of your
-screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, your Claude plan
-through Claude Code, an Anthropic API key, or a model on your own computer.
+screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, through Claude
+Code, with an Anthropic API key, or with a model on your own computer.
 
 ## Install on Windows
 

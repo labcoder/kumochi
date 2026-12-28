@@ -110,6 +110,12 @@ startup never resumes anything automatically. Its only caller is the installer's
 through the `download::Fetch` seam, which makes a `Downloader` for each fetch, so start-up builds
 none. Installing, cancelling, removing and start-up are in [The installer](#the-installer).
 
+Before touching the model folder or making a request, **Install** and **Retry setup** for
+the Windows graphics card voice check `System32` for `msvcp140.dll`, `vcruntime140.dll`
+and `vcruntime140_1.dll`. A missing file gives `VoiceRuntimeMissing`; an I/O error gives
+`VoiceStorage`. This checks presence, not versions or exports. No DLL is loaded by the
+check. Speech input, both CPU voices and the Mac skip it.
+
 The downloader shares the platform TLS config factory but doesn't emit the account client's
 trust diagnostics. Its separate HTTPS client uses no proxy, credentials, cookies, Referer or
 compression, and `Accept-Encoding: identity`. The first URL and up to five redirects must use
@@ -276,6 +282,13 @@ speaks a language, and a run speaks only while that part is ready. The person ch
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
 Supertonic 3, which Settings offers on Windows x64.
+
+The brain offers that voice only in an app that carries the two speech libraries
+(`has_speech_libraries` in `platform::native_workers`): beside `kumochid.exe` on Windows, in the brain
+helper's `Contents/Frameworks` on the Mac. It looks only for the files; the worker checks them at each
+load. While the voice isn't offered, a saved language that needs it counts as English and stays saved,
+so it speaks again once the voice is back (`Installer::spoken`, and `Settings::spoken_part` in the
+shell).
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a job of its own (`platform::voice_job`), which Windows limits to one process and
@@ -453,10 +466,11 @@ sequenceDiagram
   the exact announced output generation and segment only for speech-start steps. Revocation
   after reservation leaves no promise; a stopped but unrevoked producer still announces the
   segment and owes an empty final. Narrated `now`/`after` steps and ordinary text are `Plain`.
-  If nonblank `say` gets no reservation, the successful step receipt puts the line ahead of
-  later text in the live reply and in the attempt's unflushed buffer. Chat history reads the
-  saved reply; replaying a drawing doesn't emit it again. An assigned segment that later fails
-  isn't written as a new Chat line.
+  A successful step receipt puts its nonblank `say` ahead of later text in the live reply and
+  in the current attempt's unflushed buffer, even if the scene retired before the receipt. The
+  reserved segment carries that text range, so it reveals the same line when its sound starts,
+  or Chat reveals it without audio on failure. Chat history reads the saved reply; neither a
+  speech receipt nor replaying a drawing adds another line.
 - **A closed text item behind held text.** While a step's write holds the run's text, a
   `TextClosed` travels behind it on the same queue: it closes the held text of its own
   attempt, or waits as an empty closed entry even at the queue limit. Text after it starts a
@@ -464,11 +478,10 @@ sequenceDiagram
   tail. If Stop or shell loss ends the run first, settlement keeps the accepted text and its
   paragraph breaks in history without sending late chat, speech or a pending `say`. A stale
   attempt's close is dropped with its text.
-- **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
-  text after its call, so later requests replay it. A reserved say lives only in the call's
-  arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
-  says aren't replayed. When a clean draw-only round ends the run, the says are its closing
-  words (runs.md, "The tool loop").
+- **What history keeps of says.** A committed say is stored as assistant narration with its call
+  identity if it has one. Requests that can read the turn replay the text even if the call's arguments
+  weren't kept or the call can't replay. A clean draw-only round ends with those says as its
+  closing words (runs.md, "The tool loop").
 - **Drawing timing.** The presenter doesn't estimate narration time for any step, assigned or
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech
@@ -605,7 +618,8 @@ queue order, with the current settings, and progress follows as `Voice`.
    it also waits for the cancelled load's terminal report that the files are free.
 2. The fetch shows `Verifying` while it hashes files already on disk, and
    `Downloading { done, total }` once it requests bytes. A failed fetch is `Failed` with its key
-   (`VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt` or `VoiceStorage`), and nothing is written.
+   (including `VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt`, `VoiceRuntimeMissing` or
+   `VoiceStorage`), and nothing is written to settings.
 3. A fetched part loads. A load that fails, or a fresh install lost twice while loading, is
    `Failed { VoiceLoad, installed: false }`, with nothing written. A load that finds a file
    changed since the fetch is `Failed { VoiceCorrupt, installed: false }`.

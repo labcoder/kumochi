@@ -146,15 +146,15 @@ path.
 
 ## `claude-question`
 
-`cargo xtask live claude-question` asks Kumochi's own Claude Code three questions. It runs only when
+`cargo xtask live claude-question` asks Kumochi's own Claude Code two questions. It runs only when
 the owner starts it, after its pull request is reviewed. It uses only the sign-in
 `claude-signin` made under `%LOCALAPPDATA%\Kumochi Dev\claude-code`, never another app's, and it
 refuses to start while any `kumochi.exe` or `kumochid.exe` runs, as the other checks do.
 
 **The budget is in code.** Before it builds anything, xtask adds up the questions its plan asks and
-refuses a plan over 3 (`CAP` in `xtask/src/live/claude_question.rs`). The copied harness starts the
-brain with `KUMOCHI_CLAUDE_QUESTIONS` set to exactly what the plan asks, 3, and
-`KUMOCHI_LIVE_BUDGET=0` with both Anthropic key budgets at 0, so no `ChatGPT` or Anthropic key request can go out and a fourth
+refuses a plan over 2 (`CAP` in `xtask/src/live/claude_question.rs`). The copied harness starts the
+brain with `KUMOCHI_CLAUDE_QUESTIONS` set to exactly what the plan asks, 2, and
+`KUMOCHI_LIVE_BUDGET=0` with both Anthropic key budgets at 0, so no `ChatGPT` or Anthropic key request can go out and a third
 Claude Code question would be refused as `ClaudeCodeBudget`. The first step that fails stops the
 rest. The owner's cap counts across runs, and the owner keeps that count.
 
@@ -176,15 +176,12 @@ rest. The owner's cap counts across runs, and the owner keeps that count.
    arrives, no tool frame does (a step or a focus move), and the run ends `Done`. The launch passes
    `--effort low` and `--tools ""`, so this is the first proof that the installed version takes
    `--effort` and that a launch with no tools passes the real start check.
-4. **The title, question 2.** That `Done` starts the title job on the thread's connection, at Low.
-   It waits at most 150 s for `ThreadsChanged`, which the brain sends only when it commits a title,
-   and it commits one only from an answer within the job's 4 KiB cap that `clean_title` turned into
-   a line. Then it reads the thread list and prints the title's length.
-5. **Request 3, question 3.** A fixed question asking for a long answer, on the same thread. After
+4. **The title.** After `Done`, it reads the thread list and checks that the title is still the first
+   message. This step uses no Claude Code question.
+5. **Request 2, question 2.** A fixed question asking for a long answer, on the same thread. After
    its first text it sends `Stop`, and `SpeechStopped` as a quiet shell would. It passes when the
    run ends `Interrupted` and, within 15 s, no `claude.exe` runs under the brain at any depth and
-   `engine\` holds no launch folder. An interrupted run starts no job, and the thread already has
-   its title, so nothing asks a fourth question.
+   `engine\` holds no launch folder.
 6. **The cleanup**, after any step past the default: it deletes the run's thread, puts the default
    back and deletes the restore file, and lists the Claude Code folder again, printing what was
    added, changed or removed, with sizes.
@@ -208,20 +205,18 @@ version: <version>
 default: claude code's haiku at low for this run, replacing <model> <effort> <connection>
 question: done, text <n> characters in <n> chunks, tool frames 0, <n> ms
 claude code took --effort, and a launch with no tools passed its start check: yes
-title: set, <n> characters, <n> ms
-title within the job's output cap and through clean_title: yes
+title: first message
 stop: interrupted after <n> characters, <n> ms; claude processes left 0, launch folders left 0
 thread: deleted
 default: put back
 claude code folder: <n> entries before, <n> after
-claude question: done (questions: 3)
+claude question: done (questions: 2)
 ```
 
 The outer xtask prints the last line from the copied harness's exit code alone, so it counts the
 questions a run can have asked even when the run printed nothing else, and it prints it when the
 harness timed out too, as no exit code. A failed step counts its own question, since it may have
-gone out before the step failed. A failed request 1 also counts the title: the brain starts the
-title job in the same step that reports `Done`, and request 1 can fail after that.
+gone out before the step failed. The title check is a store read and counts as no question.
 
 Then, however the harness ended, if the restore file is still there, it prints:
 
@@ -237,15 +232,15 @@ checkout.
 
 | Exit | Step that failed | Questions |
 |---|---|---|
-| 0 | none | 3 |
+| 0 | none | 2 |
 | 10 | starting: the budget, the folders, the brain or the pipe | 0 |
 | 11 | finding Claude Code | 0 |
 | 12 | setting the default | 0 |
-| 13 | request 1 | at most 2 |
-| 14 | the title | at most 2 |
-| 15 | request 3 | at most 3 |
-| 16 | the cleanup, after every proof passed | 3 |
-| other, or none | the harness was killed or panicked | at most 3 |
+| 13 | request 1 | at most 1 |
+| 14 | the title | 1 |
+| 15 | request 2 | at most 2 |
+| 16 | the cleanup, after every proof passed | 2 |
+| other, or none | the harness was killed or panicked | at most 2 |
 
 **Tests.** Offline tests cover what needs no request: the plan's budget and the refusal of a plan
 over it, the refusal while a product process runs, the argument table, the exit-code table, the
@@ -747,8 +742,8 @@ Every exit through the check's own code, including a stop or an error, runs the 
 | Claude Code's sign-in settling | 330 s from the answer, one deadline: the lane ends the login at 5 min, then reads the status | sends `Quitting`, which ends the login, and fails |
 | Claude Code's op answers | 10 s from the op, one deadline: Connect's answer is the first view unlike the one before it; Disconnect and its retry require `Disconnecting` | fails, naming the last view |
 | Disconnect's cleanup | 45 s from the answer [guess]: the harness's budget for local deletion and rediscovery; the lane bounds root runs, not teardown or deletion | fails; the brain retries the deletion as it starts |
-| `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 3 questions |
-| `claude-question`'s questions | 150 s each [guess]: from the turn to the run's end, from the question's `Done` to the title, and from the turn to the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
+| `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 2 questions |
+| `claude-question`'s questions | 150 s each [guess]: from the turn to the first run's end or the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
 | `claude-question`'s stop | 30 s [guess] from `Stop` to `Interrupted` and `RunEnd`, then 15 s [guess] for no `claude.exe` and no launch folder | fails the step |
 | The brain exiting after `Quitting` | 15 s | it's ended |
 | The catalog capture | 180 s [guess: its 120 s request plus the vault open and trust store] | it's ended, and counted as one catalog request |

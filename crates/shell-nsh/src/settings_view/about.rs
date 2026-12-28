@@ -19,7 +19,7 @@ use time::macros::format_description;
 use time::{PrimitiveDateTime, UtcDateTime};
 
 use super::super::erase::Screen;
-use super::{GeneralPress, PreferencePress, PrivacyPress};
+use super::{GeneralPress, PreferencePress, PrivacyPress, problem};
 use crate::platform::chat_view::{COPIED_FOR, Note, Notes, copy, now_ms};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact_link_with_confirmation, growing};
@@ -159,14 +159,10 @@ pub(super) fn content(
                 licenses(found.get(), move |doc| open(PreferencePress::Open(doc)))
             },
         ))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(when(
-                    move || failed.get() || link_failed.get(),
-                    move || caption(strings.get(Text::AboutOpenFailed)),
-                )),
-        )
+        .child(problem(
+            move || failed.get() || link_failed.get(),
+            Text::AboutOpenFailed,
+        ))
         .children(target.map(|target| {
             when(visible, move || {
                 let press = press.clone();
@@ -300,12 +296,6 @@ fn draft(details: &str) -> String {
         }
     }
     url
-}
-
-fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElement {
-    view()
-        .accessibility_live_region(|| LiveRegion::Polite)
-        .child(when(shown, move || caption(catalog().get(message))))
 }
 
 fn report(

@@ -82,7 +82,7 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 ## Claude Code
 
-Connections shows Claude Code as **Claude plan**. It isn't available on macOS. **Connect…** becomes
+In Connections, look for **Via Claude Code**. This connection isn't available on a Mac yet. **Connect…** becomes
 available only after an installation is found and signed out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
 reason. If Claude Code doesn't start correctly, the question says so; update Claude Code or try
 again.
@@ -92,17 +92,15 @@ your Team or Enterprise organization's server-managed Claude Code settings, and 
 settings files on this PC, apply to Kumochi's questions too. Kumochi can't see those settings.
 Personal plans have no organization-managed settings.
 
-Then choose **Connect Claude Code** to open Claude Code's own window. If it asks how to sign in,
-choose **Claude account with subscription**, not the Anthropic Console API option. If your
-browser doesn't open, open the link shown in that window yourself, sign in and authorize access.
+Choose **Sign in…** to open Claude Code’s own window. You can use a Claude subscription or choose
+a Console or API-key sign-in there. If your browser doesn't open, open the link shown in that
+window yourself, sign in and authorize access.
 Copy the code from the page,
 paste it into the Claude Code window, and press Enter. Kumochi never
 reads or relays the link or code. During sign-in, Claude
 Code runs with your own Windows profile folders so it can open your browser, so it may leave its
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
-
-A Console or API-key sign-in chosen in Claude Code's window also works.
 
 Kumochi points Claude Code's sign-in stores at its own Claude Code folder, and Disconnect removes
 that folder. Some Claude Code versions keep a sign-in in Windows Credential Manager instead,

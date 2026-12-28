@@ -33,13 +33,13 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let task = args.next();
     let args: Vec<String> = args.collect();
     match task.as_deref() {
-        Some("make") => make(&args),
+        Some("make") => make(&args).map(drop),
         Some("check") => check(&args),
         _ => bail!("expected update-answer make or check\n\n{USAGE}"),
     }
 }
 
-fn make(args: &[String]) -> Result<()> {
+pub(crate) fn make(args: &[String]) -> Result<Answer> {
     let [flag, out, version, serial, notes, rest @ ..] = args else {
         bail!("update-answer make needs more\n\n{USAGE}");
     };
@@ -99,7 +99,7 @@ fn make(args: &[String]) -> Result<()> {
         "{out}: {} {} serial {}",
         answer.product, answer.version, answer.serial
     );
-    Ok(())
+    Ok(answer)
 }
 
 fn check(args: &[String]) -> Result<()> {

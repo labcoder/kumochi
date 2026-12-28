@@ -6,8 +6,10 @@
 
 use std::fs::File;
 use std::io::BufReader;
+use std::path::Path;
+use std::process::Command;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::PIPE_TAP_ENV;
 use kumochi_protocol::tap;
 
@@ -31,6 +33,8 @@ mod notices;
 mod package_windows;
 #[cfg(windows)]
 mod platform;
+#[cfg(any(windows, test))]
+mod release;
 #[cfg(any(windows, target_os = "macos"))]
 mod release_paths;
 #[cfg(test)]
@@ -130,7 +134,7 @@ tasks:
                     Kumochi's folder for it; only the view's state is printed; refuses
                     while any product process runs; needs the owner at the desk
   live claude-question
-                    three Claude Code questions on the dev brain's own Claude Code sign-in,
+                    two Claude Code questions on the dev brain's own Claude Code sign-in,
                     capped in code; no ChatGPT or Anthropic key model request; prints
                     counts, lengths and yes or no only; refuses while any product
                     process runs; run only when the owner starts it
@@ -173,6 +177,9 @@ tasks:
   notices [--check] generate or check the shared Windows and Mac third-party notices
   package-windows <new-output-dir>
                     build the Windows x64 release pair and unsigned installer with NSIS
+  release --dry-run <new-output-dir>
+                    check main, version and notices, build unsigned Windows Setup,
+                    rehearse the update answer and write SHA256SUMS; publish nothing
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
@@ -201,6 +208,10 @@ fn main() -> Result<()> {
         Some("package-windows") => package_windows::run(args),
         #[cfg(not(windows))]
         Some("package-windows") => bail!("package-windows requires Windows"),
+        #[cfg(windows)]
+        Some("release") => release::run(args),
+        #[cfg(not(windows))]
+        Some("release") => bail!("release --dry-run requires Windows"),
         Some("pipe-dump") => pipe_dump(
             &args
                 .next()
@@ -230,6 +241,17 @@ fn main() -> Result<()> {
         Some("bench") => bail!("idle benchmarking requires Windows"),
         Some(other) => bail!("unknown task {other:?}\n\n{}", usage()),
     }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git").args(args).current_dir(root).output()?;
+    ensure!(
+        output.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    String::from_utf8(output.stdout).context("git output must be UTF-8")
 }
 
 #[cfg(windows)]
