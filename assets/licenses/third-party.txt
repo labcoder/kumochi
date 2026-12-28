@@ -204,6 +204,13 @@ Copyright 2026 Longbridge <https://longbridge.com>
   the whole change is `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
+## Local chat models (downloaded by Ollama on request, not distributed with Kumochi)
+
+- Google's [Gemma 4 12B](https://ollama.com/library/gemma4:12b-it-q4_K_M), Apache-2.0.
+- Liquid AI's [LFM3-VL 2B](https://ollama.com/library/lfm3-vl:2b-q4_K_M),
+  [LFM Open License](https://ollama.com/library/lfm3-vl:2b-q4_K_M/blobs/30adf9d64781).
+  See section 5 for commercial use restrictions.
+
 ## Voice models (downloaded on request, not in the repo)
 
 Kumochi downloads these only when the user installs voice. Pins and provenance are in
@@ -7758,6 +7765,241 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## voice-native-runtime-mac
+
+License: Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0
+Source: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2
+
+sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT) for macOS on Apple silicon.
+Only libsherpa-onnx-c-api.dylib and libonnxruntime.dylib from the pinned sherpa-onnx archive
+are used, and only in a Mac build made with them; that build signs both again. The archive
+is sherpa-onnx's universal macOS build thinned to arm64. Its libonnxruntime.dylib is ONNX
+Runtime 1.28.2 built from Microsoft's source (microsoft/onnxruntime v1.28.2, commit
+33ca9628233dc8f002435e868d4c2e9f82766ca1) by csukuangfj/onnxruntime-libs with the Core ML
+provider, taken from onnxruntime-osx-universal2-1.28.2.zip (SHA-256
+b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191); it is not Microsoft's
+own binary.
+The texts under voice-native-runtime above cover these two libraries as well, from the
+same pinned sources: sherpa-onnx's license for its Apache-2.0 parts, utf8proc (with its
+Unicode data notice), hclust-cpp, nlohmann/json, KISS FFT, Darts-clone, ThreadPool, and
+ONNX Runtime's license and full retained notice. That notice also carries coremltools 7.1
+(BSD-3-Clause, Apple Inc.), which the Core ML provider compiles in, and MurmurHash3.
+Eigen (MPL-2.0) and Boost's header-only mp11 (BSL-1.0) are compiled in as on Windows, from
+the sources named there. Neither admits GPL-family code.
+One text is the Mac's alone and follows: kaldifst's copy of libc++'s basic_filebuf,
+which only a build against libc++ compiles.
+This is not an exact-build SBOM: it comes from the build scripts and pins published at
+those tags, not from the builds' own records. docs/development/voice-natives.md says
+what was checked.
+
+kaldifst 1.8.0's kaldifst/csrc/basic-filebuf.h, compiled into libsherpa-onnx-c-api.dylib:
+a modified copy of libc++'s std::basic_filebuf, taken from Kaldi. The file offers the
+University of Illinois/NCSA license or the MIT license; Kumochi takes it under MIT.
+Its own notice, with both texts and the credits its copyright line names, reads:
+
+============================================================================
+libc++ License
+============================================================================
+
+The libc++ library is dual licensed under both the University of Illinois
+"BSD-Like" license and the MIT license.  As a user of this code you may
+choose to use it under either license.  As a contributor, you agree to allow
+your code to be used under both.
+
+Full text of the relevant licenses is included below.
+
+============================================================================
+
+University of Illinois/NCSA
+Open Source License
+
+Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT (included below)
+
+All rights reserved.
+
+Developed by:
+
+    LLVM Team
+
+    University of Illinois at Urbana-Champaign
+
+    http://llvm.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal with
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimers.
+
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimers in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the names of the LLVM Team, University of Illinois at
+      Urbana-Champaign, nor the names of its contributors may be used to
+      endorse or promote products derived from this Software without specific
+      prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+SOFTWARE.
+
+==============================================================================
+
+Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT (included below)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+==============================================================================
+
+This file is a partial list of people who have contributed to the LLVM/libc++
+project.  If you have contributed a patch or made some other contribution to
+LLVM/libc++, please submit a patch to this file to add yourself, and it will be
+done!
+
+The list is sorted by surname and formatted to allow easy grepping and
+beautification by scripts.  The fields are: name (N), email (E), web-address
+(W), PGP key ID and fingerprint (P), description (D), and snail-mail address
+(S).
+
+N: Saleem Abdulrasool
+E: compnerd@compnerd.org
+D: Minor patches and Linux fixes.
+
+N: Dimitry Andric
+E: dimitry@andric.com
+D: Visibility fixes, minor FreeBSD portability patches.
+
+N: Holger Arnold
+E: holgerar@gmail.com
+D: Minor fix.
+
+N: Ruben Van Boxem
+E: vanboxem dot ruben at gmail dot com
+D: Initial Windows patches.
+
+N: David Chisnall
+E: theraven at theravensnest dot org
+D: FreeBSD and Solaris ports, libcxxrt support, some atomics work.
+
+N: Marshall Clow
+E: mclow.lists@gmail.com
+E: marshall@idio.com
+D: C++14 support, patches and bug fixes.
+
+N: Bill Fisher
+E: william.w.fisher@gmail.com
+D: Regex bug fixes.
+
+N: Matthew Dempsky
+E: matthew@dempsky.org
+D: Minor patches and bug fixes.
+
+N: Google Inc.
+D: Copyright owner and contributor of the CityHash algorithm
+
+N: Howard Hinnant
+E: hhinnant@apple.com
+D: Architect and primary author of libc++
+
+N: Hyeon-bin Jeong
+E: tuhertz@gmail.com
+D: Minor patches and bug fixes.
+
+N: Argyrios Kyrtzidis
+E: kyrtzidis@apple.com
+D: Bug fixes.
+
+N: Bruce Mitchener, Jr.
+E: bruce.mitchener@gmail.com
+D: Emscripten-related changes.
+
+N: Michel Morin
+E: mimomorin@gmail.com
+D: Minor patches to is_convertible.
+
+N: Andrew Morrow
+E: andrew.c.morrow@gmail.com
+D: Minor patches and Linux fixes.
+
+N: Arvid Picciani
+E: aep at exys dot org
+D: Minor patches and musl port.
+
+N: Bjorn Reese
+E: breese@users.sourceforge.net
+D: Initial regex prototype
+
+N: Nico Rieck
+E: nico.rieck@gmail.com
+D: Windows fixes
+
+N: Jonathan Sauer
+D: Minor patches, mostly related to constexpr
+
+N: Craig Silverstein
+E: csilvers@google.com
+D: Implemented Cityhash as the string hash function on 64-bit machines
+
+N: Richard Smith
+D: Minor patches.
+
+N: Joerg Sonnenberger
+E: joerg@NetBSD.org
+D: NetBSD port.
+
+N: Stephan Tolksdorf
+E: st@quanttec.com
+D: Minor <atomic> fix
+
+N: Michael van der Westhuizen
+E: r1mikey at gmail dot com
+
+N: Klaas de Vries
+E: klaas at klaasgaaf dot nl
+D: Minor bug fix.
+
+N: Zhang Xiongpang
+E: zhangxiongpang@gmail.com
+D: Minor patches and bug fixes.
+
+N: Xing Xue
+E: xingxue@ca.ibm.com
+D: AIX port
+
+N: Zhihao Yuan
+E: lichray@gmail.com
+D: Standard compatibility fixes.
+
+N: Jeffrey Yasskin
+E: jyasskin@gmail.com
+E: jyasskin@google.com
+D: Linux fixes.
+
 ## supertonic
 
 License: LicenseRef-BigScience-Open-RAIL-M
@@ -14886,6 +15128,7 @@ ref-cast 1.0.27
 ref-cast-impl 1.0.27
 rustc-hash 1.1.0
 rustversion 1.0.23
+semver 1.0.28
 seq-macro 0.3.6
 serde 1.0.229
 serde-saphyr 1.3.0
@@ -17063,6 +17306,14 @@ rustversion 1.0.23
 No copyright notice found in the legal files or source comments inspected.
 Attribution: David Tolnay <dtolnay@gmail.com> (from published Cargo.toml)
 Repository: https://github.com/dtolnay/rustversion
+
+## manifest attribution
+
+semver 1.0.28
+
+No copyright notice found in the legal files or source comments inspected.
+Attribution: David Tolnay <dtolnay@gmail.com> (from published Cargo.toml)
+Repository: https://github.com/dtolnay/semver
 
 ## manifest attribution
 

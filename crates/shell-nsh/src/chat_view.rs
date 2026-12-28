@@ -366,6 +366,10 @@ impl Conversation {
         }
     }
 
+    pub(crate) fn erase_status(self, status: kumochi_shell_core::runs::EraseStatus) {
+        self.pictures.erase_status(status);
+    }
+
     pub(crate) fn changed(self) {
         let stretch = self.chat.with(|chat| chat.stretch());
         let left = self.pictures.follow(stretch);

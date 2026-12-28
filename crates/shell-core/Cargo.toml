@@ -178,11 +178,9 @@ windows = { version = "0.62", features = [
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
-# The Mac key row's Paste needs it with `key-paste-acceptance`. Debug builds only.
 first-light = []
-# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+# Legacy Mac stage writer, not inline key entry. Debug builds only.
 key-paste-acceptance = []
-key-submission-acceptance = []
 
 [[test]]
 name = "mac_full_screen"

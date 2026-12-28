@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::PathBuf;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
@@ -431,8 +431,8 @@ fn picked(name: &str) -> (AttachId, FileLabel) {
     let now = now();
     let mut attached = Attachments::default();
     let id = attached.pick(SlotKey::Kumo, None, &now).expect("a window");
-    let sealing = attached.picked(id, Picked::File(Path::new(name)), &now);
-    assert!(sealing.is_some());
+    let file = [PathBuf::from(name)];
+    assert_eq!(attached.picked(id, Picked::Files(&file), &now).len(), 1);
     attached.sealed(id, Ok(kumochi_shell_core::attach::sealed_for_tests()));
     let [(_, Shown::Ready(label))] = attached.shown(SlotKey::Kumo)[..] else {
         panic!("a sealed image is ready");
@@ -444,6 +444,7 @@ fn shown(chip: Option<(AttachId, Chip)>, off: Option<NoPick>, press: Press) -> I
     ImageShown {
         stamp: chip.as_ref().map(|(id, _)| *id),
         chips: chip.into_iter().collect(),
+        cut: None,
         picking: false,
         off,
         press,
@@ -466,8 +467,8 @@ fn several(count: usize) -> ImageShown {
     for at in 1..=count {
         let id = attached.pick(SlotKey::Kumo, None, &now).expect("a window");
         let name = format!("a-very-long-name-for-one-sales-chart-of-every-region-{at}.png");
-        let file = Picked::File(Path::new(&name));
-        assert!(attached.picked(id, file, &now).is_some());
+        let file = [PathBuf::from(&name)];
+        assert_eq!(attached.picked(id, Picked::Files(&file), &now).len(), 1);
         attached.sealed(id, Ok(kumochi_shell_core::attach::sealed_for_tests()));
     }
     let chips = (attached.shown(SlotKey::Kumo).into_iter())
@@ -738,6 +739,156 @@ fn each_image_is_told_once_as_it_ends_and_the_others_say_nothing() {
     assert_eq!(hears(all), nothing, "told already");
     assert_eq!(hears(away), nothing);
     assert_eq!(hears(more), nothing, "told before that");
+}
+
+/// Several images being prepared each show their file, and each × stops its own; one alone still says
+/// it's being prepared. Mutations: say the same of each; name one that's alone; stop the first.
+#[test]
+fn images_prepared_together_show_which_is_which() {
+    let mut image = several(2);
+    let names = image.chips.iter_mut().map(|(_, chip)| {
+        let Chip::Ready(name) = chip.clone() else {
+            panic!("{chip:?}");
+        };
+        *chip = Chip::Preparing(name.clone());
+        name.as_str().to_owned()
+    });
+    let names: Vec<_> = names.collect();
+    image.press = NOT_READY;
+    let id = image.chips[1].0;
+    let preparing = catalog().get(Text::AttachPreparing);
+
+    let mut mounted = Mounted::new(None, "look");
+    mounted.show(image.clone());
+    assert!(!mounted.reads(&preparing));
+    for name in &names {
+        assert!(mounted.reads(name));
+        let said = format!("{name}: {preparing}");
+        assert!(mounted.named(&said).is_some(), "{said}");
+    }
+    let slot = SlotKey::Kumo;
+    let stop = catalog().with_file(Text::AttachStop, &names[1]);
+    assert_eq!(mounted.press(&stop), [AttachInput::Remove { slot, id }]);
+
+    image.chips.pop();
+    let mut alone = Mounted::new(None, "look");
+    alone.show(image);
+    assert!(alone.reads(&preparing) && !alone.reads(&names[0]));
+}
+
+/// Images prepared together are each told as they're ready, in one line when they end at once, also
+/// beside one that failed, and not again. Mutations: tell the newest alone; tell only the first of a
+/// projection; forget what was told; drop what was ready as another failed.
+#[test]
+fn images_prepared_together_are_each_told_as_they_end() {
+    let ready = several(2);
+    let named = |at: usize| match &ready.chips[at].1 {
+        Chip::Ready(name) => name.clone(),
+        chip => panic!("{chip:?}"),
+    };
+    let line = |at: usize, model| catalog().attached(named(at).as_str(), [at + 1, 2], model);
+    let with = |[a, b]: [fn(FileLabel) -> Chip; 2]| {
+        let mut image = ready.clone();
+        image.press = NOT_READY;
+        (image.chips[0].1, image.chips[1].1) = (a(named(0)), b(named(1)));
+        image
+    };
+    let failed = |file| Chip::Blocked {
+        why: Text::AttachDamaged,
+        file: Some(file),
+        several: false,
+    };
+    let hears = |shows: &[ImageShown]| {
+        let mut mounted = Mounted::new(None, "look");
+        (shows.iter())
+            .map(|image| {
+                let from = mounted.items.len();
+                mounted.show(image.clone());
+                mounted.told(from)
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = with([Chip::Preparing, Chip::Preparing]);
+    let first = with([Chip::Ready, Chip::Preparing]);
+    let told = hears(&[both.clone(), first, ready.clone(), ready.clone()]);
+    let nothing = Vec::new;
+    let one = |line| vec![line];
+    assert_eq!(
+        told,
+        [
+            nothing(),
+            one(line(0, None)),
+            one(line(1, Some("Luna"))),
+            nothing()
+        ]
+    );
+    let together = format!("{} {}", line(0, Some("Luna")), line(1, Some("Luna")));
+    assert_eq!(
+        hears(&[both.clone(), ready.clone()]),
+        [nothing(), one(together)]
+    );
+
+    let why = catalog().file_why(named(1).as_str(), Text::AttachDamaged);
+    let rest = catalog().get(Text::AttachOthersKept);
+    let beside = format!("{} {why} {rest}", line(0, None));
+    assert_eq!(
+        hears(&[both, with([Chip::Ready, failed])]),
+        [nothing(), one(beside)]
+    );
+}
+
+/// That some of the files chosen didn't fit stands beside the box until the set changes. It's told as
+/// it comes up, and not again as the box comes back to its conversation; a refusal goes before it.
+/// Mutations: leave the count out of the notice; announce it on each return; put it first.
+#[test]
+fn files_that_did_not_fit_are_said_once() {
+    let line = "A message can have up to 5 images. Only the first 3 you chose were added.";
+    let mut mounted = Mounted::new(None, "look");
+    mounted.show(several(2));
+    // The notice's text stays mounted, so what it reads now is its newest.
+    let reads = |mounted: &Mounted| {
+        let notice = mounted.text_of(line);
+        (mounted.items.iter().rev())
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if Some(*id) == notice => Some(text.text == line),
+                _ => None,
+            })
+            .unwrap_or(false)
+    };
+    let mut told = |slot, cut| {
+        let from = mounted.items.len();
+        mounted.step(move |shown, _| {
+            shown.set(Composer {
+                slot: Some((slot, Custody::default().pane())),
+                ..composer(Some(ImageShown { cut, ..several(5) }))
+            });
+        });
+        let told = mounted.told(from);
+        (
+            reads(&mounted),
+            told.iter().filter(|told| *told == line).count(),
+        )
+    };
+    let elsewhere = SlotKey::Task(kumochi_protocol::message::ThreadId(9));
+    assert_eq!(told(SlotKey::Kumo, Some(3)), (true, 1));
+    assert_eq!(told(elsewhere, None), (false, 0));
+    assert_eq!(told(SlotKey::Kumo, Some(3)), (true, 0), "told already");
+    assert_eq!(told(SlotKey::Kumo, None), (false, 0));
+
+    let offline = Composer {
+        online: false,
+        ..composer(Some(ImageShown {
+            cut: Some(3),
+            ..several(5)
+        }))
+    };
+    mounted.show(ImageShown {
+        cut: Some(3),
+        ..several(5)
+    });
+    assert!(reads(&mounted));
+    mounted.project(offline);
+    assert!(!reads(&mounted), "why it can't send goes before it");
 }
 
 /// A message with five says so on its button. One that failed among them takes the row's place, says

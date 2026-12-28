@@ -439,7 +439,7 @@ images"). Each image goes through these states:
 
 ~~~mermaid
 stateDiagram-v2
-  [*] --> Preparing: a file is picked
+  [*] --> Preparing: its file is picked, alone or with others
   Preparing --> Ready: sealed
   Preparing --> Failed: refused
   Failed --> Preparing: Choose an image, in its place
@@ -488,9 +488,13 @@ press and write checks it against a fresh `Context`:
 - **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
   picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
   (`Next::PickImage`), and none while an image is being prepared in any conversation or a screen capture
-  can still run. Its answer comes back as `NativeEvent::ImagePicked`: a cancellation changes nothing, and a
-  file joins the others, or takes the failed one's place, and is read and sealed off the pump's thread
-  (`Next::SealImage`, then `ImageSealed`). A file isn't read if the connection, account or model changed
+  can still run. Its answer comes back as `NativeEvent::ImagePicked`: a cancellation changes nothing, and its
+  files join the others in the order the system gave them, the first in the failed one's place. The window
+  takes several only while there's `room` for more than one. Files past that aren't added, and the box
+  says how many were (`Attachments::cut`) until the set changes. All are read and sealed off the pump's
+  thread by one job, one after another (`Next::SealImages`, then an `ImageSealed` each), since a worker may
+  take 512 MiB. A reader that outlives its cancellation or deadline makes the next one `Busy`, which fails
+  that image alone. No file is read if the connection, account or model changed
   while its window was open, even if it changed back. An answer for an image that has gone does nothing.
   Replacing, removing or wiping an image cancels its seal.
   Quit and restart drop all picks and images, cancelling any seal and discarding late answers.

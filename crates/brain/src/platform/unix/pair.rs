@@ -624,12 +624,8 @@ impl Submission {
 
 impl AuthenticatedPair {
     fn key_opener(&self) -> Option<KeyOpener> {
-        (cfg!(all(
-            target_os = "macos",
-            debug_assertions,
-            feature = "first-light",
-            feature = "key-submission-acceptance"
-        )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
+        (cfg!(target_os = "macos")
+            && kumochi_protocol::constants::AppleIds::admitted(ProductIdentity::ACTIVE).is_some()
             && self.stage == Stage::Greeted
             && !*self.pair.borrow())
         .then(|| KeyOpener::Mac(Submission(self.pair.subscribe())))

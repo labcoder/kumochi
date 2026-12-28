@@ -1,5 +1,6 @@
 //! The answer to a hold on the bare peek. Its speech holds the peek's turn as shell-core's
-//! `owner::answered_ending` decides. A reply nothing speaks is written out on the card, ends the turn
+//! `owner::answered_ending` decides, with the sentence being said written on the card at the voice's
+//! pace. A reply nothing speaks is written out on the card, ends the turn
 //! as its `Outcome` says, and is announced once, whole, when it's complete.
 
 use std::borrow::Cow;
@@ -10,6 +11,7 @@ use kumochi_protocol::message::{Phase, RunId, ThreadId};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEvent};
 use kumochi_shell_core::runs::Shown;
+use kumochi_shell_core::speaker::Frontier;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
 use kumochi_shell_core::voice::reply::{Outcome, Reply, Writing, Written, squeezed};
@@ -56,6 +58,21 @@ impl Answered {
             .map(|(words, written)| (Cow::Borrowed(&**words), *written))
     }
 
+    /// Its pair, while that is the open one.
+    fn open_on<'a>(&self, session: Option<&'a Session>) -> Option<&'a Session> {
+        session.filter(|session| session.generation() == self.pair && session.open())
+    }
+
+    /// Whether Kumo speaks it.
+    pub(super) fn spoken(&self) -> bool {
+        self.speaks == Some(true)
+    }
+
+    /// Whether Kumo still has some of it to speak, also in a pause between its sentences.
+    pub(super) fn unsaid(&self) -> bool {
+        self.spoken() && self.outcome.is_none()
+    }
+
     /// The wake to ask for while words wait to be written, unless one is still to come.
     fn wakes(&mut self, now: Instant) -> Option<Instant> {
         let at = self.writing.next().filter(|_| self.outcome.is_none())?;
@@ -70,6 +87,30 @@ fn newest(shown: &Shown) -> Option<usize> {
         .rev()
         .find(|part| !shown.part(*part).0.trim().is_empty())?;
     Some(shown.turn.part(part).start)
+}
+
+/// Writes `shown` on in the sentence the voice last started at `level`, or at once to its end when
+/// its sound is over. The turn's `ending` is `Spoken` once all of the reply was heard.
+fn say(
+    writing: &mut Writing,
+    shown: &Shown,
+    level: Frontier,
+    ending: Option<Ending>,
+    now: Instant,
+) -> Option<(String, Written)> {
+    let over = level.finished >= level.started;
+    let said = shown.pacing.sentence(level.started?)?;
+    let [start, end] = [said.start, said.end].map(|at| shown.text.floor_char_boundary(at));
+    let part = (0..=shown.turn.groups().len())
+        .rev()
+        .map(|part| shown.turn.part(part).start)
+        .find(|part| *part <= start)?;
+    let reply = Reply {
+        text: &shown.text[..end],
+        part,
+        whole: ending == Some(Ending::Spoken),
+    };
+    (start < end).then(|| writing.say(reply, if over { end } else { start }, now, plain))
 }
 
 impl Shell {
@@ -94,8 +135,6 @@ impl Shell {
         let Some(mut answer) = self.hold.answered.take() else {
             return;
         };
-        let pair = (self.session.as_ref())
-            .filter(|session| session.generation() == answer.pair && session.open());
         let runs = self.chat.runs();
         let shown = runs.shown().filter(|shown| shown.run == answer.run);
         answer.speaks = answer.speaks.or(shown.and_then(|shown| shown.speaks));
@@ -104,17 +143,11 @@ impl Shell {
         }) {
             answer.ended = Some(phase);
         }
-        if answer.speaks == Some(true) {
+        if answer.spoken() {
             drop(runs);
-            let level = pair
-                .and_then(Session::frontier)
-                .filter(|level| level.run == answer.run);
-            match owner::answered_ending(level, answer.ended) {
-                Some(ending) => self.peek_event(PeekEvent::TurnEnded(ending), now),
-                None => self.hold.answered = Some(answer),
-            }
-            return;
+            return self.answer_spoken(answer, now);
         }
+        let pair = answer.open_on(self.session.as_ref());
         answer.closed |= answer.outcome.is_some() && !held;
         let said = answer.words.is_some();
         let complete = answer.ended == Some(Phase::Done) && !runs.state_ended(answer.run);
@@ -188,6 +221,47 @@ impl Shell {
         let wake = answer.wakes(now).map(Next::Wake);
         self.owed.extend(wake.map(Owed::Next));
         self.hold.answered = Some(answer);
+    }
+
+    /// Follows a spoken answer: writes the sentence being said while the peek is open, and ends the
+    /// turn, and the words with it unless all of it was heard. Those stay through the linger.
+    fn answer_spoken(&mut self, mut answer: Answered, now: Instant) {
+        let peek = self.peek.as_ref();
+        let open = peek.is_some_and(Peek::asks_open);
+        let pair = answer.open_on(self.session.as_ref());
+        if answer.outcome.is_some() {
+            answer.closed |= !peek.is_some_and(|peek| peek.shows().1);
+            if pair.is_some() && !self.hold.covered {
+                self.hold.answered = Some(answer);
+            }
+            return;
+        }
+        let level = (pair.and_then(Session::frontier)).filter(|level| level.run == answer.run);
+        let ending = owner::answered_ending(level, answer.ended);
+        if self.hold.covered || !matches!(ending, None | Some(Ending::Spoken)) {
+            answer.words = None;
+        } else if open {
+            let runs = self.chat.runs();
+            let shown = runs.shown().filter(|shown| shown.run == answer.run);
+            // The level is only read here: Chat's own settle feeds it to the run's pacing.
+            answer.words = shown
+                .zip(level)
+                .and_then(|(shown, level)| say(&mut answer.writing, shown, level, ending, now));
+            drop(runs);
+            if answer.words.is_some() {
+                let wake = answer.wakes(now).map(Next::Wake);
+                self.owed.extend(wake.map(Owed::Next));
+            }
+        }
+        if open && ending == Some(Ending::Spoken) && answer.words.is_some() {
+            answer.outcome = Some(Outcome::Said);
+        }
+        if ending.is_none() || answer.outcome.is_some() {
+            self.hold.answered = Some(answer);
+        }
+        if let Some(ending) = ending {
+            self.peek_event(PeekEvent::TurnEnded(ending), now);
+        }
     }
 
     /// The second line's word on the last answer: that it broke off, under the connection's status,

@@ -600,6 +600,7 @@ impl Component for WelcomeConnect {
         });
         settings.connections.set(Projection {
             inline: Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: kumochi_shell_core::key_paste::Removal::None,
                 failure: None,
                 view: kumochi_protocol::message::KeyView::Ready,

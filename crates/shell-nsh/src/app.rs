@@ -20,8 +20,7 @@ use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
-use kumochi_shell_core::link::LinkHandle;
-use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
+use kumochi_shell_core::link::{LinkHandle, LinkState};
 use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -41,13 +40,14 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::file_dialog::PickControl;
 use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Reply};
-use crate::platform::chat_view::LINK_SCHEMES;
+use crate::platform::chat_view::{Conversation, LINK_SCHEMES};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::grant_helper::Helper as GrantHelper;
 use crate::platform::grants_view;
@@ -449,6 +449,7 @@ impl Component for EmptyApp {
                 }));
             }
         };
+        let mut picker = None;
         spawn(shell::serve(
             link,
             chat,
@@ -465,15 +466,17 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
-                Next::PickImage(id) => {
+                Next::PickImage { id, room } => {
                     let natives = poster.clone();
-                    root.run(|| shared_view.pick_image(id, natives));
+                    picker = root.run(|| shared_view.pick_image(id, room, natives));
                 }
-                Next::SealImage(seal) => {
+                Next::SealImages(seals) => {
                     let route = poster.clone();
                     drop(blocking(move || {
-                        let (id, sealed) = seal.run();
-                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        for seal in seals {
+                            let (id, sealed) = seal.run();
+                            route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        }
                     }));
                 }
                 Next::DockPlaced(placed) => {
@@ -513,7 +516,10 @@ impl Component for EmptyApp {
                     chords.update(|count| *count += 1);
                     conversation.hush();
                 }
-                Next::Screen(next) => show(next),
+                Next::Screen(next) => {
+                    picture_screen(&next, &mut picker, conversation);
+                    show(next);
+                }
                 Next::Connections(next) => {
                     if settings
                         .connections
@@ -524,19 +530,6 @@ impl Component for EmptyApp {
                     settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
-                Next::ReadKey(shell::connections::ReadKey(attempt)) => {
-                    let (captured, route) = (KeyClipboardRead::capture(), poster.clone());
-                    drop(blocking(move || {
-                        let (at, result) = attempt.read(captured);
-                        route.try_send(NativeEvent::KeyClipboard(at, result)).ok();
-                    }));
-                }
-                Next::WriteKey(shell::connections::WriteKey(job)) => {
-                    let route = poster.clone();
-                    drop(blocking(move || {
-                        route.try_send(NativeEvent::KeyWritten(job.run())).ok();
-                    }));
-                }
                 Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
                 Next::Microphone(_) => {}
                 Next::Grant(effect) => grant(effect, &poster, &grant_helper),
@@ -693,6 +686,21 @@ impl AppWindow {
             self.admitted.set(true);
         }
         self.admitted.get().then(|| (state, self.window.clone()))
+    }
+}
+
+pub(super) fn picture_screen(
+    screen: &Screen,
+    picker: &mut Option<PickControl>,
+    conversation: Conversation,
+) {
+    if erase_view::inert(screen.status)
+        && let Some(control) = picker.take()
+    {
+        control.cancel();
+    }
+    if screen.link != LinkState::Restarting {
+        conversation.erase_status(screen.status);
     }
 }
 

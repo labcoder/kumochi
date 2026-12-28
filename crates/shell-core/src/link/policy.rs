@@ -45,6 +45,7 @@ impl LinkEvent {
             | Self::LinkPreview { generation, .. }
             | Self::LocalServer { generation, .. }
             | Self::LocalModels { generation, .. }
+            | Self::Ollama { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
             | Self::VoicePreview { generation, .. }

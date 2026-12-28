@@ -345,11 +345,14 @@ impl Renderer {
                 label: Some("nsh shaders"),
                 // Limit Direct3D 12's descriptor heap (default: a million).
                 required_limits: wgpu::Limits {
-                    max_non_sampler_bindings: 65_536,
+                    max_non_sampler_bindings: 4_096,
                     ..wgpu::Limits::downlevel_webgl2_defaults()
                 }
                 .using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                // Direct3D 12 charges each allocator block in full: take the smallest wgpu allows.
+                memory_hints: wgpu::MemoryHints::Manual {
+                    suballocated_device_memory_block_size: 4 << 20..64 << 20,
+                },
                 ..Default::default()
             }),
         )

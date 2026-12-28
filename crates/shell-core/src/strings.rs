@@ -323,7 +323,9 @@ texts! {
     AttachOffPicking => "attach-off-picking",
     AttachOffScreen => "attach-off-screen",
     AttachOffFull => "attach-off-full",
+    AttachCut => "attach-cut",
     AttachWindowTitle => "attach-window-title",
+    AttachWindowTitleSeveral => "attach-window-title-several",
     AttachWindowTypes => "attach-window-types",
     AttachPreparing => "attach-preparing",
     AttachRemove => "attach-remove",
@@ -511,6 +513,35 @@ texts! {
     LocalAddressWrong => "settings-local-address-wrong",
     LocalFind => "settings-local-find",
     LocalFinding => "settings-local-finding",
+    OllamaLooking => "ollama-looking",
+    OllamaUnknown => "ollama-unknown",
+    OllamaInstall => "ollama-install",
+    OllamaGet => "ollama-get",
+    OllamaUpdate => "ollama-update",
+    OllamaUpdateForDownloads => "ollama-update-for-downloads",
+    OllamaStores => "ollama-stores",
+    OllamaLight => "ollama-light",
+    OllamaLicense => "ollama-license",
+    OllamaBalanced => "ollama-balanced",
+    OllamaUnavailable => "ollama-unavailable",
+    OllamaUntried => "ollama-untried",
+    OllamaDownload => "ollama-download",
+    OllamaDownloaded => "ollama-downloaded",
+    OllamaUse => "ollama-use",
+    OllamaKeepOpen => "ollama-keep-open",
+    OllamaBusy => "ollama-busy",
+    OllamaStarting => "ollama-starting",
+    OllamaProgress => "ollama-progress",
+    OllamaChecking => "ollama-checking",
+    OllamaCancel => "ollama-cancel",
+    OllamaCancelling => "ollama-cancelling",
+    OllamaCancelled => "ollama-cancelled",
+    OllamaDisk => "ollama-disk",
+    OllamaStopped => "ollama-stopped",
+    OllamaOffline => "ollama-offline",
+    OllamaInterrupted => "ollama-interrupted",
+    OllamaFailed => "ollama-failed",
+    OllamaLost => "ollama-lost",
     LocalPick => "settings-local-pick",
     LocalNoModels => "settings-local-no-models",
     LocalChecking => "settings-local-checking",
@@ -1173,6 +1204,8 @@ texts! {
     AnthropicSaveUnconfirmed => "anthropic-save-unconfirmed",
     AnthropicRemoving => "anthropic-removing",
     AnthropicRemovePending => "anthropic-remove-pending",
+    AnthropicDisconnectUnconfirmed => "anthropic-disconnect-unconfirmed",
+    AnthropicDisconnectInSettings => "anthropic-disconnect-in-settings",
     AnthropicRemoveChanged => "anthropic-remove-changed",
     AnthropicRemoveOpen => "anthropic-remove-open",
     AnthropicRemove => "anthropic-remove",
@@ -1743,6 +1776,14 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("count", kumochi_protocol::message::MAX_IMAGES);
         self.format(Text::AttachOffFull.id(), Some(&args))
+    }
+
+    /// That only the first `added` of the chosen images fitted on the message.
+    pub fn images_cut(&self, added: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set("max", kumochi_protocol::message::MAX_IMAGES);
+        args.set("count", added);
+        self.format(Text::AttachCut.id(), Some(&args))
     }
 
     /// A text that names the service behind a connection.

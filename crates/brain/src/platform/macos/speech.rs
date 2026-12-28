@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -19,19 +19,20 @@ use crate::speech::worker::{self, Next};
 /// # Errors
 /// Refuses unsupported builds, a bad package, a changed role or an invalid stream.
 pub fn serve_speech_leaf(socket: OwnedFd) -> Result<(), FrameError> {
-    if crate::platform::speech_mode() != crate::platform::SpeechMode::Leaf {
+    if crate::platform::speech_mode() == crate::platform::SpeechMode::Off {
         return Err(io::Error::from(io::ErrorKind::Unsupported).into());
     }
     let seat = leaf::admit(LeafRole::Speech, socket);
     worker::fail_stop(|| {
-        let support = kumochi_storage::application_support_dir()
-            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
-        let models = models(&support, &seat.speech_lock_path()?)?;
         let mut resident = None;
         requests(
             &mut io::stdin().lock(),
             &Mutex::new(crate::platform::raw_stdout()?),
-            &models,
+            || {
+                let support = kumochi_storage::application_support_dir()
+                    .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+                models(&support, seat.speech_lock()?)
+            },
             |input, output, id, purpose, part| {
                 let sherpa = match &resident {
                     Some(pair) => pair,
@@ -52,19 +53,22 @@ pub fn serve_speech_leaf(socket: OwnedFd) -> Result<(), FrameError> {
     })
 }
 
-fn models(support: &Path, lock: &Path) -> io::Result<PathBuf> {
-    if lock != support.join(helpers_name(DATA_DIR)) {
+fn models(support: &Path, lock: BorrowedFd<'_>) -> io::Result<PathBuf> {
+    let held = rustix::fs::fstat(lock)?;
+    let named = rustix::fs::lstat(support.join(helpers_name(DATA_DIR)))?;
+    if held.st_nlink != 1 || (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(lock.with_file_name(DATA_DIR).join(MODELS_DIR))
+    Ok(support.join(DATA_DIR).join(MODELS_DIR))
 }
 
 fn requests<R: Read, W: Write + Send>(
     input: &mut R,
     output: &Mutex<W>,
-    root: &Path,
+    resolve: impl FnOnce() -> io::Result<PathBuf>,
     mut load: impl FnMut(&mut R, &Mutex<W>, u64, SpeechUse, &Path) -> Result<Next, FrameError>,
 ) -> Result<(), FrameError> {
+    let root = std::cell::LazyCell::new(resolve);
     let mut bound = None;
     let mut next = worker::read(input)?;
     while let Some((id, request)) = next {
@@ -92,6 +96,7 @@ fn requests<R: Read, W: Write + Send>(
         {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
+        let root = root.as_ref().map_err(|e| io::Error::from(e.kind()))?;
         let part = match purpose {
             SpeechUse::Input => VoicePart::SpeechInput,
             SpeechUse::Voice => VoicePart::SpokenRepliesMultilingual,

@@ -24,6 +24,12 @@ pub struct LoopbackAddress {
 }
 
 impl LoopbackAddress {
+    /// Ollama's default address. Downloads never take a user-supplied destination.
+    pub const OLLAMA: Self = Self {
+        v6: false,
+        port: NonZeroU16::new(11434).expect("nonzero port"),
+    };
+
     /// The address `text` names: `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal
     /// from 1 to 65535.
     ///

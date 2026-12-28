@@ -264,6 +264,37 @@ async fn only_marks_replay_offers_an_offline_screen_hold() {
     }
 }
 
+/// A screen hold released once Delete everything is fenced starts no capture, so the worker is
+/// asked for nothing. Mutation: start the release's capture whatever the erase.
+#[tokio::test]
+async fn a_hold_released_under_delete_everything_asks_the_worker_nothing() {
+    let scratch = Scratch::new("screen-hold-erase");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (out, _output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let recognized = recognized(KEY.gesture);
+    assert!(brain.hold_control(&recognized, &mut link).unwrap());
+    prepared(&mut brain);
+    assert!(
+        brain.coordinator.fence_erase(crate::coordinator::EraseKey {
+            epoch: brain.epoch,
+            request: 1,
+            models: crate::erase::Models::Keep,
+        }),
+        "a hold that waits for its release doesn't hold the erase back"
+    );
+    let released = release(KEY.gesture, 100, 200, 0);
+    brain.hold_control(&released, &mut link).unwrap();
+    let capturing = (brain.holds.pending.as_ref())
+        .is_some_and(|hold| matches!(hold.screen, ScreenPart::Capturing { .. }));
+    brain.holds.lost();
+    brain.close().await;
+    assert!(!capturing, "a capture started under the fence");
+}
+
 #[tokio::test]
 async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release() {
     let scratch = Scratch::new("screen-hold-release");

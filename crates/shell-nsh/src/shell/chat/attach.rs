@@ -20,7 +20,7 @@ use super::Model;
 /// was drawn for, so a late press on another one does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachInput {
-    /// The picture button or "Choose an image…": to add one, or to replace what failed or went.
+    /// The picture button or "Choose an image…": to add some, or to replace what failed or went.
     Choose {
         slot: SlotKey,
         over: Option<AttachId>,
@@ -34,7 +34,7 @@ pub(crate) enum FilePicked {
     Cancelled,
     Failed,
     Lost,
-    File(PathBuf),
+    Files(Vec<PathBuf>),
 }
 
 impl fmt::Debug for FilePicked {
@@ -43,14 +43,13 @@ impl fmt::Debug for FilePicked {
             Self::Cancelled => "Cancelled",
             Self::Failed => "Failed",
             Self::Lost => "Lost",
-            Self::File(_) => "File",
+            Self::Files(_) => "Files",
         })
     }
 }
 
 /// A picked file to read and seal off the pump's thread. `Debug` prints no path.
 pub(crate) struct SealImage {
-    id: AttachId,
     path: PathBuf,
     ask: SealAsk,
 }
@@ -62,12 +61,18 @@ impl SealImage {
         if let Err(error) = &sealed {
             tracing::info!(?error, "a picked image wasn't attached");
         }
-        (self.id, sealed)
+        (self.ask.id, sealed)
     }
 
     #[cfg(test)]
     pub(crate) fn id_for_tests(&self) -> AttachId {
-        self.id
+        self.ask.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_for_tests(&self) -> String {
+        let name = self.path.file_name().expect("a file");
+        name.to_string_lossy().into_owned()
     }
 
     #[cfg(test)]
@@ -78,7 +83,7 @@ impl SealImage {
 
 impl fmt::Debug for SealImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SealImage").field(&self.id).finish()
+        f.debug_tuple("SealImage").field(&self.ask.id).finish()
     }
 }
 
@@ -89,6 +94,8 @@ pub(crate) struct ImageShown {
     pub(crate) chips: Vec<(AttachId, Chip)>,
     /// Changes as any comes or goes.
     pub(crate) stamp: Option<AttachId>,
+    /// How many of the files last chosen were added, when not all fitted.
+    pub(crate) cut: Option<usize>,
     /// A file window is open, for this conversation or another.
     pub(crate) picking: bool,
     /// Why the button is off.
@@ -189,6 +196,7 @@ impl Model {
                 })
                 .collect(),
             stamp: attached.stamp(slot),
+            cut: attached.cut(slot),
             picking: attached.picking(),
             off: off.or_else(|| attached.pickable(now).err()),
             press: attached.press(slot, now),
@@ -214,6 +222,9 @@ impl Shell {
     }
 
     pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {
+        if self.inert() {
+            return;
+        }
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
             return;
@@ -225,7 +236,8 @@ impl Shell {
                     && let Some(id) = m.compose.attached.pick(slot, over, &now)
                 {
                     m.attach_changed(slot);
-                    self.owed.push(Owed::Next(Next::PickImage(id)));
+                    let room = m.compose.attached.room();
+                    self.owed.push(Owed::Next(Next::PickImage { id, room }));
                 }
             }
             AttachInput::Remove { slot, id } => {
@@ -247,15 +259,19 @@ impl Shell {
                 self.capture.route_lost();
                 attach::Picked::Failed
             }
-            FilePicked::File(path) => attach::Picked::File(path),
+            FilePicked::Files(files) => attach::Picked::Files(files),
         };
-        let ask = m.compose.attached.picked(id, picked, &now);
+        let asks = m.compose.attached.picked(id, picked, &now);
         if let Some(slot) = m.compose.attached.slot_of(id) {
             m.attach_changed(slot);
         }
-        if let (Some(ask), FilePicked::File(path)) = (ask, answer) {
-            let seal = SealImage { id, path, ask };
-            self.owed.push(Owed::Next(Next::SealImage(seal)));
+        if let FilePicked::Files(files) = answer
+            && !asks.is_empty()
+        {
+            let seals = (files.into_iter().zip(asks))
+                .map(|(path, ask)| SealImage { path, ask })
+                .collect();
+            self.owed.push(Owed::Next(Next::SealImages(seals)));
         }
     }
 

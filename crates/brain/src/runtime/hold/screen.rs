@@ -621,6 +621,9 @@ impl crate::runtime::Brain {
         }) {
             return Err(NoScreen::NotArmed);
         }
+        if self.coordinator.erasing().is_some() {
+            return Err(NoScreen::Erasing);
+        }
         // Read before the age, so the ticket can only end sooner than the check allows.
         let deadline = CaptureDeadline::after(MAX_TTL);
         self.stamps(t_qpc, aim.excluded)?;

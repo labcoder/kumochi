@@ -111,6 +111,19 @@ pub(crate) fn current(authority_path: &Path, _: Access) -> Option<Machine> {
     authority_path.is_absolute().then_some(Machine::test(1, 1))
 }
 
+/// Removes the anchor kept below `root`, for an uninstall that leaves no connections. Anything in
+/// its folder that isn't its own stays.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn forget_anchor(root: &Path) -> Result<(), super::Untrusted> {
+    anchor::forget(root)
+}
+
+/// Unsupported platforms keep no anchor.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const fn forget_anchor(_: &Path) -> Result<(), super::Untrusted> {
+    Ok(())
+}
+
 /// Unsupported platforms don't configure an inline host.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn current(_: &Path, _: Access) -> Option<Machine> {

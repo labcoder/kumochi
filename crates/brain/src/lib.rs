@@ -3,9 +3,6 @@
 //! The library holds everything; `main.rs` only starts it, so integration tests can reach the
 //! platform code.
 
-#[cfg(all(feature = "key-submission-acceptance", not(debug_assertions)))]
-compile_error!("key submission acceptance is a debug-only route");
-
 pub mod bridge;
 mod config;
 pub mod connections;
@@ -44,6 +41,7 @@ mod supervise;
 mod tap;
 #[cfg(test)]
 mod test_support;
+pub use erase::uninstall::Scope;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
@@ -243,6 +241,18 @@ impl BrainError {
 /// The first failure; each is deleted even when another fails.
 pub fn forget_containers() -> std::io::Result<()> {
     erase::forget_containers(platform::Container::delete)
+}
+
+/// How long an uninstall may take before it counts as not finished [guess]. It can be run again.
+const UNINSTALL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Removes what `scope` names from the profile: the exit code the uninstaller reads,
+/// or `None` when it couldn't tell or didn't finish in time. The caller then ends the process.
+#[must_use]
+pub fn uninstall(scope: Scope) -> Option<i32> {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(startup::uninstall(scope)));
+    ended.recv_timeout(UNINSTALL_LIMIT).ok().flatten()
 }
 
 /// Ends the runtime [`run`] ran on without waiting for blocking work. Quit and close already

@@ -204,6 +204,14 @@ impl InstanceLock {
     pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         match *self {}
     }
+
+    pub(crate) fn exclude_pictures(&self) -> Result<std::fs::File, Untrusted> {
+        match *self {}
+    }
+
+    pub(crate) fn check_pictures(&self, _: &std::fs::File) -> Result<(), Untrusted> {
+        match *self {}
+    }
 }
 
 /// A log's blocking start, owned, so it runs off the dispatcher. It returns the started logger,
@@ -424,6 +432,9 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+/// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
+#[cfg(not(windows))]
+pub(crate) use config_dir as account_config_dir;
 #[cfg(unix)]
 pub use unix::fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(all(unix, not(any(windows, target_os = "macos"))))]
@@ -435,6 +446,8 @@ pub(crate) use unix::fs::{
 };
 #[cfg(unix)]
 pub use unix::product_folder;
+#[cfg(windows)]
+pub(crate) use windows::account_config_dir;
 #[cfg(windows)]
 pub(crate) use windows::{
     confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
@@ -539,7 +552,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use protected::private_dir;
 pub(crate) use protected::{
@@ -550,6 +563,8 @@ pub(crate) use protected::{
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use unix::process::helpers_tests::{pids as worker_pids, speaking_workers};
 #[cfg(windows)]
 use windows::launch_containment;
 

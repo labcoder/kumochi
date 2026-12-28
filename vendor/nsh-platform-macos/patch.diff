@@ -4551,10 +4551,10 @@ index c6bf889..e7ab1b8 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..6a64793
+index 0000000..3d45d1b
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,948 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -4576,6 +4576,7 @@ index 0000000..6a64793
 +    anchor: usize,
 +    caret: usize,
 +    shown: bool,
++    taken: bool,
 +    epoch: u64,
 +}
 +
@@ -4586,6 +4587,7 @@ index 0000000..6a64793
 +            anchor: 0,
 +            caret: 0,
 +            shown: false,
++            taken: false,
 +            epoch: next_epoch(),
 +        }
 +    }
@@ -4631,6 +4633,7 @@ index 0000000..6a64793
 +            return Err(Refused::Stale);
 +        }
 +        self.clear();
++        self.taken = true;
 +        Ok(took)
 +    }
 +
@@ -4695,6 +4698,7 @@ index 0000000..6a64793
 +        self.caret = cluster_edge(&next, at, true);
 +        self.anchor = self.caret;
 +        self.shown &= !next.is_empty();
++        self.taken = false;
 +        self.text = SensitiveText::new(next);
 +        self.epoch = next_epoch();
 +        Ok(())
@@ -4963,7 +4967,10 @@ index 0000000..6a64793
 +        }
 +        field
 +    };
-+    if !config.editable {
++    if config.editable && !disabling {
++        field.ivars().draft.borrow_mut().taken = false;
++    }
++    if !config.editable && !(field.holds_submission() && field.allows(Access::Field)) {
 +        input.cx.unfocus();
 +        if disabling {
 +            field.clear();
@@ -5113,7 +5120,13 @@ index 0000000..6a64793
 +
 +        #[unsafe(method(keyDown:))]
 +        fn key_down(&self, event: &NSEvent) {
-+            let Some(input) = self.editable() else { return };
++            let input = self.editable().or_else(|| {
++                if self.submission_key(event.keyCode()) && self.allows(Access::Field) {
++                    return self.ivars().cx.input.upgrade();
++                }
++                None
++            });
++            let Some(input) = input else { return };
 +            if self.ivars().group.get().is_some() && !self.allows(Access::Field) {
 +                return;
 +            }
@@ -5289,6 +5302,18 @@ index 0000000..6a64793
 +        {
 +            self.update(|draft| draft.show(false));
 +        }
++    }
++
++    fn holds_submission(&self) -> bool {
++        matches!(self.ivars().draft.try_borrow(), Ok(draft) if draft.taken)
++            && self.ivars().cx.input.upgrade().is_some_and(
++                |input| matches!(input.config.try_borrow(), Ok(config) if !config.editable),
++            )
++    }
++
++    fn submission_key(&self, code: u16) -> bool {
++        self.holds_submission()
++            && matches!(crate::keyboard::named_name(code), Some("Tab" | "Escape"))
 +    }
 +
 +    pub(super) fn editable(&self) -> Option<Rc<InputState>> {
@@ -5480,10 +5505,10 @@ index 0000000..6a64793
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..394453f
+index 0000000..88d5d22
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1517 @@
+@@ -0,0 +1,1547 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -5636,6 +5661,7 @@ index 0000000..394453f
 +    let marker = " é ";
 +    for size in [5, 4, 3] {
 +        field.update(|d| d.fill(marker, None)).0.unwrap();
++        assert!(!field.ivars().draft.borrow().taken);
 +        field.update(|d| d.show(true));
 +        field.end_admission();
 +        let before = field.state();
@@ -5651,8 +5677,10 @@ index 0000000..394453f
 +            assert!(bytes[4..].iter().all(|b| *b == 7));
 +        }
 +        assert!(!state.shown && !state.filled);
++        assert!(field.ivars().draft.borrow().taken);
 +        assert_ne!(state.epoch, before.epoch);
 +        field.clear();
++        assert!(!field.ivars().draft.borrow().taken);
 +        assert_eq!(field.state().visit, initial.visit);
 +        assert!(!field.state().filled);
 +    }
@@ -5789,6 +5817,33 @@ index 0000000..394453f
 +        NSEventModifierFlags::empty(),
 +    ));
 +    assert_eq!(field.update(Draft::take).0.as_str(), "abcde");
++}
++
++#[test]
++fn sensitive_disabled_submission_only_accepts_tab_and_escape_until_reenabled() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let input = field.editable().unwrap();
++    let key = crate::keyboard::test_key(7, "x", "x", NSEventModifierFlags::empty());
++    field.keyDown(&key);
++    field
++        .update(|d| d.take_into(&mut [0; 6], &|| true))
++        .0
++        .unwrap();
++    input.config.borrow_mut().editable = false;
++    owner.state_mut().props_mut().accessibility.state.disabled = true;
++    field.keyDown(&key);
++    assert!(!field.state().filled);
++    for code in 0..=127 {
++        assert_eq!(field.submission_key(code), matches!(code, 48 | 53));
++    }
++    owner.state_mut().props_mut().accessibility.state.disabled = false;
++    let mut config = input.config.borrow().clone();
++    config.editable = true;
++    super::super::config(&surface, &owner, &config);
++    assert!(!field.submission_key(53));
++    field.keyDown(&key);
++    assert_eq!(field.update(Draft::take).0.as_str(), "x");
 +}
 +
 +#[test]
@@ -11780,11 +11835,11 @@ index 0000000..5db79ef
 +    }
 +}
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 9dd14ad..3c14163 100644
+index 9dd14ad..285ecc6 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: owned single-file sheets and private diagnostics (docs/development/shell-nsh.md).
++// Modified for Kumochi: owned file sheets and private diagnostics (docs/development/shell-nsh.md).
  //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
  //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
  //! openURL:`), showing it selected in Finder
@@ -11802,10 +11857,10 @@ index 9dd14ad..3c14163 100644
  //! ([`crate::window::panel_window`]). `Picker.pickFiles` shows the same
  //! open panel; `Picker.pickImages` (`picker.rs`) shows one of its own the
  //! same way.
-
+ 
 -use std::{path::PathBuf, rc::Rc};
 +use std::{cell::Cell, path::PathBuf, rc::Rc};
-
+ 
  use block2::RcBlock;
  use nsh_core::{
      EventKind, EventPayload, ROOT_ID,
@@ -11821,10 +11876,10 @@ index 9dd14ad..3c14163 100644
 -use objc2_app_kit::NSWorkspace;
 +use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
  use objc2_foundation::{NSArray, NSError, NSString, NSURL};
-
+ 
 -use crate::surface::Surface;
 +use crate::{panels, surface::Surface};
-
+ 
  /// Carries out request `id`.
  pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
      let answer = match request {
@@ -11852,10 +11907,10 @@ index 9dd14ad..3c14163 100644
      // SAFETY: AppKit's documented NSSavePanel API, as the caller promises.
      unsafe {
          match crate::window::panel_window(surface) {
-@@ -183,6 +186,106 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize)
+@@ -183,6 +186,119 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize)
      }
  }
-
+ 
 +fn pick_owned(surface: &Surface, ticket: &PickTicket) {
 +    let Some(backend) = surface.pick_backend.borrow().clone() else {
 +        return;
@@ -11904,8 +11959,9 @@ index 9dd14ad..3c14163 100644
 +            response,
 +            ours && !pick.revoked(),
 +            || {
-+                // SAFETY: this single-file NSOpenPanel completed on the main thread.
-+                unsafe { msg_send![&chosen, URL] }
++                // SAFETY: this NSOpenPanel completed on the main thread.
++                let urls: Retained<NSArray<NSURL>> = unsafe { msg_send![&chosen, URLs] };
++                urls.to_vec()
 +            },
 +            || chosen.orderOut(None),
 +        );
@@ -11923,7 +11979,7 @@ index 9dd14ad..3c14163 100644
 +fn sheet_reply(
 +    response: isize,
 +    ours: bool,
-+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
++    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
 +    order_out: impl FnOnce(),
 +) -> panels::Reply {
 +    let answer = owned_answer(ours, response, selected);
@@ -11934,15 +11990,27 @@ index 9dd14ad..3c14163 100644
 +fn owned_answer(
 +    ours: bool,
 +    response: isize,
-+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
-+) -> Result<Option<PathBuf>, String> {
++    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
++) -> panels::Reply {
 +    if !ours || response == 0 {
 +        return Ok(None);
 +    }
 +    if response != 1 {
 +        return Err(String::new());
 +    }
-+    let url = selected().ok_or_else(String::new)?;
++    let urls = selected();
++    if urls.is_empty() {
++        return Err(String::new());
++    }
++    // One that gives no path fails the choice, rather than leaving it out unsaid.
++    (urls.iter().map(|url| local_path(url)))
++        .collect::<Option<_>>()
++        .map(Some)
++        .ok_or_else(String::new)
++}
++
++/// The path of a plain file URL on this computer.
++fn local_path(url: &NSURL) -> Option<PathBuf> {
 +    if !url.isFileURL()
 +        || url.baseURL().is_some()
 +        || url.isFileReferenceURL()
@@ -11951,15 +12019,15 @@ index 9dd14ad..3c14163 100644
 +            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
 +        })
 +    {
-+        return Err(String::new());
++        return None;
 +    }
-+    url.to_file_path().map(Some).ok_or_else(String::new)
++    url.to_file_path()
 +}
 +
  fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
      let Some(control) = control(surface) else {
          return;
-@@ -238,9 +341,28 @@ fn open_panel(
+@@ -238,9 +354,28 @@ fn open_panel(
      request: &OpenDialog,
      picked: impl Fn(Vec<PathBuf>) + 'static,
  ) -> bool {
@@ -11989,7 +12057,7 @@ index 9dd14ad..3c14163 100644
      let filters: &[FileFilter] = if request.picks_files() {
          &request.filters
      } else {
-@@ -260,19 +382,8 @@ fn open_panel(
+@@ -260,19 +395,8 @@ fn open_panel(
              request.directory.as_ref(),
              filters,
          );
@@ -12008,9 +12076,9 @@ index 9dd14ad..3c14163 100644
      }
 -    true
  }
-
+ 
  fn pick_save_path(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
-@@ -363,3 +474,60 @@ pub(crate) fn web_open_panel(
+@@ -363,3 +487,68 @@ pub(crate) fn web_open_panel(
          });
      }
  }
@@ -12026,14 +12094,15 @@ index 9dd14ad..3c14163 100644
 +            1,
 +            true,
 +            || {
-+                visible
-+                    .get()
-+                    .then(|| NSURL::URLWithString(&NSString::from_str("file:///chosen.png")))
-+                    .flatten()
++                let chosen = ["file:///chosen.png", "file:///another.png"];
++                (chosen.iter().filter(|_| visible.get()))
++                    .filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)))
++                    .collect()
 +            },
 +            || visible.set(false),
 +        );
-+        assert_eq!(answer, Ok(Some(PathBuf::from("/chosen.png"))));
++        let paths = ["/chosen.png", "/another.png"].map(PathBuf::from);
++        assert_eq!(answer, Ok(Some(paths.to_vec())));
 +        assert!(!visible.get());
 +    }
 +
@@ -12050,12 +12119,19 @@ index 9dd14ad..3c14163 100644
 +
 +    #[test]
 +    fn an_accepted_sheet_needs_a_local_file_url_but_does_not_read_it() {
-+        let pick = |s| owned_answer(true, 1, || NSURL::URLWithString(&NSString::from_str(s)));
++        let good = "file:///synthetic/my%20image.png";
++        let url = |s| NSURL::URLWithString(&NSString::from_str(s));
++        let one = |s| owned_answer(true, 1, || url(s).into_iter().collect());
 +        assert_eq!(
-+            pick("file:///synthetic/my%20image.png"),
-+            Ok(Some(PathBuf::from("/synthetic/my image.png")))
++            one(good),
++            Ok(Some(vec![PathBuf::from("/synthetic/my image.png")]))
 +        );
-+        assert!(owned_answer(true, 1, || None).is_err());
++        assert!(owned_answer(true, 1, Vec::new).is_err());
++        let pick = |s| {
++            let beside = owned_answer(true, 1, || [good, s].into_iter().filter_map(url).collect());
++            assert!(beside.is_err(), "one bad file among good ones");
++            one(s)
++        };
 +        assert!(pick("file://elsewhere/synthetic.png").is_err());
 +        assert!(pick("file:relative.png").is_err());
 +        assert!(pick("file:///synthetic/example%00.png").is_err());
@@ -12068,7 +12144,7 @@ index 9dd14ad..3c14163 100644
 +        let relative =
 +            NSURL::URLWithString_relativeToURL(&NSString::from_str("image.png"), Some(&base))
 +                .unwrap();
-+        assert!(owned_answer(true, 1, || Some(relative)).is_err());
++        assert!(owned_answer(true, 1, || vec![relative]).is_err());
 +    }
 +}
 diff --git a/src/keymap.rs b/src/keymap.rs
@@ -13059,7 +13135,7 @@ index ebd9749..1c01f01 100644
      drop(slot);
      report(surface);
 diff --git a/src/panels.rs b/src/panels.rs
-index f1e1737..0d399af 100644
+index f1e1737..02e41c4 100644
 --- a/src/panels.rs
 +++ b/src/panels.rs
 @@ -1,3 +1,4 @@
@@ -13070,16 +13146,16 @@ index f1e1737..0d399af 100644
 @@ -6,9 +7,11 @@
  //! takes the panels away with the app, as [`crate::system::clear`] does the
  //! alerts.
-
+ 
 -use std::cell::RefCell;
 +use std::{cell::RefCell, path::PathBuf};
-
+ 
 +use nsh_core::file_dialog::{PickControl, RunningPick};
  use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject};
 +use objc2_app_kit::{NSModalResponseCancel, NSWindow};
-
+ 
  use crate::surface::Surface;
-
+ 
 @@ -17,18 +20,99 @@ struct Open {
      surface: u64,
      /// An `NSSavePanel` (or an `NSOpenPanel`).
@@ -13088,7 +13164,7 @@ index f1e1737..0d399af 100644
 +    ending: Ending,
 +}
 +
-+pub(crate) type Reply = Result<Option<PathBuf>, String>;
++pub(crate) type Reply = Result<Option<Vec<PathBuf>>, String>;
 +
 +struct Pick {
 +    control: PickControl,
@@ -13156,11 +13232,11 @@ index f1e1737..0d399af 100644
 +        self.answer.filter(|_| !self.closing).unwrap_or(Ok(None))
 +    }
  }
-
+ 
  thread_local! {
      static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
  }
-
+ 
 -/// `panel` shows for `surface` until [`finished`] or [`close`]. `try_with`
 -/// throughout: a surface also drops as the thread ends.
 -pub(crate) fn track(surface: &Surface, panel: &AnyObject) {
@@ -13275,7 +13351,7 @@ index f1e1737..0d399af 100644
      })
 -    .unwrap_or(true)
  }
-
+ 
 -/// The app stopped, or the surface went: its panels close, unanswered.
 -/// `cancel:` ends the panel with `NSModalResponseCancel`; its completion
 -/// handler then finds the panel no longer tracked ([`finished`]) and does
@@ -13358,7 +13434,7 @@ index f1e1737..0d399af 100644
 +    #[test]
 +    fn debug_omits_the_waiting_path_and_error() {
 +        for answer in [
-+            Ok(Some(PathBuf::from("private.png"))),
++            Ok(Some(vec![PathBuf::from("private.png")])),
 +            Err("private".into()),
 +        ] {
 +            let ending = Ending {
@@ -13371,7 +13447,7 @@ index f1e1737..0d399af 100644
 +
 +    #[test]
 +    fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
-+        for answer in [None, Some(Ok(Some(PathBuf::from("/choice.png"))))] {
++        for answer in [None, Some(Ok(Some(vec![PathBuf::from("/choice.png")])))] {
 +            let mut ending = Ending {
 +                answer,
 +                ..Ending::default()
@@ -13385,7 +13461,7 @@ index f1e1737..0d399af 100644
 +    #[test]
 +    fn a_sheet_still_attached_after_order_out_retains_its_answer_until_the_next_check() {
 +        let panel = NSObject::new().into_super();
-+        let answer = Ok(Some(PathBuf::from("/chosen.png")));
++        let answer = Ok(Some(vec![PathBuf::from("/chosen.png")]));
 +        OPEN.with_borrow_mut(|open| {
 +            open.push(Open {
 +                surface: 1,

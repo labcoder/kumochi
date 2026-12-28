@@ -43,6 +43,7 @@ mod slice2;
 mod stage_nsh;
 #[cfg(any(windows, target_os = "macos"))]
 mod symbols;
+mod update_answer;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;
@@ -74,7 +75,7 @@ const _: () = {
 #[expect(clippy::too_many_lines, reason = "the task list is one string")]
 fn usage() -> String {
     #[cfg(target_os = "macos")]
-    let mac = format!("{}\n", mac_bundle::USAGE);
+    let mac = format!("{}\n{}\n", mac_bundle::USAGE, mac_bundle::disk_image::USAGE);
     #[cfg(not(target_os = "macos"))]
     let mac = String::new();
     format!(
@@ -176,9 +177,11 @@ tasks:
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
                     and beside target\\{{debug,release}}\\kumochid.exe; never copies or downloads
-{mac}  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
+{mac}{}
+  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
                     {PIPE_TAP_ENV} names a file
-  help              show this message"
+  help              show this message",
+        update_answer::USAGE
     )
 }
 
@@ -193,6 +196,7 @@ fn main() -> Result<()> {
         Some("check-platform-cfg") => check_platform_cfg::run(args),
         Some("check-vendor") => vendor::run(),
         Some("notices") => notices::run(args),
+        Some("update-answer") => update_answer::run(args),
         #[cfg(windows)]
         Some("package-windows") => package_windows::run(args),
         #[cfg(not(windows))]
@@ -204,6 +208,8 @@ fn main() -> Result<()> {
         ),
         #[cfg(target_os = "macos")]
         Some("mac-bundle") => mac_bundle::run(args),
+        #[cfg(target_os = "macos")]
+        Some("mac-disk-image") => mac_bundle::disk_image::run(args),
         #[cfg(windows)]
         Some("bench") => bench::run(args),
         #[cfg(windows)]

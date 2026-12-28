@@ -12,10 +12,8 @@ use kumochi_protocol::message::{AppearanceSettings, DockPosition, GestureId, Lea
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::escape::{Escape, EscapeAsk, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{InputFence, LinkHandle, Session};
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::kumo::{Motion, Told};
@@ -207,10 +205,6 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
-    /// A paste's clipboard read returned from the blocking pool.
-    KeyClipboard(Attempt, KeyClipboardResult),
-    /// A paste's staged write returned from the blocking pool.
-    KeyWritten(KeyWriteResult),
     /// The permissions backend's report.
     Grant(crate::platform::GrantReport),
     /// Not now, pressed on the helper beside System Settings for that attempt.
@@ -327,8 +321,6 @@ impl fmt::Debug for NativeEvent {
             Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
-            Self::KeyClipboard(..) => "KeyClipboard",
-            Self::KeyWritten(_) => "KeyWritten",
             Self::Grant(_) => "Grant",
             Self::GrantNotNow(_) => "GrantNotNow",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
@@ -602,9 +594,14 @@ pub(crate) enum Next {
     /// What the message box shows from the pump changed.
     Composer(Box<chat::compose::Composer>),
     /// Open the file window over the box's host, which answers with [`NativeEvent::ImagePicked`].
-    PickImage(kumochi_shell_core::attach::AttachId),
-    /// Read and seal a picked file, which answers with [`NativeEvent::ImageSealed`].
-    SealImage(chat::attach::SealImage),
+    PickImage {
+        id: kumochi_shell_core::attach::AttachId,
+        /// How many it can add.
+        room: usize,
+    },
+    /// Read and seal the picked files one after another, each answering with
+    /// [`NativeEvent::ImageSealed`].
+    SealImages(Vec<chat::attach::SealImage>),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),
@@ -666,10 +663,6 @@ pub(crate) enum Next {
     Screen(Screen),
     Connections(Box<connections::Projection>),
     CopyConnectionCode(connections::Challenge),
-    /// Capture the paste's clipboard read now and run it off the UI thread.
-    ReadKey(connections::ReadKey),
-    /// Write the paste's staged chunks off the UI thread.
-    WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     /// Carry out the permissions machine's effect.
     Grant(kumochi_shell_core::grants::Effect),

@@ -1582,9 +1582,22 @@ fn notice_content(
         move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
         shows_drawing,
     );
+    let shows_cut =
+        move || reminder.with(Option::is_none) && matches!(shown.get(), Some(Said::ImagesCut(_)));
+    let cut = said_once(
+        composer,
+        move || composer.with(images_cut).is_some(),
+        shows_cut,
+    );
     (shown, move || {
-        let (returned, drawing) = (returned.get(), drawing.get());
-        if shows_drawing() { drawing } else { returned }
+        let (returned, drawing, cut) = (returned.get(), drawing.get(), cut.get());
+        if shows_drawing() {
+            drawing
+        } else if shows_cut() {
+            cut
+        } else {
+            returned
+        }
     })
 }
 
@@ -1619,17 +1632,22 @@ pub(crate) fn said_once(
 }
 
 /// What the box must say, a refusal or that its words came back unsent, else why Send can't be
-/// pressed.
+/// pressed, else that a drawing or some chosen images were left out.
 fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
     said.or_else(|| {
         if !composer.online {
             Some(Text::MessageOffline.into())
         } else if composer.held.is_none() && composer.asking.is_none() {
-            composer.drawing_notice.map(Said::Text)
+            (composer.drawing_notice.map(Said::Text)).or_else(|| images_cut(composer))
         } else {
             None
         }
     })
+}
+
+/// That not every image just chosen fitted on the message.
+fn images_cut(composer: &Composer) -> Option<Said> {
+    composer.image.as_ref()?.cut.map(Said::ImagesCut)
 }
 
 /// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is

@@ -1,6 +1,7 @@
 //! The chat models Kumochi suggests for this computer, from lightest to strongest, and which of them
 //! its memory holds (docs/development/engines.md, "The local tiers").
 
+use crate::message::OllamaModel;
 use serde::{Deserialize, Serialize};
 
 const MIB: u64 = 1 << 20;
@@ -11,7 +12,7 @@ const DESKTOP: u64 = 1_557 * MIB;
 
 /// The local models that passed the drawing test, each by the exact id its server lists it under
 /// (docs/development/engines.md, "Which local models draw").
-const DRAWS: [&str; 1] = ["gemma4:12b"];
+const DRAWS: [&str; 2] = ["gemma4:12b", OllamaModel::Balanced.tag()];
 
 /// Whether the local model listed as exactly `id` may be offered drawing.
 #[must_use]
@@ -58,13 +59,13 @@ impl LocalTier {
                     "LFM3-VL-2B-Q4_K_M.gguf",
                     "LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
                     "lfm3-vl:2b",
-                    "lfm3-vl:2b-q4_K_M",
+                    OllamaModel::Light.tag(),
                 ],
                 Self::Balanced => &[
                     "gemma-4-12b-it-Q4_K_M.gguf",
                     "unsloth/gemma-4-12b-it-GGUF:Q4_K_M",
                     "gemma4:12b",
-                    "gemma4:12b-it-q4_K_M",
+                    OllamaModel::Balanced.tag(),
                 ],
                 Self::Strong => &[
                     "Inkling-2-Mini-UD-Q2_K_XL.gguf",
@@ -162,12 +163,13 @@ mod tests {
     #[test]
     fn only_the_exact_name_that_passed_may_draw() {
         assert!(draws("gemma4:12b"));
+        assert!(draws("gemma4:12b-it-q4_K_M"));
         for name in [
             "",
             "Gemma4:12b",
             "gemma4:12b ",
             "gemma4:12b:local",
-            "gemma4:12b-it-q4_K_M",
+            "gemma4:12b-it-q4_k_m",
             "gemma4",
             "someone/gemma4:12b",
             "gemma-4-12b-it-Q4_K_M.gguf",

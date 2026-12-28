@@ -681,7 +681,18 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
-Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
+Shortcut, Privacy, About. Opening Models shows [On this computer](settings.md#the-model-server-on-this-computer).
+An Ollama download keeps the same button through progress, cancellation and retry. While it waits
+the button ignores presses, but stays focusable until the keyboard leaves it. Only phase
+changes are announced, not each percent. While Ollama checks the file, the bar stays full
+without a percentage caption. When the fresh list shows the download, the row says
+**Downloaded**. If another model is already set up, the radio takes focus only from its own
+button. Otherwise **Use for Chat** waits for the same connection's saved model, Ready and default
+catalog before opening Chat. The host owns the next frame's composer focus so clearing the
+pending request doesn't cancel it. A failed check offers **Retry** on the
+saved server. Leaving Models cancels navigation, not the download.
+
+Models (`settings_view::models`) has one row per job, each a button
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
 global default, so a pick there, in a New chat and in Kumo's chat while it follows the default
 write the same value. The settings picker is its own `Picker`, kept beside the admission that
@@ -715,8 +726,9 @@ record, names no file and has no attachment. The mail app may sync the draft bef
 The same switch gates a single quiet row in Chat's scrolling heading, shared by the
 panel and pop-out. The first admitted Chat visit with an ordinary connected profile,
 loaded history and no recovery notice starts the [local check](logging.md) off the
-UI thread. The result belongs to that visit and connection. The row takes no focus;
-Dismiss, leaving Chat, moving hosts or disconnecting ends it. Report a problem uses
+UI thread. The result belongs to that visit and connection. The row takes no focus
+when it appears. Dismiss returns focus to the message box. Leaving Chat, moving
+hosts or disconnecting also ends the offer. Report a problem uses
 the existing Settings row navigation to reveal and focus About's button. It takes a
 separate press there to open a draft.
 
@@ -1376,12 +1388,13 @@ flowchart LR
   owner's `TurnBegan`) and a run's start or first stream (`RunState` `Thinking` or
   `Answering`) call `Drawings::wake`, which warms the stage (render's `Renderer::warm`): its
   thread makes the device and label raster while the person speaks or the model answers, so a
-  first ink doesn't wait the 260 to 300 ms a device takes. The typing panel's field taking the
-  focus (`TypingEvent::Activated`) wakes it too, so a typed send in the panel finds the device
-  warm before Enter in practice. The Chat window's admitted `WindowReport::Shown` wakes it as
-  well: its field tells the shell nothing of its focus, so showing is the earliest signal, and a
-  send there finds the device warm unless it follows the show within the device's 260 to 300 ms
-  (a paste and Enter at once). The stage holds them for render's
+  first ink doesn't wait the 260 to 300 ms a device takes. Opening Chat or the typing panel
+  wakes nothing: a typed send's first signal is its run's `Thinking`, so its first ink waits for
+  what is left of those 260 to 300 ms only when the model's first step comes sooner than that.
+  Until 27 December 2026 the panel field's focus and the Chat window's show woke the stage too,
+  and the device then stayed for as long as Chat was open: about 76 MiB of the shell's private
+  bytes (about 231 MiB with it, 154 without, the release Gate shell with Chat open for 118
+  seconds on the reference machine). The stage holds them for render's
   `WARM_IDLE`, 120 seconds past the last wake or the last host, whichever is later, then lets
   them go as a stage with no warm does; a wake in that time moves the end and makes a device the stage lost. 120 seconds is
   the brain's default run wall clock, so a run that woke the stage seldom draws its first step
@@ -2466,11 +2479,21 @@ keeps earlier ranges mounted by their starts: appending to a single Markdown vie
 read its last paragraph again and could change earlier links when a definition arrived.
 The views share the settled styles, safe link and image handlers, Copy code and one status
 note. Copy has its own row above the horizontally scrolling code, including when a picture
-falls back to code. There is no marker repair. Cross-range references, previews and the
+falls back to code. Cross-range references, previews and the
 finished-diagram pass wait for settle.
 
-The open block is one `append_text` with the caret. A heading takes the pin's type and
-top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
+Plain prose uses `append_text` with the caret. Inline marks switch the open range to
+`TextView` with streaming repair. Check the length before looking for marks. Above
+2,048 UTF-8 source bytes the open block goes back to plain text until it closes.
+Showing link addresses again can push a paused line down several lines; closing the
+paragraph moves it back up. A selection keeps the formatted words in place and adds
+the excess as plain text. After the limit, the next paragraph or sibling starts a
+separate append cursor in the same selection area and takes the one writing caret.
+The open block draws link labels and addresses as styled words, with no press, menu,
+Tab stop or preview. Only closing the block gives them actions. The repair never changes
+the source. A heading takes the pin's type and top margin, including across ranges.
+An unfinished fence appends the code in mono, holding the opening line and any
+possible closer. A bullet replaces its typed
 marker once the space arrives. A sibling starts when its marker has the same delimiter
 and starts before the previous item's content column. The previous step formats, including
 its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
@@ -2478,9 +2501,17 @@ Across a split, retain the list's loose spacing and the displayed number, not ne
 the number typed in the Markdown. Apply that number after parsing so a wider number never
 changes the indentation needed by a child.
 If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
-Inline marks and table rows stay literal until the block or step ends. Selecting across the two
-parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
-The row exposes one answer name on the 500 ms clock, not another name per appended word.
+The open item starts with one `TextView` and the same ten-point indent as the plain
+item so a later bold word doesn't replace its selectable paragraph. Only siblings
+take the running number. Unmarked lines skip the Markdown parser.
+The limit counts the whole step, including nested items, paragraphs and fences.
+Above it, the append cursor keeps the bullet or running number. The next step
+starts with a fresh limit.
+Recognize a table by its delimiter row, including after prose. Keep the open block
+literal until it ends. Selecting holds the split and the formatting
+already drawn, not arriving words. Clearing the selection catches up with the source.
+Both open renderers hide their changing words from screen readers and report focus
+to the row. The row exposes one answer name on the 500 ms clock, not another per word.
 Retirement still clears it immediately.
 
 The live scan recognizes top-level markers, not every Markdown container. Indented markers
@@ -2528,6 +2559,8 @@ comparison replace `--profile bundle` with `--release` and these three Cargo arg
 Use `--release` alone in place of `--profile bundle` on macOS. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
+growth after mouse-up with words still selected. Without a block boundary, one long
+unbroken paragraph still lays out its entire selected text on each update. Include
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
 For list comparisons use the same test file on both revisions. Compare `loose steps live`
 (12 items with four fences) and `tight steps live` (40 short items) between builds, not
@@ -2862,7 +2895,7 @@ sequenceDiagram
 #### The box's images
 
 `attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "Attached images"): the
-picture button left of the model chip, which adds one, and a row above the words with a chip for each, or
+picture button left of the model chip, which adds some, and a row above the words with a chip for each, or
 why one or all aren't there and **Choose an image…** and **Continue without it**. The row is always the
 field's sibling, so an image never makes the field again. Nothing shows while the pump offers no image.
 
@@ -2879,11 +2912,16 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   view as it's added and once it's ready, unless another one's × has the focus. Tab goes
   through each × in order and then the words, and the whole chip of the one it reaches comes into view,
   not only the × the platform would show.
+- **An image being prepared** says so when it's the only one. Beside others its chip shows the file's
+  name by the spinner, so each × tells which one it stops.
 - **A file's name** is one line that loses its middle at the width there is, so its extension shows; a
   screen reader hears all of it, its place among several, and in each × what it removes. It hears who the
   images go to only while they could go.
 - **One status text is announced** (`status`), never the chips or the failure's line. It stays mounted and
-  draws nothing, and tells each image once: that it's ready, that it failed, or that they all went.
+  draws nothing, and tells each image once: that it's ready, that it failed, or that they all went. Those
+  that end in one projection are told together, in their order.
+- **Files that didn't fit** are said in the notice line above the box (`Said::ImagesCut`), after a
+  refusal, words that came back and a lost drawing. It's announced once, and stands until the set changes.
 - **One failure at a time** takes the row's place. Of several, it names the file and says the rest
   stayed attached.
 - **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
@@ -3688,13 +3726,16 @@ A Connections visit is also a revocable identity. Leaving the section, replacing
 retiring its host invalidates native work for that visit, even while another host keeps the model
 open. The panel revokes at the end of its opening, before the physical window fades or hides.
 
-**Dormant inline API key.** `Projection::read` leaves `inline` absent. The current shipped
-Paste flow and its disclosures are unchanged. The replacement row is shared by Welcome Connect
+**Inline API key.** `Projection::read` projects the portable owner's saved revision,
+attempt, admission and recovery status. One row is shared by Welcome Connect
 and both Settings hosts. Only the editor and eye retire when removal consent opens; an ordinary
 status update does not rebuild the editor. Eight placeholder dots mean a saved revision is known.
-They're never derived from the key. Only an authoritative Ready can add **Verified**. A recheck
+They're never derived from the key. The accessible hint says **Key saved**. Only an authoritative
+Ready can add **Verified**. Both platforms announce changes to an existing text, not its
+creation. One zero-height polite text stays mounted with the row and changes to the current
+status or refusal, then **Verified** after a successful check or save, not on initial display. A recheck
 can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
-draft, pending replacement, uncertain save, removal or temporary error hides the dots. The eye is a named
+draft, pending replacement, uncertain save, removal or entry error hides the dots. The eye is a named
 toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
 completed press spends the original intent only if its observation is still current.
 
@@ -3716,7 +3757,9 @@ now, on the same still-confirmed opening. Other backends refuse binding by defau
 At the accepted native Paste command, a private single-use receipt pins the clipboard owner,
 selection epoch and 30-second deadline. Only the bounded worker reads text. Moving the
 selection or losing admission revokes its permit immediately, even before event delivery.
-A complete single line can replace the selection; it cannot submit. While waiting, Submit
+A complete single line can replace the selection; it cannot submit. The raw byte limit
+applies before wiping and trimming trailing line endings. Empty, multiline or unreadable
+text and overlong pastes show a reason without changing the draft. While waiting, Submit
 and Show are disabled, Return is ignored and Hide cancels the read. The gesture callback
 blocks Show even before the queued Paste reaches the view. Submit and a focused plain Return
 share one guarded take without a forced blur. Accepting Submit revokes the binding's earlier
@@ -3726,14 +3769,22 @@ A refusal or timeout can clear and report only
 on the original epoch. A returned take can also report on its own empty epoch, never on an
 unrelated empty observation such as Escape. A different editor visit revokes the request.
 If a native clear retires the editor instead of emptying it, the row mounts a fresh field
-and asks the person to try again if a draft was lost. Each refusal has its own ten-second
-timer on the row, independent of the attempt. Editing dismisses it sooner. Removal and
+and asks the person to try again if a draft was lost. A refusal stays until the person
+edits, submits again or leaves, or a later status supersedes it. Opening and cancelling
+Disconnect keep it; checking, removal or losing admission replace it. Removal and
 retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
 and block entry until settled. Welcome points to Settings for the retry.
-Until the verify-before-save path is integrated, even a taken draft is wiped
-and reported as a temporary failure, never sent to the current
-save-first path. Enabling the row needs both native adapters and the verified-commit owner;
-the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
+Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
+The native take checks both the editor epoch and the loan's lifetime. A private one-shot
+channel returns that same frame; the ordinary input queue carries only a wake. A dropped
+return or expired loan cannot start a check. The pump schedules the owner's deadline and
+routes Escape to the submitting host. Quitting or covering that visit also cancels it.
+Only losing the panel to another app leaves a retry notice for the next visit, and only
+before Commit. The notice is spent once; Disconnect and Delete everything discard it.
+A focused Submit stays in the tab order, unavailable until another draft.
+On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
+only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
+old image recipient unknown until the new authority is confirmed. No staging fallback exists.
 
 **ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
 its sentence uses: **Check again** (`CheckSavedSignIn`), **Load models** (`LoadModels`), or `Retry`,
@@ -4469,6 +4520,21 @@ applies each call's steps at once.
   lost input, but the peek shows `HoldCancelled` for the same linger, even if the microphone's
   cancellation receipt arrived before the key event. Other cancellations
   and holds refused because hold-to-talk is off show nothing more.
+- **A spoken reply.** The card writes the sentence Kumo is saying in the state's place, on the timing
+  Chat uses: `Pacing::sentence` places the segment the speaker last started in the reply, also once a
+  late voice has opened the run, so Chat shows everything and the card still waits for the voice.
+  The card only reads the speaker's level. Chat's settle alone feeds it to `Pacing`.
+  `Writing::say` writes the sentence from its start at 15 letters a second, an estimate of the
+  voices' pace. Its sound's end, or the next sentence's start, writes what is left of it, so the
+  words are never more than a sentence from the voice. It asks for a wake every 50 ms while
+  letters wait, and for none between sentences or with the peek hidden. The state, "Speaking · Esc
+  to stop", stands under the words, and a screen reader finds it there and isn't told the reply.
+  Where the card has no room for both, as with large text on a small desktop, the state has it
+  alone until the voice has finished, also in a pause, when it says what Kumo is doing then. So it
+  does during a drawing's spoken lines, which aren't in the reply. The words go with the sound, and
+  also once the brain withdraws the reply's speech (`ReplySpeech { spoken: false }`), since what
+  still plays may be cut short. Once all of the reply was `heard`, the last words stay through the
+  linger, over "Click for the rest in Chat" where that applies.
 - **An unspoken reply.** The card writes out the words after the run's last tool work, without
   their Markdown, and shows the newest two lines, or one where large text leaves room for no
   more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.
@@ -4672,11 +4738,18 @@ line under the row until the next press or Settings visit.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
+- As soon as the confirmation is sent, the account check cancels reads and seals and replaces
+  draft images with the Image removed line. If the brain refuses, Send still waits for a choice.
+  The shell revokes the picker and keeps capture blocked until it retires. On Windows an already
+  open dialog stays up and a later choice is silently discarded. Diagram drawings pause through
+  the restart. Late answers can't restore the images.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
 - The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
   connections help each show a labelled link below the help text (`erase::Guide`). The controls
   expose the Link accessibility role and keep the shared button's Enter and Space activation.
+  If a focused guide link scrolls out of sight, the first Enter or Space reveals it
+  without opening it. Press again to open it.
   A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
   `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
   `about-open-failed`. Nothing is fetched or opened until a press.
@@ -5077,6 +5150,35 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+The engine's patch also makes the shader device's request smaller on Direct3D 12
+(`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
+process's private bytes in full, however little the heap holds, so two of the request's sizes cost
+more than the data behind them:
+
+- **Memory blocks.** wgpu places small buffers and textures in shared blocks. Upstream asks for
+  `MemoryHints::MemoryUsage`, whose device-memory blocks start at 8 MiB, and the device's first
+  512 KiB buffer took one. The patch asks for 4 MiB blocks (`MemoryHints::Manual`, still growing to
+  64 MiB), the smallest wgpu accepts. Host-memory blocks are 4 MiB either way.
+- **Descriptor heap.** `max_non_sampler_bindings` is 4,096 where upstream asks for 65,536.
+  Direct3D 12 makes a shader-visible heap that deep when the device opens. A shader view holds one
+  bind group, which takes at most 7 of its entries (two uniform buffers, four pictures and the
+  sampler's index buffer; Kumo's shader has no pictures and takes 2), and Kumochi mounts fewer
+  than ten shader views at a time. wgpu treats a full heap as out of memory and the device is
+  lost, so a change that mounts shader views by the hundred raises this first.
+
+With both, and with Kumo's cloud shaded, the release Gate shell's private bytes on the reference
+machine went from about 155.5 MB to between 147.2 and 148.3 MB with the peek open, and from 165.3
+to 158.8 MB with Chat open (27 December 2026, 40-second runs, three per state with the patch and
+one or two without). The brain and both workers add 10 MB, so the whole tree read 157 to 158 MB
+and 169 MB. When the computer is busy the shader can miss its wait and the cloud stays plain,
+which reads about 6 MB lower. About 10 MB of the device's cost remains that its data doesn't
+explain: that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole
+4 MiB host block, and going lower would mean carrying wgpu-hal too. The memory limits on the
+reference machine are set with that in mind, both for the shaded cloud: 160 MB of private bytes
+with the peek open and 170 MB with Chat open, over the shell, the brain and both workers
+(OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
+nothing by them.
+
 On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
 alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
 one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
@@ -5255,7 +5357,7 @@ have fixed messages on both desktops. Windows reports thread-start failure with 
 and logs only the HRESULT for open/save dialog failures.
 This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
 
-`nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
+`nsh-core` also has an `element::pick_paths_for` request for one file or several, with a title and
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
@@ -5266,8 +5368,8 @@ Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before cl
 out a start even if a batch is lost. After claim it requests closure; only the running
 owner can acknowledge cleanup. Losing that owner leaves the request unretired.
 
-An empty root file event wakes the waiter. The path stays on the ticket until the unique
-future takes it or cancellation discards it, even after native retirement. The ticket keeps
+An empty root file event wakes the waiter. The paths stay on the ticket until the unique
+future takes them or cancellation discards them, even after native retirement. The ticket keeps
 only fixed errors, never backend diagnostics. The mounted window tracks choices through
 transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
 owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
@@ -5292,10 +5394,11 @@ only: `with_com` turns an error into its code before the apartment closes, since
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
 
-On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
+On macOS `file_requests::pick_owned` shows an `NSOpenPanel` sheet on the requesting
 window only. A missing or hidden owner or an existing sheet means refusal, not another window.
 It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
-file URL can give a path. Kumochi's picker code doesn't read the file. Before enabling attaching,
+file URL can give a path. On both systems a chosen file that gives none fails the whole choice, so none
+is left out unsaid. Kumochi's picker code doesn't read the file. Before enabling attaching,
 check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
@@ -5534,14 +5637,14 @@ window cancels pending sensitive autofocus. An explicit focus request for a retu
 waits for stack reconciliation.
 A held key belongs to one uninterrupted responder visit, independent of draft edits. After
 responder, window or app focus loss, the monitor suppresses its repeats until release or a
-fresh press. No product field is enabled by this patch. Run `cargo test -p nsh-platform-macos
+fresh press. Run `cargo test -p nsh-platform-macos
 --lib sensitive` with the pinned gallery font available under `examples/gallery/fonts/`. The
 detached tests cover mounted transitions, focus intent, key routing and the paste selector,
 not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
-and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
+the Anthropic key field. Windows and macOS install `sensitive::Editors`; until then,
+`sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
 input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
@@ -5662,8 +5765,13 @@ method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sens
 A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
 `WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
 the outer message loop, so a missed exit notification can't keep it open. Binding a field
-refuses on a thread without the hook. Copy and cut stay off even when shown. The field stays
-dormant: the shell's key row isn't editable until the native checks pass.
+refuses on a thread without the hook. Copy and cut stay off even when shown.
+The inline row shows a refusal even before `ReadyToSubmit`. If the link drops before
+Commit, the row says it can't accept a key while offline. Once entry is usable again
+on that visit, it says “Couldn’t verify this key. Try again.” once, without resending.
+After Commit the saved state decides: an unknown save isn't a refusal, but the same
+attempt can still report one after the saved key is read back. Replaying a request
+doesn't restore a refusal that editing dismissed.
 An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
 Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
 (main or keypad) before application shortcuts. Modified Return never submits a sensitive field.
@@ -5676,7 +5784,7 @@ focus generation and selection ticket before posting, then recheck before tracki
 Only the posting window's matching wake can take the pending popup. An ordinary menu cannot
 follow a field promoted to sensitive.
 
-The dormant Windows binding associates one empty read-only editor with distinct mounted eye
+The Windows binding associates one empty read-only editor with distinct mounted eye
 and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
 requires a visible, enabled control. Submit is not a member of the reveal focus pair.
 The shell supplies the host check and a separate mount, visit and session lifetime. The panel

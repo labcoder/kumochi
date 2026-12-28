@@ -147,7 +147,11 @@ impl Settings {
                 self.send_quit_warning(QuitWarningWrite::Dialog(request), send)
             }
             Save::Microphone(id) => self.send_microphone(id, send),
-            Save::Local(press) => self.press_local(press, send),
+            Save::Local(press) => self.press_local(press, send, |request| {
+                pair.is_some_and(|(link, session)| {
+                    link.send_control(session, ControlToBrain::Ollama(request))
+                })
+            }),
             Save::Voice(intent) => {
                 let queued = self.send_voice_setup(
                     intent,

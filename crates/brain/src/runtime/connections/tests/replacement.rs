@@ -53,7 +53,6 @@ pub(in crate::runtime) async fn verified_accounts(
     scratch: &Scratch,
 ) -> (Accounts, FakeStore, Scripted) {
     let (mut account, private, _) = custody(scratch).await;
-    account.connections.replacement.mode = KeyEntryMode::Verified;
     let script = peer(CATALOG);
     account
         .connections
@@ -243,6 +242,71 @@ async fn cancellation_and_renewal_require_fresh_preflight_and_wire_binding() {
     );
     checked_get(&script);
     assert_eq!(private.activity(), before);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn a_silent_or_lost_local_read_ends_once_without_restarting_its_clock() {
+    let scratch = Scratch::new("verify-read-silent");
+    let (mut account, _, _) = seeded(&scratch).await;
+    account.connections.replacement.by_hand = false;
+    let (jobs, queue) = std::sync::mpsc::channel();
+    let worker = account.jobs.replace(jobs).unwrap();
+    tokio::time::pause();
+    for n in 1..=2 {
+        let id = request(n);
+        account.reconcile_key(id).unwrap();
+        let work = queue.try_recv().unwrap();
+        if n == 1 {
+            assert!(
+                timeout(Duration::from_secs(29), account.next())
+                    .await
+                    .is_err()
+            );
+        } else {
+            drop(work);
+        }
+        assert!(matches!(
+            timeout(Duration::from_secs(2), account.next()).await,
+            Ok(Event::Replacement(Some((attempt, Outcome::Reconciled(None))))) if attempt == id
+        ));
+        assert!(!account.connections.replacement.waiting());
+    }
+    tokio::time::resume();
+    account.jobs = Some(worker);
+    assert!(account.connections.granted());
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn a_ready_local_read_loses_at_expiry_without_costing_the_old_route_or_a_retry() {
+    let scratch = Scratch::new("verify-read-deadline");
+    let (mut account, _, _) = seeded(&scratch).await;
+    tokio::time::pause();
+    account.reconcile_key(ID).unwrap();
+    let (reply, barrier) = tokio::sync::oneshot::channel();
+    assert!(account.send_key_work(Work::Proof { reply }));
+    barrier.await.unwrap();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Reconciled(None)))
+    );
+    tokio::time::resume();
+    assert!(account.connections.granted());
+    assert_eq!(account.connections.unread(), None);
+    account.reconcile_key(request(2)).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((
+            request(2),
+            Outcome::Reconciled(Some(KeyRecoveryRead::Present {
+                revision: 1,
+                rejection: None
+            }))
+        ))
+    );
+    assert!(account.connections.granted());
     account.close(Instant::now(), Instant::now()).await;
 }
 
@@ -587,6 +651,21 @@ async fn a_remove_cannot_overwrite_the_notice_owed_before_a_local_read() {
             Outcome::Reconciled(Some(KeyRecoveryRead::Missing))
         ))
     );
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::SignedOut)
+    );
+    authority_sql(&scratch.db(), "ALTER TABLE heads RENAME TO hidden");
+    account.reconcile_key(request(5)).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((request(5), Outcome::Reconciled(None)))
+    );
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
+    authority_sql(&scratch.db(), "ALTER TABLE hidden RENAME TO heads");
     checked_get(&script);
     account.close(Instant::now(), Instant::now()).await;
 }
@@ -987,10 +1066,18 @@ async fn unknown_activation_requires_a_successful_local_read_on_the_same_link() 
         Some((ID, Outcome::Failed(Failure::Unknown)))
     );
     assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     account.reconcile_key(request(2)).unwrap();
     assert_eq!(
         account.next_replacement().await,
         Some((request(2), Outcome::Reconciled(None)))
+    );
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
     );
     authority_sql(&scratch.db(), "ALTER TABLE hidden RENAME TO heads");
     account.reconcile_key(request(3)).unwrap();
@@ -1016,6 +1103,10 @@ async fn unknown_activation_requires_a_successful_local_read_on_the_same_link() 
     );
     assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
     assert_eq!(account.connections.anthropic_revision(), Some(1));
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     assert!(!account.connections.granted() && account.connections.read.is_none());
     account
         .begin_key(new(3), Instant::now(), Target::Revision(1))
@@ -1112,6 +1203,10 @@ async fn rejected_write_does_not_reopen_a_cut_tag_or_recheck_the_old_key() {
     assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
     assert_eq!(account.connections.anthropic_revision(), Some(1));
     assert!(private.snapshot() == before && !old.fence.open() && !account.connections.granted());
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     assert!(account.connections.read.is_none());
     checked_get(&script);
     account.close(Instant::now(), Instant::now()).await;
@@ -1138,6 +1233,10 @@ async fn a_refused_write_after_link_loss_keeps_the_old_revision_without_a_receip
     assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
     assert_eq!(account.connections.anthropic_revision(), Some(1));
     assert!(private.snapshot() == before && !account.connections.granted());
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     assert!(account.fence_issuing());
     checked_get(&script);
     account.close(Instant::now(), Instant::now()).await;

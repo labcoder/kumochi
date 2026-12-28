@@ -150,6 +150,7 @@ fn sensitive_take_writes_once_without_trimming_and_masks_even_on_overflow() {
     let marker = " é ";
     for size in [5, 4, 3] {
         field.update(|d| d.fill(marker, None)).0.unwrap();
+        assert!(!field.ivars().draft.borrow().taken);
         field.update(|d| d.show(true));
         field.end_admission();
         let before = field.state();
@@ -165,8 +166,10 @@ fn sensitive_take_writes_once_without_trimming_and_masks_even_on_overflow() {
             assert!(bytes[4..].iter().all(|b| *b == 7));
         }
         assert!(!state.shown && !state.filled);
+        assert!(field.ivars().draft.borrow().taken);
         assert_ne!(state.epoch, before.epoch);
         field.clear();
+        assert!(!field.ivars().draft.borrow().taken);
         assert_eq!(field.state().visit, initial.visit);
         assert!(!field.state().filled);
     }
@@ -303,6 +306,33 @@ fn sensitive_lower_limit_allows_shrinking_without_truncation() {
         NSEventModifierFlags::empty(),
     ));
     assert_eq!(field.update(Draft::take).0.as_str(), "abcde");
+}
+
+#[test]
+fn sensitive_disabled_submission_only_accepts_tab_and_escape_until_reenabled() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    let key = crate::keyboard::test_key(7, "x", "x", NSEventModifierFlags::empty());
+    field.keyDown(&key);
+    field
+        .update(|d| d.take_into(&mut [0; 6], &|| true))
+        .0
+        .unwrap();
+    input.config.borrow_mut().editable = false;
+    owner.state_mut().props_mut().accessibility.state.disabled = true;
+    field.keyDown(&key);
+    assert!(!field.state().filled);
+    for code in 0..=127 {
+        assert_eq!(field.submission_key(code), matches!(code, 48 | 53));
+    }
+    owner.state_mut().props_mut().accessibility.state.disabled = false;
+    let mut config = input.config.borrow().clone();
+    config.editable = true;
+    super::super::config(&surface, &owner, &config);
+    assert!(!field.submission_key(53));
+    field.keyDown(&key);
+    assert_eq!(field.update(Draft::take).0.as_str(), "x");
 }
 
 #[test]

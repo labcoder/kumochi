@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
@@ -9,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_process::{SigningInfo, sandbox_only, spawn_lock_until};
-use kumochi_protocol::constants::{AppleIds, ProductIdentity};
+use kumochi_protocol::constants::{AppleIds, DATA_DIR, ProductIdentity};
 
 use super::child::Darwin;
 use super::pair::{self, ShellEnds};
@@ -57,6 +58,14 @@ impl Ender {
     }
 }
 
+pub(crate) fn picture_lock() -> io::Result<File> {
+    let support =
+        kumochi_storage::application_support_dir().map_err(|_| io::ErrorKind::PermissionDenied)?;
+    kumochi_storage::admit_support(&support)
+        .and_then(|anchor| anchor.share_pictures(DATA_DIR))
+        .map_err(|_| io::ErrorKind::PermissionDenied.into())
+}
+
 pub(crate) fn start(
     worker: &ContainedWorker<'_>,
     remaining: &dyn Fn() -> Option<Duration>,
@@ -71,11 +80,18 @@ pub(crate) fn start(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let args = [OsStr::new(worker.arg)];
-    start_with(&path, &args, worker.memory, remaining, |pid| {
-        SigningInfo::development_child(pid, ids.shell, ids.picture)
-            .and_then(|info| info.entitlements())
-            .is_some_and(|grants| sandbox_only(&grants))
-    })
+    start_with(
+        &path,
+        &args,
+        worker.memory,
+        remaining,
+        picture_lock()?,
+        |pid| {
+            SigningInfo::development_child(pid, ids.shell, ids.picture)
+                .and_then(|info| info.entitlements())
+                .is_some_and(|grants| sandbox_only(&grants))
+        },
+    )
 }
 
 fn start_with(
@@ -83,6 +99,7 @@ fn start_with(
     args: &[&OsStr],
     memory: usize,
     remaining: &dyn Fn() -> Option<Duration>,
+    lock: File,
     admit: impl FnOnce(libc::pid_t) -> bool,
 ) -> io::Result<ContainedChild> {
     let spawn = spawn_lock_until(remaining)?;
@@ -93,7 +110,8 @@ fn start_with(
     let stdout = OwnedFd::from(pipes.data.try_clone()?).into();
     let mut child = Darwin::new(path, args, ends)?;
     remaining().ok_or(io::ErrorKind::Interrupted)?;
-    let pid = child.spawn_picture()?;
+    let pid = child.spawn_picture(&lock)?;
+    drop(lock);
     let mut owner = Owner {
         child,
         pid,

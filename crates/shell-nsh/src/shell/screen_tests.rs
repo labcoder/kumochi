@@ -4556,7 +4556,7 @@ fn open_image_sheet(typed: &mut Typed, now: Instant) -> kumochi_shell_core::atta
         .iter()
         .rev()
         .find_map(|owed| match owed {
-            Owed::Next(Next::PickImage(id)) => Some(*id),
+            Owed::Next(Next::PickImage { id, .. }) => Some(*id),
             _ => None,
         })
         .expect("the open sheet")

@@ -1,4 +1,5 @@
-//! Generates the shipped Windows dependency and asset notices (docs/development/release.md).
+//! Generates the shipped Windows dependency notices and every platform's asset notices
+//! (docs/development/release.md).
 
 mod graph;
 mod licenses;
@@ -12,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::voice::{
     GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES,
+    NativeFile, mac_arm64,
 };
 use serde_json::Value;
 
@@ -20,6 +22,11 @@ use licenses::Policy;
 /// The packages the Windows installer is built from and its third-party notices start at, so the
 /// package and its notices can't name different shells.
 pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell-nsh", "kumochi-brain"];
+
+/// The Mac's two speech libraries, which only a build made with them carries.
+const MAC_NATIVE_FILES: [NativeFile; 2] = [mac_arm64::SHERPA, mac_arm64::ORT];
+/// The release archive [`MAC_NATIVE_FILES`] come from, which nothing downloads.
+const MAC_NATIVE_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2";
 
 /// The inventory row of the NSIS code Setup carries: its stub, System plug-in and bzip2 decompressor.
 const INSTALLER: &str = "installer:nsis-bzip2";
@@ -99,6 +106,7 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
             NATIVE_FILES
                 .iter()
                 .chain(GPU_NATIVE_FILES)
+                .chain(&MAC_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
         .chain([INSTALLER.to_owned()])
@@ -133,11 +141,15 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
                     "model provenance differs from the inventory"
                 );
             } else if let Some(pin) = file.strip_prefix("native:") {
-                let cpu = NATIVE_FILES
-                    .iter()
-                    .any(|n| format!("{}:{}", n.name, n.sha256) == pin);
-                let archive = if cpu {
+                let among = |files: &[NativeFile]| {
+                    files
+                        .iter()
+                        .any(|n| format!("{}:{}", n.name, n.sha256) == pin)
+                };
+                let archive = if among(NATIVE_FILES) {
                     NATIVE_ARCHIVE_URL
+                } else if among(&MAC_NATIVE_FILES) {
+                    MAC_NATIVE_ARCHIVE
                 } else {
                     GPU_NATIVE_ARCHIVE.url
                 };

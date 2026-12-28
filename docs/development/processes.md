@@ -188,17 +188,21 @@ restarts. The same limit applies if both brain and guard die, or the guard dies 
 it can send the token.
 
 The macOS `Job` keeps custody of leaf workers, the speech and screen workers, which start no
-descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
-under the edition's helpers lock (below), and it starts only the brain's own image with one
-argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
+descendants. It isn't a kernel tier. Outside test builds only the helpers' job, made
+under the edition's helpers lock (below), starts workers, and only the brain's own image with one
+argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. A voice worker also
+gets a job of its own (`Job::own`): both jobs hold the same child, so either can end it, and ending
+the voice's leaves the other workers alone. macOS can't cap how many processes run in a job, so
+unlike Windows' one-process job this one only ends its worker and confirms the exit. `Job::limited`
+still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
 `platform::DISPLAY_CAPTURE` is on, so the screen worker starts; `platform::MAC_SPEECH` is off.
 A drawing replay opens no gate, so no screen worker starts under it: its pictures are
 generated, and a real worker there would capture the real screen. A
-spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
-unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
+spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
+workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
 descriptor; the helpers' job also passes an admission socket on 3 and the helpers lock on 4.
@@ -221,9 +225,11 @@ reaped or lost, so one child that survives its kill never holds up another's rea
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
 `retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
-and `shut_down` refuse new workers for good, then are it with five seconds, and report any child
-that couldn't be killed or wasn't reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
-registered child has been seen reaped.
+refuses new workers for good, then is it with five seconds, and reports any child
+that couldn't be killed or wasn't reaped, never an empty job. `shut_down`, which ends a voice's own
+job, also waits for a start under way inside those five seconds: once it succeeds, nothing appears
+after it. If it fails, that start may still make a worker, which is ended as it registers.
+`all_reaped` takes one fresh look and succeeds only once every registered child has been seen reaped.
 
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,
@@ -306,7 +312,8 @@ unavailable, not that a leaf is alive.
   (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
   since the first offer can go out before the gate opens.
   An enabled speech start registers only after ordinary admission, never during erase
-  maintenance or drawing replay. It uses the job's own admitted image. The gate hands its result to the
+  maintenance or drawing replay. It uses the job's own admitted image, and `platform::MAC_SPEECH`
+  says which speech workers it brings. The gate hands its result to the
   [existing brain](voice.md#the-installer), not to the connection that happened to be open.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
@@ -331,7 +338,7 @@ the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
 
-For dormant [verified key entry](accounts.md), `kumochi-process` checks both Windows
+For [verified key entry](accounts.md), `kumochi-process` checks both Windows
 process tokens at admission using the peer handle from the image check. It retains only
 the same-logon verdict. The shell drops the process handle; the brain still needs its
 shell handle to watch for exit. This adds no handshake or authority over the peer.
@@ -391,7 +398,8 @@ and are `Interrupted` after.
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
   loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
-  voice, runs in a one-process job of its own nested in the brain job.
+  voice, runs in a one-process job of its own nested in the brain job. The Mac's job for it has no
+  such limit.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. It
   runs only once the user installs that voice. A kind can set a process limit, and this one's is 1:
   the supervisor starts it in its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
@@ -629,7 +637,8 @@ Each supplies its own checks and fonts. If fonts are missing, Windows can still 
 shapes; the Mac helper refuses the drawing.
 
 The disabled shell adapter refuses Release. It starts the fixed nested Dev helper in a new
-session with an empty environment, two one-way sockets and null stderr. It checks the live
+session with an empty environment, two one-way sockets, null stderr and a read-only lock on
+descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it. It checks the live
 IDs, common Apple Development team, hardened runtime, exact grants and footprint before
 handing out either socket. A refusal needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
@@ -675,8 +684,20 @@ grace still apply. Only a timely reply and clean exit count. Ending wakes both s
 If the Mac shell loses custody of the child, can't start its owner thread and still can't
 confirm exit after 2 s, or can't start the slot's exit waiter, it keeps the drawing slot
 until restart. Further diagrams stay as code.
-Erase needs an edition lock and must stay incomplete while a worker
-holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+
+#### Picture work and Delete everything
+
+The Mac reader and its caller share a read-only lock on `<DATA_DIR>.pictures.lock` in
+Application Support. The reader keeps its share through a late read and the caller through
+sealing. Every drawing or sealing child inherits its own shared lock at spawn. Last close
+releases it, not cancellation, the caller's deadline or the death of the shell.
+
+On startup and Try again, the brain needs the exclusive lock before either a sweep or a
+retry of marker removal. A stopped orphan that never exits keeps deletion incomplete until
+it exits or the Mac shuts down. No attempt waits for a worker or signals an old PID.
+Like the helpers lock, the empty file stays after deletion so overlapping opens always meet
+at one file. The lock coordinates cooperating processes, not another writer replacing it
+between launches. [Container removal](mac-dev-bundle.md#picture-helper-container) is separate.
 
 ### Resource command receipts
 

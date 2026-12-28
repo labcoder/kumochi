@@ -728,7 +728,7 @@ index 5f356aa..d138d3c 100644
              match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                  power_preference: wgpu::PowerPreference::HighPerformance,
 diff --git a/src/lib.rs b/src/lib.rs
-index 43bac73..0056503 100644
+index 43bac73..3218fe3 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,5 @@
@@ -763,7 +763,7 @@ index 43bac73..0056503 100644
      /// environment is several times the size of every other message, and
      /// it changes rarely.
      Environment(Box<Environment>),
-+    /// The platform's answers to `pick_path_for` ([`EngineControl::set_pick_backend`]).
++    /// The platform's answers to `pick_paths_for` ([`EngineControl::set_pick_backend`]).
 +    PickBackend(nsh_core::file_dialog::PickBackend),
      /// The platform found no GPU to draw shader views with
      /// ([`EngineControl::shaders_unavailable`]).
@@ -791,7 +791,7 @@ index 43bac73..0056503 100644
          let _ = self.tx.send(Message::Environment(Box::new(environment)));
      }
  
-+    /// The platform shows the file dialogs of `pick_path_for`, answering through `backend`
++    /// The platform shows the file dialogs of `pick_paths_for`, answering through `backend`
 +    /// ([`nsh_core::file_dialog::PickTicket::start`] takes the same one).
 +    pub fn set_pick_backend(&self, backend: nsh_core::file_dialog::PickBackend) {
 +        let _ = self.tx.send(Message::PickBackend(backend));
@@ -1270,7 +1270,7 @@ index 0000000..067f5b3
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..8eddf37 100644
+index f78dae3..23c168f 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -1404,7 +1404,7 @@ index f78dae3..8eddf37 100644
                  Ok((device, queue)) => {
                      opened = Some((instance, adapter, device, queue));
                      break;
-@@ -294,16 +311,63 @@ impl Renderer {
+@@ -294,16 +311,66 @@ impl Renderer {
              }
          }
          let Some((_instance, adapter, device, queue)) = opened else {
@@ -1442,11 +1442,14 @@ index f78dae3..8eddf37 100644
 +                label: Some("nsh shaders"),
 +                // Limit Direct3D 12's descriptor heap (default: a million).
 +                required_limits: wgpu::Limits {
-+                    max_non_sampler_bindings: 65_536,
++                    max_non_sampler_bindings: 4_096,
 +                    ..wgpu::Limits::downlevel_webgl2_defaults()
 +                }
 +                .using_resolution(adapter.limits()),
-+                memory_hints: wgpu::MemoryHints::MemoryUsage,
++                // Direct3D 12 charges each allocator block in full: take the smallest wgpu allows.
++                memory_hints: wgpu::MemoryHints::Manual {
++                    suballocated_device_memory_block_size: 4 << 20..64 << 20,
++                },
 +                ..Default::default()
 +            }),
 +        )
@@ -1469,7 +1472,7 @@ index f78dae3..8eddf37 100644
          let entry = |binding| wgpu::BindGroupLayoutEntry {
              binding,
              // The vertex stage reads `nsh.size` and `nsh.overflow`.
-@@ -363,7 +427,9 @@ impl Renderer {
+@@ -363,7 +430,9 @@ impl Renderer {
                  immediate_size: 0,
              })
          });
@@ -1480,7 +1483,7 @@ index f78dae3..8eddf37 100644
              device,
              queue,
              format,
-@@ -375,11 +441,11 @@ impl Renderer {
+@@ -375,11 +444,11 @@ impl Renderer {
              worker: OnceLock::new(),
              #[cfg(target_vendor = "apple")]
              submitter: OnceLock::new(),
@@ -1496,7 +1499,7 @@ index f78dae3..8eddf37 100644
      }
  
      /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
-@@ -388,12 +454,19 @@ impl Renderer {
+@@ -388,12 +457,19 @@ impl Renderer {
      /// wait for. A backend sends the renderer back to its main thread;
      /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
      pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
@@ -1517,7 +1520,7 @@ index f78dae3..8eddf37 100644
                  if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                      done(renderer);
                  }
-@@ -826,6 +899,10 @@ struct Bindings {
+@@ -826,6 +902,10 @@ struct Bindings {
      layout: usize,
      /// The uniforms' size it was made for.
      size: u32,
@@ -1528,7 +1531,7 @@ index f78dae3..8eddf37 100644
  }
  
  /// The clock of `nsh.time`: seconds while it runs, kept while it is paused.
-@@ -865,9 +942,8 @@ pub struct ShaderView {
+@@ -865,9 +945,8 @@ pub struct ShaderView {
      layer: Option<Arc<ShaderLayer>>,
      /// The uniforms with the animated slots written in.
      words: Vec<u32>,
@@ -1540,7 +1543,7 @@ index f78dae3..8eddf37 100644
      /// `None` until the platform first supplies its geometry.
      layout: Option<(Size<Points>, f32)>,
      clock: Clock,
-@@ -897,6 +973,20 @@ pub struct ShaderView {
+@@ -897,6 +976,20 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -1561,7 +1564,7 @@ index f78dae3..8eddf37 100644
      /// Shows `layer` (`None`: nothing). The animated slots keep the values
      /// written into them while the program stays.
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
-@@ -922,7 +1012,6 @@ impl ShaderView {
+@@ -922,7 +1015,6 @@ impl ShaderView {
              Some(l) => self.words = l.uniforms.to_vec(),
              None => {
                  self.words.clear();
@@ -1569,7 +1572,7 @@ index f78dae3..8eddf37 100644
                  self.frames.clear_frame();
                  self.compiling = false;
              }
-@@ -1326,6 +1415,70 @@ impl ShaderView {
+@@ -1326,6 +1418,70 @@ impl ShaderView {
          self.frames.on_window()
      }
  
@@ -1640,7 +1643,7 @@ index f78dae3..8eddf37 100644
      /// Windows: the texture of the last frame collected, while its frames go
      /// to textures ([`Self::show_on_surfaces`]): premultiplied BGRA pixels,
      /// the size of the box and its overflow. A new one each time
-@@ -1353,6 +1506,10 @@ impl ShaderView {
+@@ -1353,6 +1509,10 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let _ = renderer.device.poll(wgpu::PollType::Poll);
@@ -1651,7 +1654,7 @@ index f78dae3..8eddf37 100644
          self.frames.collect()
      }
  
-@@ -1385,6 +1542,15 @@ impl ShaderView {
+@@ -1385,6 +1545,15 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let collected = self.collect_frame(renderer);
@@ -1667,7 +1670,7 @@ index f78dae3..8eddf37 100644
          if !self.active() {
              self.dirty = false;
              self.compiling = false;
-@@ -1400,6 +1566,9 @@ impl ShaderView {
+@@ -1400,6 +1569,9 @@ impl ShaderView {
          #[cfg(target_os = "android")]
          self.frames
              .configure_window(&renderer.adapter, &renderer.device, width, height);
@@ -1677,7 +1680,7 @@ index f78dae3..8eddf37 100644
          let Some(format) =
              self.frames
                  .surface_format(&renderer.device, renderer.format, width, height)
-@@ -1426,31 +1595,29 @@ impl ShaderView {
+@@ -1426,31 +1598,29 @@ impl ShaderView {
          {
              self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
          }
@@ -1725,7 +1728,7 @@ index f78dae3..8eddf37 100644
          {
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("nsh shader"),
-@@ -1477,7 +1644,6 @@ impl ShaderView {
+@@ -1477,7 +1647,6 @@ impl ShaderView {
              Some(&|frame| renderer.submit(frame)),
              destination,
              encoder,
@@ -1733,7 +1736,7 @@ index f78dae3..8eddf37 100644
          );
          self.dirty = false;
          let revision = layer.source_revision;
-@@ -1485,8 +1651,7 @@ impl ShaderView {
+@@ -1485,8 +1654,7 @@ impl ShaderView {
              self.drawn_revision = revision;
              self.first_frame = Some(revision);
          }
@@ -1743,7 +1746,7 @@ index f78dae3..8eddf37 100644
      }
  
      /// The source revision whose first frame [`Self::render`] drew since the
-@@ -1637,13 +1802,11 @@ fn bindings(
+@@ -1637,13 +1805,11 @@ fn bindings(
          group,
          layout,
          size,
@@ -1759,7 +1762,7 @@ index f78dae3..8eddf37 100644
  /// Writes `words` into `bytes`, four bytes each.
  fn write_words(bytes: &mut [u8], words: &[u32]) {
      for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-@@ -1651,37 +1814,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
+@@ -1651,37 +1817,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
      }
  }
  
@@ -1836,7 +1839,7 @@ index f78dae3..8eddf37 100644
  }
  
  /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
-@@ -1703,6 +1875,16 @@ mod tests {
+@@ -1703,6 +1878,16 @@ mod tests {
  
      use super::*;
  
@@ -1853,7 +1856,7 @@ index f78dae3..8eddf37 100644
      fn layer(source: &str, uniforms: &[(&str, UniformValue)]) -> Arc<ShaderLayer> {
          let values: Vec<_> = uniforms
              .iter()
-@@ -1752,31 +1934,6 @@ mod tests {
+@@ -1752,31 +1937,6 @@ mod tests {
          assert_eq!(lookup(&mut view, Pipeline::Refused), None);
      }
  
@@ -1885,7 +1888,7 @@ index f78dae3..8eddf37 100644
      #[test]
      fn an_animated_slot_dirties_the_view_only_when_its_words_change() {
          let mut view = ShaderView::default();
-@@ -1812,7 +1969,7 @@ mod tests {
+@@ -1812,7 +1972,7 @@ mod tests {
      /// An animated frame's main-thread work on its uniforms: a slot moved
      /// and the frame's writes, before (the uniforms copied to compare, a
      /// list of two writes with bytes of their own) and after (the slot's
@@ -1894,7 +1897,7 @@ index f78dae3..8eddf37 100644
      /// `cargo test --release -p nsh-engine --features shader --lib
      /// bench_animated_frame_writes -- --ignored --nocapture`.
      #[test]
-@@ -1844,6 +2001,8 @@ mod tests {
+@@ -1844,6 +2004,8 @@ mod tests {
                  Points::ZERO,
              )
          };
@@ -1903,7 +1906,7 @@ index f78dae3..8eddf37 100644
          let start = Instant::now();
          for i in 0..FRAMES {
              let before = view.words.clone();
-@@ -1854,12 +2013,14 @@ mod tests {
+@@ -1854,12 +2016,14 @@ mod tests {
              black_box((changed, writes));
          }
          let before = start.elapsed();
@@ -1921,7 +1924,7 @@ index f78dae3..8eddf37 100644
          }
          let after = start.elapsed();
          let each = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(FRAMES);
-@@ -1939,6 +2100,82 @@ mod tests {
+@@ -1939,6 +2103,82 @@ mod tests {
          assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
      }
  
@@ -2004,7 +2007,7 @@ index f78dae3..8eddf37 100644
      #[test]
      fn time_runs_and_pauses() {
          let Some(renderer) = Renderer::new(PixelFormat::Bgra) else {
-@@ -2719,6 +2956,39 @@ mod tests {
+@@ -2719,6 +2959,39 @@ mod tests {
          }
      }
  
@@ -2044,7 +2047,7 @@ index f78dae3..8eddf37 100644
      fn adapter_info(
          backend: wgpu::Backend,
          vendor: u32,
-@@ -2842,6 +3112,234 @@ mod tests {
+@@ -2842,6 +3115,234 @@ mod tests {
          Some(renderer)
      }
  
@@ -2279,7 +2282,7 @@ index f78dae3..8eddf37 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3405,19 @@ mod tests {
+@@ -2907,6 +3408,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");

@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
     KeyStageId, KeyStagePlan, KeyView, RepoName, UserCode,
 };
 use kumochi_scene::text::Bounded;
-use kumochi_shell_core::connections::{Connections, Provider, Status, Surface};
+use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::link::{LinkHandle, LinkState};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
@@ -31,8 +31,7 @@ use nsh_core::{
 
 use super::super::tests::settings_at;
 use super::{
-    ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Projection, ReadKey, Session, Shell,
-    Visit, WriteKey,
+    ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Projection, Session, Shell, Visit,
 };
 use crate::platform::app::app_capabilities;
 use crate::platform::erase::{Page, Press};
@@ -62,6 +61,27 @@ fn with_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     }
     assert!(shell.panel().is_some_and(|panel| panel.activated));
     (shell, controls)
+}
+
+pub(crate) fn bound_key(
+    owner: &Arc<()>,
+) -> (
+    super::KeyBinding,
+    impl Fn(Input) -> Projection + use<>,
+    Receiver<ControlToBrain>,
+) {
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    let binding = bind_key(&mut shell, owner, now);
+    let shell = RefCell::new(shell);
+    let send = move |input| {
+        let mut shell = shell.borrow_mut();
+        let now = Instant::now();
+        shell.connections_input(PANEL, input, now);
+        shell.connections_settle(now);
+        shell.connections.last.clone()
+    };
+    (binding, send, controls)
 }
 
 fn publish(shell: &mut Shell, settings: Settings, now: Instant) {
@@ -272,8 +292,13 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
     let text = words(&empty);
     assert_eq!(
         text.iter().filter(|&&word| word == "Not connected").count(),
-        4
+        3
     );
+    assert!(text.contains(
+        &"Kumochi checks the key with Anthropic before saving it and each time Kumochi starts."
+    ));
+    assert!(text.contains(&"Submit"));
+    assert!(!text.contains(&"Paste"));
     for row in ["ChatGPT plan", "Claude plan", "Anthropic API key", "GitHub"] {
         assert!(text.contains(&row), "missing {row}");
     }
@@ -578,6 +603,100 @@ fn a_lost_or_replaced_connection_closes_the_disconnect_question() {
 }
 
 #[test]
+fn verified_entry_projects_the_authoritative_key_and_blocks_actions_while_saving() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    use kumochi_shell_core::connections::Taken;
+
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+    shell.apply(LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic: KeyView::Ready,
+            anthropic_revision: Some(1),
+            claude_code: ClaudeCodeView::NotFound,
+        },
+    });
+    shell.connections_settle(now);
+    let saved = shell.connections.last.inline.expect("inline entry");
+    assert_eq!(saved.view, KeyView::Ready);
+    assert_eq!(saved.revision, Some(1));
+    assert!(shell.connections.last.admission.is_some());
+    let host = Arc::new(());
+    let (ticket, mut frame) = shell
+        .connections
+        .model
+        .lend_key(
+            &shell.link,
+            shell.session.as_ref().unwrap(),
+            Arc::downgrade(&host),
+            now,
+        )
+        .unwrap();
+    frame.as_mut()[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+    shell
+        .connections
+        .model
+        .key_returned(&ticket, Taken::Draft(frame, MARKER.len()), now);
+    for outcome in [KeyCheckOutcome::ReadyToSubmit, KeyCheckOutcome::Checked] {
+        shell.apply(LinkEvent::KeyStage {
+            generation: 1,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
+        });
+    }
+    shell.connections_settle(now);
+    assert_eq!(
+        shell.connections.last.inline.unwrap().attempt,
+        Some((1, KeyCheckOutcome::Checked))
+    );
+    assert_eq!(shell.connections.last.rows[2].actions, []);
+    assert!(
+        !shell
+            .accounts()
+            .settled(kumochi_protocol::message::ConnectionKind::AnthropicKey)
+    );
+    assert!(matches!(
+        sent(&controls).last(),
+        Some(ControlToBrain::Connection(
+            ConnectionOp::CommitAnthropicKey { request: 1 }
+        ))
+    ));
+}
+
+fn bind_key(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::KeyBinding {
+    let visit = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
+    shell.apply(key_row(KeyView::Missing));
+    shell.connections_settle(now);
+    let (tx, rx) = async_channel::bounded(1);
+    shell.connections_input(
+        PANEL,
+        Input::BindKey(
+            visit,
+            shell.connections.last.admission.clone().unwrap(),
+            Arc::downgrade(owner),
+            tx,
+        ),
+        now,
+    );
+    let (_, binding) = rx.try_recv().unwrap();
+    binding
+}
+
+fn lend(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::Loan {
+    let binding = bind_key(shell, owner, now);
+    shell.owed.clear();
+    let (tx, rx) = async_channel::bounded(1);
+    shell.connections_input(PANEL, Input::LendKey(binding, tx), now);
+    shell.connections_settle(now);
+    rx.try_recv().unwrap()
+}
+
+#[test]
 fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     use std::sync::Arc;
 
@@ -600,14 +719,13 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
         );
         rx.try_recv().ok()
     };
+    shell.connections.set_session(None);
+    shell.connections.set_session(Some(1));
+    shell.connections_settle(now);
     assert!(ask(&mut shell, visit.clone()).is_none());
-    shell.connections.last.inline = Some(super::Inline {
-        removal: kumochi_shell_core::key_paste::Removal::None,
-        failure: None,
-        view: KeyView::Missing,
-        revision: None,
-        attempt: None,
-    });
+    shell.connections.model.admit_key_entry_for_test();
+    shell.apply(key_row(KeyView::Missing));
+    shell.connections_settle(now);
     assert!(ask(&mut shell, Visit::default()).is_none());
     let (host, binding) = ask(&mut shell, visit.clone()).expect("current host");
     assert_eq!(host, PANEL);
@@ -616,6 +734,8 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     shell.connections.set_session(None);
     assert!(!binding.live());
     shell.connections.set_session(Some(1));
+    shell.connections.model.admit_key_entry_for_test();
+    shell.connections_settle(now);
     let (tx, rx) = async_channel::bounded(1);
     shell.connections_input(
         PANEL,
@@ -846,110 +966,258 @@ fn a_listed_local_model_is_a_model_to_think_with_and_names_the_chip() {
 
 #[test]
 fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    use kumochi_shell_core::connections::Taken;
+
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);
-    shell.connections.model.admit_key_paste();
-    shell.apply(key_row(KeyView::Missing));
-    let host = PANEL;
-    let visit = Visit::default();
-    shell.connections_input(host, Input::Enter(visit.clone()), now);
-    let paste = shell.connections.model.rows(now)[2]
-        .actions
-        .iter()
-        .find(|action| action.kind() == ActionKind::PasteKey)
-        .expect("the admitted Paste")
-        .clone();
-    shell.owed.clear();
-    shell.connections_input(host, Input::Press(visit.clone(), paste.clone()), now);
-    let owed = std::mem::take(&mut shell.owed);
-    let debug = format!("{owed:?}");
-    let [
-        Owed::Next(Next::ReadKey(ReadKey(read))),
-        Owed::Next(Next::Wake(deadline)),
-    ] = <[Owed; 2]>::try_from(owed).expect("a read and its wake")
-    else {
-        panic!("expected ReadKey then Wake, got {debug}");
-    };
-    assert_eq!(deadline, now + Duration::from_secs(30));
-    assert_eq!(read.attempt().deadline, deadline);
-    shell.connections_input(host, Input::Press(visit, paste), now);
-    assert!(shell.owed.is_empty(), "one read per press");
-
-    let pasted = NativeEvent::KeyClipboard(read.attempt(), Ok(marked().into()));
-    assert_eq!(format!("{pasted:?}"), "KeyClipboard");
-    assert_unmarked(&format!("{pasted:?}"));
-    shell.native(pasted, now);
+    let owner = Arc::new(());
+    let mut loan = lend(&mut shell, &owner, now);
+    assert!(shell.owed.iter().any(
+        |owed| matches!(owed, Owed::Next(Next::Wake(by)) if *by == now + Duration::from_secs(30))
+    ));
     assert_eq!(
-        controls.try_recv(),
-        Ok(ControlToBrain::Connection(
-            ConnectionOp::BeginAnthropicKeyStage {
-                request: 1,
-                len: 100
-            }
-        ))
+        shell.connections.last.inline.unwrap().access,
+        super::KeyAccess::Checking
     );
-    assert!(controls.is_empty());
-
-    shell.owed.clear();
-    shell.apply(LinkEvent::KeyStage {
+    loan.frame.as_mut()[..100].copy_from_slice(marked().as_bytes());
+    let taken = Taken::Draft(loan.frame, 100);
+    assert_unmarked(&format!("{taken:?}"));
+    loan.answer.try_send(Some(taken)).unwrap();
+    let submit = now + Duration::from_millis(5);
+    shell.connections_input(PANEL, Input::KeyReturned, submit);
+    shell.connections_settle(submit);
+    assert!(shell.owed.iter().any(
+        |owed| matches!(owed, Owed::Next(Next::Wake(by)) if *by == submit + Duration::from_secs(30))
+    ));
+    assert!(matches!(
+        sent(&controls).as_slice(),
+        [ControlToBrain::Connection(
+            ConnectionOp::BeginAnthropicKeyCheck { request: 1, .. }
+        )]
+    ));
+    let reply = |outcome| LinkEvent::KeyStage {
         generation: 1,
-        reply: ControlToShell::AnthropicKeyStage {
+        reply: ControlToShell::AnthropicKeyCheck {
             request: 1,
-            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+            outcome,
+        },
+    };
+    shell.apply(reply(KeyCheckOutcome::ReadyToSubmit));
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::Connection(
+            ConnectionOp::SubmitAnthropicKey { request: 1 }
+        )]
+    );
+    shell.apply(reply(KeyCheckOutcome::Checked));
+    shell.apply(reply(KeyCheckOutcome::Checked));
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::Connection(
+            ConnectionOp::CommitAnthropicKey { request: 1 }
+        )]
+    );
+    shell.apply(reply(KeyCheckOutcome::Committed(1)));
+    shell.connections_settle(submit);
+    assert_eq!(shell.connections.last.inline.unwrap().revision, None);
+    shell.apply(LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic: KeyView::Ready,
+            anthropic_revision: Some(1),
+            claude_code: ClaudeCodeView::NotFound,
         },
     });
-    let debug = format!("{:?}", shell.owed);
-    assert_unmarked(&debug);
-    let job = shell
-        .owed
-        .drain(..)
-        .find_map(|owed| match owed {
-            Owed::Next(Next::WriteKey(WriteKey(job))) => Some(job),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("the plan owes a write: {debug}"));
-    assert!(debug.contains("WriteKey"), "{debug}");
-
-    let written = NativeEvent::KeyWritten(job.simulate_write(now));
-    assert_eq!(format!("{written:?}"), "KeyWritten");
-    shell.native(written, now);
-    assert_eq!(
-        controls.try_recv(),
-        Ok(ControlToBrain::Connection(
-            ConnectionOp::AnthropicKeyStaged { plan: PLAN }
-        ))
-    );
+    shell.connections_settle(submit);
+    let key = shell.connections.last.inline.unwrap();
+    assert_eq!((key.revision, key.attempt), (Some(1), None));
+    assert_unmarked(&format!("{:?}", shell.owed));
     assert!(controls.is_empty());
+}
+
+#[test]
+fn a_lost_or_stale_loan_cannot_supply_the_next_draft() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    let owner = Arc::new(());
+    let binding = bind_key(&mut shell, &owner, now);
+    let ask = |shell: &mut Shell| {
+        let (tx, rx) = async_channel::bounded(1);
+        shell.connections_input(PANEL, Input::LendKey(binding.clone(), tx), now);
+        shell.connections_settle(now);
+        rx.try_recv().ok()
+    };
+    let first = ask(&mut shell).unwrap();
+    assert!(ask(&mut shell).is_none());
+    drop(first);
+    shell.connections_settle(now);
+    assert_eq!(
+        shell.connections.last.inline.unwrap().attempt,
+        Some((1, KeyCheckOutcome::Unverified))
+    );
+    let next = ask(&mut shell).unwrap();
+    shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+    shell.connections_settle(now);
+    assert!(!next.ticket.live());
+    assert!(ask(&mut shell).is_none());
+    assert!(controls.is_empty());
+}
+
+#[test]
+fn only_the_submitting_host_can_cancel_and_quit_retires_before_a_late_check() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    use kumochi_shell_core::connections::Taken;
+    use kumochi_shell_core::escape::Panel;
+    let now = Instant::now();
+    for end in ["escape", "field", "visit", "quit", "unmount"] {
+        let (mut shell, controls) = with_panel(now);
+        let owner = Arc::new(());
+        let mut loan = lend(&mut shell, &owner, now);
+        loan.frame.as_mut()[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+        loan.answer
+            .try_send(Some(Taken::Draft(loan.frame, MARKER.len())))
+            .unwrap();
+        shell.connections_settle(now);
+        let reply = |outcome| LinkEvent::KeyStage {
+            generation: 1,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
+        };
+        shell.apply(reply(KeyCheckOutcome::ReadyToSubmit));
+        assert_eq!(sent(&controls).len(), 2);
+        shell.escape(Panel::Closed, now);
+        assert!(loan.ticket.live());
+        match end {
+            "escape" => assert!(!shell.escape(Panel::Open, now)),
+            "field" => shell.connections_input(PANEL, Input::CancelKey(loan.ticket.clone()), now),
+            "visit" => shell.connections_input(PANEL, Input::Enter(Visit::default()), now),
+            "quit" => {
+                shell.ask_quit();
+            }
+            _ => drop(owner),
+        }
+        shell.apply(reply(KeyCheckOutcome::Checked));
+        assert!(!loan.ticket.live(), "{end}");
+        assert_eq!(
+            sent(&controls),
+            [ControlToBrain::Connection(
+                ConnectionOp::CancelAnthropicKeyCheck { request: 1 }
+            )],
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn only_a_check_cancelled_by_another_app_is_reported_when_the_panel_reopens() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    use kumochi_shell_core::connections::Taken;
+    let now = Instant::now();
+    for end in ["blur", "escape", "close", "committed"] {
+        let (mut shell, controls) = with_panel(now);
+        let owner = Arc::new(());
+        let mut loan = lend(&mut shell, &owner, now);
+        loan.frame.as_mut()[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+        loan.answer
+            .try_send(Some(Taken::Draft(loan.frame, MARKER.len())))
+            .unwrap();
+        shell.connections_settle(now);
+        let reply = |outcome| LinkEvent::KeyStage {
+            generation: 1,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
+        };
+        shell.apply(reply(KeyCheckOutcome::ReadyToSubmit));
+        if end == "committed" {
+            shell.apply(reply(KeyCheckOutcome::Checked));
+        } else if end == "escape" {
+            shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+        } else if end == "close" {
+            shell.connections_input(
+                PANEL,
+                Input::Leave(
+                    shell.connections.visits[PANEL.index()]
+                        .as_ref()
+                        .unwrap()
+                        .1
+                        .clone(),
+                ),
+                now,
+            );
+        }
+        shell.native(
+            NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+            now,
+        );
+        shell.connections_settle(now);
+        drop(owner);
+        assert_eq!(
+            sent(&controls)
+                .iter()
+                .filter(|op| matches!(
+                    op,
+                    ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { .. })
+                ))
+                .count(),
+            usize::from(end != "committed")
+        );
+        shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+        shell.native(NativeEvent::OpenTyping, now);
+        for event in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+            shell.native(NativeEvent::Typing(event), now);
+        }
+        let visit = Visit::default();
+        shell.connections_input(Host::Panel(2), Input::Enter(visit.clone()), now);
+        shell.connections_settle(now);
+        let attempt = shell.connections.last.inline.unwrap().attempt;
+        assert_eq!(
+            attempt,
+            match end {
+                "blur" => Some((1, KeyCheckOutcome::Unverified)),
+                "committed" => Some((1, KeyCheckOutcome::Checked)),
+                _ => None,
+            },
+            "{end}"
+        );
+        if end == "blur" {
+            shell.connections_input(Host::Panel(2), Input::Leave(visit), now);
+            shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+            shell.connections_settle(now);
+            assert_eq!(shell.connections.last.inline.unwrap().attempt, None);
+        }
+    }
 }
 
 #[test]
 fn settle_expires_a_paste_at_its_deadline() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);
-    shell.connections.model.admit_key_paste();
-    shell.apply(key_row(KeyView::Missing));
-    let host = PANEL;
-    let visit = Visit::default();
-    shell.connections_input(host, Input::Enter(visit.clone()), now);
-    let paste = shell.connections.model.rows(now)[2].actions[0].clone();
-    assert_eq!(paste.kind(), ActionKind::PasteKey);
-    shell.connections_input(host, Input::Press(visit, paste), now);
+    let owner = Arc::new(());
+    let loan = lend(&mut shell, &owner, now);
     let deadline = now + Duration::from_secs(30);
     shell.connections_settle(
         deadline
             .checked_sub(Duration::from_nanos(1))
             .expect("just before the deadline"),
     );
-    assert_eq!(shell.connections.last.rows[2].status, Status::Checking);
-    shell.connections_settle(deadline);
-    let row = &shell.connections.last.rows[2];
+    assert!(loan.ticket.live());
     assert_eq!(
-        (row.provider, row.status),
-        (Provider::ClaudeKey, Status::Failed)
+        shell.connections.last.inline.unwrap().access,
+        super::KeyAccess::Checking
     );
+    shell.connections_settle(deadline);
+    assert!(!loan.ticket.live());
+    let key = shell.connections.last.inline.unwrap();
+    assert_eq!(key.access, super::KeyAccess::Editable);
     assert_eq!(
-        paste_kinds(&shell.connections.model, deadline),
-        [ActionKind::PasteKey]
+        key.attempt,
+        Some((1, kumochi_protocol::message::KeyCheckOutcome::Unverified))
     );
     assert!(controls.is_empty(), "an expired read sends nothing");
 }
@@ -1027,37 +1295,25 @@ fn a_key_write_in_flight_holds_delete_everything() {
     shell.apply(settings_at(1, DockPosition::Center));
     shell.apply(key_row(KeyView::Missing));
     let visit = Visit::default();
-    shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
+    shell.connections_input(PANEL, Input::Enter(visit), now);
     let paste = shell.connections.model.rows(now)[2].actions[0].clone();
     assert_eq!(paste.kind(), ActionKind::PasteKey);
     shell.owed.clear();
-    shell.connections_input(PANEL, Input::Press(visit, paste), now);
-    let read = shell
-        .owed
-        .drain(..)
-        .find_map(|owed| match owed {
-            Owed::Next(Next::ReadKey(ReadKey(read))) => Some(read),
-            _ => None,
-        })
-        .expect("the press owes a read");
-    shell.native(
-        NativeEvent::KeyClipboard(read.attempt(), Ok(marked().into())),
-        now,
-    );
-    shell.apply(LinkEvent::KeyStage {
-        generation: 1,
-        reply: ControlToShell::AnthropicKeyStage {
-            request: 1,
-            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
-        },
-    });
-    let job = shell
-        .owed
-        .drain(..)
-        .find_map(|owed| match owed {
-            Owed::Next(Next::WriteKey(WriteKey(job))) => Some(job),
-            _ => None,
-        })
+    let model = &mut shell.connections.model;
+    let read = model.paste(&paste, now).expect("the press owes a read");
+    model.key_clipboard_read(read.attempt(), Ok(marked().into()), now, |_| true);
+    let job = model
+        .receive(
+            &LinkEvent::KeyStage {
+                generation: 1,
+                reply: ControlToShell::AnthropicKeyStage {
+                    request: 1,
+                    result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+                },
+            },
+            now,
+            |_| true,
+        )
         .expect("the plan owes a write");
     sent(&controls);
 
@@ -1070,7 +1326,14 @@ fn a_key_write_in_flight_holds_delete_everything() {
         "nothing is sent while the key is written"
     );
 
-    shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+    shell
+        .connections
+        .model
+        .key_written(&job.simulate_write(now), now, |message| {
+            shell
+                .link
+                .send_control(shell.session.as_ref().unwrap(), message)
+        });
     assert_eq!(
         sent(&controls),
         [ControlToBrain::Connection(

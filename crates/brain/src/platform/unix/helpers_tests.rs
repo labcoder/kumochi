@@ -9,14 +9,22 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::SpokenLanguage::Spanish;
+use tokio::sync::mpsc::UnboundedReceiver;
+
 use super::super::mac_group::Group;
-use super::tests::exited_within;
-use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
+use super::tests::{exists, exited_within, gone_within};
+use super::{
+    Child, Custody, HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults, lock,
+};
 use crate::runtime::Stage;
 use crate::screen::HoldClient;
+use crate::speech::SpeechError;
 use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
+use crate::voice::supertonic::Supertonic;
+use crate::voice::{LoadEvent, LoadReport, Reports};
 
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
@@ -195,7 +203,7 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
 
 #[tokio::test]
 async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
-    use crate::platform::{native_workers::late_input, speech_wire::SpeechUse};
+    use crate::platform::{SpeechMode, native_workers::late_speech, speech_wire::SpeechUse};
     use crate::speech::{DEADLINES, SpeechError, SpeechSupervisor};
 
     let idle = format!("[ \"$1\" = '{SPEECH}' ] || exit 1\n{ADMIT}exec /bin/sleep 30\n");
@@ -208,10 +216,10 @@ async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
         .unwrap();
         let (send, started) = tokio::sync::oneshot::channel();
         gate.when_open(Box::new(move |job| {
-            let input = late_input(Arc::clone(&job));
-            drop(send.send((job, input)));
+            let speech = late_speech(SpeechMode::Leaf, Arc::clone(&job));
+            drop(send.send((job, speech)));
         }));
-        let (job, (input, mut reports)) =
+        let (job, ((input, mut reports), _voice)) =
             tokio::time::timeout(BOUND, started).await.unwrap().unwrap();
         assert_eq!(input.is_some(), admitted);
         if admitted {
@@ -242,6 +250,296 @@ async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
             tokio::task::spawn_blocking(move || retire.retire_by(Instant::now() + BOUND));
         assert_eq!(joined(job, retiring).await, Stage::Confirmed);
         drop(input);
+    }
+}
+
+#[tokio::test]
+async fn refusal_on_each_load_spends_one_retry_then_shows_the_load_failure() {
+    use kumochi_protocol::message::{ErrorKey, PartState};
+    use kumochi_protocol::voice::VoicePart::SpeechInput;
+
+    use crate::platform::{SpeechMode, native_workers::late_speech};
+    use crate::voice::LoadEvent;
+    use crate::voice::installer::Durable::{Absent, Installed};
+    use crate::voice::installer::{Effect, Installer};
+
+    let (_scratch, path, image) = fixture(
+        "speech-refusal",
+        &format!("{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 70\n"),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image, LeafLaunch::fixture()).unwrap());
+    let ((input, mut reports), _voice) = late_speech(SpeechMode::Leaf, Arc::clone(&job));
+    let input = input.unwrap();
+    let (mut installer, mut effects) = Installer::start(
+        [Installed, Absent, Absent, Absent],
+        [Ok(true); 4],
+        [true, false, false, false],
+        &[],
+        true,
+    );
+    for _ in 0..2 {
+        let [Effect::Load { part, ask }] = effects[..] else {
+            panic!("expected one input load");
+        };
+        assert_eq!(part, SpeechInput);
+        input.load(PathBuf::new(), ask);
+        let report = tokio::time::timeout(BOUND, reports.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((report.ask, report.event), (ask, LoadEvent::Lost));
+        effects = installer.reported(SpeechInput, report);
+    }
+    assert_eq!(effects, []);
+    assert_eq!(
+        installer.view().speech_input,
+        PartState::Failed {
+            key: ErrorKey::VoiceLoad,
+            installed: true
+        }
+    );
+    drop(input);
+    tokio::task::spawn_blocking(move || job.terminate())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+const WORDS: &str = "Hola.";
+
+/// A leaf that takes a voice's load and then runs `rest`, with the lengths of the requests the brain
+/// sends it and the replies it can `cat`. It records its pid in `pids` before it's admitted, so the
+/// pids are in the order the workers started.
+fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
+    use crate::platform::speech_wire::{SpeechReply, SpeechRequest};
+    use crate::speech::Speech;
+    use crate::supervise::{Kind as _, write_message};
+
+    let mut load = Vec::new();
+    let request = SpeechRequest::LoadVoice {
+        natives: PathBuf::new(),
+        models: PathBuf::new(),
+    };
+    write_message(&mut load, 1, &request, Speech::MAX_REQUEST).unwrap();
+    let mut speak = Vec::new();
+    let request = SpeechRequest::Speak {
+        text: WORDS.to_owned(),
+        language: Spanish,
+    };
+    write_message(&mut speak, 2, &request, Speech::MAX_REQUEST).unwrap();
+    let take = |bytes: usize| format!("/bin/dd bs=1 count={bytes} >/dev/null 2>/dev/null\n");
+    let leaf = fixture(
+        label,
+        &format!(
+            "cd \"${{0%/*}}\"\necho $$ >>pids\n{ADMIT}{}{}",
+            take(load.len()),
+            rest.replace("TAKE_SPEAK\n", &take(speak.len())),
+        ),
+    );
+    for (name, id, reply) in [
+        ("loaded", 1, SpeechReply::Loaded),
+        (
+            "spoken",
+            2,
+            crate::voice::supertonic::tests::spoken(44_100, 3),
+        ),
+    ] {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, id, &reply, Speech::MAX_REPLY).unwrap();
+        std::fs::write(leaf.2.with_file_name(name), bytes).unwrap();
+    }
+    leaf
+}
+
+const SPEAKS_ONCE: &str = "/bin/cat loaded\nTAKE_SPEAK\n/bin/cat spoken\nexec /bin/sleep 30\n";
+
+/// The helpers' job, whose workers each take a voice's load and speak once, and their image.
+pub(crate) fn speaking_workers(label: &str) -> (Scratch, Arc<Job>, PathBuf) {
+    let (scratch, path, image) = voice_leaf(label, SPEAKS_ONCE);
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    (scratch, Arc::new(job), image)
+}
+
+/// The pid of each worker `image` started, in order.
+pub(crate) fn pids(image: &Path) -> Vec<u32> {
+    let pids = std::fs::read_to_string(image.with_file_name("pids")).unwrap_or_default();
+    pids.lines().map(|pid| pid.parse().unwrap()).collect()
+}
+
+/// The one worker `job` holds. Its own [`Child::kill`] signals it only while it isn't reaped.
+fn only_worker(job: &Job) -> Arc<Child> {
+    let state = lock(&job.shared.state);
+    let [child] = &state.children[..] else {
+        panic!("one worker");
+    };
+    Arc::clone(child)
+}
+
+/// Whether the job has already seen every worker reaped. It only reads what the job recorded:
+/// [`Job::all_reaped`] looks again, and could reap one itself.
+fn seen_reaped(job: &Job) -> bool {
+    let state = lock(&job.shared.state);
+    let reaped = |child: &Arc<Child>| matches!(*lock(&child.status), Custody::Reaped(_));
+    state.launching == 0 && state.children.iter().all(reaped)
+}
+
+async fn report(heard: &mut UnboundedReceiver<LoadReport>) -> (u64, LoadEvent) {
+    let report = tokio::time::timeout(BOUND, heard.recv()).await;
+    let report = report.expect("an answer in time").expect("the owner runs");
+    (report.ask, report.event)
+}
+
+/// The voice is ended while it makes a sentence and a reply still holds it. Mutations: the voice
+/// joins only the helpers' job; ending it shuts that job down.
+#[tokio::test]
+async fn a_voice_and_speech_input_each_end_without_the_other() {
+    use crate::platform::{SpeechMode, native_workers::late_speech};
+
+    let (_scratch, job, image) = speaking_workers("helpers-voice");
+    let ((input, _reports), (owner, mut heard)) = late_speech(SpeechMode::Leaf, Arc::clone(&job));
+    let (input, owner) = (input.unwrap(), owner.unwrap());
+    let load = async |ask, heard: &mut UnboundedReceiver<LoadReport>| {
+        owner.load(PathBuf::new(), ask);
+        assert_eq!(report(heard).await, (ask, LoadEvent::Loaded));
+        let voice = owner.voice().ready().expect("a loaded voice");
+        let sound = voice.speak(WORDS.to_owned(), Spanish).await;
+        assert_eq!(sound, Ok(vec![2_048; 3]));
+        voice
+    };
+
+    let voice = load(7, &mut heard).await;
+    let mut sentence = std::pin::pin!(voice.speak("Adiós.".to_owned(), Spanish));
+    tokio::select! {
+        biased;
+        ended = &mut sentence => panic!("nothing answers it: {ended:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    owner.unload(7);
+    assert_eq!(report(&mut heard).await, (7, LoadEvent::Unloaded));
+    let [hearing, speaking] = pids(&image)[..] else {
+        panic!("one worker each");
+    };
+    assert!(!exists(speaking), "gone only once it was reaped");
+    assert!(exists(hearing) && !job.is_shut_down());
+    assert_eq!(sentence.await, Err(SpeechError::WorkerLost));
+
+    let voice = load(8, &mut heard).await;
+    drop(input);
+    let gone = tokio::task::spawn_blocking(move || gone_within(hearing, BOUND));
+    assert!(gone.await.unwrap());
+    assert!(voice.usable() && exists(pids(&image)[2]));
+}
+
+/// The second voice closes its output when it's asked to speak, and then can't be ended, so it's never
+/// reported lost. Mutation: report the loss before the worker is known to be gone.
+#[tokio::test]
+async fn a_killed_voice_is_lost_once_nothing_of_it_runs_and_loads_again() {
+    let leaf = "/bin/cat loaded\nTAKE_SPEAK\nexec /bin/sleep 30 >&-\n";
+    let (_scratch, path, image) = voice_leaf("helpers-voice-killed", leaf);
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let (reports, mut heard) = Reports::new();
+    let owner = Supertonic::start(image.clone(), Arc::clone(&job), reports, None);
+    owner.load(PathBuf::new(), 7);
+    assert_eq!(report(&mut heard).await, (7, LoadEvent::Loaded));
+    only_worker(&job).kill().expect("a signal");
+    assert_eq!(report(&mut heard).await, (7, LoadEvent::Lost));
+    assert!(seen_reaped(&job), "nothing of it runs");
+    assert!(owner.voice().ready().is_none());
+
+    owner.load(PathBuf::new(), 8);
+    assert_eq!(report(&mut heard).await, (8, LoadEvent::Loaded));
+    assert_eq!(job.all_reaped().unwrap_err().kind(), ErrorKind::TimedOut);
+
+    let stuck = only_worker(&job);
+    let _refused = KillRefused::new(u32::try_from(stuck.pid).unwrap());
+    let voice = owner.voice().ready().expect("a loaded voice");
+    let sound = voice.speak(WORDS.to_owned(), Spanish).await;
+    assert_eq!(sound, Err(SpeechError::WorkerLost));
+    assert_eq!(report(&mut heard).await, (8, LoadEvent::Unavailable));
+    owner.load(PathBuf::new(), 9);
+    assert_eq!(report(&mut heard).await, (9, LoadEvent::Unavailable));
+    assert!(
+        Arc::ptr_eq(&stuck, &only_worker(&job)),
+        "nothing replaced it"
+    );
+}
+
+/// Mutation: the helpers' job doesn't hold the voice's worker.
+#[tokio::test]
+async fn quitting_while_a_voice_loads_leaves_nothing_running() {
+    let (_scratch, path, image) =
+        voice_leaf("helpers-voice-quit", ": >asked\nexec /bin/sleep 30\n");
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let (reports, mut heard) = Reports::new();
+    let owner = Supertonic::start(image.clone(), Arc::clone(&job), reports, None);
+    owner.load(PathBuf::new(), 7);
+    let asked = image.with_file_name("asked");
+    let loading = async {
+        while !asked.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(BOUND, loading).await.expect("a load");
+
+    job.refuse();
+    let retire = Arc::clone(&job);
+    let retiring = tokio::task::spawn_blocking(move || retire.retire_by(Instant::now() + BOUND));
+    assert_eq!(joined(Arc::clone(&job), retiring).await, Stage::Confirmed);
+    assert_eq!(report(&mut heard).await, (7, LoadEvent::Failed));
+    assert_eq!(pids(&image).len(), 1, "nothing replaced it");
+    drop((owner, job));
+    let freed = tokio::task::spawn_blocking(move || frees_within(&path, BOUND));
+    assert!(freed.await.unwrap());
+}
+
+/// Ending a worker's own job waits for a start under way, which then leaves nothing, while the
+/// helpers' job goes on. Mutation: `shut_down` doesn't wait for the start.
+#[test]
+fn a_workers_own_job_ends_a_start_under_way() {
+    let (_scratch, path, image) = fixture("helpers-own-job", "exec /bin/sleep 30\n");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    let own = Job::own().unwrap();
+    let (entered_tx, entered) = mpsc::channel();
+    let (sent, ended) = mpsc::channel();
+    let (started, early, late) = std::thread::scope(|scope| {
+        // Dropped if this fails, before the scope waits for the paused start.
+        let (release, released) = mpsc::channel();
+        let start = scope.spawn(|| {
+            faults::SPAWN_PAUSE.set(Some((entered_tx, released)));
+            let started = Job::spawn_piped(&image, SPEECH, &[&job, &own]);
+            started.map(drop).map_err(|error| error.to_string())
+        });
+        entered.recv_timeout(BOUND).expect("a start under way");
+        scope.spawn(|| sent.send(own.shut_down().and_then(|()| job.all_reaped())));
+        let by = Instant::now() + BOUND;
+        while !own.is_shut_down() {
+            assert!(Instant::now() < by, "the shutdown never began");
+            std::thread::sleep(super::POLL);
+        }
+        let early = ended.recv_timeout(Duration::from_millis(200)).is_ok();
+        release.send(()).expect("the start waits");
+        let late = ended.recv_timeout(BOUND).expect("an answer");
+        (start.join().expect("the start"), early, late)
+    });
+    assert!(!early, "it waited for the start");
+    assert_eq!(started, Err("the job was shut down".to_owned()));
+    late.expect("the worker was reaped");
+    let (_helper, _pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).expect("another worker");
+}
+
+#[test]
+fn only_the_helpers_job_starts_a_worker_with_a_job_of_its_own() {
+    let (_scratch, path, image) = fixture("helpers-own-job-set", "exit 0\n");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    let own = Job::own().unwrap();
+    for jobs in [
+        &[&own, &job][..],
+        &[&own, &own],
+        &[&job, &job],
+        &[&job, &own, &own],
+    ] {
+        let refused = Job::spawn_piped(&image, SPEECH, jobs).map(drop);
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 }
 
@@ -453,6 +751,124 @@ fn a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped() {
         assert!(kept, "{label}: the leaf still holds the lock");
         assert!(freed, "{label}: its end frees the lock");
     }
+}
+
+fn stopped_picture_orphan(support: &Path, file: File) -> Group {
+    let script = "exec 3<&0; /bin/sh -c '
+        n=500
+        while [ ! -e stop ]; do
+            n=$((n-1)); [ $n -gt 0 ] || exit 1
+            /bin/sleep 0.02
+        done
+        kill -STOP $$
+    ' <&3 & echo $! > leaf.pid";
+    let (group, _, _) = {
+        let _spawn = crate::platform::spawn_lock();
+        Group::spawn(
+            Command::new("/bin/sh")
+                .current_dir(support)
+                .stdin(file)
+                .args(["-c", script]),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        group
+            .observe_exit(Instant::now() + BOUND)
+            .unwrap()
+            .exit_status(),
+        Some(0)
+    );
+    // Becoming an orphan can continue a stopped process group. Stop only afterwards.
+    std::fs::write(support.join("stop"), b"").unwrap();
+    let pid = std::fs::read_to_string(support.join(LEAF_PID))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(seen_within(pid, &group, |status| status == libc::SSTOP));
+    group
+}
+
+#[tokio::test]
+async fn a_stopped_picture_orphan_keeps_the_erase_owed_across_start_and_retry() {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+
+    use kumochi_protocol::constants::DATA_DIR;
+    use kumochi_protocol::message::{Category, EraseState, Remaining};
+
+    use crate::connections::vault::fake::FakeStore;
+    use crate::erase::{self, Models, Profile, Settings};
+    use crate::platform::credential::PasteStage;
+    use crate::startup::custody::SessionCustody;
+
+    if crate::test_support::ran_in_child(&format!(
+        "{HERE}a_stopped_picture_orphan_keeps_the_erase_owed_across_start_and_retry"
+    )) {
+        return;
+    }
+    let scratch = Scratch::trusted("picture-orphan");
+    let support = scratch.dir();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(support)
+        .unwrap();
+    let path = support.join(format!("{DATA_DIR}.pictures.lock"));
+    let file = kumochi_storage::admit_support(support)
+        .unwrap()
+        .share_pictures(DATA_DIR)
+        .unwrap();
+    let original = file.metadata().unwrap().ino();
+    {
+        let old = SessionCustody::bootstrap_at(support).unwrap();
+        erase::mark_profile(&old.lend_fixture().unwrap(), Models::Remove).unwrap();
+    }
+    let group = stopped_picture_orphan(support, file);
+    assert!(busy(&path));
+
+    let custody = SessionCustody::bootstrap_at(support).unwrap();
+    let lock = custody.lend_fixture().unwrap();
+    let mut attempt = crate::startup::attempts(&lock, |lock, models, finalization| {
+        erase::run(
+            lock,
+            &Profile {
+                settings: Settings::Local,
+                claude: lock.data_dir().to_owned(),
+            },
+            models,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "picture-orphan",
+            || Ok(()),
+            finalization,
+        )
+    });
+    let mut remaining = Remaining::default();
+    remaining.add(Category::Other);
+    for models in [Models::Keep, Models::Remove] {
+        if models == Models::Remove {
+            remaining.add(Category::Models);
+        }
+        assert_eq!(
+            crate::ipc::attempt(attempt(models)).await,
+            EraseState::Incomplete { remaining }
+        );
+        assert!(
+            matches!(erase::owed_profile(&lock), Ok(Some(owed)) if owed.models == Models::Remove)
+        );
+    }
+    drop(group);
+    assert!(frees_within(&path, BOUND));
+    assert_eq!(
+        crate::ipc::attempt(attempt(Models::Keep)).await,
+        EraseState::Complete {
+            remote_confirmed: false,
+            others: 0
+        }
+    );
+    assert!(matches!(erase::owed_profile(&lock), Ok(None)));
+    let left = std::fs::metadata(path).unwrap();
+    assert_eq!((left.ino(), left.len()), (original, 0));
 }
 
 #[test]

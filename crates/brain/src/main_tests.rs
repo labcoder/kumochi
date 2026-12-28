@@ -2,7 +2,7 @@ use std::{fs, io};
 
 use kumochi_brain::ipc::IpcError;
 
-use kumochi_brain::ParentBoundError;
+use kumochi_brain::{ParentBoundError, Scope};
 
 use super::{
     BrainError, DevCheck, Route, StartMode, constants, detached_exit, log_brain_stopped,
@@ -79,9 +79,11 @@ fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
 
 #[test]
 fn the_speech_leaf_takes_no_other_argument() {
-    use super::SpeechMode::{Leaf, Off};
-    assert!(super::speech_route(Leaf, std::iter::empty()) == Route::Speech);
-    assert!(super::speech_route(Leaf, ["extra".into()].into_iter()) == Route::BadArguments);
+    use super::SpeechMode::{Leaf, Off, Replies};
+    for on in [Replies, Leaf] {
+        assert!(super::speech_route(on, std::iter::empty()) == Route::Speech);
+        assert!(super::speech_route(on, ["extra".into()].into_iter()) == Route::BadArguments);
+    }
     assert!(super::speech_route(Off, ["extra".into()].into_iter()) == Route::Speech);
 }
 
@@ -103,10 +105,10 @@ fn only_the_first_flag_selects_a_route() {
         (&["--speech"], Route::Speech),
         (
             &["--speech", "--parent-bound"],
-            if super::platform::speech_mode() == super::SpeechMode::Leaf {
-                Route::BadArguments
-            } else {
+            if super::platform::speech_entry_mode() == super::SpeechMode::Off {
                 Route::Speech
+            } else {
+                Route::BadArguments
             },
         ),
         (&["--voice"], Route::Voice),
@@ -116,6 +118,17 @@ fn only_the_first_flag_selects_a_route() {
         (&["--svg-worker", "a.svg"], Route::BadArguments),
         (&["--forget-containers"], Route::ForgetContainers),
         (&["--forget-containers", "Other"], Route::BadArguments),
+        (
+            &["--uninstall", "keep"],
+            Route::Uninstall(Scope::Connections),
+        ),
+        (
+            &["--uninstall", "delete"],
+            Route::Uninstall(Scope::Everything),
+        ),
+        (&["--uninstall"], Route::BadArguments),
+        (&["--uninstall", "Other"], Route::BadArguments),
+        (&["--uninstall", "delete", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],
@@ -263,10 +276,10 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
         (vec!["--svg-worker".into(), invalid()], Route::BadArguments),
         (
             vec!["--speech".into(), invalid()],
-            if super::platform::speech_mode() == super::SpeechMode::Leaf {
-                Route::BadArguments
-            } else {
+            if super::platform::speech_entry_mode() == super::SpeechMode::Off {
                 Route::Speech
+            } else {
+                Route::BadArguments
             },
         ),
         (

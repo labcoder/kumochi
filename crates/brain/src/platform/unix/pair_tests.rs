@@ -560,12 +560,11 @@ async fn submission_needs_both_greetings_and_refusal_retires_the_opener() {
         let opener = pair.key_opener();
         assert_eq!(
             opener.is_some(),
-            cfg!(all(
-                target_os = "macos",
-                debug_assertions,
-                feature = "first-light",
-                feature = "key-submission-acceptance"
-            )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
+            cfg!(target_os = "macos")
+                && matches!(
+                    ProductIdentity::ACTIVE,
+                    ProductIdentity::DEV | ProductIdentity::RELEASE
+                )
         );
         let mut body = [1; kumochi_protocol::key_submission::BODY_LEN];
         if let Some(ref opener) = opener {

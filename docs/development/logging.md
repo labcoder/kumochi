@@ -31,9 +31,10 @@ whether either file contains an unoffered `panic-v1` record. Storage opens only 
 private files and reads at most 1 KiB each. Logging checks the role, header, optional image
 and location, stack and final newline. Storage appends one more newline through the same
 handle and flushes before returning success. The blank line leaves the record readable
-but no longer eligible; a replacement starts unmarked. Both files are checked even when
-the first succeeds. Only a yes or no reaches the view. Losing the view or the process
-after marking can lose an offer, never queue one for a later visit.
+but no longer eligible. A new record starts unmarked even if it replaces the file while
+the shell is checking it. Both files are checked even when the first succeeds. Only a
+yes or no reaches the view. Losing the view or the process after marking can lose an
+offer, never queue one for a later visit.
 
 ## Mac daily files
 

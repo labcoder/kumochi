@@ -90,6 +90,7 @@ pub(super) enum EscapeFrom {
 #[derive(Clone, Copy)]
 enum Edit {
     Settings(TextField),
+    Key,
     Rename,
 }
 
@@ -161,6 +162,7 @@ impl Shell {
 
     fn cancel_edit(&mut self, edit: Edit) {
         match edit {
+            Edit::Key => self.connections.retire_key(),
             Edit::Settings(TextField::Name(field)) => self.prefs.cancel(field),
             Edit::Settings(TextField::Help) => self.prefs.cancel_help(),
             Edit::Rename => {
@@ -185,6 +187,8 @@ impl Shell {
             EscapeTaker::Sample
         } else if let Some(field) = self.settings_edit(panel, from) {
             EscapeTaker::Panel(Some(Edit::Settings(field)))
+        } else if from != EscapeFrom::Outside && self.connections.checking_from(panel) {
+            EscapeTaker::Panel(Some(Edit::Key))
         } else if from != EscapeFrom::Outside && self.chat.renaming().is_some() {
             // The Tasks visit's open rename is a layer of its own: the press reaches it whatever
             // holds the focus, since the field lets a press blur it, but only while Tasks shows.

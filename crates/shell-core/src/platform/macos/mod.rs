@@ -6,13 +6,6 @@ pub(super) mod above;
     reason = "asks whether a folder's volume is on this device"
 )]
 pub(super) mod clip;
-#[cfg_attr(
-    not(feature = "key-paste-acceptance"),
-    expect(
-        dead_code,
-        reason = "the Mac key row reads through it once the signed paste checks admit it"
-    )
-)]
 #[expect(
     unsafe_code,
     reason = "the pasteboard shim's calls are isolated to this platform adapter"

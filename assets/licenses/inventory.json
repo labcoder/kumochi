@@ -63,6 +63,19 @@
     ]
   },
   {
+    "name": "voice-native-runtime-mac",
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0",
+    "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2",
+    "files": [
+      "native:libsherpa-onnx-c-api.dylib:c22f53f3c16c077e0ce0f31eca4a6637c86bf842bed67769d6d5a99ebafab340",
+      "native:libonnxruntime.dylib:3567d114f7299d559993e536d605a6f46d7bc9d2542004accc80ee9bf5457f0b"
+    ],
+    "notices": [
+      "voice-native-runtime-mac.txt",
+      "kaldifst-libcxx-LICENSE.txt"
+    ]
+  },
+  {
     "name": "supertonic",
     "license": "LicenseRef-BigScience-Open-RAIL-M",
     "source": "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4",

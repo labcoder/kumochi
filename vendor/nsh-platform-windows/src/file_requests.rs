@@ -68,7 +68,7 @@ fn pick_owned(surface: &Rc<Surface>, ticket: PickTicket) {
             let Some(running) = ticket.start(&backend, || {}) else {
                 return;
             };
-            let picked = with_com(|| pick_path(&owner, &ticket));
+            let picked = with_com(|| pick_owned_paths(&owner, &ticket));
             if let Err(code) = &picked {
                 log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
             }
@@ -104,18 +104,24 @@ impl Owner {
     }
 }
 
-/// The file picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
+/// The files picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
 /// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
 /// the system's recent files (Modified for Kumochi).
-fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option<PathBuf>> {
+fn pick_owned_paths(
+    owner: &Owner,
+    ticket: &PickTicket,
+) -> windows::core::Result<Option<Vec<PathBuf>>> {
     let request = ticket.dialog();
     // SAFETY: COM calls on a dialog this thread owns until it returns.
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(
-            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
-        )?;
+        let mut options =
+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+        if request.multiple {
+            options |= FOS_ALLOWMULTISELECT;
+        }
+        dialog.SetOptions(options)?;
         configure(
             &dialog,
             request.title.as_deref(),
@@ -129,10 +135,14 @@ fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option
         if !show(&dialog, owner)? {
             return Ok(None);
         }
-        // A name that isn't text is a failed choice, not a cancelled one.
-        item_path(&dialog.GetResult()?)?
-            .map(Some)
-            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
+        let items = dialog.GetResults()?;
+        let mut paths = Vec::new();
+        for i in 0..items.GetCount()? {
+            // A name that isn't text is a failed choice, not a cancelled one or one file fewer.
+            let path = item_path(&items.GetItemAt(i)?)?;
+            paths.push(path.ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?);
+        }
+        Ok(Some(paths))
     }
 }
 

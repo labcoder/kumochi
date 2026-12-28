@@ -2,12 +2,12 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
-use super::{Containment, ContainmentTier, Job, Mode};
+use super::{Containment, ContainmentTier, Job, Mode, SpeechMode};
 use crate::{BrainError, config::Config, runtime::Brain};
 
 use crate::engines::claude_code::lane::{Host, Lane};
-use crate::runtime::voice::Started;
-use crate::voice::{stt::SttHandle, tts::TtsHandle};
+use crate::runtime::voice::{Speech, Started, absent};
+use crate::voice::{stt::SttHandle, supertonic::Supertonic, tts::TtsHandle};
 use crate::{runtime::claude, speech, voice};
 
 pub(crate) enum ClaudeSetting {
@@ -97,11 +97,18 @@ pub(crate) fn start(
     drop(claude);
 }
 
-pub(crate) fn late_input(job: Arc<super::HelpersJob>) -> Started<SttHandle> {
+/// The speech workers of a start whose helpers' job is made late: speech input only in
+/// [`SpeechMode::Leaf`], and Supertonic's owner.
+pub(crate) fn late_speech(mode: SpeechMode, job: Arc<super::HelpersJob>) -> Speech {
     let Ok((exe, jobs)) = super::helpers_start(job) else {
-        return crate::runtime::voice::absent();
+        return (absent(), absent());
     };
-    start_speech(&tokio::runtime::Handle::current(), &exe, &jobs)
+    let input = if mode == SpeechMode::Leaf {
+        start_speech(&tokio::runtime::Handle::current(), &exe, &jobs)
+    } else {
+        absent()
+    };
+    (input, start_supertonic(&exe, &jobs))
 }
 
 fn start_speech(
@@ -123,6 +130,13 @@ fn start_speech(
     (stt, heard)
 }
 
+/// Supertonic's owner, which starts its worker only to load the voice.
+fn start_supertonic(exe: &Path, jobs: &Arc<Job>) -> Started<Supertonic> {
+    let (reports, heard) = voice::Reports::new();
+    let owner = Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), reports, None);
+    (Some(owner), heard)
+}
+
 /// English spoken replies: a thread in the brain, with no worker process.
 pub(crate) fn start_replies(runtime: tokio::runtime::Handle) -> Started<TtsHandle> {
     let (reports, heard) = voice::Reports::new();
@@ -142,20 +156,15 @@ fn start_voice(
     jobs: &Arc<Job>,
 ) {
     use voice::Reports;
-    use voice::supertonic::Supertonic;
 
     let runtime = tokio::runtime::Handle::current();
     let input = start_speech(&runtime, exe, jobs);
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
-    let (supertonic_reports, supertonic_heard) = Reports::new();
-    let supertonic = windows_x64.then(|| {
-        Supertonic::start(
-            exe.to_path_buf(),
-            Arc::clone(jobs),
-            supertonic_reports,
-            None,
-        )
-    });
+    let supertonic = if windows_x64 {
+        start_supertonic(exe, jobs)
+    } else {
+        absent()
+    };
     let replies = start_replies(runtime);
     if brain.gpu_container_unowned(&models) {
         drop(tokio::task::spawn_blocking(
@@ -176,12 +185,7 @@ fn start_voice(
     brain.attach_voice(
         models,
         stuck,
-        (
-            input,
-            replies,
-            (gpu, gpu_heard),
-            (supertonic, supertonic_heard),
-        ),
+        (input, replies, (gpu, gpu_heard), supertonic),
         fetcher,
     );
     if windows_x64 {

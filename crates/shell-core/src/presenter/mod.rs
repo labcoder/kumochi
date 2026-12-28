@@ -72,6 +72,7 @@ use kumochi_scene::{
     display::PaintWork,
     layout::{LayoutState, PrepareError, PrepareInput, PreparedStep, SurfaceGeometry},
     limits::MAX_RESIDENT_BYTES,
+    motion::RecoveryFit,
     record::ScreenDisplay,
     text::Bounded,
     theme::Theme,
@@ -167,6 +168,7 @@ pub struct Presenter {
     pub input: overlay_input::OverlayOwner,
     surface: SurfaceGeometry,
     drawing_stage: Option<kumochi_scene::geom::Rect>,
+    recovery_fits: [Option<(SceneId, RecoveryFit)>; MAX_VISIBLE_SCENES],
     selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
     motion: Motion,
@@ -231,6 +233,7 @@ impl Presenter {
             input: overlay_input::OverlayOwner::default(),
             surface,
             drawing_stage: None,
+            recovery_fits: [None; MAX_VISIBLE_SCENES],
             selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
             motion: Motion::Full,
@@ -316,6 +319,13 @@ impl Presenter {
     /// The connection ended: every job is cancelled and every scene, charge and held frame goes.
     pub fn disconnected(&mut self) {
         self.end_preview();
+        if matches!(self.phase, Phase::Live) {
+            let mut fits = self
+                .scenes
+                .iter()
+                .filter_map(|(&id, scene)| Some((id, scene.view.recovery_fit()?)));
+            self.recovery_fits = std::array::from_fn(|_| fits.next());
+        }
         self.selected_cards = [None; MAX_VISIBLE_SCENES];
         self.conduction = None;
         self.ready.clear();

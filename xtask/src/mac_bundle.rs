@@ -13,15 +13,17 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
-    live_budget_arg, live_budget_count,
+    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE, ProductIdentity,
+    SHELL_EXE, live_budget_arg, live_budget_count,
 };
 use serde_json::{Value, json};
 
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
 
+pub(crate) mod disk_image;
 mod icon;
+mod layout;
 mod notarize;
 mod plist;
 mod process;
@@ -55,9 +57,7 @@ const PROFILE: &str = "bundle";
 const MAX_CERTIFICATES: usize = 64;
 /// The default-off features that add the debug-only drawing replay to the brain and the shell.
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
-/// First light's features and the key row's Paste, for the owner's key paste acceptance run.
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
-const FIRST_LIGHT_KEY_SUBMISSION: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-brain/key-submission-acceptance,kumochi-shell-nsh/key-submission-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 /// The shell's package.
 const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
@@ -66,14 +66,16 @@ const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste | --key-submission] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta
+              | [--first-light] [--live-budget=<count>]
+              | [--speech-leaf-fixture] [--speech-libraries <dir>]]
+             --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
-                    Use it in plain Dev or with --speech-leaf-fixture, never with --live-budget.
-                    for an Anthropic API key check, use --first-light --key-paste
-                    and confirm 'first-light API-key paste: enabled'. Without --key-paste
-                    you can't add or replace a key. --first-light adds the drawing replay;
+                    Use it in plain Dev or with --speech-leaf-fixture. Neither speech option
+                    accepts --beta, --first-light or --live-budget.
+                    --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
-                    --key-submission builds both dormant adapters, not Paste or key entry.
+                    --key-paste adds the legacy stage writer to --first-light only.
                     --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
                     Build the Dev shell (--beta: Release), nest the
@@ -141,16 +143,10 @@ enum Ui {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum KeyAcceptance {
-    Paste,
-    Submission,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 struct Args {
     mode: Mode,
     first_light: bool,
-    key: Option<KeyAcceptance>,
+    key_paste: bool,
     speech_leaf_fixture: bool,
     speech_libraries: Option<PathBuf>,
     live_budget: Option<u32>,
@@ -207,17 +203,18 @@ pub(crate) fn private_output(out: &Path) -> Result<()> {
     Ok(())
 }
 
+fn load_profile(file: &Path, name: &str) -> Result<Profile> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
+    decode(bytes).with_context(|| format!("decoding the {name} profile"))
+}
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
     let (product, ids) = args.mode.edition();
-    let read = |file: &Path, name| {
-        let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
-        decode(bytes).with_context(|| format!("decoding the {name} profile"))
-    };
     let [shell, brain] = roles(
         &ids,
-        read(&args.shell_profile, "shell")?,
-        read(&args.brain_profile, "brain")?,
+        load_profile(&args.shell_profile, "shell")?,
+        load_profile(&args.brain_profile, "brain")?,
     );
     let checked = || check_pair([&shell, &brain], &args, ids.instance_group);
     checked()?;
@@ -250,6 +247,10 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked()?;
+    if args.mode == Mode::Dev {
+        stage_picture(&shell_app, &built, version, &args.out, &args.identity)
+            .context("staging and signing the picture helper")?;
+    }
     let constraint = args
         .speech_libraries
         .as_deref()
@@ -291,12 +292,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
-    if let Some(summary) = first_light_paste_summary(features) {
-        println!("{summary}");
-    }
-    if features == Some(FIRST_LIGHT_KEY_SUBMISSION) {
-        println!("first-light API-key submission adapters: built, entry disabled");
-    }
     println!("signed and verified the bundle; the detached brain refused launch as expected");
     if notarizing {
         notarize::notarize(&shell_app, &args.out, &notary)?;
@@ -338,7 +333,7 @@ fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
-    let (mut first_light, mut key, mut speech_leaf_fixture) = (false, None, false);
+    let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
     let (mut live_budget, mut speech_libraries) = (None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
@@ -360,15 +355,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             first_light = true;
             continue;
         }
-        if matches!(flag.as_str(), "--key-paste" | "--key-submission") {
-            let acceptance = if flag == "--key-paste" {
-                KeyAcceptance::Paste
-            } else {
-                KeyAcceptance::Submission
-            };
-            ensure!(key.as_ref() != Some(&acceptance), "{flag} given twice");
-            ensure!(key.is_none(), "--key-submission excludes --key-paste");
-            key = Some(acceptance);
+        if flag == "--key-paste" {
+            ensure!(!key_paste, "--key-paste given twice");
+            key_paste = true;
             continue;
         }
         if flag == "--speech-leaf-fixture" {
@@ -391,27 +380,20 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
                 .with_context(|| format!("{name} needs a value"))?,
         );
     }
-    let plain_dev = mode == Mode::Dev && !first_light && key.is_none() && live_budget.is_none();
+    let plain_dev = mode == Mode::Dev && !first_light && !key_paste && live_budget.is_none();
     ensure!(
         !speech_leaf_fixture || plain_dev,
-        "--speech-leaf-fixture excludes --beta, --first-light, --key-paste, --key-submission and --live-budget"
+        "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
     );
     ensure!(
         speech_libraries.is_none() || plain_dev,
-        "--speech-libraries excludes --beta, --first-light, --key-paste, --key-submission and --live-budget"
+        "--speech-libraries excludes --beta, --first-light, --key-paste and --live-budget"
     );
     ensure!(
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
     );
-    ensure!(
-        key != Some(KeyAcceptance::Submission) || first_light,
-        "--key-submission needs --first-light"
-    );
-    ensure!(
-        key != Some(KeyAcceptance::Paste) || first_light,
-        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
-    );
+    ensure!(!key_paste || first_light, "--key-paste needs --first-light");
     ensure!(
         live_budget.is_none() || mode == Mode::Dev,
         "--live-budget excludes --beta"
@@ -419,7 +401,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(Args {
         mode,
         first_light,
-        key,
+        key_paste,
         speech_leaf_fixture,
         speech_libraries: speech_libraries.map(PathBuf::from),
         live_budget,
@@ -450,22 +432,11 @@ impl Args {
                 SPEECH_LEAF_FIXTURE
             });
         }
-        match (self.first_light, &self.key) {
-            (true, Some(KeyAcceptance::Paste)) => Some(FIRST_LIGHT_KEY_PASTE),
-            (true, Some(KeyAcceptance::Submission)) => Some(FIRST_LIGHT_KEY_SUBMISSION),
-            (true, None) => Some(FIRST_LIGHT),
-            (false, _) => None,
-        }
-    }
-}
-
-fn first_light_paste_summary(features: Option<&str>) -> Option<&'static str> {
-    match features {
-        Some(FIRST_LIGHT_KEY_PASTE) => Some("first-light API-key paste: enabled"),
-        Some(FIRST_LIGHT | FIRST_LIGHT_KEY_SUBMISSION) => {
-            Some("first-light API-key paste: disabled")
-        }
-        _ => None,
+        self.first_light.then_some(if self.key_paste {
+            FIRST_LIGHT_KEY_PASTE
+        } else {
+            FIRST_LIGHT
+        })
     }
 }
 
@@ -737,15 +708,7 @@ fn audited(
         signed.get(GET_TASK_ALLOW).is_none(),
         "it's signed with get-task-allow"
     );
-    ensure!(thin(display), "it isn't a single-architecture app");
-    ensure!(
-        one_digest(display),
-        "it isn't signed with exactly one code directory"
-    );
-    ensure!(
-        hardened(display),
-        "it isn't signed with the hardened runtime"
-    );
+    check_runtime(display)?;
     let app_id = format!("{prefix}.{id}");
     let granted = |key| profile.entitlements.get(key).and_then(Value::as_str);
     ensure!(
@@ -756,14 +719,7 @@ fn audited(
         signed.get(APP_ID).and_then(Value::as_str) == Some(app_id.as_str()),
         "its App ID isn't its profile's prefix and {id}"
     );
-    let text = String::from_utf8_lossy(display);
-    let mut identifiers = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("Identifier="));
-    ensure!(
-        identifiers.next() == Some(id) && identifiers.next().is_none(),
-        "its signed bundle identifier isn't {id}"
-    );
+    check_identifier(display, id)?;
     ensure!(
         granted(TEAM_ID) == Some(profile.team.as_str())
             && signed.get(TEAM_ID).and_then(Value::as_str) == Some(profile.team.as_str()),
@@ -778,6 +734,31 @@ fn audited(
     ensure!(
         *signed == entitlements(prefix, &profile.team, id, group, microphone),
         "it carries entitlements beyond its App ID, team and groups"
+    );
+    Ok(())
+}
+
+fn check_runtime(display: &[u8]) -> Result<()> {
+    ensure!(thin(display), "it isn't a single-architecture app");
+    ensure!(
+        one_digest(display),
+        "it isn't signed with exactly one code directory"
+    );
+    ensure!(
+        hardened(display),
+        "it isn't signed with the hardened runtime"
+    );
+    Ok(())
+}
+
+fn check_identifier(display: &[u8], id: &str) -> Result<()> {
+    let text = String::from_utf8_lossy(display);
+    let mut identifiers = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Identifier="));
+    ensure!(
+        identifiers.next() == Some(id) && identifiers.next().is_none(),
+        "its signed bundle identifier isn't {id}"
     );
     Ok(())
 }
@@ -861,14 +842,18 @@ fn build_version() -> Result<u64> {
         .as_secs())
 }
 
-fn info(role: &Role<'_>, version: u64) -> Result<Value> {
-    let mut info = json!({
-        "CFBundleIdentifier": role.id,
-        "CFBundleExecutable": role.exe,
+fn app_info(id: &str, exe: &str, version: u64) -> Value {
+    json!({
+        "CFBundleIdentifier": id,
+        "CFBundleExecutable": exe,
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": version.to_string(),
         "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
-    });
+    })
+}
+
+fn info(role: &Role<'_>, version: u64) -> Result<Value> {
+    let mut info = app_info(role.id, role.exe, version);
     match role.ui {
         Ui::MenuBar => info["LSUIElement"] = Value::Bool(true),
         Ui::Background => info["LSBackgroundOnly"] = Value::Bool(true),
@@ -903,10 +888,13 @@ fn build_args(features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
         args.extend(["--features", features]);
     }
     args.extend(["--features", mode.identity_feature()]);
+    if mode == Mode::Dev {
+        args.extend(["--features", "kumochi-brain/picture-helper"]);
+    }
     args
 }
 
-/// The shell and brain binaries Cargo builds now, by executable name.
+/// The binaries Cargo builds now, by executable name.
 fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, PathBuf)>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -926,14 +914,16 @@ fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, Path
             .arg("--config")
             .arg(crate::release_paths::config(root)?);
     }
-    let shown = features.map_or_default(|list| format!(" --features {list}"));
-    let profile = mode.build_profile();
-    let identity = mode.identity_feature();
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
-        format!(
-            "the bundle build failed; `cargo build --profile {profile} -p {SHELL_PACKAGE} -p kumochi-brain --features {identity}{shown}` shows why"
-        )
+        let args = shipped
+            .args()
+            .iter()
+            .copied()
+            .filter(|arg| !arg.starts_with("--message-format"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("the bundle build failed; `cargo {args}` shows why")
     })?;
     artifacts(&stdout, &members(&metadata)?, mode)
 }
@@ -958,7 +948,7 @@ fn members(metadata: &Value) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Exactly one `compiler-artifact` of the shell's and the brain's binary targets, matched by each
+/// Exactly one `compiler-artifact` per bundled binary target, matched by each
 /// package's exact ID, by the executable name the bundle carries it as.
 fn artifacts(
     stdout: &[u8],
@@ -966,10 +956,12 @@ fn artifacts(
     mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    for (package, exe, staged) in [
+    let pair = [
         (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
         ("kumochi-brain", BRAIN_EXE, BRAIN_EXE),
-    ] {
+    ];
+    let picture = (mode == Mode::Dev).then_some(("kumochi-brain", PICTURE_EXE, PICTURE_EXE));
+    for (package, exe, staged) in pair.into_iter().chain(picture) {
         let id = members
             .iter()
             .find(|(name, _)| name == package)
@@ -1004,15 +996,46 @@ fn artifacts(
     Ok(built)
 }
 
-fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
+fn stage_exe(name: &str, app: &Path, built: &[(String, PathBuf)]) -> Result<PathBuf> {
     let exe = built
         .iter()
-        .find(|(name, _)| name == role.exe)
+        .find(|(target, _)| target == name)
         .map(|(_, path)| path)
-        .with_context(|| format!("Cargo built no {}", role.exe))?;
+        .with_context(|| format!("Cargo built no {name}"))?;
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS"))?;
-    std::fs::copy(exe, contents.join("MacOS").join(role.exe))?;
+    std::fs::copy(exe, contents.join("MacOS").join(name))?;
+    Ok(contents)
+}
+
+fn stage_picture(
+    shell: &Path,
+    built: &[(String, PathBuf)],
+    version: u64,
+    out: &Path,
+    identity: &str,
+) -> Result<()> {
+    let app = shell.join(format!("Contents/Helpers/{PICTURE_EXE}.app"));
+    let contents = stage_exe(PICTURE_EXE, &app, built)?;
+    let id = AppleIds::DEV.picture;
+    let mut info = app_info(id, PICTURE_EXE, version);
+    info["LSBackgroundOnly"] = Value::Bool(true);
+    std::fs::write(contents.join("Info.plist"), plist(&info)?)?;
+    let sandbox = json!({"com.apple.security.app-sandbox": true});
+    let file = out.join(format!("{PICTURE_EXE}.entitlements"));
+    std::fs::write(&file, plist(&sandbox)?)?;
+    sign(&app, &file, identity, Timestamp::Omitted, None)?;
+    let (signed, display) = signature(&app)?;
+    ensure!(
+        signed == sandbox,
+        "the picture helper needs only App Sandbox"
+    );
+    check_runtime(&display)?;
+    check_identifier(&display, id)
+}
+
+fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
+    let contents = stage_exe(role.exe, app, built)?;
     std::fs::write(
         contents.join("embedded.provisionprofile"),
         &role.profile.bytes,

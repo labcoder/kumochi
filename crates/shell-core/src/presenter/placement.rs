@@ -397,6 +397,7 @@ impl Presenter {
             return false;
         }
         self.drawing_stage = Some(stage);
+        self.recovery_fits.fill(None);
         let mut frames = self.frames.borrow_mut();
         // A frozen picture keeps its pose on the old stage: it goes rather than show displaced.
         frames.discard_retirement();

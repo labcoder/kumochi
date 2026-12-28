@@ -52,7 +52,7 @@ pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
 /// Whether the screen and speech workers run as leaves of their brain's helpers' job.
 pub(crate) const PARENT_BOUND_LEAVES: bool = cfg!(target_os = "macos");
 
-pub(crate) fn speech_mode() -> super::SpeechMode {
+pub(crate) fn speech_entry_mode() -> super::SpeechMode {
     if cfg!(speech_leaf_fixture) {
         super::SpeechMode::Leaf
     } else {
@@ -76,7 +76,7 @@ pub(crate) fn screen_leaf() -> u8 {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn speech_leaf() -> u8 {
-    if speech_mode() == super::SpeechMode::Off {
+    if speech_entry_mode() == super::SpeechMode::Off {
         return super::UNAVAILABLE;
     }
     leaf(kumochi_brain::platform::serve_speech_leaf)

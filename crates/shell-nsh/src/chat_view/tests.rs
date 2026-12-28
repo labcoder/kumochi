@@ -1971,7 +1971,7 @@ fn day_labels_follow_the_local_date_across_midnight() {
 fn a_writing_reply_keeps_one_width_while_it_grows() {
     let mut mounted = Mounted::new(0);
     let run = RunId(7);
-    let width = |mounted: &mut Mounted, delta: &'static str| {
+    let width = |mounted: &mut Mounted, delta: &'static str, expected: &str| {
         mounted.chat.fixture_update(|_, runs| {
             runs.apply_state(run, MAIN, Phase::Answering, None);
             runs.apply_data(
@@ -1983,16 +1983,21 @@ fn a_writing_reply_keeps_one_width_while_it_grows() {
             );
         });
         mounted.change(Change::Publish);
-        let id = mounted
-            .props
+        let mut live = mounted
+            .text
             .iter()
-            .find_map(|(&id, p)| {
-                p.native_id
+            .filter_map(|(&id, text)| text.text.strip_suffix('\u{fffc}').map(|words| (id, words)));
+        let (id, words) = live.next().expect("the live text is mounted");
+        assert_eq!(words, expected);
+        assert!(live.next().is_none(), "one writing caret");
+        if expected == "Hi" {
+            assert!(
+                mounted.props[&id]
+                    .native_id
                     .as_deref()
-                    .filter(|tag| tag.starts_with("nsh:append:"))
-                    .map(|_| id)
-            })
-            .expect("the live text is mounted");
+                    .is_some_and(|tag| tag.starts_with("nsh:append:"))
+            );
+        }
         mounted
             .core
             .measure(id)
@@ -2005,8 +2010,15 @@ fn a_writing_reply_keeps_one_width_while_it_grows() {
         reply(threads, &older(None), 997..=999, None);
     });
     // A retained preparation is reused only at the width it was laid out at.
-    let short = width(&mut mounted, "Hi");
-    assert_eq!(width(&mut mounted, "\n- a longer second line"), short);
+    let short = width(&mut mounted, "Hi", "Hi");
+    assert_eq!(
+        width(
+            &mut mounted,
+            "\n- a longer second line",
+            "• a longer second line"
+        ),
+        short
+    );
 }
 
 #[test]

@@ -255,6 +255,8 @@ async fn a_brain_without_key_entry_refuses_a_check_and_ends_the_pair_on_its_mark
 
     let scratch = Scratch::new("key-check-refused");
     let mut brain = test_support::brain(&scratch, "");
+    brain.account.connections.replacement.mode =
+        crate::runtime::connections::replacement::KeyEntryMode::Legacy;
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {

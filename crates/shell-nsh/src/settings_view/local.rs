@@ -2,20 +2,23 @@
 //! by picking one of its models.
 
 use kumochi_protocol::local_tier::LocalTier;
-use kumochi_protocol::message::{ErrorKey, LocalServer, UserError};
-use kumochi_shell_core::settings::{LocalPress, LocalRow, LocalSection, LocalStatus};
+use kumochi_protocol::message::{
+    ErrorKey, LocalServer, OllamaCatalog, OllamaModel, PullState, UserError,
+};
+use kumochi_shell_core::settings::{Download, LocalPress, LocalRow, LocalSection, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{radio_group, theme};
-use nsh_core::SubmitBehavior;
 use nsh_core::element::{
-    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, ReadSignal, Signal,
-    Styled, computed, dynamic, each, effect, font_scale, px, view, when,
+    Accessible, ElementRef, ElementTarget, Interactive, IntoElement, Memo, ParentElement,
+    ReadSignal, Signal, Styled, computed, dynamic, each, effect, element_ref, font_scale, px,
+    signal, view, when,
 };
 use nsh_core::geometry::relative;
+use nsh_core::{LiveRegion, SubmitBehavior};
 
 use super::super::erase::Screen;
 use super::line;
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, action, action_button};
 use crate::ui::control::{RING_REACH, focus_ring};
 use crate::ui::radio;
 use crate::ui::setting::{Notes, action_strip, field_height, row, saving_notes, wrapping_row};
@@ -26,13 +29,18 @@ use crate::words::catalog;
 
 /// What finding a server can say, and what a saved one can. Its row keeps room for each, so none moves
 /// what's under it.
-const FINDING: [Text; 4] = [
+const FINDING: [Text; 8] = [
+    Text::OllamaLooking,
+    Text::OllamaInstall,
+    Text::OllamaLost,
+    Text::OllamaUnknown,
     Text::LocalFinding,
     Text::LocalPick,
     Text::LocalNoModels,
     Text::LocalAddressWrong,
 ];
-const SAVED: [Text; 4] = [
+const SAVED: [Text; 5] = [
+    Text::OllamaLost,
     Text::LocalChecking,
     Text::LocalReady,
     Text::LocalGone,
@@ -76,13 +84,22 @@ pub(super) fn section(
     });
     let show = press.clone();
     effect(move || {
-        if visible() && saved().is_some() {
-            show(LocalPress::Shown);
+        if visible() {
+            show(if saved().is_some() {
+                LocalPress::Shown
+            } else {
+                LocalPress::Discover
+            });
         }
     });
     let more = shown(screen, |local| local.more);
     let offered = shown(screen, |local| local.pictures);
     let note = shown(screen, |local| local.picture_note);
+    let install = shown(screen, |local| {
+        matches!(local.status, Some(LocalStatus::Text(Text::OllamaInstall)))
+            || local.ollama == Some(OllamaCatalog::Old)
+    });
+    let failed = signal(false);
     let (server, screenshots) = (press.clone(), press.clone());
     view()
         .gap(px(4.0))
@@ -97,7 +114,20 @@ pub(super) fn section(
             Some(address) => in_use(screen, address.to_string(), server.clone()).into_element(),
             None => connect(screen, server.clone()).into_element(),
         }))
-        .child(models(screen, press))
+        .child(when(
+            move || install.get() == Some(true),
+            move || {
+                action_strip().child(super::web(
+                    Text::OllamaGet,
+                    "https://ollama.com/download",
+                    failed,
+                ))
+            },
+        ))
+        .child(models(screen, press, failed))
+        .child(line(move || {
+            failed.get().then(|| catalog().get(Text::AboutOpenFailed))
+        }))
         .child(line(move || {
             (more.get() == Some(true)).then(|| catalog().get(Text::LocalMore))
         }))
@@ -140,6 +170,13 @@ fn status(
     saving_notes(resting, told, states.into_iter().chain(reasons))
 }
 
+fn unavailable(screen: Signal<Screen>) -> bool {
+    screen.with(|s| {
+        s.appearance_generation.is_none()
+            || s.local.as_deref().is_none_or(LocalSection::downloading)
+    })
+}
+
 fn connect(
     screen: Signal<Screen>,
     press: impl Fn(LocalPress) + Clone + 'static,
@@ -148,7 +185,7 @@ fn connect(
     let label = strings.get(Text::LocalAddress);
     let typed = shown(screen, |local| local.typed.clone());
     let typed = move || typed.get().unwrap_or_default();
-    let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
+    let offline = move || unavailable(screen);
     let notes = status(
         screen,
         caption(strings.get(Text::LocalAddressHint)),
@@ -191,7 +228,7 @@ fn in_use(
     press: impl Fn(LocalPress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
+    let offline = move || unavailable(screen);
     let button = |text, sent: LocalPress| {
         let press = press.clone();
         action(strings.get(text), Kind::Secondary, offline, move || {
@@ -227,6 +264,7 @@ struct Model {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Words(Text),
+    Download(LocalTier),
     /// A suggested model the server doesn't list.
     Unlisted(LocalTier),
     /// A server's address and its model.
@@ -262,11 +300,31 @@ fn entries(local: &LocalSection) -> Vec<Entry> {
         } else {
             Text::LocalLighter
         };
+        let download = local.missing(it.tier);
+        let finished = local.download.is_some_and(|d| d.finished_on(it));
+        let mut notes: Vec<_> = it
+            .notes()
+            .filter(|&text| text != Text::LocalNotListed || local.ollama.is_none())
+            .map(said)
+            .collect();
+        if it.row.is_none()
+            && let Some(OllamaCatalog::Ready(_)) = local.ollama
+        {
+            notes.push(said(match download {
+                Some(OllamaModel::Light) => Text::OllamaLight,
+                Some(OllamaModel::Balanced) => Text::OllamaBalanced,
+                None => Text::OllamaUnavailable,
+            }));
+        }
         Entry::Model(Model {
             label: catalog().with_model(kind, &name),
-            notes: it.notes().map(said).collect(),
+            notes,
             row: it.row.clone(),
-            key: (it.row.as_ref()).map_or(Key::Unlisted(it.tier), Key::listed),
+            key: if download.is_some() || finished {
+                Key::Download(it.tier)
+            } else {
+                it.row.as_ref().map_or(Key::Unlisted(it.tier), Key::listed)
+            },
         })
     });
     let others = local.rows.iter().map(|row| {
@@ -284,7 +342,21 @@ fn entries(local: &LocalSection) -> Vec<Entry> {
         Entry::Title(Text::LocalFits)
     };
     let also = suggests && !local.rows.is_empty();
-    (suggests.then_some(fits).into_iter())
+    let note = match local.ollama {
+        Some(OllamaCatalog::Old) => Some(Text::OllamaUpdateForDownloads),
+        Some(OllamaCatalog::Ready(_))
+            if local
+                .suggested
+                .iter()
+                .any(|it| local.missing(it.tier).is_some()) =>
+        {
+            Some(Text::OllamaStores)
+        }
+        _ => None,
+    };
+    note.map(Entry::Words)
+        .into_iter()
+        .chain(suggests.then_some(fits))
         .chain(suggested)
         .chain(suggests.then_some(Entry::Words(Text::LocalUntested)))
         .chain(also.then_some(Entry::Title(Text::LocalAlso)))
@@ -295,9 +367,10 @@ fn entries(local: &LocalSection) -> Vec<Entry> {
 fn models(
     screen: Signal<Screen>,
     press: impl Fn(LocalPress) + Clone + 'static,
+    failed: Signal<bool>,
 ) -> impl IntoElement {
     let entries = shown(screen, entries);
-    let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
+    let offline = move || unavailable(screen);
     when(
         move || entries.with(|all| all.as_ref().is_some_and(|all| !all.is_empty())),
         move || {
@@ -326,11 +399,21 @@ fn models(
                             caption(catalog().with_app(text)).mb(px(gap)).into_element()
                         }
                         Entry::Model(first) => {
+                            let file = OllamaModel::ALL
+                                .into_iter()
+                                .find(|m| first.key == Key::Download(m.tier()));
                             let now = computed(move || match entry.get() {
                                 Entry::Model(model) => model,
                                 _ => first.clone(),
                             });
-                            model(place, now, offline, press.clone()).into_element()
+                            match file {
+                                Some(file) => {
+                                    transfer_row(screen, place, now, file, failed, press.clone())
+                                        .into_element()
+                                }
+                                None => model(element_ref(), place, now, offline, press.clone())
+                                    .into_element(),
+                            }
                         }
                     },
                 ))
@@ -338,7 +421,172 @@ fn models(
     )
 }
 
+fn transfer_row(
+    screen: Signal<Screen>,
+    place: ReadSignal<usize>,
+    row: Memo<Model>,
+    file: OllamaModel,
+    failed: Signal<bool>,
+    press: impl Fn(LocalPress) + Clone + 'static,
+) -> impl IntoElement {
+    let button = element_ref();
+    let radio = element_ref();
+    let finished = computed(move || row.with(|m| m.row.is_some()));
+    let use_it = shown(screen, move |local| local.use_for_chat == Some(file));
+    let buttoned = move || !finished.get() || use_it.get() == Some(true);
+    let opening = shown(screen, move |local| local.chat_ready == Some(file));
+    crate::ui::focus::keep_focus(button, buttoned, move || {
+        if opening.get() == Some(false) {
+            radio.focus();
+        }
+    });
+    let pick = press.clone();
+    view()
+        .child(when(buttoned, move || {
+            download(screen, row, file, failed, button, press.clone())
+        }))
+        .child(when(
+            move || !buttoned(),
+            move || model(radio, place, row, move || unavailable(screen), pick.clone()),
+        ))
+        .child(announcement(move || {
+            finished.get().then_some(Text::OllamaDownloaded)
+        }))
+}
+
+fn announcement(read: impl Fn() -> Option<Text> + 'static) -> impl IntoElement {
+    let text = computed(read);
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(caption(move || {
+            text.get().map_or_default(|t| catalog().get(t))
+        }))
+}
+
+fn phase(job: Download) -> Option<Text> {
+    Some(match job.state {
+        _ if job.cancelling && job.active() => Text::OllamaCancelling,
+        PullState::Downloading(0) => Text::OllamaStarting,
+        PullState::Downloading(_) => return None,
+        PullState::Checking | PullState::Finished => Text::OllamaChecking,
+        PullState::Cancelled => Text::OllamaCancelled,
+        PullState::Update => Text::OllamaUpdate,
+        PullState::DiskFull => Text::OllamaDisk,
+        PullState::Offline => Text::OllamaOffline,
+        PullState::Stopped => Text::OllamaStopped,
+        PullState::Failed => Text::OllamaFailed,
+        PullState::Interrupted => Text::OllamaInterrupted,
+    })
+}
+
+fn download(
+    screen: Signal<Screen>,
+    row: Memo<Model>,
+    file: OllamaModel,
+    failed: Signal<bool>,
+    button: ElementRef,
+    press: impl Fn(LocalPress) + 'static,
+) -> impl IntoElement {
+    use nsh_core::element::{ComponentBuilder, Element, SharedString};
+
+    let label = row.get_untracked().label;
+    let transfer = shown(screen, move |local| {
+        local.download.filter(|d| d.model == file)
+    });
+    let current = move || transfer.get().flatten();
+    let active = move || current().is_some_and(Download::active);
+    let ready = move || row.with(|m| m.row.is_some());
+    let retry = shown(screen, |l| l.saved.is_some() && !l.busy);
+    let relisting = move || !ready() && current().is_some_and(|d| d.state == PullState::Finished);
+    let held = signal(false);
+    button.on_focus_in(move || held.set(true));
+    button.on_focus_out(move || held.set(false));
+    let percent = move || {
+        let PullState::Downloading(done) = current()?.state else {
+            return None;
+        };
+        Some(file.percent(done))
+    };
+    let status = move || match current() {
+        Some(job) => phase(job),
+        None => unavailable(screen).then_some(Text::OllamaBusy),
+    };
+    let bar = label.clone();
+    let notes = view()
+        .gap(px(4.0))
+        .child(caption(move || row.with(|m| m.notes.join(" "))))
+        .child(when(
+            move || !ready(),
+            move || {
+                let bar = bar.clone();
+                view()
+                    .child(announcement(status))
+                    .child(line(move || {
+                        let job = current()?;
+                        if job.cancelling || job.state == PullState::Downloading(0) {
+                            return None;
+                        }
+                        Some(catalog().with_words(Text::OllamaProgress, &percent()?.to_string()))
+                    }))
+                    .child(when(active, move || {
+                        view()
+                            .child(super::download_bar(bar.clone(), move || {
+                                f32::from(percent().unwrap_or(100))
+                            }))
+                            .child(caption(catalog().with_app(Text::OllamaKeepOpen)))
+                    }))
+            },
+        ));
+    wrapping_row(label.clone(), notes, move |_| {
+        let verb = move || {
+            catalog().get(if ready() && retry.get() != Some(true) {
+                Text::OllamaUse
+            } else if active() || relisting() {
+                Text::OllamaCancel
+            } else if current().is_some() {
+                Text::Retry
+            } else {
+                Text::OllamaDownload
+            })
+        };
+        let waiting = move || {
+            if active() {
+                current().is_some_and(|d| d.cancelling)
+            } else {
+                unavailable(screen) || screen.with(|s| s.local.as_ref().is_none_or(|l| l.busy))
+            }
+        };
+        let button = action_button(verb, Kind::Secondary, move || waiting() && !held.get())
+            .element_ref(&button)
+            .accessibility_label(move || Some(format!("{label}, {}", verb()).into()))
+            .accessibility_description(move || SharedString::from(row.with(|m| m.notes.join(" "))))
+            .on_press(move || {
+                if waiting() {
+                    return;
+                }
+                press(if ready() {
+                    LocalPress::UseForChat(file)
+                } else if let Some(job) = current().filter(|job| job.active()) {
+                    LocalPress::Cancel(job.job)
+                } else {
+                    LocalPress::Download(file)
+                });
+            });
+        action_strip().child(button).child(when(
+            move || file == OllamaModel::Light && !ready(),
+            move || {
+                super::web(
+                    Text::OllamaLicense,
+                    "https://ollama.com/library/lfm3-vl:2b-q4_K_M/blobs/30adf9d64781",
+                    failed,
+                )
+            },
+        ))
+    })
+}
+
 fn model(
+    radio: ElementRef,
     place: ReadSignal<usize>,
     model: Memo<Model>,
     offline: impl Fn() -> bool + Clone + 'static,
@@ -346,6 +594,7 @@ fn model(
 ) -> impl IntoElement {
     let row = move |says: fn(&LocalRow) -> bool| model.with(|it| it.row.as_ref().map(says));
     radio::row(
+        radio,
         move || place.get(),
         move || model.with(|it| it.label.clone()),
         move || model.with(|it| it.notes.clone()),

@@ -738,15 +738,26 @@ NativeShell's `settings_view/local.rs` draws `Settings::local_section()` and sen
 ```mermaid
 stateDiagram-v2
     [*] --> Address: none saved
-    Address --> Looking: Find, a loopback address
+    Address --> Looking: first visit or Find
     Looking --> Address: nothing answered, with the reason
     Looking --> Picking: the list arrived
-    Picking --> Saved: Pick
+    Picking --> Downloading: Download on a confirmed Ollama
+    Downloading --> Looking: Finished
+    Downloading --> Picking: Cancel or failure
+    Picking --> Saved: Pick or Use for Chat
     Saved --> Saved: Pick, Pictures, Check
     Saved --> Address: Remove
 ```
 
-- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **Finding saves nothing.** On the first visible visit with no server or edit, `Discover` fills
+  in Ollama's address and sends `ListLocalModels` once. No scan or poll. `Find` still accepts any
+  loopback address. Only `Pick` and **Use for Chat** choose a server.
+- **One download at a time.** The section offers only [missing files that fit](engines.md#downloads-through-ollama).
+  On older Ollama versions the update note is about downloads; listed models keep their usual Chat status.
+  While a job runs, the address and model can't change. Closing the page doesn't cancel it.
+  A fresh list after success makes the model selectable. With no Chat choice or other catalog,
+  **Use for Chat** saves that exact model with screenshots off. The ordinary implied default applies.
+  After that default is ready, a later server check doesn't bring back the first-use button.
 - **A list counts only for the address it was read at.** One that arrives after the user typed another
   address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
   it sends that list, and from then on never sends an older one. So a list that arrives while a

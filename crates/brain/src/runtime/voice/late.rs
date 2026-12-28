@@ -114,7 +114,7 @@ impl Brain {
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
         let Prepared {
-            speech,
+            speech: (input, supertonic),
             models,
             removed,
             whole,
@@ -125,10 +125,10 @@ impl Brain {
             models,
             &stuck,
             (
-                speech,
+                input,
                 start_replies(tokio::runtime::Handle::current()),
                 absent(),
-                absent(),
+                supertonic,
             ),
             fetch,
             whole,

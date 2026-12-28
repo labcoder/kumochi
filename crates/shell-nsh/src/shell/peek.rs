@@ -8,8 +8,8 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
-    Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
-    PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
+    Ask, Asker, DockState, Effect, Event, Front, Generation, Landing, Live, PanelReport,
+    PanelStatus, PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 use kumochi_shell_core::settings::Save;
 
@@ -561,9 +561,6 @@ impl Shell {
                 self.surface(Event::Window(generation, report), now);
                 if shown && self.window_admitted(generation) {
                     self.host_visited();
-                    // A send from the window may follow: its run's first ink shouldn't wait for
-                    // the device.
-                    self.wake_stage();
                 }
                 return None;
             }
@@ -783,6 +780,9 @@ impl Shell {
         };
         let activated = matches!(report, PanelReport::Activated);
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
+            if panel.activated && report == PanelReport::Left(Front::Other) {
+                self.connections.panel_blurred(id);
+            }
             self.surface(Event::Panel(panel.opening, report), now);
             if report == PanelReport::Shown {
                 self.forget_panel_placement(id);
@@ -793,9 +793,6 @@ impl Shell {
                     .is_some_and(|p| p.activated && p.opening.id() == id)
             {
                 self.host_visited();
-                // The field has the focus, so a typed send may follow: its run's first ink
-                // shouldn't wait for the device.
-                self.wake_stage();
             }
         }
         None

@@ -413,6 +413,7 @@ fn claude_key_rechecks_only_its_saved_key() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;
     let mut model = opened();
+    model.entry.enabled = false;
     model.receive(
         &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
         now,
@@ -494,6 +495,7 @@ fn claude_key_rechecks_only_its_saved_key() {
 fn a_check_never_finishes_a_sign_out_or_changes_a_saved_key() {
     let now = Instant::now();
     let mut model = opened();
+    model.entry.enabled = false;
     model.receive(
         &account(
             CURRENT,
@@ -2650,6 +2652,7 @@ fn an_account_is_settled_only_between_its_changes() {
 
     let now = Instant::now();
     let mut model = opened();
+    model.entry.enabled = false;
     model.admit_key_paste();
     let settled = |model: &Connections| {
         [ChatGpt, ClaudeCode, AnthropicKey, LocalChat].map(|kind| model.settled(kind))

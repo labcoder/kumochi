@@ -87,6 +87,16 @@ impl InstanceLock {
             .map_err(|_| std::io::ErrorKind::PermissionDenied.into())
     }
 
+    pub(crate) fn exclude_pictures(&self) -> Result<std::fs::File, Untrusted> {
+        self.lock.exclude_pictures(self.data_dir).map_err(untrusted)
+    }
+
+    pub(crate) fn check_pictures(&self, file: &std::fs::File) -> Result<(), Untrusted> {
+        self.lock
+            .check_pictures(self.data_dir, file)
+            .map_err(untrusted)
+    }
+
     /// The length of the erase marker `name` in the held product folder, or `None` when nothing
     /// has that name, read through the held chain as storage's `marker_len` reads it.
     pub(crate) fn marker_len(&self, name: &str) -> Result<Option<u64>, Untrusted> {

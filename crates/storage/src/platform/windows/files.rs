@@ -48,7 +48,7 @@ const READS: u32 = FILE_READ_DATA | FILE_READ_EA;
 /// Refuses an unavailable or unsafe directory chain. Skips individual files it can't claim.
 pub fn claim_panics(
     product: &Path,
-    valid: fn(crate::PanicFile, &str) -> bool,
+    valid: impl Fn(crate::PanicFile, &str) -> bool,
 ) -> Result<bool, Untrusted> {
     use super::protected::existing_product_folder;
     use crate::PanicFile;
@@ -62,7 +62,7 @@ pub fn claim_panics(
     let open = |role: PanicFile| {
         let path = logs.join(role.name());
         let file = plain(FILE_GENERIC_WRITE)
-            .share_mode(FILE_SHARE_READ)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(&path)
             .map_err(|_| Untrusted::Io)?;
         check_marker(&file, &path)?;

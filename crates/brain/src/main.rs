@@ -6,7 +6,7 @@ use std::{ffi::OsString, io, process::ExitCode};
 use kumochi_brain::platform::{Mode, SpeechMode, admits_parent_bound, supports};
 use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
-    StartMode, VOICE_WORKER, logging,
+    Scope, StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
     self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ParentBoundStart,
@@ -46,6 +46,7 @@ enum Route {
     Voice,
     Picture(Picture),
     ForgetContainers,
+    Uninstall(Scope),
     Diagnostic(DevCheck),
 }
 
@@ -73,7 +74,7 @@ fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) 
 }
 
 fn speech_route(mode: SpeechMode, mut args: impl Iterator<Item = OsString>) -> Route {
-    if mode == SpeechMode::Leaf && args.next().is_some() {
+    if mode != SpeechMode::Off && args.next().is_some() {
         Route::BadArguments
     } else {
         Route::Speech
@@ -93,7 +94,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         #[cfg(draw_replay)]
         Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
-        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_mode(), args),
+        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_entry_mode(), args),
         #[cfg(speech_leaf_fixture)]
         Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
             use kumochi_brain::platform::speech_fixture::DECODE_ARG;
@@ -117,6 +118,15 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
                 Route::BadArguments
             }
         }
+        Some(arg) if arg == constants::UNINSTALL_ARG => match (args.next(), args.next()) {
+            (Some(rest), None) if rest == constants::UNINSTALL_KEEP => {
+                Route::Uninstall(Scope::Connections)
+            }
+            (Some(rest), None) if rest == constants::UNINSTALL_DELETE => {
+                Route::Uninstall(Scope::Everything)
+            }
+            _ => Route::BadArguments,
+        },
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -273,6 +283,14 @@ fn main() -> ExitCode {
         }
         Route::Picture(role) => role.run(),
         Route::ForgetContainers => forget_containers(),
+        // An installed Kumochi's own. A Gate build may, so a throwaway computer can test it.
+        Route::Uninstall(_) if ProductIdentity::ACTIVE == ProductIdentity::DEV => {
+            ExitCode::from(UNAVAILABLE)
+        }
+        // Its codes don't fit an `ExitCode`, so no other start can end with one.
+        Route::Uninstall(scope) => {
+            std::process::exit(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE.into()))
+        }
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

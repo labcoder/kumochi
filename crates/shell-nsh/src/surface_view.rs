@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::message::{OllamaModel, ThreadId};
 use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
@@ -17,15 +17,16 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
+use kumochi_shell_core::settings::{LocalPress, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_paths_for, provide_context,
     px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, PickControl};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
@@ -50,13 +51,13 @@ const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
     clippy::fn_params_excessive_bools,
     reason = "the native pick's retirement bit"
 )]
-fn file_picker_reply(retired: bool, reply: Result<Option<PathBuf>, String>) -> FilePicked {
+fn file_picker_reply(retired: bool, reply: Result<Option<Vec<PathBuf>>, String>) -> FilePicked {
     match reply {
         _ if !retired => {
             tracing::warn!("image picker did not retire; screenshots disabled until restart");
             FilePicked::Lost
         }
-        Ok(Some(path)) => FilePicked::File(path),
+        Ok(Some(paths)) => FilePicked::Files(paths),
         Ok(None) => FilePicked::Cancelled,
         Err(_) => {
             tracing::warn!("the image file window didn't open");
@@ -172,18 +173,31 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// Opens the system's file window for one image, over the host whose picture button asked, and
-    /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
-    /// revoked, and answered as cancelled, if that window goes first.
-    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+    /// Opens the system's file window for as many images as there is `room` for, over the host whose
+    /// picture button asked, and answers for `id`. With no such host it answers as one that couldn't
+    /// open. The pick is revoked, and answered as cancelled, if that window goes first.
+    pub(super) fn pick_image(
+        self,
+        id: AttachId,
+        room: usize,
+        natives: Sender<NativeEvent>,
+    ) -> Option<PickControl> {
         let words = catalog();
         let picked = self.presses.with(|p| p.over.take()).map(|window| {
             let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+            let several = room > 1;
+            let title = if several {
+                Text::AttachWindowTitleSeveral
+            } else {
+                Text::AttachWindowTitle
+            };
             let dialog = OpenDialog::files()
-                .title(words.get(Text::AttachWindowTitle))
+                .multiple(several)
+                .title(words.get(title))
                 .filter(images);
-            pick_path_for(&window, dialog)
+            pick_paths_for(&window, dialog)
         });
+        let cancel = picked.as_ref().map(nsh_core::element::OwnedPaths::control);
         drop(spawn(async move {
             let answer = match picked {
                 None => FilePicked::Failed,
@@ -198,6 +212,7 @@ impl ViewState {
                 .await
                 .ok();
         }));
+        cancel
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.
@@ -792,7 +807,10 @@ fn crash_offer(
                     words.get(Text::DismissNotice),
                     Kind::Quiet,
                     || false,
-                    move || shown.set(false),
+                    move || {
+                        shown.set(false);
+                        field.focus();
+                    },
                 ))
         },
     )
@@ -1050,6 +1068,41 @@ impl Mount {
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
+            let start = signal(None::<(u64, OllamaModel)>);
+            let saving = stored(false);
+            effect(move || {
+                let Some((generation, model)) = start.get() else {
+                    return;
+                };
+                let ready = settings.screen.with(|s| {
+                    let local = s.local.as_ref()?;
+                    if local.status == Some(LocalStatus::Text(Text::SettingsSaving)) {
+                        saving.replace(true);
+                    }
+                    if s.appearance_generation != Some(generation)
+                        || !accepts()
+                        || navigation.get().section() != Section::Models
+                        || saving.get()
+                            && matches!(
+                                local.status,
+                                Some(
+                                    LocalStatus::Error(_)
+                                        | LocalStatus::Text(Text::LocalGone | Text::LocalRemote)
+                                )
+                            )
+                        || local.download.is_none_or(|d| d.model != model)
+                    {
+                        return None;
+                    }
+                    Some(local.chat_ready == Some(model))
+                });
+                if ready != Some(false) {
+                    start.set(None);
+                    if ready == Some(true) {
+                        stays.run(|| choose(Tab::Chat, Intent::Activated));
+                    }
+                }
+            });
             body(move || inactive(Tab::Settings))
                 .p(px(16.0))
                 .child(settings_view::content(
@@ -1067,6 +1120,16 @@ impl Mount {
                     },
                     move |generation, press| {
                         if accepts() {
+                            if let settings_view::PreferencePress::Local(local) = &press {
+                                match local {
+                                    LocalPress::UseForChat(model) => {
+                                        saving.replace(false);
+                                        start.set(Some((generation, *model)));
+                                    }
+                                    LocalPress::Shown | LocalPress::Discover => (),
+                                    _ => start.set(None),
+                                }
+                            }
                             save(preference(generation, press));
                         }
                     },

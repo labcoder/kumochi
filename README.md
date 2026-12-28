@@ -1,5 +1,7 @@
 # Kumochi
 
+A local-first desktop AI assistant for Windows and Mac. There's no download yet. [How to use it](docs/user/README.md).
+
 ## License
 
 Copyright (C) 2026 Oscar Sanchez (https://oscarsanchez.com)

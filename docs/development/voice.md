@@ -270,7 +270,8 @@ language with its right to speak, before its first words. For the other three it
 Supertonic 3, which Settings offers on Windows x64.
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
-speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
+speech input's, in a job of its own (`platform::voice_job`), which Windows limits to one process and
+[the Mac can't](processes.md). `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
 job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
 the files the process holds, so an empty job alone let a removal start too early and fail. An exit
@@ -518,9 +519,9 @@ pending reports into the same installer before the opening view. Mac speech is o
 
 In a parent-bound start with speech enabled, the [helpers gate](processes.md#the-helpers-lock) can open after
 chat starts. One channel belongs to the brain for that start. Its connected loop takes
-the speech handle and reports, which may be absent, and adds English spoken replies through
-the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
-channel leaves voice absent.
+speech input and Supertonic's owner, each with its reports and either of them absent, and adds
+English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
+closed channel leaves voice absent.
 The brain sends the current removal list and a profile lock loan to the blocking pool. It derives
 the models folder once from that loan for deletion, inspection, downloads and loads. It keeps
 serving while the checks run. A failed profile folder check or
@@ -1380,13 +1381,18 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-On macOS the ordinary worker is off (`platform::MAC_SPEECH`). Enabling it admits only
-arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. A
-normal start offers speech input; drawing replay doesn't even open the helpers gate.
+On macOS the ordinary workers are off (`platform::MAC_SPEECH`). `SpeechMode::Replies` starts only
+Supertonic's owner, and `SpeechMode::Leaf` speech input as well. Either admits only
+arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
+normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends both path fields
-empty and the leaf refuses anything else. It checks the inherited lock's location and
-edition on fd 4 and uses that edition's `models` folder under Application Support.
+empty and the leaf refuses anything else. On the first valid load, before opening the
+package, the leaf compares the device and inode of the single-link lock on fd 4 with
+the edition's lock under Application Support. They can be the same file even when the
+folder names differ in case. The `models` path uses the OS spelling of Application Support.
+If the lock or package check fails, the worker exits. The installer can retry once,
+then shows a load failure. The replacement waits for a request rather than failing at startup.
 
 The input supervisor allows only `Load` (Parakeet, `speech-input`); a separate voice
 supervisor can use `LoadVoice` (Supertonic, `spoken-replies-multilingual`). The first
@@ -1394,8 +1400,9 @@ load binds a leaf to that kind, even if the model fails. The same kind can retry
 reload after `Unload`; trying to switch ends the leaf. The first load checks and opens
 the [signed library pair](voice-natives.md#signed-mac-speech-package) once for the life
 of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
-drains work and drops the model and its files before replying. The Mac start does not
-start a Supertonic owner or enable Hold to talk.
+drains work and drops the model and its files before replying.
+[Supertonic's owner](#spanish-french-and-brazilian-portuguese) starts its worker only to load the
+voice. Neither mode enables Hold to talk.
 
 The separate opt-in
 [Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
@@ -1430,17 +1437,17 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
-- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
-  model, through the same staging, native pins and frees, and speaks one unheard word as its
-  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
-  SHA-256 against the manifest, through the handles that then keep them from changing.
+- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 through the
+  platform's library policy and speaks one unheard word as its warm-up. Unlike Parakeet's,
+  its seven model files are checked at each load, by size and SHA-256 against the manifest,
+  through handles kept until unload.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
   the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
-  interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
-  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
-  policy, so only Windows can load it.
+  interrupted: a caller that gives up leaves the worker to finish the text it began.
+  Only Windows starts [Supertonic's owner](#spanish-french-and-brazilian-portuguese) while the Mac's
+  workers are off.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The

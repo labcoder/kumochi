@@ -1348,6 +1348,7 @@ impl Brain {
             self.claude.stop();
         }
         self.holds.lost();
+        self.local.stop_pull();
         self.filing.cancel();
         queue.borrow_mut().end_reads();
         // An erase's end isn't a loss: nothing the shell sent after it is waited for.
@@ -1596,6 +1597,12 @@ impl Brain {
                     let effects = self.issue_event(event);
                     if let Err(ended) = self.apply(effects, Some(&mut link)) {
                         return ended;
+                    }
+                    continue;
+                }
+                progress = self.local.next_pull() => {
+                    if link.control(&progress).is_err() {
+                        return Ended::Lost;
                     }
                     continue;
                 }

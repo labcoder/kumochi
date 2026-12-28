@@ -136,12 +136,29 @@ pub struct ProductIdentity {
     pub seal_container: &'static str,
     /// The SVG drawing worker's `AppContainer` profile.
     pub svg_container: &'static str,
+    /// The Ed25519 keys whose signature makes an update answer this edition's
+    /// ([`crate::update`]); either one does, so a lost key strands no copy.
+    pub update_keys: &'static [crate::update::PublicKey],
+}
+
+/// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
+/// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
+const REHEARSAL_UPDATE_KEYS: [crate::update::PublicKey; 2] = [
+    update_key(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+    update_key(b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+];
+
+const fn update_key(hex: &[u8]) -> crate::update::PublicKey {
+    match crate::update::unhex(hex) {
+        Some(key) => key,
+        None => panic!("an update key is 64 lowercase hex digits"),
+    }
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
-/// and its `AppContainer` prefix, so each edition spells its name once.
+/// and its `AppContainer` prefix, so each edition spells its name once, and gives it its update keys.
 macro_rules! identity {
-    ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
+    ($name:literal, $prefix:literal, $app_id:literal, $container:literal, $keys:expr) => {
         ProductIdentity {
             display_name: $name,
             data_dir: $name,
@@ -154,20 +171,23 @@ macro_rules! identity {
             voice_container: concat!($container, ".Voice"),
             seal_container: concat!($container, ".Seal"),
             svg_container: concat!($container, ".Svg"),
+            update_keys: $keys,
         }
     };
 }
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi");
+    /// Its update keys are pending (OSC-785): until they're here, no answer is Kumochi's.
+    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi", &[]);
 
     /// Isolated development namespaces.
     pub const DEV: Self = identity!(
         "Kumochi Dev",
         "kumochi-dev",
         "ai.kumochi.dev.shell",
-        "KumochiDev"
+        "KumochiDev",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// The gate tools' own namespaces (OSC-680), so a gate run never touches either real identity.
@@ -177,7 +197,8 @@ impl ProductIdentity {
         "Kumochi Gate",
         "kumochi-gate",
         "ai.kumochi.gate.shell",
-        "KumochiGate"
+        "KumochiGate",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// Names used by the running app, unchanged from the profile-dependent aliases.
@@ -276,10 +297,9 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 /// compile time, so it never builds into a Dev or release product.
 pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
-/// Whether a typed Anthropic key is checked before it is saved (OSC-1755). Off until its
-/// activation, which lands after the `NativeShell` cut-over. Each side reads it once and passes it
-/// on as a value, so tests cover both states.
-pub const VERIFIED_KEY_ENTRY: bool = false;
+/// Check an entered Anthropic key before saving it. Each side reads this once and passes
+/// it on as a value so tests cover both modes.
+pub const VERIFIED_KEY_ENTRY: bool = true;
 
 /// A one-shot Windows test pair, never an ordinary Gate tool or a shipping build.
 pub const SCOPED_GATE: bool = cfg!(feature = "scoped-gate");
@@ -473,6 +493,26 @@ pub const SVG_WORKER_ARG: &str = "--svg-worker";
 /// The brain's argument that deletes this edition's worker containers and exits, for the
 /// uninstaller: they are outside the folder it removes.
 pub const FORGET_CONTAINERS_ARG: &str = "--forget-containers";
+
+/// The brain's argument that removes the profile's connections and exits, for the uninstaller. One
+/// more says what becomes of the rest: [`UNINSTALL_KEEP`] or [`UNINSTALL_DELETE`].
+pub const UNINSTALL_ARG: &str = "--uninstall";
+/// Keeps settings, chats, tasks, logs and voice models.
+pub const UNINSTALL_KEEP: &str = "keep";
+/// Deletes them too.
+pub const UNINSTALL_DELETE: &str = "delete";
+
+/// [`UNINSTALL_ARG`]'s exit code when Kumochi is open, so nothing was removed.
+pub const UNINSTALL_OPEN: i32 = 3;
+/// [`UNINSTALL_ARG`]'s exit code when it knows what's left, plus the bits below and `1 << n` for each
+/// thing it should have removed, the nth of `message::Category::ALL`. No other start of a brain ends
+/// above 255, so an older one, which takes the argument for a normal start and can end with 0, is
+/// never taken for done. Any other code means it couldn't tell.
+pub const UNINSTALL_DONE: i32 = 0x400;
+/// Connections this profile has no record of are left.
+pub const UNINSTALL_OTHERS: i32 = 0x80;
+/// An erase that began earlier is still owed, and the next start finishes it.
+pub const UNINSTALL_OWED: i32 = 0x100;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate

@@ -173,6 +173,8 @@ pub(crate) enum Said {
     Error(ErrorKey),
     /// The same of a hold's words, whose picture wasn't kept.
     ErrorPictured(ErrorKey),
+    /// Only this many of the chosen images were added.
+    ImagesCut(usize),
 }
 
 impl From<Text> for Said {
@@ -187,6 +189,7 @@ impl Said {
             Self::Text(text) => strings.get(text),
             Self::Error(key) => strings.error(&key.into()),
             Self::ErrorPictured(key) => and_picture(strings, &strings.error(&key.into())),
+            Self::ImagesCut(added) => strings.images_cut(added),
         }
     }
 }
@@ -943,8 +946,9 @@ impl Shell {
         let (id, now) = self.pick_for_tests(slot, to);
         let mut m = self.chat.0.borrow_mut();
         let attached = &mut m.compose.attached;
-        let file = attach::Picked::File(std::path::Path::new("chart.png"));
-        assert!(attached.picked(id, file, &now).is_some());
+        let file = [std::path::PathBuf::from("chart.png")];
+        let asks = attached.picked(id, attach::Picked::Files(&file), &now);
+        assert_eq!(asks.len(), 1);
         if let Some(result) = result {
             attached.sealed(id, result);
         }
