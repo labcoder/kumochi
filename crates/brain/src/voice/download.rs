@@ -791,7 +791,6 @@ async fn extract(
     }
 }
 
-/// Deletes each partial, logging only that one stayed.
 /// Keeps `bytes` as the file `name` in `dir`, a folder a download made, through the storage a
 /// download uses: written whole beside it and then put in its place, so nothing is written
 /// through a link and no reader finds half of it.
@@ -814,6 +813,7 @@ pub(crate) fn keep_whole(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Dow
     kept.map(drop).map_err(|_| DownloadError::Io)
 }
 
+/// Deletes each partial, logging only that one stayed.
 fn discard_all(partials: Vec<(PathBuf, PartialFile)>, parent: &File) {
     for (path, file) in partials {
         if discard_model_partial(file, parent, &path).is_err() {
