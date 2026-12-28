@@ -105,7 +105,7 @@ pub fn changed_line<'a>(
     let model = if listed.is_some_and(|model| model.supported_efforts.is_none()) {
         name.to_owned()
     } else {
-        format!("{name} · {}", strings.get(effort_name(choice.effort)))
+        strings.model_effort(name, effort_name(choice.effort))
     };
     strings.with_model(Text::ModelChanged, &model)
 }

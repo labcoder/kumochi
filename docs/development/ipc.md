@@ -1000,6 +1000,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Non-wire text entries go in their feature's section, never at the file's tail:
   keep `Text`, its catalog list and ID mapping in `crates/shell-core/src/strings.rs`,
   `ErrorKey`'s catalog list and mapping, and `locales/en/shell.ftl` grouped together.
+  The [shell selects its catalog](shell-nsh.md#the-app) locally. Language choice
+  changes neither the error keys and arguments nor the session greeting.
   Catalog array lengths are derived from their lists. Wire enums, including `ErrorKey`,
   remain append-only because postcard tags are positional; concurrent error-key additions
   can still conflict at that enum's tail and are reconciled per batch.
