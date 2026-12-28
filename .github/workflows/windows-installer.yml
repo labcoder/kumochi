@@ -514,6 +514,10 @@ jobs:
               Assert ($line -eq "`"$installed\kumochi.exe`" --after-update") "an update opens Kumochi again, told not to install (it ran: $line)"
               Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
               Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+              # Windows can keep a stopped program's file a moment longer than its process.
+              for ($try = 0; $try -lt 60; $try++) {
+                try { [IO.File]::Open("$installed\kumochi.exe", 'Open', 'ReadWrite', 'None').Dispose(); break } catch { Start-Sleep -Milliseconds 500 }
+              }
             }
             $setup.ExitCode
           }

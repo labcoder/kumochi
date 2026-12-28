@@ -263,6 +263,12 @@ sequenceDiagram
   nothing, so a version whose install failed is tried again at a later start and not in a
   loop. After two starts of its installer a file is left alone, and the next version installs
   as usual.
+- **An update that stops between the renames** leaves a new shell beside an old brain, which
+  refuse each other at the handshake ([release.md](release.md)). The next start repairs it:
+  the new shell asks the old brain's one-shot, which starts Setup again if the file has a try
+  left; if it has none, running Setup by hand repairs it. So `--install-update`, `now` and 81
+  never change, and neither do `--check`, 82 and `--after-update`, which a later version's
+  Setup gives this version's programs.
 - **Restart to update** (About) asks first, every time and whatever Quit's own warning is set
   to: a message that isn't sent won't be kept, and a task that works stops. On Restart it
   sends `ControlToBrain::RestartToUpdate` and then quits as Quit does. The brain keeps the request for the Quit that follows, also when it reads it only as the

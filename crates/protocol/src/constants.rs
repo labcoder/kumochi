@@ -574,7 +574,8 @@ pub const UPDATE_INSTALL_TRIES: u8 = 2;
 
 /// The brain's argument that installs the newer version this profile holds and exits, for the
 /// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
-/// Restart to update, so the switch isn't asked.
+/// Restart to update, so the switch isn't asked. After an install that stopped halfway a newer
+/// shell asks an older brain, so neither word nor [`UPDATE_INSTALLING`] ever changes.
 pub const UPDATE_INSTALL_ARG: &str = "--install-update";
 /// The person chose this install.
 pub const UPDATE_INSTALL_NOW: &str = "now";

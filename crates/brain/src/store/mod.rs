@@ -439,7 +439,8 @@ pub fn default_path() -> Result<PathBuf, StoreError> {
 }
 
 /// Whether this build can open the store at `path`: one that isn't there yet, or one whose
-/// schema isn't newer than this build's. Read-only, so asking changes nothing.
+/// schema isn't newer than this build's. Read-only, so asking writes nothing into it; SQLite
+/// may leave its empty log beside it.
 pub(crate) fn fits(path: &Path) -> bool {
     match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(conn) => schema::pending(&conn).is_ok(),

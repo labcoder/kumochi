@@ -85,9 +85,10 @@ and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
 Two one-shot modes of the brain start nothing and serve no shell ([updates.md](updates.md#the-install)).
 `--check` exits with 82 (`CHECK_OK`) when this brain can open this computer's profile: there is
 no store yet, or its schema isn't newer than this build knows. It opens the store read-only and
-changes nothing; anything else exits 1. `--install-update`, with `now` after it when the person
-pressed Restart to update, exits with 81 (`UPDATE_INSTALLING`) once it has started Setup for a
-downloaded version that passed every check again, and with 0 when it started nothing.
+writes nothing into it (SQLite may leave its empty log beside it); anything else exits 1.
+`--install-update`, with `now` after it when the person pressed Restart to update, exits with 81
+(`UPDATE_INSTALLING`) once it has started Setup for a downloaded version that passed every check
+again, and with 0 when it started nothing.
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is
