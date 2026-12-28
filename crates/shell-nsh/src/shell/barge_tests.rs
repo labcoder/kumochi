@@ -692,7 +692,7 @@ fn an_old_connections_tray_stop_leaves_the_new_ones_speech_going() {
         let at = crate::platform::test_tray_anchor([0, 0]);
         speaking.shell.native(NativeEvent::TrayMenu(at), now);
         let asked = (speaking.shell.owed.drain(..)).find_map(|owed| match owed {
-            Owed::Next(Next::Tray(Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            Owed::Next(Next::Tray(Ask::Menu(ticket, _, shows))) => Some((ticket, shows.escape)),
             _ => None,
         });
         let (ticket, escape) = asked.expect("the menu opens");

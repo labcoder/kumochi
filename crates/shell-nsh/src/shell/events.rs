@@ -95,6 +95,8 @@ pub(crate) enum Pick {
     Window(Tab),
     /// The tray's Settings item, at the destination it names.
     Settings(SettingsTarget),
+    /// The tray's Restart to update.
+    Update,
     Quit,
 }
 

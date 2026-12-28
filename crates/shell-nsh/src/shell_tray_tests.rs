@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 use super::capture_tests::connected;
 use super::general_tests::active_panel;
 use super::tests::settings_at;
-use super::tray::{Ask, Decision, Reply, Ticket};
+use super::tray::{Ask, Decision, MenuShows, Reply, Ticket};
 use super::{
     Act, ControlToBrain, LinkEvent, NativeEvent, Next, Owed, Pick, SettingsPress, Shell,
     TypingEvent, Update,
@@ -59,10 +59,10 @@ fn choose_quit(shell: &mut Shell, now: Instant) {
     let point = crate::platform::test_tray_anchor([1900, 1030]);
     shell.native(NativeEvent::TrayMenu(point), now);
     let ordered = asks(shell);
-    let [Ask::Menu(ticket, anchor, None)] = ordered.as_slice() else {
+    let [Ask::Menu(ticket, anchor, shows)] = ordered.as_slice() else {
         panic!("one tray callback asks one native menu");
     };
-    assert_eq!(*anchor, point);
+    assert_eq!((*anchor, *shows), (point, MenuShows::default()));
     shell.native(
         NativeEvent::Tray(Reply::MenuClosed(*ticket, Some(Pick::Quit))),
         now,
@@ -249,6 +249,54 @@ fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
     assert!(!shell.quit, "no brain to tell, so nothing quits");
     assert_eq!(sent(&heard), []);
+}
+
+/// The tray's menu offers Restart to update while a newer version can be installed, and a pick
+/// asks the same question About's button does. After a second failed install neither offers
+/// it, and a pick from a menu that was still open then does nothing. Without the test in
+/// `picked` such a pick would restart Kumochi for an install that no longer starts.
+#[test]
+fn the_tray_offers_restart_to_update_while_a_newer_version_can_be_installed() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
+
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    let tried = |shell: &mut Shell, tried| {
+        shell.apply(LinkEvent::Update {
+            generation: 1,
+            view: UpdateView {
+                automatic: true,
+                checked: None,
+                newer: Some("9.0.0".to_owned()),
+                check: UpdateCheck::Idle,
+                download: UpdateDownload::Ready,
+                page: "https://example.test/get".to_owned(),
+                tried,
+            },
+        });
+        shell.owed.clear();
+    };
+    let pick = |shell: &mut Shell| {
+        let point = crate::platform::test_tray_anchor([1900, 1030]);
+        shell.native(NativeEvent::TrayMenu(point), now);
+        let [Ask::Menu(ticket, _, shows)] = asks(shell)[..] else {
+            panic!("the menu");
+        };
+        let closed = Reply::MenuClosed(ticket, Some(Pick::Update));
+        shell.native(NativeEvent::Tray(closed), now);
+        (shows.update, asks(shell))
+    };
+    assert_eq!(pick(&mut shell), (false, vec![]), "nothing newer is here");
+    tried(&mut shell, 1);
+    let (offered, asked) = pick(&mut shell);
+    let [Ask::UpdateQuestion(ticket, false)] = asked[..] else {
+        panic!("the pick asks: {asked:?}");
+    };
+    assert!(offered);
+    answer(&mut shell, ticket, Decision::Cancel, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    tried(&mut shell, 2);
+    assert_eq!(pick(&mut shell), (false, vec![]), "it waits for the next");
 }
 
 #[test]

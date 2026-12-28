@@ -18,6 +18,8 @@ pub struct TrayMenu<'a> {
     pub escape: Option<&'a str>,
     /// The Retry item, if this shell offers it.
     pub retry: Option<&'a str>,
+    /// The Restart to update item, above Quit, while a newer version can be installed.
+    pub update: Option<&'a str>,
     /// The Quit item.
     pub quit: &'a str,
     /// The position to check, `0..9`.
@@ -38,6 +40,8 @@ pub enum TrayPick {
     Escape,
     /// Retry, only while it was enabled.
     Retry,
+    /// Restart to update, only while it was shown.
+    Update,
     /// Quit.
     Quit,
 }

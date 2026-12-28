@@ -53,6 +53,7 @@ impl ProxyState {
             positions: &self.labels.positions,
             escape: None,
             retry: Some(&self.labels.retry),
+            update: None,
             quit: &self.labels.quit,
             position: self.position.get(),
             retry_enabled: self.retry_enabled.get(),
@@ -337,7 +338,8 @@ fn messages(state: Rc<ProxyState>) -> Messages {
                                 TrayPick::Open
                                 | TrayPick::OpenWindow
                                 | TrayPick::Settings
-                                | TrayPick::Escape,
+                                | TrayPick::Escape
+                                | TrayPick::Update,
                             ),
                         ) => {}
                         Err(error) => tracing::warn!(?error, "the tray menu failed"),

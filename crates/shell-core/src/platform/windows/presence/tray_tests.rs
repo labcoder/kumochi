@@ -64,6 +64,7 @@ fn enabled() -> TrayMenu<'static> {
         positions: &NO_LABELS,
         escape: None,
         retry: Some(""),
+        update: None,
         quit: "",
         position: 0,
         retry_enabled: true,
@@ -181,6 +182,7 @@ fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
         (Some(TrayPick::Settings), true),
         (Some(TrayPick::OpenWindow), true),
         (Some(TrayPick::Quit), true),
+        (Some(TrayPick::Update), true),
         (Some(TrayPick::Open), false),
         (Some(TrayPick::Position(0)), false),
         (Some(TrayPick::Retry), false),
@@ -391,6 +393,16 @@ fn escape_is_a_pick_only_while_the_menu_shows_it() {
     };
     assert_eq!(picked(&menu, 15), Some(TrayPick::Escape));
     assert_eq!(picked(&enabled(), 15), None);
+}
+
+#[test]
+fn restart_to_update_is_a_pick_only_while_the_menu_shows_it() {
+    let menu = TrayMenu {
+        update: Some("Restart to update"),
+        ..enabled()
+    };
+    assert_eq!(picked(&menu, 16), Some(TrayPick::Update));
+    assert_eq!(picked(&enabled(), 16), None);
 }
 
 #[test]
