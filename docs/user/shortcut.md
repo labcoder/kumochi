@@ -95,8 +95,9 @@ nothing; a touch or pen tap on it shows the peek.
 
 Esc does one thing at a time, in this order:
 
-1. Cancels what you're saying, until its answer begins. Otherwise it stops an answer being written
-   or spoken, and what you've received stays. If the answer is already written and Kumo is only
+1. Cancels a hold or stops the answer. After you let go, your words and any
+   [screenshot](screen.md#when-you-hold-to-talk) may already have reached the model, even if no
+   answer shows yet. What you've received stays. If the answer is already written and Kumo is only
    reading it aloud, just the voice stops.
 2. Clears the drawing. The answer's text stays.
 3. Closes the panel, or Welcome until you next start Kumochi.
