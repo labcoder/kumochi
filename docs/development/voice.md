@@ -542,8 +542,14 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   On both Windows and Mac, install and repair check size and SHA-256. Speech input does not
-   rehash Parakeet at load: a file changed later without changing its size can reach the model reader.
+   On both Windows and Mac, install and repair check size and SHA-256, and so does every load:
+   at start, after an install, on the hold that follows an idle unload and on the reload after a
+   lost worker. The worker hashes Parakeet's four files through the handles it then keeps until
+   unload, before the model reader gets their paths. A file that misses its pin gives
+   `Failed { VoiceCorrupt, installed: true }` and is left in place; Retry replaces it. On Windows
+   those handles deny writers until unload. On the Mac a descriptor holds a file, not its name, so
+   `platform::model_files`' shortcut stays: this user could swap a checked name before the reader
+   opens it.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
@@ -1438,9 +1444,9 @@ flowchart LR
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
 - **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 through the
-  platform's library policy and speaks one unheard word as its warm-up. Unlike Parakeet's,
+  platform's library policy and speaks one unheard word as its warm-up. Like Parakeet's four,
   its seven model files are checked at each load, by size and SHA-256 against the manifest,
-  through handles kept until unload.
+  through handles kept until unload. Its changed file still shows `VoiceLoad`.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
   the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,

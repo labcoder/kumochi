@@ -26,13 +26,14 @@ use std::path::Path;
 use std::ptr::NonNull;
 
 use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
+use kumochi_protocol::voice::ModelFile;
 
 use self::abi::{
     GeneratedAudio, GenerationConfig, RawRecognizer, RawStream, RawTts, RecognizerConfig,
     RecognizerResult, TtsConfig,
 };
-use super::Untrusted;
-use super::library::{Library, RawExport};
+use super::library::{Library, PinError, RawExport, check_pin};
+use super::{ModelFiles, Untrusted};
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) use super::speech_fixture::Models;
@@ -259,15 +260,20 @@ impl Sherpa {
         Ok(loaded)
     }
 
-    /// Creates Parakeet's recognizer from the model files in `models`.
+    /// Creates Parakeet's recognizer from the model files in `models`, each checked against its
+    /// pin on every load.
     pub(crate) fn recognizer(&self, models: &Models) -> Result<Recognizer<'_>, NativeError> {
         #[cfg(speech_leaf_fixture)]
         let (models, held) = models.open(&MODEL_FILES)?;
         #[cfg(not(speech_leaf_fixture))]
-        let held = super::ModelFiles::open(models, &MODEL_FILES).map_err(|error| match error {
-            Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
-            error => untrusted(error),
-        })?;
+        let held = {
+            let mut files = kumochi_protocol::voice::VoicePart::SpeechInput.files();
+            let pins: [_; 4] =
+                std::array::from_fn(|_| files.next().expect("the part lists four files"));
+            #[cfg(all(test, windows))]
+            let pins = tests::fixture_pins(self, pins);
+            pinned(models, &MODEL_FILES, &pins)?
+        };
         let [encoder, decoder, joiner, tokens] = MODEL_FILES.map(|name| c_path(&models.join(name)));
         let (encoder, decoder, joiner, tokens) = (encoder?, decoder?, joiner?, tokens?);
         // SAFETY: the struct holds only integers, floats and raw pointers, for which all-zero is
@@ -430,6 +436,25 @@ impl Drop for ResultGuard<'_> {
     }
 }
 
+/// Opens `names` in `models` and checks each against its pin through the handle that then keeps
+/// it from being changed until the engine made from it drops. A name without a pin is refused, and
+/// a refused file is left as it is.
+fn pinned(models: &Path, names: &[&str], pins: &[&ModelFile]) -> Result<ModelFiles, NativeError> {
+    let mut held = ModelFiles::open(models, names).map_err(|error| match error {
+        Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
+        error => untrusted(error),
+    })?;
+    for (name, file) in names.iter().zip(&mut held.files) {
+        let pin = pins.iter().find(|pin| pin.name == *name);
+        let pin = pin.ok_or(NativeError::Pin)?;
+        check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
+            PinError::Mismatch => NativeError::Pin,
+            PinError::Io => NativeError::Load,
+        })?;
+    }
+    Ok(held)
+}
+
 fn untrusted(error: Untrusted) -> NativeError {
     match error {
         Untrusted::Missing => NativeError::Missing,
@@ -472,4 +497,42 @@ fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
     };
     assert!(partial().is_err());
     assert!(Library::preloaded(&first).unwrap());
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn only_files_that_match_their_pins_are_held_and_a_refused_one_is_kept() {
+    let scratch = crate::test_support::Scratch::trusted("speech-pinned");
+    std::fs::create_dir_all(scratch.dir()).expect("the part folder");
+    // The Mac admits only private model folders and files sealed read-only.
+    #[cfg(unix)]
+    let seal = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .expect("its mode");
+    };
+    #[cfg(unix)]
+    seal(scratch.dir(), 0o700);
+    let pin = ModelFile {
+        part: kumochi_protocol::voice::VoicePart::SpeechInput,
+        name: "tokens.txt",
+        url: "",
+        bytes: 7,
+        sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+    };
+    let path = scratch.dir().join(pin.name);
+    let put = |bytes: &[u8]| {
+        std::fs::remove_file(&path).ok();
+        std::fs::write(&path, bytes).expect("a model file");
+        #[cfg(unix)]
+        seal(&path, 0o400);
+    };
+    let load = |pins: &[&ModelFile]| pinned(scratch.dir(), &[pin.name], pins).map(drop);
+    for changed in [&b"fixturE"[..], b"fixture."] {
+        put(changed);
+        assert_eq!(load(&[&pin]), Err(NativeError::Pin));
+        assert_eq!(std::fs::read(&path).expect("still there"), changed);
+    }
+    put(b"fixture");
+    assert_eq!(load(&[&pin]), Ok(()));
+    assert_eq!(load(&[]), Err(NativeError::Pin));
 }

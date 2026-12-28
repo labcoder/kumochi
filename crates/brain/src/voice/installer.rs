@@ -670,7 +670,8 @@ impl Installer {
                 | LoadEvent::Failed
                 | LoadEvent::NoRoom
                 | LoadEvent::Lost
-                | LoadEvent::ModelPath,
+                | LoadEvent::ModelPath
+                | LoadEvent::Corrupt,
             )
             | (Phase::Ready { ask: current }, LoadEvent::NoRoom)
                 if current == ask =>
@@ -716,6 +717,9 @@ impl Installer {
             }
             (Phase::Loading { ask: current, .. }, LoadEvent::ModelPath) if current == ask => {
                 entry.phase = Phase::Failed(ErrorKey::VoiceModelPath);
+            }
+            (Phase::Loading { ask: current, .. }, LoadEvent::Corrupt) if current == ask => {
+                entry.phase = Phase::Failed(ErrorKey::VoiceCorrupt);
             }
             (
                 Phase::Loading { ask: current, .. },
