@@ -906,7 +906,7 @@ open menu still just dismisses it. On Windows, the Menu key or Shift+F10 opens t
 focused link's own menu at the bottom-start of its text range. Ordinary prose and links
 without a menu keep the text view's menu.
 
-A link's context menu also offers Load preview: only that click starts a request for that link,
+In a settled Chat message, a link's menu also offers Load preview: only that click starts a request,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
 child of the row, shows the host the page was finally read from (after redirects) with its title
 and description under the text, or Loading preview… while it waits and Preview unavailable when
@@ -1120,6 +1120,8 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 Only the Windows graphics card voice can report `VoiceRuntimeMissing`. Its error line links
 the package name to Microsoft's x64 Visual C++ Redistributable guide. A press opens the guide
 in the browser; the app doesn't download or run the installer. **Retry setup** checks again.
+The link shares Chat's keyboard focus and **Open link** and **Copy link** actions. If the
+browser can't open the guide, the failure appears in a polite live region as in About.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
