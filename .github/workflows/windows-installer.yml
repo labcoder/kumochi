@@ -625,7 +625,7 @@ jobs:
 
           # The kept pair's folder is a link to a folder that isn't Setup's: nothing behind it is
           # written by an update or removed by the uninstaller.
-          $other = "$env:RUNNER_TEMP\Not Kumochi"
+          $other = "$env:RUNNER_TEMP\Someone Else"
           $null = New-Item $other -ItemType Directory
           foreach ($name in $pair) { Set-Content "$other\$name" "not Kumochi's" }
           $theirs = Files $other
