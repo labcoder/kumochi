@@ -47,6 +47,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut output = fs::read_to_string(root.join("THIRD-PARTY-NOTICES.md"))?.replace("\r\n", "\n");
     output.push_str("\n\n# Bundled assets\n");
     output.push_str(&assets(root, &policy)?);
+    output.push_str(&rust_runtime(root)?);
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for package in &packages {
         let name = package["name"].as_str().context("package name missing")?;
@@ -93,6 +94,31 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         }
     );
     Ok(())
+}
+
+fn rust_runtime(root: &Path) -> Result<String> {
+    let toolchain: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("rust-toolchain.toml"))?)?;
+    let channel = toolchain
+        .get("toolchain")
+        .and_then(|toolchain| toolchain.get("channel"))
+        .and_then(toml::Value::as_str)
+        .context("pinned Rust toolchain channel missing")?;
+    ensure!(
+        !channel.is_empty()
+            && channel
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        "Rust runtime notices need an exact toolchain version"
+    );
+    let path = root.join(format!("assets/licenses/rust-runtime-{channel}.txt"));
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("retain runtime license texts for Rust {channel}"))?;
+    ensure!(
+        !text.trim().is_empty(),
+        "empty Rust {channel} runtime notice"
+    );
+    Ok(format!("\n{}", text.replace("\r\n", "\n")))
 }
 
 fn assets(root: &Path, policy: &Policy) -> Result<String> {
@@ -203,6 +229,27 @@ fn compresses_with_solid_bzip2(script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toolchain_bump_cannot_reuse_the_previous_runtime_notice() {
+        let root = crate::scratch::dir("rust-runtime-notice");
+        let pin = root.join("rust-toolchain.toml");
+        let licenses = root.join("assets/licenses");
+        fs::create_dir_all(&licenses).unwrap();
+        fs::write(&pin, "[toolchain]\nchannel = '1.100.1'\n").unwrap();
+        fs::write(
+            licenses.join("rust-runtime-1.100.1.txt"),
+            "Runtime grant\r\n",
+        )
+        .unwrap();
+        assert_eq!(rust_runtime(root.path()).unwrap(), "\nRuntime grant\n");
+        fs::write(pin, "[toolchain]\nchannel = '1.100.2'\n").unwrap();
+        let err = rust_runtime(root.path()).expect_err("new pin needs its own grant");
+        assert_eq!(
+            err.to_string(),
+            "retain runtime license texts for Rust 1.100.2"
+        );
+    }
 
     #[test]
     fn gradium_model_blocks_carry_the_publishers_attribution_not_gpuis() {

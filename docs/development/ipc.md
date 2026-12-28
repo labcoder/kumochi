@@ -942,7 +942,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   can't offer that voice. `VoiceView.gpu` follows it, with that voice's state, whether this computer can run it
   and whether it has files to remove; it is empty where neither holds. Recordings
   keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
-  older file at its header.
+  older file at its header. A failed GPU voice install can carry `VoiceRuntimeMissing`
+  (error key 92, appended after `ScreenMirrored`) in `VoiceView.gpu.state`. No existing tag,
+  payload shape or control greeting changes. KTAP stays at 5: earlier frames still decode,
+  and an older `pipe-dump` marks a frame with the new key undecodable and continues.
   `SettingsOp::SetDockWidth` appends tag 28 and its value follows Kumo's frame rate in
   `SettingsView.appearance`. The tap records no settings payload, so the recording's version stays.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
@@ -1059,9 +1062,8 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
-`OlderLeftOut` (tag 17) says that the chat's older turns no longer fit the context of the model on
-this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
-as a centred caption.
+`OlderLeftOut` (tag 17) says older turns no longer fit the request and no summary covers them.
+Both tags are appended like the two above, and NativeShell draws each as a centred caption.
 
 `FellBack { why, from, model, without_screen }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
@@ -1074,10 +1076,10 @@ A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line 
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
-reply. `ReplySegment { run, segment, text_end }` precedes that plain segment's `SegmentQueued`
-on the same credited FIFO, after the text it covers. `text_end` is an exclusive byte offset in
-the delivered `AssistantText`, including paragraph breaks and text released after a drawing.
-Speech for a drawing that is not in the reply has no range hint.
+reply. While pacing is open, `ReplySegment { run, segment, text_end }` precedes its
+`SegmentQueued` on the same credited FIFO, after the text it covers. For a drawing's sentence,
+the hint also follows the `SceneStepCommit`. `text_end` is an exclusive byte offset in the
+delivered `AssistantText`, including paragraph breaks and text released after a drawing.
 
 If a committed drawing line is added to the reply without a speech segment, the brain sends
 `ReplyUnsegmented { run, text_start, text_end }` immediately after the line's `AssistantText`,
@@ -2231,6 +2233,8 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `LocalSlow { run }` | Appended as tag 54. A live run has waited ten seconds on the model on this computer without a word, said once a run ([engines.md](engines.md)). |
 | Control, shell to brain | `Ollama(Pull(job, model) / Cancel(job))` | Tag 54. One job per connection, one of two model tags, no address, URL or free-form name. |
 | Control, brain to shell | `Ollama(List / Progress)` | Tag 55. Answers `ListLocalModels` at Ollama's default address with the list and download eligibility, or reports a job's byte count, phase or terminal result. Neither direction records payloads. Existing `LocalModels` and bootstrap bytes stay unchanged. |
+| Control, shell to brain | `Settings(SetAutoUpdate(on) / CheckForUpdates)` | `SettingsOp` tags 29 and 30. The switch is saved like any setting; a check saves nothing. Both are refused in a copy that doesn't update itself, and a check while the switch is off ([updates.md](updates.md#the-check)). |
+| Control, brain to shell | `Update(UpdateView)` | Appended as tag 56. On connect and on every change, only from a copy that updates itself: the switch, when an answer was last read, a newer version's number, whether a check is asking or the pressed one failed, and the page to get the latest version from. No payload is recorded. |
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |

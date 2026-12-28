@@ -171,6 +171,7 @@ texts! {
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",
     ChatConversation => "chat-conversation",
+    ChatAiNotice => "chat-ai-notice",
     ChatToday => "chat-today",
     ChatYesterday => "chat-yesterday",
     ChatNotSent => "chat-not-sent",
@@ -655,6 +656,17 @@ texts! {
     AboutSupertonic => "about-supertonic",
     AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
+    AboutUpdateSwitch => "about-update-switch",
+    AboutUpdateSwitchHelp => "about-update-switch-help",
+    AboutUpdateCheck => "about-update-check",
+    AboutUpdateRetry => "about-update-retry",
+    AboutUpdateToday => "about-update-today",
+    AboutUpdateYesterday => "about-update-yesterday",
+    AboutUpdateOn => "about-update-on",
+    AboutUpdateOff => "about-update-off",
+    AboutUpdateGet => "about-update-get",
+    AboutUpdateFailed => "about-update-failed",
+    AboutUpdateFailedHelp => "about-update-failed-help",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
@@ -747,6 +759,7 @@ texts! {
     VoiceGraphicsCard => "voice-graphics-card",
     VoiceGraphicsCardDoes => "voice-graphics-card-does",
     VoiceGraphicsCardName => "voice-graphics-card-name",
+    VoiceRuntimePackage => "voice-runtime-package",
     VoiceGraphicsCardWaiting => "voice-graphics-card-waiting",
     VoiceGraphicsCardFailed => "voice-graphics-card-failed",
     VoiceGraphicsCardUnfit => "voice-graphics-card-unfit",
@@ -1428,6 +1441,14 @@ impl Strings {
         self.format(Text::AboutVersion.id(), Some(&args))
     }
 
+    /// About's line for a copy that is up to date: `text` is the one for the day it last
+    /// checked, and `when` is the time that day or, for an older day, its date.
+    pub fn update_checked(&self, text: Text, when: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("when", when);
+        self.format(text.id(), Some(&args))
+    }
+
     /// The complete text offered to the clipboard and the mail app.
     pub fn report_details(&self) -> String {
         let mut args = FluentArgs::new();
@@ -1952,6 +1973,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::VoiceCorrupt => "error-voice-corrupt",
         ErrorKey::VoiceStorage => "error-voice-storage",
         ErrorKey::VoiceLoad => "error-voice-load",
+        ErrorKey::VoiceRuntimeMissing => "error-voice-runtime-missing",
         ErrorKey::VoiceUnavailable => "error-voice-unavailable",
         ErrorKey::VoiceModelPath => "error-voice-model-path",
         ErrorKey::HoldToTalkOff => "hold-disabled",

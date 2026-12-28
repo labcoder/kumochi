@@ -87,6 +87,8 @@ pub(crate) struct Screen {
     /// The permission rows, for every page that shows them.
     pub(crate) grants: Arc<GrantsDisplay>,
     pub(crate) about: AboutDisplay,
+    /// Where this copy stands with updates, when it updates itself.
+    pub(crate) update: Option<Arc<kumochi_protocol::message::UpdateView>>,
 }
 
 impl Default for Screen {
@@ -112,6 +114,7 @@ impl Default for Screen {
             privacy: Arc::default(),
             grants: Arc::default(),
             about: AboutDisplay::default(),
+            update: None,
         }
     }
 }

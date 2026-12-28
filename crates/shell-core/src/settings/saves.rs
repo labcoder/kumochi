@@ -34,6 +34,9 @@ pub enum Save {
     Appearance(AppearanceChange),
     /// The model server on this computer.
     Local(LocalPress),
+    /// Check once a day for a newer version and download it, or do neither.
+    AutoUpdate(bool),
+    CheckForUpdates,
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +150,8 @@ impl Settings {
                 self.send_quit_warning(QuitWarningWrite::Dialog(request), send)
             }
             Save::Microphone(id) => self.send_microphone(id, send),
+            Save::AutoUpdate(on) => self.send_update(SettingsOp::SetAutoUpdate(on), send),
+            Save::CheckForUpdates => self.send_update(SettingsOp::CheckForUpdates, send),
             Save::Local(press) => self.press_local(press, send, |request| {
                 pair.is_some_and(|(link, session)| {
                     link.send_control(session, ControlToBrain::Ollama(request))
@@ -177,6 +182,29 @@ impl Settings {
             notify: always_notify || queued,
             after,
         }
+    }
+
+    /// The update switch when it would change something, or a check while the switch is on. A
+    /// check pressed while the daily one is asking is sent too: the brain joins the two, so that
+    /// one says when it got no answer. One at a time, and only in a copy that updates itself.
+    fn send_update(&mut self, op: SettingsOp, send: impl FnOnce(SettingsOp) -> bool) -> bool {
+        let wanted = self.update.as_ref().is_some_and(|update| match op {
+            SettingsOp::SetAutoUpdate(on) => update.automatic != on,
+            _ => update.automatic,
+        });
+        let waiting = self
+            .pending
+            .iter()
+            .any(|pending| pending.slot == Slot::Update);
+        if !wanted || waiting || !send(op) {
+            return false;
+        }
+        self.pending.push_back(Pending {
+            slot: Slot::Update,
+            failed: false,
+            reset_draft: false,
+        });
+        true
     }
 
     fn send_quit_warning(

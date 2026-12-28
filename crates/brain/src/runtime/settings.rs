@@ -27,6 +27,8 @@ pub(super) enum Change {
     VoiceInstallCancelled(VoiceView),
     Voice(VoiceWrite),
     GitHub(GitHubWrite),
+    /// What a read update answer leaves behind.
+    Update(crate::config::UpdateState),
 }
 
 #[derive(Clone, Debug)]
@@ -447,6 +449,21 @@ impl Brain {
                     self.check_saved_server(link.as_deref_mut())?;
                     continue;
                 }
+                // A copy that doesn't update itself has no switch, and with it off nothing asks.
+                Change::User(op @ (SettingsOp::SetAutoUpdate(_) | SettingsOp::CheckForUpdates))
+                    if self.update.source.is_none()
+                        || (matches!(op, SettingsOp::CheckForUpdates)
+                            && !self.config.auto_update()) =>
+                {
+                    let refused = Outcome::Refused(ErrorKey::SettingsRefused);
+                    self.settled(epoch, refused, link.as_deref_mut())?;
+                    continue;
+                }
+                Change::User(SettingsOp::CheckForUpdates) => {
+                    self.settled(epoch, Outcome::Accepted, link.as_deref_mut())?;
+                    self.check_for_updates(super::update::Asked::Pressed, link.as_deref_mut())?;
+                    continue;
+                }
                 Change::User(SettingsOp::ListLocalModels(address)) => {
                     let outcome = match (self.local.endpoint)(address) {
                         Ok(endpoint) => {
@@ -517,6 +534,7 @@ impl Brain {
                     None,
                     Some(write),
                 ),
+                Change::Update(state) => (self.config.stage_update(&state), None, None),
             };
             match staged {
                 Ok(pending) => {
@@ -604,6 +622,7 @@ impl Brain {
         self.owed_written(&written);
         let input_was_enabled = self.config.view().hold_to_talk;
         let server_was = self.config.local_server();
+        let updated = self.config.auto_update();
         let mut defaulted = false;
         let mut lost = false;
         let outcome = match written {
@@ -723,6 +742,14 @@ impl Brain {
                 None
             };
             self.check_saved_server(link)?;
+        }
+        if self.config.auto_update() != updated {
+            let link = if answered.is_ok() {
+                link.as_deref_mut()
+            } else {
+                None
+            };
+            self.update_switched(link)?;
         }
         answered?;
         let pumped = self.pump_settings(link);

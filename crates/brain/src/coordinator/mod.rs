@@ -982,6 +982,7 @@ struct Run {
     control: crate::recall::control::CancelOnDrop,
     id: RunId,
     thread: ThreadId,
+    cancelled_summary: bool,
     turn_stored: bool,
     /// The turn's write, held until every older run's outcome is queued.
     begin: Option<StoreOp>,
@@ -2033,7 +2034,7 @@ impl Coordinator {
         let Some((_, repeat)) = self.current.take_repeat() else {
             return;
         };
-        self.cancel_job(effects);
+        let cancelled_summary = self.cancel_job(effects);
         let origin = kumochi_protocol::message::RunOrigin::Typed { turn: repeat.turn };
         let control = ReadControl::new(Instant::now() + self.tuning.wall_clock);
         let finding =
@@ -2041,7 +2042,7 @@ impl Coordinator {
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
         arrived.set_local(repeat.local.clone(), repeat.local_ready);
-        let run = self.begun(Begun {
+        let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
@@ -2053,6 +2054,7 @@ impl Coordinator {
             screen: None,
             finding,
         });
+        run.cancelled_summary = cancelled_summary == Some(run.thread);
         self.current.set(owner::Current::Live(run));
         self.named(repeat.run, repeat.thread, origin, effects);
         self.build(repeat.run, 1, effects);
@@ -2245,7 +2247,7 @@ impl Coordinator {
             self.current.repeat().is_none(),
             "a start while a repeat is admitting loses its answer"
         );
-        self.cancel_job(effects);
+        let cancelled_summary = self.cancel_job(effects);
         let replaced = self.detach().map(|current| {
             let replaced = WorkingTask {
                 thread: current.thread,
@@ -2313,7 +2315,7 @@ impl Coordinator {
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);
-        let started = self.begun(Begun {
+        let mut started = self.begun(Begun {
             run,
             thread,
             sent_on: begin.sent_on(),
@@ -2325,6 +2327,7 @@ impl Coordinator {
             screen,
             finding,
         });
+        started.cancelled_summary = cancelled_summary == Some(thread);
         self.current.set(owner::Current::Live(started));
         self.begin_turns(effects);
         self.named(run, thread, origin, effects);
@@ -2370,6 +2373,7 @@ impl Coordinator {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
             thread,
+            cancelled_summary: false,
             turn_stored: begin.is_none(),
             begin,
             default,

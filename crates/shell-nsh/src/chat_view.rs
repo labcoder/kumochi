@@ -100,7 +100,7 @@ fn day_at(ms: i64, local_date: impl FnOnce(UtcDateTime) -> Option<Date>) -> Day 
     clippy::cast_possible_truncation,
     reason = "a wall clock in milliseconds fits i64, and `as` saturates past it"
 )]
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     nsh_core::time::unix_ms() as i64
 }
 

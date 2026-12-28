@@ -699,7 +699,7 @@ pub(crate) use windows::{profile_dir, user_folders};
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
 
-const MAC_SPEECH: SpeechMode = SpeechMode::Off;
+const MAC_SPEECH: SpeechMode = SpeechMode::Replies;
 
 /// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
@@ -749,13 +749,15 @@ pub(crate) fn display_at(
     None
 }
 
-/// The user's own folders, which only Claude Code's sign-in gets, so the browser it opens uses the
-/// user's real profile.
+/// The folders only Claude Code's sign-in gets, so the browser it opens uses the user's real
+/// profile and doesn't start in a folder of Kumochi's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserFolders {
     pub(crate) profile: std::path::PathBuf,
     pub(crate) appdata: std::path::PathBuf,
     pub(crate) local_appdata: std::path::PathBuf,
+    /// The working folder: the system's, where no one leaves project settings to be read.
+    pub(crate) work: std::path::PathBuf,
 }
 
 /// Without a native resolver, no folder is guessed from the environment.

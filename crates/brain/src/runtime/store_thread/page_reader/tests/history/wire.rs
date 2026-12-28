@@ -315,6 +315,7 @@ fn compact_quoted_reply(store: &mut Store, quote: &str) {
                 connection: ConnectionTag(0),
                 help_instructions: None,
             }),
+            picture_models: Vec::new(),
             compact_at: 0,
         },
         ContextTuning::default(),
@@ -323,7 +324,7 @@ fn compact_quoted_reply(store: &mut Store, quote: &str) {
     .result
     .unwrap()
     .unwrap();
-    assert_eq!(compact.covers, Some((EventId(2), EventId(3))));
+    assert_eq!(compact.covers, Some((EventId(2), EventId(4))));
     assert_eq!(compact.built.sources, [MAIN]);
     assert_eq!(
         compact.built.request.input,
@@ -335,6 +336,10 @@ fn compact_quoted_reply(store: &mut Store, quote: &str) {
             InputItem::Message {
                 role: Role::Assistant,
                 text: quote.into()
+            },
+            InputItem::Message {
+                role: Role::User,
+                text: "later".into()
             },
             InputItem::Message {
                 role: Role::Developer,
@@ -444,7 +449,7 @@ fn deleted_wire_recall_is_not_replayed_after_compaction_and_restart() {
     assert!(!stream.contains("tool result, quoted data"));
     let inputs = body["input"].as_array().unwrap();
     assert!(inputs.contains(&json!({
-        "type": "message", "role": "developer", "content": format!("Summary of events 2–3:\n{QUOTE}")
+        "type": "message", "role": "developer", "content": format!("Summary of events 2–4:\n{QUOTE}")
     })));
     let user = inputs.last().unwrap();
     assert_eq!(user["role"], "user");
@@ -456,7 +461,7 @@ fn deleted_wire_recall_is_not_replayed_after_compaction_and_restart() {
     assert_eq!(seed["message"]["role"], "user");
     let blocks = seed["message"]["content"].as_array().unwrap();
     assert!(blocks.contains(&json!({
-        "type": "text", "text": format!("developer:\nSummary of events 2–3:\n{QUOTE}")
+        "type": "text", "text": format!("developer:\nSummary of events 2–4:\n{QUOTE}")
     })));
     assert_eq!(
         blocks.last().unwrap()["text"]

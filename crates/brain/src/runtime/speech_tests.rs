@@ -161,7 +161,9 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
             })
         };
         let (mut scene, mut committed, mut announced, mut scene_ended) = (None, 0, 0, false);
-        let (mut hint_on, mut reply_bytes, mut hint_end) = (false, 0, None);
+        let paragraphs = ["Plain.", "\n\nNarration.", "\n\nNext."];
+        let ends = [6, 18, 25];
+        let (mut hint_on, mut reply_bytes, mut text_count, mut hint_count) = (false, 0, 0, 0);
         let mut written = false;
         let mut plain_pcm = Vec::new();
         while !(written && plain_pcm.len() == 2) {
@@ -176,16 +178,21 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 }
                 DataToShell::AssistantText { run: owner, delta } => {
                     assert!(hint_on);
-                    assert_eq!((owner, delta.as_str()), (run, "Plain."));
+                    assert_eq!(owner, run);
+                    assert_eq!(Some(delta.as_str()), paragraphs.get(text_count).copied());
+                    text_count += 1;
                     reply_bytes += delta.len();
                 }
                 DataToShell::ReplySegment {
                     run: owner,
-                    segment: SegmentId(0),
+                    segment,
                     text_end,
                 } => {
-                    assert_eq!((owner, text_end, reply_bytes), (run, 6, 6));
-                    assert_eq!(hint_end.replace(text_end), None);
+                    assert_eq!(owner, run);
+                    assert_eq!(usize::try_from(segment.0).unwrap(), hint_count);
+                    assert_eq!(Some(text_end), ends.get(hint_count).copied());
+                    assert!(usize::try_from(text_end).unwrap() <= reply_bytes);
+                    hint_count += 1;
                 }
                 DataToShell::SceneBegin { scene: id, .. } => assert_eq!(scene.replace(id), None),
                 DataToShell::SegmentQueued {
@@ -195,7 +202,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                     start,
                     output_generation,
                 } => {
-                    assert_eq!(hint_end, Some(6));
+                    assert!(hint_count >= 1);
                     assert_eq!(
                         (owner, step, start, output_generation),
                         (run, None, SegmentStart::Plain, output)
@@ -230,6 +237,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                     output_generation,
                 } => {
                     assert!(committed > announced);
+                    assert!(hint_count > usize::try_from(segment.0).unwrap());
                     let id = scene.expect("commit precedes its speech");
                     assert_eq!(
                         (owner, segment, step, start, output_generation),
@@ -257,6 +265,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 DataToShell::ReplyWritten { run: owner } => {
                     assert_eq!(owner, run);
                     assert_eq!((committed, announced, scene_ended), (2, 2, true));
+                    assert_eq!((text_count, hint_count), (paragraphs.len(), ends.len()));
                     assert!(!std::mem::replace(&mut written, true));
                 }
                 DataToShell::SpeechPcm(SpeechPcm {

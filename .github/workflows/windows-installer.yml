@@ -2,8 +2,14 @@ name: Windows installer (manual)
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
 # Server, and not on a computer someone uses. Nothing is signed in to or asked of a model, and only
-# pictures of Setup's and the uninstaller's windows are uploaded.
-on: workflow_dispatch
+# pictures of Setup's and the uninstaller's windows are uploaded on a direct run.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      unsigned:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -15,11 +21,18 @@ env:
 jobs:
   installer:
     name: Setup installs, starts and uninstalls
+    if: >-
+      ${{ !inputs.unsigned || (
+        github.event_name == 'workflow_dispatch' && github.repository_id == '1437879604' &&
+        github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id &&
+        github.triggering_actor == github.repository_owner
+      ) }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: ${{ inputs.unsigned && '0' || '1' }}
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
@@ -34,10 +47,16 @@ jobs:
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
       - uses: ./.github/actions/voice-engine
       - name: Build Setup
+        if: ${{ !inputs.unsigned }}
         run: cargo xtask package-windows "$env:RUNNER_TEMP\package"
+      - name: Rehearse the unsigned release
+        if: inputs.unsigned
+        run: cargo xtask release --dry-run "$env:RUNNER_TEMP\release"
       - name: Install, start and uninstall
+        env:
+          PACKAGE_DIR: ${{ inputs.unsigned && 'release\package' || 'package' }}
         run: |
-          $package = "$env:RUNNER_TEMP\package"
+          $package = "$env:RUNNER_TEMP\$env:PACKAGE_DIR"
           $installed = "$env:RUNNER_TEMP\Installed Kumochi"
           $userData = "$env:LOCALAPPDATA\Kumochi"
           $run = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -497,6 +516,21 @@ jobs:
           cargo test --locked -p kumochi-brain --features kumochi-protocol/gate-identity --lib -- --ignored --exact $test | Tee-Object -Variable said
           if ($LASTEXITCODE -or -not ($said -match '1 passed')) { throw 'failed: the uninstaller removes a real saved key' }
           Write-Host 'ok: the uninstaller removes a real saved key'
+      - name: Verify the tested installer
+        if: inputs.unsigned
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum -c SHA256SUMS
+      - name: Upload unsigned Windows Setup and its checksum
+        if: inputs.unsigned
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Windows-x64-unsigned-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/package/Kumochi-Setup.exe
+            ${{ runner.temp }}/release/SHA256SUMS
       - name: Show what stopped it
         if: failure()
         run: |

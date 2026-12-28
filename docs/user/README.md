@@ -1,8 +1,8 @@
 # Using Kumochi
 
 Kumochi is a desktop assistant. Its character, Kumo, waits in a short line at the edge of your
-screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, your Claude plan
-through Claude Code, an Anthropic API key, or a model on your own computer.
+screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, through Claude
+Code, with an Anthropic API key, or with a model on your own computer.
 
 ## Install on Windows
 
@@ -34,7 +34,7 @@ you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sa
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
 light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
 the sample ends it. Leaving the page stops the sample. Voice
-models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
+models are installed or removed, and the voice language chosen, in [Settings](settings.md), not here. **Shortcut** explains
 screen sharing and lets you set or try the [shortcut](shortcut.md) where it’s supported.
 On **Ready**, **Take a short tour** shows three tips about the dock on the page; press it again
 to hide them. Choose **Finish** when you're done, with or without the tour. Kumo then leaves the
@@ -66,8 +66,9 @@ free some space and run Setup again.
 Open **Settings > Apps > Installed apps** in Windows, find Kumochi and choose **Uninstall**.
 
 - The connections saved on this computer always go: your keys, your sign-ins and Kumochi's Claude
-  Code sign-in folder. Your sessions with the providers don't end and your keys aren't revoked; do
-  that with each provider.
+  Code sign-in folder. A sign-in that some Claude Code versions keep in Windows Credential Manager
+  stays (see [Claude Code](accounts.md#claude-code)). Your sessions with the providers don't end
+  and your keys aren't revoked; do that with each provider.
 - Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them.
   To delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That
   can't be undone.
@@ -98,8 +99,9 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies except in English, attaching images and
-  Claude Code.
+- Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
+  [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), on macOS 14 or later.
+- Not yet: screenshots, holding to talk, attaching images and Claude Code.
 
 ## The guide
 

@@ -22,6 +22,42 @@ pub(super) const SCOPED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "ring 0.17.14",
+        "crypto/fipsmodule/aes/asm/aes-gcm-avx2-x86_64.pl",
+        "# Copyright 2024 The BoringSSL Authors",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/aes/asm/aesni-gcm-x86_64.pl",
+        "# Copyright 2013-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/aes/asm/aesni-x86_64.pl",
+        "# Copyright 2009-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/bn/asm/x86_64-mont.pl",
+        "# Copyright 2005-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/bn/asm/x86_64-mont5.pl",
+        "# Copyright 2011-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/ec/asm/p256-x86_64-asm.pl",
+        "# Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
         "crypto/cipher/asm/chacha20_poly1305_armv8.pl",
         "# Copyright (c) 2020, CloudFlare Ltd.",
         PERL_APACHE_END,

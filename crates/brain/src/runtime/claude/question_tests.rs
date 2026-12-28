@@ -1293,7 +1293,7 @@ async fn foreground_launches_expose_only_their_trusted_tools() {
         .post_tools(&["draft_issue"])
         .write(&rig.base, Some(3));
     synthetic_signed_in().write(&rig.base, Some(4));
-    for n in 5..=7 {
+    for n in 5..=6 {
         offering_nothing().write(&rig.base, Some(n));
     }
     let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
@@ -1316,11 +1316,6 @@ A quote: draft_issue is not a permission.",
         .request
         .tools
         .retain(|tool| tool.name != "draft_issue");
-    let mut job = request.clone();
-    job.key = SendKey::Job(crate::coordinator::JobKey {
-        thread: request.thread,
-        serial: 2,
-    });
     let mut tool_free = request.clone();
     tool_free.request.tools.clear();
     let inline = inline_question(request.clone());
@@ -1329,7 +1324,6 @@ A quote: draft_issue is not a permission.",
         (task, BOTH_TOOLS),
         (draft_only, &["draft_issue"][..]),
         (draw_only, &["draw"][..]),
-        (job, &[][..]),
         (tool_free, &[][..]),
         (inline, &[][..]),
     ]
@@ -2786,120 +2780,130 @@ async fn an_admitted_foreground_offer_binds_before_seeding() {
     assert!(brain.claude.close(soon()).await);
 }
 
-/// A title job's request on haiku at Low over Claude Code.
-fn title_job(job: crate::coordinator::JobKey) -> RunRequest {
-    let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
-    request.key = SendKey::Job(job);
-    request
-}
-
-/// Test 7: a title job on a Claude Code choice asks Claude Code on the row's own alias, its
-/// effort's word and no tool, the same command line a typed turn takes, and reports the title.
 #[tokio::test]
-async fn a_title_job_on_claude_code_asks_like_a_turn_and_reports_its_title() {
-    use crate::coordinator::{JobKey, JobKind, JobOutput};
-    let mut rig = Rig::new("job-title", &offering_nothing()).await;
-    let scratch = Scratch::new("job-title");
+async fn a_claude_code_task_answers_once_and_keeps_its_first_words_as_the_title() {
+    use crate::coordinator::{Effect, StoreOp};
+
+    let title = "Plan a trip";
+    let mut rig = Rig::new("first-words", &synthetic_signed_in().post_tools(BOTH_TOOLS)).await;
+    let scratch = Scratch::new("first-words");
+    fs::create_dir_all(scratch.dir()).expect("the test profile");
+    fs::write(
+        scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
+        "[default_model]\nmodel = 'haiku'\neffort = 'Low'\nconnection = 'ClaudeCode'\n",
+    )
+    .expect("a Claude Code default");
     let mut brain = brain_on(&mut rig, &scratch);
-    let job = JobKey {
-        thread: ThreadId(1),
-        serial: 2,
-    };
-    brain.start_job(job, JobKind::Title, title_job(job));
-    let output = run_brain(&mut brain, |input| match input {
-        Input::JobDone { key, output } if key == job => Some(output),
-        _ => None,
+    brain.claude_reported(None).expect("no shell");
+    brain.offline(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: format!("{title}\nStay near the station.").into(),
+    });
+    timeout(WAIT, async {
+        loop {
+            let input = tokio::select! {
+                input = brain.inputs.recv() => input.expect("the brain holds its sender"),
+                input = brain.engine_events.recv() => input.expect("the brain holds its sender"),
+                wake = brain.claude.next() => {
+                    brain.claude_done(wake, None).expect("no link");
+                    continue;
+                }
+            };
+            if matches!(input, Input::RunStored { .. }) {
+                let effects = brain.handle(input).expect("the run ended");
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Store(StoreOp::ReadJob(_))))
+                );
+                brain.apply(effects, None).expect("no link");
+                break;
+            }
+            brain.offline(input);
+        }
     })
-    .await;
-    assert_eq!(
-        output,
-        Some(JobOutput::Title(
-            kumochi_protocol::message::ThreadTitle::new("Hello from the fake. Café ✓")
-                .expect("valid")
-        ))
-    );
-    let argv = rig.argv(1);
-    let (head, rest) = argv.split_once(" --mcp-config ").expect("an MCP config");
-    let (_, tail) = rest.split_once(' ').expect("more after it");
-    assert_eq!(
-        format!("{head} {tail}"),
-        "-p --restricted --strict-mcp-config --disable-slash-commands --tools  \
-         --no-session-persistence --input-format stream-json --output-format stream-json \
-         --verbose --include-partial-messages --max-turns 8 \
-         --exclude-dynamic-system-prompt-sections --model haiku --effort low"
-    );
-    assert!(rig.seed(1).ends_with(TOOL_RULE), "{}", rig.seed(1));
-    assert!(brain.claude.close(soon()).await);
+    .await
+    .expect("the task answered");
+    brain.close().await;
+    assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status", "1 user"]);
+    let store = rusqlite::Connection::open(scratch.db()).expect("reopen");
+    let kept: (String, String, String) = store
+        .query_row(
+            "SELECT t.title, t.title_source, r.state FROM threads t JOIN runs r ON r.thread = t.id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the stored task");
+    assert_eq!(kept, (title.into(), "words".into(), "done".into()));
 }
 
-/// A tool-free launch never arms the written-records net: a title job whose reply quotes a
-/// records envelope reports it as its title.
+/// A tool-free launch never arms the written-records net: an inline rewrite can quote an envelope.
 #[tokio::test]
-async fn a_title_job_reply_quoting_records_is_its_title() {
-    use crate::coordinator::{JobKey, JobKind, JobOutput};
+async fn a_summary_rewrite_can_quote_records_as_text() {
+    let text = "Sure. {\"records\":[";
     let mut script = offering_nothing();
     let mut first = true;
     script.user.retain_mut(|line| {
         if line["event"]["delta"]["type"] != "text_delta" {
             return true;
         }
-        line["event"]["delta"]["text"] = json!("Sure. {\"records\":[");
+        line["event"]["delta"]["text"] = json!(text);
         std::mem::replace(&mut first, false)
     });
-    let mut rig = Rig::new("job-title-records", &script).await;
-    let scratch = Scratch::new("job-title-records");
-    let mut brain = brain_on(&mut rig, &scratch);
-    let job = JobKey {
-        thread: ThreadId(1),
-        serial: 2,
-    };
-    brain.start_job(job, JobKind::Title, title_job(job));
-    let output = run_brain(&mut brain, |input| match input {
-        Input::JobDone { key, output } if key == job => Some(output),
-        _ => None,
-    })
-    .await;
-    assert_eq!(
-        output,
-        Some(JobOutput::Title(
-            kumochi_protocol::message::ThreadTitle::new("Sure. {\"records\":[").expect("valid")
-        ))
-    );
-    assert!(brain.claude.close(soon()).await);
+    let mut rig = Rig::new("rewrite-records", &script).await;
+    let request = inline_question(choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode));
+    let (events, reports) = answer(&mut rig, request).await;
+    assert!(events.contains(&TurnEvent::TextDelta(text.to_owned())));
+    assert_eq!(events.last(), Some(&TurnEvent::Finished(Finish::Completed)));
+    assert_eq!(reports, [launch::Outcome::Clean]);
+    rig.close().await;
 }
 
-/// Test 9: a typed turn arrives while a Claude Code title job is mid-answer. The runtime gets the
-/// job's cancel and then the turn's round, in the order a new turn sends them: the job's launch
-/// is torn down and its folder deleted, and the turn's question launches behind it and answers.
+/// When the runtime replaces a Claude Code round, the old launch tears down and the new one answers.
 #[tokio::test]
-async fn a_turn_during_a_claude_code_title_job_tears_the_job_down_and_is_answered() {
-    use crate::coordinator::{Effect, JobKey, JobKind};
-    let mut rig = Rig::new("job-then-turn", &offering_nothing().held_at_user("go")).await;
+async fn a_replaced_claude_code_round_tears_down_and_the_next_round_answers() {
+    use crate::coordinator::Effect;
+    let mut rig = Rig::new("replaced-round", &offering_nothing().held_at_user("go")).await;
     offering_nothing().write(&rig.base, Some(2));
-    let scratch = Scratch::new("job-then-turn");
+    let scratch = Scratch::new("replaced-round");
     let mut brain = brain_on(&mut rig, &scratch);
-    let job = JobKey {
-        thread: ThreadId(1),
-        serial: 2,
+    let first = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
+    let run = first.run;
+    let next = RunId(run.0 + 1);
+    let mut turn = first.clone();
+    let SendKey::Build(key) = turn.key else {
+        unreachable!("a turn's request is a build's");
     };
-    brain.start_job(job, JobKind::Title, title_job(job));
+    let round = crate::coordinator::BuildKey { run: next, ..key };
+    turn.run = next;
+    turn.key = SendKey::Build(round);
+    brain
+        .apply(
+            vec![
+                Effect::ArmDeadline { run, after: WAIT },
+                Effect::StartEngine { request: first },
+            ],
+            None,
+        )
+        .expect("no link");
     let control = Arc::clone(
         &brain
             .claude
             .launches
             .last()
-            .expect("the job's launch")
+            .expect("the first round's launch")
             .control,
     );
     drive_until(&mut brain, || rig.stdin().len() == 3).await;
-    let turn = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
-    let SendKey::Build(round) = turn.key else {
-        unreachable!("a turn's request is a build's");
-    };
     brain
         .apply(
             vec![
-                Effect::CancelJob(job),
+                Effect::CancelEngine { run },
+                Effect::ArmDeadline {
+                    run: next,
+                    after: WAIT,
+                },
                 Effect::StartEngine { request: turn },
             ],
             None,
@@ -2923,7 +2927,7 @@ async fn a_turn_during_a_claude_code_title_job_tears_the_job_down_and_is_answere
             .filter(|start| start.starts_with("-p "))
             .count(),
         2,
-        "the job's question, then the turn's"
+        "the first run's question, then the next run's"
     );
     let launches = rig.base.owned().join(ENGINE_DIR);
     drive_until(&mut brain, || {

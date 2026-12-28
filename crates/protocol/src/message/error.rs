@@ -213,6 +213,8 @@ pub enum ErrorKey {
     ScreenDisplayChanged,
     /// The same, because its display is mirrored. Appended.
     ScreenMirrored,
+    /// The graphics card voice needs the Windows Visual C++ runtime. Appended.
+    VoiceRuntimeMissing,
 }
 
 macro_rules! catalog {
@@ -291,6 +293,7 @@ impl ErrorKey {
         VoiceCorrupt,
         VoiceStorage,
         VoiceLoad,
+        VoiceRuntimeMissing,
         VoiceUnavailable,
         VoiceModelPath,
         HoldToTalkOff,

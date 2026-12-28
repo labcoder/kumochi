@@ -101,6 +101,11 @@ impl Run {
         })
     }
 
+    /// No sign-in runs here yet: `user_folders` refuses it first.
+    pub(crate) fn sign_in(lock: Arc<claude::Lock>) -> io::Result<Self> {
+        Self::new(lock)
+    }
+
     pub(crate) fn start(
         &mut self,
         _: &Job,

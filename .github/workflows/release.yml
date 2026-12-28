@@ -1,0 +1,13 @@
+name: Release
+run-name: Unsigned Windows build
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned:
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      unsigned: true

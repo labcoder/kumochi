@@ -188,7 +188,7 @@ pub enum Notice {
     TaskStopped,
     /// The next turn leaves out the ones before it, which were for a model on this computer.
     TurnsLeftOut,
-    /// Older turns no longer fit the context of the model on this computer.
+    /// Older turns no longer fit the request and no summary covers them.
     OlderLeftOut,
     /// The model on this computer took the turn before it, and why.
     FellBack,

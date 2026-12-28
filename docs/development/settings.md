@@ -474,6 +474,8 @@ than growing the window with the text. The existing Settings content region owns
 | `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
+| `auto_update` | boolean | `true`; anything else there, or a file that can't be read, counts as `false` ([updates](updates.md#the-check)) |
+| `[update] serial`, `checked`, `newer` | written by the brain: the highest serial of an update answer this profile accepted, when one was last read in Unix seconds, and the version the last answer offered this computer, if any | absent |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
@@ -697,9 +699,10 @@ host can use OS reachability; it never probes a remote endpoint for this section
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
 present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
-Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+Windows x64, and in an arm64 debug Dev build on macOS 14 or later, if the app carries the speech
+libraries. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
-language.
+language, or the English one while the saved language's voice isn't offered.
 
 **Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
 enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
@@ -707,7 +710,8 @@ only beside the voice of the saved language, so Install and Retry need that one 
 the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
 graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
-Kumo's voice names it.
+Kumo's voice names it. If setup reports `VoiceRuntimeMissing`, this row offers Microsoft's
+Visual C++ guide and **Retry setup**. Other voice rows have no such prerequisite check.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -886,6 +890,8 @@ history reads and older reference excerpts; recall replay still checks saved sel
 the fixed record and request limits. `summary_input_bytes` limits the background compaction
 input estimate (JSON-escaped strings plus fixed overhead), not inline rewriting or exact
 provider request bytes. See [tuning](../user/tuning.md) for the examples the docs test checks.
+
+`[tuning.update]` is read when the brain starts and times the [update check](updates.md#the-check).
 
 `[tuning.hold]` supplies the same startup and drain values to the brain and shell-core.
 Missing, mistyped and negative entries use the key's default; nonnegative out-of-range

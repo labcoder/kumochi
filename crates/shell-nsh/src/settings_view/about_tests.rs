@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{DISPLAY_NAME, REPORTS_ENABLED, SUPPORT_ADDRESS};
+use kumochi_protocol::constants::{DISPLAY_NAME, SUPPORT_ADDRESS};
 use kumochi_shell_core::presence::geometry::peek::KUMO_UNITS;
 use kumochi_shell_core::presence::navigation::Section;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
@@ -236,6 +236,145 @@ impl Component for Reporting {
     }
 }
 
+thread_local! {
+    static UPDATES: Cell<Option<async_channel::Receiver<kumochi_protocol::message::UpdateView>>> =
+        const { Cell::new(None) };
+    static UPDATE_PRESSES: std::cell::RefCell<Vec<super::GeneralPress>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// About alone, shown each update view the test sends, with its update presses kept.
+struct Updating;
+
+impl Component for Updating {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(Screen::default());
+        let updates = UPDATES.take().expect("the test's updates");
+        spawn(async move {
+            while let Ok(view) = updates.recv().await {
+                screen.update(|screen| screen.update = Some(view.into()));
+            }
+        });
+        about::content(
+            screen,
+            None,
+            || true,
+            nsh_core::element::view(),
+            |press| {
+                if let PreferencePress::General(press) = press {
+                    UPDATE_PRESSES.with_borrow_mut(|presses| presses.push(press));
+                }
+            },
+        )
+    }
+}
+
+/// The button that reads `words`.
+fn button(page: &Page, items: &[MountItem], words: &str) -> NodeId {
+    let text = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+            _ => None,
+        })
+        .expect(words);
+    let mut path = Vec::new();
+    page.core.key_path(text, &mut path);
+    path.into_iter()
+        .rev()
+        .find(|id| page.core.listens(*id, EventKind::Press))
+        .expect("a button")
+}
+
+/// About says nothing of updates in a copy that doesn't update itself. In one that does, the
+/// switch on offers a check and no link, a pressed check that failed says so and offers to try
+/// again, and the switch off offers the link and no check: the approved sentence allows only a
+/// check the person can switch off.
+#[test]
+fn about_shows_updates_only_where_the_copy_updates_itself() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateView};
+
+    use super::GeneralPress;
+
+    let (views, updates) = async_channel::unbounded();
+    UPDATES.set(Some(updates));
+    let (mut page, items) = Page::mount(&LIVE(), &Root::of::<Updating>());
+    let switch = "Update automatically";
+    let texts = [
+        switch,
+        "Check for updates",
+        "Try again",
+        "Get the latest version ↗",
+    ];
+    for text in texts {
+        assert!(!shows(&items, text), "{text}");
+    }
+    let told = |page: &mut Page, automatic, check| {
+        let view = UpdateView {
+            automatic,
+            checked: None,
+            newer: None,
+            check,
+            page: "https://example.test/get".to_owned(),
+        };
+        views.try_send(view).expect("the page listens");
+        page.settle()
+    };
+
+    let on = told(&mut page, true, UpdateCheck::Idle);
+    let help = format!(
+        "{DISPLAY_NAME} checks once a day for a newer version and downloads it. Nothing about you is sent."
+    );
+    for (text, shown) in [
+        (switch, true),
+        (help.as_str(), true),
+        (texts[1], true),
+        (texts[3], false),
+    ] {
+        assert_eq!(shows(&on, text), shown, "{text}");
+    }
+    page.press(button(&page, &on, "Check for updates"));
+    let failed = told(&mut page, true, UpdateCheck::Failed);
+    for text in [
+        "Couldn't check for updates",
+        "You're offline, or the update check got no answer.",
+        "Try again",
+    ] {
+        assert!(shows(&failed, text), "{text}");
+    }
+    page.assert_polite(&on, &failed, "Couldn't check for updates");
+    page.press(button(&page, &failed, "Try again"));
+    page.press(named(&on, switch).expect("the switch"));
+
+    let off = told(&mut page, false, UpdateCheck::Idle);
+    let said = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
+    assert!(shows(&off, &said) && shows(&off, "Get the latest version ↗"));
+    let mut opens = Vec::new();
+    page.press(button(&page, &off, "Get the latest version ↗"));
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(
+        opens
+            .iter()
+            .map(|(_, url)| url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://example.test/get"]
+    );
+    page.press(named(&on, switch).expect("the switch"));
+    assert_eq!(
+        UPDATE_PRESSES.take(),
+        [
+            GeneralPress::CheckForUpdates,
+            GeneralPress::CheckForUpdates,
+            GeneralPress::AutoUpdate(false),
+            GeneralPress::AutoUpdate(true),
+        ]
+    );
+}
+
 fn shows(items: &[MountItem], words: &str) -> bool {
     items
         .iter()
@@ -243,7 +382,7 @@ fn shows(items: &[MountItem], words: &str) -> bool {
 }
 
 #[test]
-fn only_a_live_mailbox_offers_any_part_of_reporting() {
+fn about_offers_every_part_of_reporting() {
     let (_, items) = Page::open(&LIVE());
     for text in [
         "Report a problem",
@@ -252,7 +391,7 @@ fn only_a_live_mailbox_offers_any_part_of_reporting() {
         "Copy details",
         "Open folder",
     ] {
-        assert_eq!(shows(&items, text), REPORTS_ENABLED, "{text}");
+        assert!(shows(&items, text), "{text}");
     }
 }
 

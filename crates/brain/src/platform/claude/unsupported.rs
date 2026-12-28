@@ -16,6 +16,10 @@ impl Run {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub(crate) fn sign_in(lock: Arc<Lock>) -> io::Result<Self> {
+        Self::new(lock)
+    }
+
     pub(crate) fn start(
         &mut self,
         _: &Job,

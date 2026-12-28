@@ -66,7 +66,8 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 ## Dormant speech leaf check
 
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
-feature or enabling speech. Omit it to stage no libraries. Like the fixture, the pair excludes
+feature. The voice for Spanish, French and Portuguese needs it: without the pair, Settings doesn't
+offer that voice. Like the fixture, the pair excludes
 `--beta`, `--first-light` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
@@ -269,8 +270,9 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
-- **Version.** All `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
-  build's Unix time in seconds as `CFBundleVersion`. Copies of each edition share that edition's
+- **Version.** Every `CFBundleShortVersionString` has [Apple's three numeric parts](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring):
+  `1.0.0` for `1.0.0-beta.1`. About and updates keep the full version, including the beta number.
+  `CFBundleVersion` is the build's Unix time in seconds. Copies of each edition share that edition's
   identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
   newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
