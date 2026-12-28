@@ -216,8 +216,7 @@ claude question: done (questions: 2)
 The outer xtask prints the last line from the copied harness's exit code alone, so it counts the
 questions a run can have asked even when the run printed nothing else, and it prints it when the
 harness timed out too, as no exit code. A failed step counts its own question, since it may have
-gone out before the step failed. A failed request 1 also counts the title: the brain starts the
-title job in the same step that reports `Done`, and request 1 can fail after that.
+gone out before the step failed. The title check is a store read and counts as no question.
 
 Then, however the harness ended, if the restore file is still there, it prints:
 

@@ -130,7 +130,7 @@ tasks:
                     Kumochi's folder for it; only the view's state is printed; refuses
                     while any product process runs; needs the owner at the desk
   live claude-question
-                    three Claude Code questions on the dev brain's own Claude Code sign-in,
+                    two Claude Code questions on the dev brain's own Claude Code sign-in,
                     capped in code; no ChatGPT or Anthropic key model request; prints
                     counts, lengths and yes or no only; refuses while any product
                     process runs; run only when the owner starts it
