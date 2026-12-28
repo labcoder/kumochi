@@ -56,8 +56,8 @@ Mac checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fi
 before extraction and both library pins before signing. It [notarizes the app and
 DMG](mac-dev-bundle.md#notarization), and signs the update for the uploaded Setup
 and the stapled-app ZIP (at most 200 MiB). Reviewed model IDs are in
-`.github/release-models.txt`, one per line. The serial is a million times the run
-number plus a thousand times the attempt. Never reuse one.
+`.github/release-models.txt`, one per line. The first answer uses serial 1. Each
+later one uses the authenticated published serial plus one, including on a retry.
 
 Only the protected Mac job runs project code with repository write access. Checkout
 does not save credentials. Only the upload step receives the token in its environment.

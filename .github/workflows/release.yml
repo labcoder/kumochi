@@ -230,7 +230,7 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
           KUMOCHI_NOTARY_KEYCHAIN: ${{ runner.temp }}/signing/build.keychain-db
         run: |
-          cargo xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
+          target/debug/xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
             --speech-libraries "$RUNNER_TEMP/speech/lib" --shell-profile "$RUNNER_TEMP/signing/shell" \
             --brain-profile "$RUNNER_TEMP/signing/brain"
           status=$(git status --porcelain)
@@ -294,17 +294,20 @@ jobs:
             gh api "$repo/releases/assets/$setup" -H 'Accept: application/octet-stream' > Kumochi-Setup.exe
             ditto -c -k --keepParent "$RUNNER_TEMP/mac.symbols" Debug-symbols-only-mac-arm64.zip
             size=$(stat -f %z Kumochi-arm64.zip)
-            [[ "$size" -le 209715200 && "$GITHUB_RUN_ATTEMPT" -lt 1000 ]] || exit 1
+            [[ "$size" -le 209715200 ]] || exit 1
             previous=$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/updates | cut -f1)
             after=(--first)
+            serial=1
             if [[ -n "$previous" ]]; then
               [[ "$previous" =~ ^[0-9a-f]{40}$ ]] || exit 1
               gh api "$repo/contents/update.answer?ref=$previous" -H 'Accept: application/vnd.github.raw+json' > ../previous
+              prior=$(tail -n +2 ../previous | jq -er '.serial | select(type == "number")')
+              [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || exit 1
+              serial=$((prior + 1))
               after=(--after ../previous)
             fi
             echo "previous=${previous:-first}" >> "$GITHUB_OUTPUT"
             base="https://github.com/$GITHUB_REPOSITORY/releases"
-            serial=$((GITHUB_RUN_NUMBER * 1000000 + GITHUB_RUN_ATTEMPT * 1000))
             task="$GITHUB_WORKSPACE/target/debug/xtask"
             GH_TOKEN='' KUMOCHI_UPDATE_KEY="$key" "$task" update-answer make update.answer \
               "$VERSION" "$serial" "$base/tag/$tag" "${after[@]}" --models "$GITHUB_WORKSPACE/.github/release-models.txt" \

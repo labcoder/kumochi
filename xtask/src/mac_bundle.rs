@@ -76,8 +76,8 @@ pub(crate) const USAGE: &str =
               | [--speech-leaf-fixture] [--speech-libraries <dir>]]
              --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
-                    Use it in plain Dev or with --speech-leaf-fixture. Neither speech option
-                    accepts --beta, --first-light or --live-budget.
+                    Use it in plain Dev or with --speech-leaf-fixture. Refused with --beta
+                    while Release speech is off. Fixtures are Dev only.
                     --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
                     --key-paste adds the legacy stage writer to --first-light only.
