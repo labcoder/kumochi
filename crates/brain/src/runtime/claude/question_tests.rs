@@ -2797,7 +2797,7 @@ async fn a_claude_code_task_answers_once_and_keeps_its_first_words_as_the_title(
     brain.offline(Input::Turn {
         turn: 1,
         thread: None,
-        text: format!("{title}\nStay near the station."),
+        text: format!("{title}\nStay near the station.").into(),
     });
     timeout(WAIT, async {
         loop {

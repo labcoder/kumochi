@@ -1175,7 +1175,6 @@ pub(crate) fn field(
     };
     let boxed = *state;
     let composer_min = computed(move || boxed.composer_min());
-    let short = short_for_text();
     let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer, room);
     // What is said over the box is read from its start. A reminder reveals itself, and so does a
@@ -1202,8 +1201,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
-    let unlink = compose.clone();
-    editor.connect(compose);
+    editor.connect(compose.clone());
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
         if admitted.get() {
@@ -1241,7 +1239,7 @@ pub(crate) fn field(
                     .child(
                         measured(room.rows[1])
                             .flex_shrink_0()
-                            .child(linked_row(state, field, inset, unlink)),
+                            .child(linked_row(state, field, inset, compose)),
                     )
                     .child(
                         composer_plate(field, state, inset, keyed, footer.focused, events)
@@ -1256,16 +1254,21 @@ pub(crate) fn field(
                     )
                     .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
             )
-            .child(when(
-                move || !short.get(),
-                move || {
-                    caption(catalog().get(Text::ChatAiNotice))
-                        .px(inset)
-                        .pb(|| px(RING_REACH))
-                        .text_center()
-                        .flex_shrink_0()
-                },
-            )),
+            .child(ai_notice(inset)),
+    )
+}
+
+fn ai_notice(inset: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
+    let short = short_for_text();
+    when(
+        move || !short.get(),
+        move || {
+            caption(catalog().get(Text::ChatAiNotice))
+                .px(inset)
+                .pb(|| px(RING_REACH))
+                .text_center()
+                .flex_shrink_0()
+        },
     )
 }
 
