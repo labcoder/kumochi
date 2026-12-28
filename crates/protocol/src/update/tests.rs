@@ -129,6 +129,16 @@ fn each_refusal_has_its_own_cause() {
             Refusal::Malformed,
         ),
         (&body("Kumochi", 1, "1.0.0", HASH), Refusal::Product),
+        // What is wrong with the answer itself is said before whom it is for.
+        (&body("Kumochi", 1, "1.0.0", &HASH[1..]), Refusal::Malformed),
+        (
+            &whole.replace(
+                r#""files":{"#,
+                r#""files":{"windows-x86_64":{"url":"https://example.test/a","size":1,"sha256":"HASH"},"#,
+            )
+            .replace("HASH", HASH),
+            Refusal::Malformed,
+        ),
     ];
     for (body, refusal) in cases {
         assert_eq!(open(body), Err(refusal), "{body}");
@@ -168,6 +178,14 @@ fn only_a_higher_version_on_a_listed_system_is_offered() {
         ("1.0.0-beta.2", "1.0.0-beta.2", "windows-x86_64", None),
         ("1.0.0-beta.2", "1.0.0", "windows-x86_64", None),
         ("1.0.0", "1.0.1", "windows-x86_64", None),
+        ("1.0.0+build.2", "1.0.0", "windows-x86_64", None),
+        ("1.0.0+build.2", "1.0.0+build.1", "windows-x86_64", None),
+        (
+            "1.0.1+build.1",
+            "1.0.0+build.2",
+            "windows-x86_64",
+            Some(20_727_539),
+        ),
         ("1.0.0", "0.9.0", "macos-aarch64", None),
     ];
     for (answer, running, system, file) in cases {

@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 pub use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::constants::ProductIdentity;
 
@@ -35,6 +36,7 @@ pub struct Answer {
     /// The page that says what changed.
     pub notes: String,
     /// What to download, by system: `windows-x86_64`, `macos-aarch64`.
+    #[serde(deserialize_with = "one_file_a_system")]
     pub files: BTreeMap<String, File>,
     /// The exact Claude model IDs reviewed for this request format.
     pub claude_models: Vec<String>,
@@ -49,6 +51,31 @@ pub struct File {
     pub size: u64,
     /// Its SHA-256, lowercase hex.
     pub sha256: String,
+}
+
+/// A system listed twice is refused, so no two readers can differ on which file it names.
+fn one_file_a_system<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, File>, D::Error> {
+    struct Systems;
+    impl<'de> Visitor<'de> for Systems {
+        type Value = BTreeMap<String, File>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("one file for each system")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut files = BTreeMap::new();
+            while let Some((system, file)) = map.next_entry::<String, File>()? {
+                if files.insert(system, file).is_some() {
+                    return Err(A::Error::custom("a system is listed twice"));
+                }
+            }
+            Ok(files)
+        }
+    }
+    deserializer.deserialize_map(Systems)
 }
 
 /// Why an answer was not read.
@@ -77,7 +104,8 @@ pub enum Refusal {
 impl Answer {
     /// Reads the answer in `file` for `identity`, whose profile has accepted answers up to serial
     /// `accepted`. Nothing of the body is read before `verify` has said that one of the edition's
-    /// keys signed it, so an `Answer` in hand is genuine, for this edition and not a replay.
+    /// keys signed it, so what this returns is genuine, for this edition and not a replay. An
+    /// `Answer` made any other way proves nothing: a copy acts only on one this returned.
     ///
     /// # Errors
     /// The first [`Refusal`] that applies, in the order it lists them.
@@ -104,12 +132,6 @@ impl Answer {
             return Err(Refusal::Signature);
         }
         let answer: Self = serde_json::from_slice(body).map_err(|_| Refusal::Malformed)?;
-        if answer.product != identity.display_name {
-            return Err(Refusal::Product);
-        }
-        if answer.serial < accepted {
-            return Err(Refusal::Replayed);
-        }
         let hashes = answer
             .files
             .values()
@@ -117,14 +139,22 @@ impl Answer {
         if !hashes {
             return Err(Refusal::Malformed);
         }
+        if answer.product != identity.display_name {
+            return Err(Refusal::Product);
+        }
+        if answer.serial < accepted {
+            return Err(Refusal::Replayed);
+        }
         Ok(answer)
     }
 
     /// The download for a copy running `running` on `system`: none unless this answer's version
-    /// is higher and lists that system.
+    /// is higher and lists that system. Build metadata (`+…`) makes no version higher, as in
+    /// `SemVer`.
     #[must_use]
     pub fn newer(&self, running: &Version, system: &str) -> Option<&File> {
-        self.files.get(system).filter(|_| self.version > *running)
+        let higher = self.version.cmp_precedence(running).is_gt();
+        self.files.get(system).filter(|_| higher)
     }
 }
 

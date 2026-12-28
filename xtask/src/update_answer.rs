@@ -162,10 +162,14 @@ fn sign(seed: &[u8], message: &[u8]) -> Result<Signature> {
     Ok(key.sign(message).as_ref().try_into()?)
 }
 
+/// An `https://` address that names a host. Which hosts a copy accepts is the fetch's to check.
 fn https(url: &str) -> Result<&str> {
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#', ':', '@']).next());
     ensure!(
-        url.starts_with("https://"),
-        "{url:?} is not an https:// address"
+        host.is_some_and(|host| !host.is_empty()),
+        "{url:?} is not an https:// address with a host"
     );
     Ok(url)
 }
@@ -300,8 +304,10 @@ mod tests {
             "an existing file stays"
         );
         assert_eq!(fs::read(&answer).expect("answer"), written);
-        assert!(make(&path("plain"), "http://example.test/notes").is_err());
-        assert!(!dir.join("plain").exists());
+        for notes in ["http://example.test/notes", "https://", "https:///notes"] {
+            assert!(make(&path("plain"), notes).is_err(), "{notes}");
+            assert!(!dir.join("plain").exists());
+        }
         assert!(
             run_with(&[
                 "make",
