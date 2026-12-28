@@ -30,6 +30,7 @@ mod settings;
 mod shortcut;
 mod threads;
 mod tuning;
+mod update;
 mod voice;
 mod work;
 pub use account::{
@@ -90,6 +91,7 @@ pub use threads::{
     ThreadTitle, admit_effort, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
+pub use update::{UpdateCheck, UpdateView};
 pub use voice::{
     CardVoice, Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS,
     MAX_MIC_SAMPLES, MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN,
@@ -1210,6 +1212,9 @@ pub enum ControlToShell {
     },
     /// What the local Ollama lists, or progress of one download. Appended.
     Ollama(OllamaReply),
+    /// Where this copy stands with updates, on connect and on every change. Only a copy that
+    /// updates itself sends it. Appended.
+    Update(UpdateView),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

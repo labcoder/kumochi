@@ -1,6 +1,6 @@
 //! Convert UTC instants using the Windows time zone's historical daylight-saving rules.
 
-use time::{Date, Month, UtcDateTime};
+use time::{Date, Month, PrimitiveDateTime, Time, UtcDateTime};
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation,
@@ -10,15 +10,29 @@ use windows::Win32::System::Time::{
 const SYSTEM_YEARS: std::ops::RangeInclusive<u16> = 1601..=30_827;
 
 pub(super) fn local_date(utc: UtcDateTime) -> Option<Date> {
+    date_in_zone(utc, &zone()?)
+}
+
+/// The civil date and time of day here at `utc`, to the minute.
+pub(super) fn local_time(utc: UtcDateTime) -> Option<PrimitiveDateTime> {
+    time_in_zone(utc, &zone()?)
+}
+
+fn zone() -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
     let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
     // SAFETY: the output points to writable storage for one complete zone record.
-    if unsafe { GetDynamicTimeZoneInformation(&raw mut zone) } == TIME_ZONE_ID_INVALID {
-        return None;
-    }
-    date_in_zone(utc, &zone)
+    let read = unsafe { GetDynamicTimeZoneInformation(&raw mut zone) };
+    (read != TIME_ZONE_ID_INVALID).then_some(zone)
 }
 
 fn date_in_zone(utc: UtcDateTime, zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<Date> {
+    time_in_zone(utc, zone).map(PrimitiveDateTime::date)
+}
+
+fn time_in_zone(
+    utc: UtcDateTime,
+    zone: &DYNAMIC_TIME_ZONE_INFORMATION,
+) -> Option<PrimitiveDateTime> {
     let year = u16::try_from(utc.year()).ok()?;
     if !SYSTEM_YEARS.contains(&year) {
         return None;
@@ -40,12 +54,18 @@ fn date_in_zone(utc: UtcDateTime, zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> Optio
     if !SYSTEM_YEARS.contains(&local.wYear) {
         return None;
     }
-    Date::from_calendar_date(
+    let date = Date::from_calendar_date(
         i32::from(local.wYear),
         Month::try_from(u8::try_from(local.wMonth).ok()?).ok()?,
         u8::try_from(local.wDay).ok()?,
     )
-    .ok()
+    .ok()?;
+    let hour = u8::try_from(local.wHour).ok()?;
+    let minute = u8::try_from(local.wMinute).ok()?;
+    Some(PrimitiveDateTime::new(
+        date,
+        Time::from_hms(hour, minute, 0).ok()?,
+    ))
 }
 
 #[cfg(test)]

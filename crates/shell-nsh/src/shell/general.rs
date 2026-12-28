@@ -182,6 +182,18 @@ impl Shell {
                     self.owed.push(Owed::Next(Next::Login(None)));
                 }
             }
+            GeneralPress::AutoUpdate(_) | GeneralPress::CheckForUpdates => {
+                let pair = self
+                    .session
+                    .as_ref()
+                    .filter(|session| session.open() && session.generation() == generation)
+                    .map(|session| (&self.link, session));
+                let save = match press {
+                    GeneralPress::AutoUpdate(on) => Save::AutoUpdate(on),
+                    _ => Save::CheckForUpdates,
+                };
+                self.prefs.apply_save(save, pair);
+            }
         }
         None
     }

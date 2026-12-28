@@ -259,6 +259,7 @@ impl Presence {
                 | LinkEvent::MovedToLocal { .. }
                 | LinkEvent::LocalSlow { .. }
                 | LinkEvent::LocalServer { .. }
+                | LinkEvent::Update { .. }
                 | LinkEvent::LocalModels { .. }
                 | LinkEvent::Ollama { .. }
                 | LinkEvent::VoicePreview { .. }

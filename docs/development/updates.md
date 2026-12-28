@@ -2,11 +2,13 @@
 
 Kumochi will learn of a newer version from one signed file, the **update answer**, and install it
 only when the person restarts or at the next start. This page grows with each part. So far it has
-the answer's format, the rule for reading one, and the task that makes and checks one. Nothing in
-the app fetches an answer yet, and Kumochi has no update keys yet, so no answer is Kumochi's.
+the answer's format, the rule for reading one, the daily check with its switch, and the task that
+makes and checks one. Nothing is downloaded or installed yet. No address is compiled in and
+Kumochi has no update keys, so no copy asks anyone and no answer is Kumochi's.
 
-The code is `crates/protocol/src/update.rs` (the format and the rule) and
-`xtask/src/update_answer.rs` (the task).
+The code is `crates/protocol/src/update.rs` (the format and the rule),
+`crates/brain/src/update.rs` (the request), `crates/brain/src/runtime/update.rs` (when to ask
+and what the shell is told) and `xtask/src/update_answer.rs` (the task).
 
 ## The answer
 
@@ -71,6 +73,66 @@ flowchart TD
 - There is no expiry date. A withheld answer can hide a newer version but can't install anything,
   and an expiry would silence every copy if a signing date were missed.
 - 64 KiB is the format's own bound, which the task keeps too, so it isn't a tuning key.
+
+## The check
+
+The brain asks, never the shell. `constants::UPDATE_SOURCE` says who updates a copy, fixed when
+it is built: the copy itself, from that source, or with `None` not Kumochi. A copy with `None`
+holds no check, no switch and no address: the brain asks nothing, tells the shell nothing, and
+refuses `SetAutoUpdate` and `CheckForUpdates`. Until the address is settled that is every copy.
+
+```mermaid
+flowchart TD
+  S[the brain starts] --> W[wait: first_check_s, or what is left of check_every_s since the last answer, whichever is longer]
+  W --> O{auto_update on?}
+  O -- no --> N[nothing is asked]
+  O -- yes --> G[one GET of the answer's address]
+  P[Check for updates is pressed] --> G
+  G --> A{Answer::open admits it within answer_s?}
+  A -- yes --> K[keep its serial and the time in config.toml, tell the shell]
+  A -- no, pressed --> F[tell the shell the check got no answer]
+  A -- no, daily --> Q[say nothing]
+  K --> D[the next check is check_every_s away]
+  F --> D
+  Q --> D
+```
+
+- **Nothing runs at start.** Until the first check is due there is no client, no task and no
+  file read beyond `config.toml`, which the brain has read anyway. The first check is five
+  minutes after the brain starts at the earliest, and a day after the last answer.
+- **The request is the same from every copy.** One HTTPS `GET` with `User-Agent: Kumochi`,
+  `Accept: */*` and `Accept-Encoding: identity`. No version, system, language, install number,
+  cookie, query, referrer or cache header, and no proxy. The copy finds its own system in the
+  answer (`windows-x86_64`, `macos-aarch64`), so the request never names it. The host sees the
+  computer's internet address and the time, as any website does; `docs/user/privacy.md` says so.
+- **Where a request may go.** The answer's address and every redirect, at most five, must be
+  HTTPS without credentials, on a host in the source's list and on the port the answer's address
+  uses. Anything else ends the check before a byte is sent there.
+- **Bounds.** The reply is read only up to 64 KiB, and the whole check, connecting included, ends
+  after `[tuning.update] answer_s`. A closed port, a refusal, a reply cut short, a file no key
+  signed and an answer older than the profile accepted each end the check with their own cause.
+  The log names the cause and never what the server sent.
+- **The switch** is `auto_update` in `config.toml`, on by default and saved like every setting
+  (`SettingsOp::SetAutoUpdate`). Off: no daily check, a check that is asking is ended, and
+  `CheckForUpdates` is refused, because the approved privacy sentence allows only a check the
+  person can switch off. A file that can't be read counts as off.
+- **What is kept.** `[update] serial`, `checked` and `newer` in `config.toml`: the highest
+  serial accepted, when an answer was last read, and the version the last answer offered this
+  computer. The serial is what `Answer::open` is given next time, so a replay stays refused
+  across restarts. The version keeps a copy that restarts from calling itself up to date; it
+  is forgotten once the copy has reached it. A `checked` in the future, left by a clock that
+  was wrong, counts as no last answer and isn't shown. The answer itself isn't kept. Only an
+  answer moves `checked`: a check that got none taught nothing, so a copy that is restarted
+  asks again five minutes after that start.
+- **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
+  change: the switch, when an answer was last read, the version when it is higher than this
+  copy's, whether a check is asking or the pressed one got no answer, and the page to get the
+  latest version from. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
+  checked today at 09:12" in the person's own time, **Check for updates**, and the switch. With
+  the switch off it shows a link to that page and no check button. Only a check the person
+  pressed says that it failed; the daily one tries again the next day. A check pressed while
+  the daily one is asking joins it: there is one request, and its failure is said.
+- The reviewed Claude model list in the answer isn't used yet.
 
 ## What a release owes the copies before it
 
