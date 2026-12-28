@@ -949,6 +949,34 @@ async fn a_download_belongs_to_the_file_the_last_answer_offered() {
     brain.close().await;
 }
 
+/// A file's tries stay counted while an answer names that file, also in the copy it installed,
+/// which is offered nothing: an older copy put back later reads them. Another file, or none,
+/// forgets them. With the count kept only for a file that is offered, the installed copy's
+/// first check would forget that the file was installed.
+#[tokio::test]
+async fn a_files_tries_are_kept_while_an_answer_names_it() {
+    let scratch = Scratch::new("update-tries-kept");
+    let closed = source(&Server::start(vec![]));
+    let mut brain = updating(&scratch, closed, DAY);
+    let address = "https://example.test/file".parse().expect("address");
+    let (file, other) = (named(&address, b"file"), named(&address, b"other"));
+    let spent = Some((file.sha256.clone(), 2));
+    for (version, names, kept) in [
+        ("9.0.0", Some(&file), true),
+        ("0.0.1", Some(&file), true),
+        ("9.0.0", Some(&other), false),
+        ("0.0.1", None, false),
+    ] {
+        brain.update.state.tried.clone_from(&spent);
+        brain
+            .update_event(brought(5, version, names), None)
+            .expect("handled");
+        let tried = &brain.update.state.tried;
+        assert_eq!(*tried == spent, kept, "{version}, {names:?}");
+    }
+    brain.close().await;
+}
+
 /// The reviewer's two orders with real files. A newer file offered while an older one's
 /// download is on its way: the older download ends and the newer file is told ready under its
 /// own name. Then the same version with other bytes, switched off midway: nothing is called

@@ -538,16 +538,8 @@ async fn the_installer_runs_only_for_the_file_the_signed_offer_names() {
 
     left(0, None);
     let signed = std::fs::read(&kept_offer).expect("the offer");
-    for (unsigned, why) in [
-        (
-            offer(1, "0.0.1", &file).into_bytes(),
-            "not a higher version",
-        ),
-        (signed.to_ascii_uppercase(), "not signed"),
-    ] {
-        replace(&kept_offer, &unsigned);
-        assert_eq!(installed(&scratch, Install::Start), None, "{why}");
-    }
+    replace(&kept_offer, &signed.to_ascii_uppercase());
+    assert_eq!(installed(&scratch, Install::Start), None, "not signed");
     let sealed = std::fs::metadata(&kept_offer)
         .expect("the offer")
         .permissions();
@@ -562,6 +554,48 @@ async fn the_installer_runs_only_for_the_file_the_signed_offer_names() {
         state(0, None),
         "not counted"
     );
+}
+
+/// A copy that has reached the version its offer names was installed from that file. It runs
+/// no installer and uses up the file's tries, with the switch on or off, so an older copy that
+/// a person puts back doesn't install the same file again, at a start or pressed. Without it
+/// that copy's first start would bring back the version the person just left.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_file_that_was_installed_is_not_installed_again_by_an_older_copy() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-installed");
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch(&source(&server), &scratch, &file, 6).await, Ok(()));
+    let kept_offer = scratch.dir().join(FOLDER).join(OFFER);
+    let older = std::fs::read(&kept_offer).expect("the offer an older copy took");
+    let tries = || scratch.config().update_state().tried;
+    let used_up = Some((file.sha256.clone(), MAX_TRIES));
+    for on in [false, true] {
+        keep(&scratch, |config| {
+            let op = kumochi_protocol::message::SettingsOp::SetAutoUpdate(on);
+            config.stage(op).expect("staged")
+        });
+        keep(&scratch, |config| {
+            let none = UpdateState::default();
+            config.stage_update(&none).expect("staged")
+        });
+        assert!(installed(&scratch, Install::Pressed).is_some(), "installed");
+        assert_eq!(tries(), Some((file.sha256.clone(), 1)));
+        // The same offer as the installed copy reads it: not a higher version than its own.
+        replace(&kept_offer, offer(1, "0.0.1", &file).as_bytes());
+        assert_eq!(installed(&scratch, Install::Start), None, "nothing newer");
+        assert_eq!(tries(), used_up, "with the switch {on}");
+        replace(&kept_offer, &older);
+        for asked in [Install::Start, Install::Pressed] {
+            assert_eq!(installed(&scratch, asked), None, "an older copy, {asked:?}");
+        }
+        assert_eq!(tries(), used_up);
+    }
 }
 
 /// Delete everything comes first. While an erase is owed, whichever it does with the speech

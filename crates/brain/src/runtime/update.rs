@@ -320,9 +320,11 @@ impl Brain {
                     serial: answer.serial,
                     checked: update.clock.unix_seconds(),
                     newer: offered.map(|_| answer.version.clone()),
-                    // How often an install was tried counts for the file it was tried for.
+                    // How often an install was tried counts for the file it was tried for, as
+                    // long as an answer names that file: also in the copy it installed.
                     tried: update.state.tried.take().filter(|(tried, _)| {
-                        offered.is_some_and(|offered| offered.sha256 == *tried)
+                        let named = answer.files.get(&crate::update::system());
+                        named.is_some_and(|named| named.sha256 == *tried)
                     }),
                 };
                 // Another file, or none: the last one's download and where it stood aren't

@@ -269,14 +269,19 @@ impl Source {
 }
 
 /// The signed offer kept in `folder`, which the caller holds, when it still stands for a profile
-/// that has accepted answers up to serial `accepted`: its version, the file it names for this
-/// computer, and where that file is kept.
-fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
+/// that has accepted answers up to serial `accepted`.
+fn signed_offer(folder: &Path, accepted: u64) -> Option<Answer> {
     let mut signed = Vec::new();
     let most = u64::try_from(MAX_BYTES).ok()? + 1;
     let offer = platform::model_file(&folder.join(OFFER)).ok()?;
     offer.take(most).read_to_end(&mut signed).ok()?;
-    let answer = Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()?;
+    Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()
+}
+
+/// What the [`signed_offer`] offers this copy: its version, the file it names for this
+/// computer, and where that file is kept. None once this copy has reached that version.
+fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
+    let answer = signed_offer(folder, accepted)?;
     let file = answer.newer(&running(), &system())?.clone();
     let path = folder.join(&file.sha256).join(platform::UPDATE_FILE);
     Some((answer.version, file, path))
@@ -313,20 +318,40 @@ fn whole(file: &File, path: &Path) -> Option<platform::ModelFiles> {
 /// installer that keeps ending badly can't be run at every start.
 /// A press whose installer didn't run leaves [`PRESSED`], which the next start takes instead
 /// of installing: that start only opens Kumochi again, and the other try is a later start's.
+/// A copy that has reached the version its offer names was installed from that file, so it
+/// uses up the file's tries, whatever the switch says: an older copy a person puts back then
+/// doesn't install the same file again by itself.
 pub(crate) fn install(
     config: &Config,
     profile: &platform::SessionLock,
     asked: Install,
     run: impl FnOnce(&Path, &std::fs::File, std::fs::File) -> std::io::Result<()>,
 ) -> bool {
-    let owed = crate::erase::owed_profile(profile);
-    if !matches!(owed, Ok(None)) || asked == Install::Start && !config.auto_update() {
+    if !matches!(crate::erase::owed_profile(profile), Ok(None)) {
         return false;
     }
     let (mut state, folder) = (config.update_state(), profile.data_dir().join(FOLDER));
     let Ok(_held) = hold(&folder) else {
         return false;
     };
+    let Some(answer) = signed_offer(&folder, state.serial) else {
+        return false;
+    };
+    let Some(file) = answer.newer(&running(), &system()) else {
+        let installed = answer.files.get(&system());
+        let spent = installed.map(|file| (file.sha256.clone(), constants::UPDATE_INSTALL_TRIES));
+        if spent.is_some() && state.tried != spent {
+            state.tried = spent;
+            let saved = config.stage_update(&state);
+            if let Err(error) = saved.and_then(|pending| pending.write_for(profile)) {
+                tracing::warn!(%error, "an installed version's tries weren't used up");
+            }
+        }
+        return false;
+    };
+    if asked == Install::Start && !config.auto_update() {
+        return false;
+    }
     let Ok(lock) = platform::open_alone(&folder.join(LOCK)) else {
         return false;
     };
@@ -334,15 +359,13 @@ pub(crate) fn install(
     if std::fs::remove_file(&pressed).is_ok() && asked == Install::Start {
         return false;
     }
-    let Some((_, file, path)) = offered(&folder, state.serial) else {
-        return false;
-    };
+    let path = folder.join(&file.sha256).join(platform::UPDATE_FILE);
     let before = state.tried.take().filter(|(of, _)| *of == file.sha256);
     let count = before.map_or(0, |(_, count)| count);
     if count >= constants::UPDATE_INSTALL_TRIES {
         return false;
     }
-    let Some(held) = whole(&file, &path) else {
+    let Some(held) = whole(file, &path) else {
         return false;
     };
     // With the switch off no start installs by itself, so only a press with it on is marked.
@@ -350,7 +373,7 @@ pub(crate) fn install(
     if marked && std::fs::File::create_new(&pressed).is_err() {
         return false;
     }
-    state.tried = Some((file.sha256, count + 1));
+    state.tried = Some((file.sha256.clone(), count + 1));
     let counted = config
         .stage_update(&state)
         .and_then(|pending| pending.write_for(profile));

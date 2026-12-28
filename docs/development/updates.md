@@ -317,6 +317,14 @@ sequenceDiagram
   the one-shot leaves the empty file `updates/pressed` before a pressed installer runs and
   removes it once that ran. A start that finds it removes it and installs nothing by itself,
   so one press never uses both tries in a row, and the other try is a later start's.
+- **A file that was installed isn't installed again by itself.** A copy that has reached the
+  version its offer names was installed from that file, so its one-shot installs nothing and
+  uses up the file's tries, with the switch on or off. On Windows Setup runs the new brain's
+  one-shot once after an update that went through, before it opens Kumochi; on the Mac the
+  new app's first start does. The count stays while an answer names that file, also in the
+  copy it installed. So when a person puts the version before it back by hand, that copy
+  doesn't bring the newer one back at its first start: About says it will wait for the next
+  version, and installing the newer one again is the person's to do by hand.
 - **What About says** when a try left this copy as it is: "Kumochi couldn't install 1.1.0.
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
