@@ -1202,7 +1202,7 @@ mod tests {
                 || received.contains("no exit code"),
                 |code| has_code(received, code),
             );
-            assert!(names_exit && received.contains("at most 3"), "{received}");
+            assert!(names_exit && received.contains("at most 2"), "{received}");
             assert_eq!(
                 warning,
                 "default: may still be claude code's haiku at low; the next run from this \

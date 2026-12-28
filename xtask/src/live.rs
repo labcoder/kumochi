@@ -927,7 +927,7 @@ mod tests {
         for running in [&[][..], &[entry(7, false)], &[entry(7, true)]] {
             assert_eq!(
                 claude_question::preflight(running, 7).expect("only itself may run"),
-                3
+                2
             );
         }
         let error =
