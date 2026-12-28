@@ -1,6 +1,6 @@
 //! `cargo xtask mac-bundle`: a shell app with the brain nested in it as a background
-//! helper, each with its own provisioning profile, signed with a passed-in Apple Development
-//! identity for Dev (or, with `--beta`, a Developer ID one for Release), checked as staged,
+//! helper, each with its own provisioning profile, and a sandboxed picture helper. All three
+//! are signed with Apple Development for Dev (with `--beta`, Developer ID for Release), checked as staged,
 //! and its brain launched once to show the system accepts its entitlements. A `--beta` bundle
 //! must also be notarized and carry a validated ticket.
 
@@ -11,13 +11,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
+use kumochi_process::AppleSigner;
 use kumochi_protocol::constants::{
     AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE, ProductIdentity,
     SHELL_EXE, live_budget_arg, live_budget_count,
 };
 use serde_json::{Value, json};
 
-use crate::notices::{BRAIN_PACKAGE, MAC_BETA_FEATURE, SHELL_PACKAGE};
+use crate::notices::{BRAIN_PACKAGE, MAC_BETA_FEATURE, MAC_PICTURE_FEATURE, SHELL_PACKAGE};
 
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
@@ -80,8 +81,8 @@ pub(crate) const USAGE: &str =
                     --key-paste adds the legacy stage writer to --first-light only.
                     --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
-                    Build the Dev shell (--beta: Release), nest the
-                    brain as a background helper, embed each profile, sign both
+                    Build the Dev shell (--beta: Release), nest the brain and
+                    sandboxed picture helper, embed the two profiles, sign all three
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and
@@ -115,6 +116,13 @@ impl Mode {
         match self {
             Self::Dev => PROFILE,
             Self::Beta => "release",
+        }
+    }
+
+    fn signer(self) -> AppleSigner {
+        match self {
+            Self::Dev => AppleSigner::Development,
+            Self::Beta => AppleSigner::DeveloperIdApplication,
         }
     }
 
@@ -236,10 +244,10 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked()?;
-    if args.mode == Mode::Dev {
-        stage_picture(&shell_app, &built, version, &args.out, &args.identity)
-            .context("staging and signing the picture helper")?;
-    }
+    let (picture_app, sandbox) = stage_picture(&shell_app, &built, version, &args.out, ids.picture)
+        .context("staging the picture helper")?;
+    sign(&picture_app, &sandbox, &args.identity, args.mode, None)
+        .context("signing the picture helper")?;
     let constraint = args
         .speech_libraries
         .as_deref()
@@ -269,6 +277,16 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         &shell_app,
     )
     .context("verifying the shell app")?;
+    for (app, id) in [
+        (&shell_app, ids.shell),
+        (&brain_app, ids.brain),
+        (&picture_app, ids.picture),
+    ] {
+        verify_signer(app, args.mode, team, id, &args.identity)
+            .with_context(|| format!("verifying the signer of {id}"))?;
+    }
+    let (signed, display) = signature(&picture_app)?;
+    audit_picture(&signed, &display, ids.picture).context("the signed picture helper")?;
     for (role, app) in [(&brain, &brain_app), (&shell, &shell_app)] {
         audit(app, role.id, ids.instance_group, role.microphone)
             .with_context(|| format!("the signed {}", role.name))?;
@@ -277,7 +295,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         speech::verify(&brain_app, &args.identity, team)?;
     }
     if let Some(dir) = archive {
-        symbols::archive(&dir, built, &shell_app, &brain_app)?;
+        symbols::archive(&dir, &built, &shell_app, &brain_app, &picture_app)?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
@@ -663,6 +681,15 @@ fn audit(app: &Path, id: &str, group: &str, microphone: Microphone) -> Result<()
     audited(&profile, &signed, &display, id, group, microphone)
 }
 
+fn verify_signer(app: &Path, mode: Mode, team: &str, id: &str, identity: &str) -> Result<()> {
+    let requirement = mode
+        .signer()
+        .requirement(team, id)
+        .context("invalid team or identifier")?;
+    let pinned = format!("-R={requirement} and certificate leaf = H\"{identity}\"");
+    command("/usr/bin/codesign", &["--verify", "--strict", &pinned], app).map(drop)
+}
+
 /// An app's signed entitlements, and `codesign -dvvv`'s description of its code directories.
 fn signature(app: &Path) -> Result<(Value, Vec<u8>)> {
     let signed = command(
@@ -779,19 +806,22 @@ fn one_digest(display: &[u8]) -> bool {
 
 /// Whether `codesign -dv` shows exactly one code directory, with the runtime flag.
 fn hardened(display: &[u8]) -> bool {
+    code_flags(display).is_some_and(|flags| flags & RUNTIME != 0)
+}
+
+fn code_flags(display: &[u8]) -> Option<u32> {
     let text = String::from_utf8_lossy(display);
-    let flags: Vec<Option<u32>> = text
+    let mut directories = text
         .lines()
-        .filter(|line| line.starts_with("CodeDirectory "))
-        .map(|line| {
-            let hex = line.split_once(" flags=0x")?.1;
-            let end = hex
-                .find(|c: char| !c.is_ascii_hexdigit())
-                .unwrap_or(hex.len());
-            u32::from_str_radix(&hex[..end], 16).ok()
-        })
-        .collect();
-    matches!(flags.as_slice(), [Some(flags)] if flags & RUNTIME != 0)
+        .filter(|line| line.starts_with("CodeDirectory "));
+    let hex = directories.next()?.split_once(" flags=0x")?.1;
+    if directories.next().is_some() {
+        return None;
+    }
+    let end = hex
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(hex.len());
+    u32::from_str_radix(&hex[..end], 16).ok()
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, the only form text order compares as time.
@@ -882,10 +912,12 @@ fn build_args(features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
     if let Some(features) = features {
         args.extend(["--features", features]);
     }
-    args.extend(["--features", mode.identity_feature()]);
-    if mode == Mode::Dev {
-        args.extend(["--features", "kumochi-brain/picture-helper"]);
-    }
+    args.extend([
+        "--features",
+        mode.identity_feature(),
+        "--features",
+        MAC_PICTURE_FEATURE,
+    ]);
     args
 }
 
@@ -951,12 +983,11 @@ fn artifacts(
     mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    let pair = [
+    for (package, exe, staged) in [
         (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
         (BRAIN_PACKAGE, BRAIN_EXE, BRAIN_EXE),
-    ];
-    let picture = (mode == Mode::Dev).then_some((BRAIN_PACKAGE, PICTURE_EXE, PICTURE_EXE));
-    for (package, exe, staged) in pair.into_iter().chain(picture) {
+        (BRAIN_PACKAGE, PICTURE_EXE, PICTURE_EXE),
+    ] {
         let id = members
             .iter()
             .find(|(name, _)| name == package)
@@ -991,12 +1022,16 @@ fn artifacts(
     Ok(built)
 }
 
-fn stage_exe(name: &str, app: &Path, built: &[(String, PathBuf)]) -> Result<PathBuf> {
-    let exe = built
+fn built_exe<'a>(name: &str, built: &'a [(String, PathBuf)]) -> Result<&'a Path> {
+    built
         .iter()
         .find(|(target, _)| target == name)
-        .map(|(_, path)| path)
-        .with_context(|| format!("Cargo built no {name}"))?;
+        .map(|(_, path)| path.as_path())
+        .with_context(|| format!("Cargo built no {name}"))
+}
+
+fn stage_exe(name: &str, app: &Path, built: &[(String, PathBuf)]) -> Result<PathBuf> {
+    let exe = built_exe(name, built)?;
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::copy(exe, contents.join("MacOS").join(name))?;
@@ -1008,25 +1043,33 @@ fn stage_picture(
     built: &[(String, PathBuf)],
     version: u64,
     out: &Path,
-    identity: &str,
-) -> Result<()> {
+    id: &str,
+) -> Result<(PathBuf, PathBuf)> {
     let app = shell.join(format!("Contents/Helpers/{PICTURE_EXE}.app"));
     let contents = stage_exe(PICTURE_EXE, &app, built)?;
-    let id = AppleIds::DEV.picture;
     let mut info = app_info(id, PICTURE_EXE, version);
     info["LSBackgroundOnly"] = Value::Bool(true);
     std::fs::write(contents.join("Info.plist"), plist(&info)?)?;
-    let sandbox = json!({"com.apple.security.app-sandbox": true});
     let file = out.join(format!("{PICTURE_EXE}.entitlements"));
-    std::fs::write(&file, plist(&sandbox)?)?;
-    sign(&app, &file, identity, Mode::Dev, None)?;
-    let (signed, display) = signature(&app)?;
+    std::fs::write(&file, plist(&picture_entitlements())?)?;
+    Ok((app, file))
+}
+
+fn picture_entitlements() -> Value {
+    json!({"com.apple.security.app-sandbox": true})
+}
+
+fn audit_picture(signed: &Value, display: &[u8], id: &str) -> Result<()> {
     ensure!(
-        signed == sandbox,
+        *signed == picture_entitlements(),
         "the picture helper needs only App Sandbox"
     );
-    check_runtime(&display)?;
-    check_identifier(&display, id)
+    check_runtime(display)?;
+    ensure!(
+        code_flags(display) == Some(RUNTIME),
+        "unexpected picture helper flags"
+    );
+    check_identifier(display, id)
 }
 
 fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {

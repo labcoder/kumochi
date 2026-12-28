@@ -15,13 +15,25 @@ fn unused_lock() -> File {
 }
 
 #[test]
-fn only_dev_can_opt_in_to_picture_workers() {
-    assert_eq!(
-        supported(ProductIdentity::DEV),
-        objc2::available!(macos = 14.0)
-    );
-    assert!(!supported(ProductIdentity::RELEASE));
-    assert!(!supported(ProductIdentity::GATE));
+fn both_mac_editions_can_start_picture_workers_but_gate_cannot() {
+    for (edition, ids, signer) in [
+        (
+            ProductIdentity::DEV,
+            AppleIds::DEV,
+            AppleSigner::Development,
+        ),
+        (
+            ProductIdentity::RELEASE,
+            AppleIds::RELEASE,
+            AppleSigner::DeveloperIdApplication,
+        ),
+    ] {
+        assert_eq!(
+            supported(edition),
+            objc2::available!(macos = 14.0).then_some((ids, signer))
+        );
+    }
+    assert_eq!(supported(ProductIdentity::GATE), None);
 }
 
 #[test]

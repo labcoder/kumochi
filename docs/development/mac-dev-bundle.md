@@ -9,7 +9,8 @@ certificate and two Release Developer ID profiles. The Release app is Kumochi it
 opens the real Kumochi data of the macOS login it runs in, and nothing points it at another folder.
 The task does not acquire certificates or profiles. A beta also requires a working
 [notary profile](#notarization) before the build starts.
-Both carry the [shell](shell-nsh.md), which starts the brain nested in its own bundle. With
+Both carry the [shell](shell-nsh.md), which starts the nested brain and, on demand,
+the [picture helper](#picture-helper-container). With
 `--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
 `--beta`. Dev and Release both use [verified key entry](accounts.md).
@@ -33,6 +34,7 @@ under from its own row in `crates/protocol/src/constants.rs`:
 | What | Dev | Release |
 |---|---|---|
 | Shell and brain bundle ids | `ai.kumochi.dev.shell`, `ai.kumochi.dev.brain` | `ai.kumochi.shell`, `ai.kumochi.brain` |
+| Picture helper bundle id and container | `ai.kumochi.dev.picture` | `ai.kumochi.picture` |
 | Application Support folder, with the store, credentials file, settings, logs and models | `Kumochi Dev` | `Kumochi` |
 | Host anchor folder | `Kumochi Dev Host Anchor` | `Kumochi Host Anchor` |
 | Locks beside that folder | `Kumochi Dev.instance.lock`, `Kumochi Dev.helpers.lock`, `Kumochi Dev.pictures.lock` | `Kumochi.instance.lock`, `Kumochi.helpers.lock`, `Kumochi.pictures.lock` |
@@ -213,12 +215,11 @@ cargo xtask mac-bundle \
 ```mermaid
 flowchart LR
   P[two profiles: Dev development, or Release Developer ID with --beta] --> C{checked}
-  C --> B[build shell and brain: bundle profile for Dev, release profile for beta]
+  C --> B[build all three programs: bundle profile for Dev, release profile for beta]
   B --> S[stage the bundle]
-  S -->|Dev| SP[stage, sign and check the dormant picture helper] --> SB[sign the brain helper]
-  S -->|beta| SB
+  S --> SP[sign the picture helper] --> SB[sign the brain helper]
   SB --> SS[sign the shell app]
-  SS --> V[verify signatures]
+  SS --> V[verify all three signatures and the picture sandbox]
   V --> K[K-8 checks on the shell and brain]
   K --> L[launch the brain once: exit 69]
   L --> N{--beta?}
@@ -261,7 +262,7 @@ flowchart LR
   keeps the signed executables and matching dSYMs in a new private sibling of
   `--out`, with `.symbols` added to its name. It also checks the signed programs
   and license documents for [local source paths](release.md#source-paths-in-shipped-files).
-  Both programs must be arm64. Together with the documents they must total less
+  All three programs must be arm64. Together with the documents they must total less
   than 50,000,000 bytes, excluding speech libraries. Keep the symbols on the
   release machine. See [Private symbols](release.md#private-symbols).
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
@@ -289,11 +290,14 @@ flowchart LR
   newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
   a git count, because two builds of one commit must still differ.
-- **Signing.** After the [Dev-only picture helper](#picture-helper-container), the task signs the brain, then the shell, each with hardened runtime, no
+- **Signing.** After the [picture helper](#picture-helper-container), the task signs the brain, then the shell, each with hardened runtime, no
   timestamp for Dev or Apple's secure timestamp for beta, and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
   team entitlement is the bare team. The shell, which will capture the microphone, also gets the
   hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
+  After the deep verification of the sealed bundle, each app must separately satisfy
+  `kumochi_process::AppleSigner`'s requirement for its certificate class, team and
+  identifier and match the supplied leaf certificate.
 - **K-8 checks.** After signing, the shell and brain are each checked as they will ship, reading back their own
   signature and the profile embedded in it rather than what the task asked for. `codesign -d
   --entitlements` must show no `com.apple.security.get-task-allow`, with any value, so no
@@ -338,12 +342,13 @@ flowchart LR
 
 ## Picture helper container
 
-Only Dev builds the [dormant picture helper](processes.md#the-dormant-mac-picture-helper)
-(`kumochi-brain/picture-helper`). It stages `Contents/Helpers/kumochi-picture.app` beside the
-brain, background-only and without a provisioning profile. It signs with the supplied Dev
-identity and checks the signed identifier, single code directory and hardened runtime. The
-only entitlement is App Sandbox, never the brain's Keychain grants or sandbox inheritance.
-Neither packaging nor the shell launches it. Once launched, its `AppleIds::picture` names a separate, writable
+Both modes build the [picture helper](processes.md#the-mac-picture-helper)
+(`kumochi-brain/picture-helper`). They stage `Contents/Helpers/kumochi-picture.app` beside the
+brain, background-only and without a provisioning profile. It uses the same signing identity
+and timestamp policy as the shell. Its single code directory must have only the hardened
+runtime flag. Its only entitlement is App Sandbox, never the brain's Keychain grants or
+sandbox inheritance. Packaging refuses a missing or mis-signed helper without running it.
+When the shell starts it, `AppleIds::picture` names a separate, writable
 `~/Library/Containers/<identifier>` even if the worker writes no files itself.
 
 Neither Disconnect nor Delete everything removes the [container](../user/README.md#remove-kumochi-from-a-mac).

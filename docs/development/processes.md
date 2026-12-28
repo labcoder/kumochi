@@ -462,9 +462,9 @@ and are `Interrupted` after.
 ### Reading a picked file
 
 The shell holds a picked image's bytes, and later its sealed JPEG, in `kumochi_process::ExcludedBytes`:
-one exact allocation, registered for dump exclusion as screen.md describes before anything is
-written to it. Dropping it, on every exit, wipes the bytes while they're still excluded, then ends
-the exclusion, then frees them; `DumpExclusion::end` asserts the wipe in debug builds.
+one exact allocation, registered on Windows for dump exclusion as screen.md describes before
+anything is written to it. Dropping it, on every exit, wipes the bytes before the exclusion
+ends and the allocation is freed. Mac has the wipe but no dump exclusion.
 
 `shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
 It blocks, so it runs off the UI thread:
@@ -477,7 +477,7 @@ It blocks, so it runs off the UI thread:
   Attributes are read before the open through a handle with no data access, so the open can't
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
-- The Mac reader stays off at the same gate as the worker, before any file access. Kumochi
+- The Mac reader checks the same build and OS requirements as the worker before any file access. Kumochi
   doesn't download or read an online-only or network file, but macOS itself may contact a
   server while looking up a path the person picked. The short-lived reader thread disables
   automatic downloads and verifies the setting before looking up the path. It uses
@@ -513,7 +513,7 @@ It blocks, so it runs off the UI thread:
 ### The sealing worker
 
 The shell starts its own child with `--seal-worker`: the brain executable on Windows and
-[the nested picture helper](#the-dormant-mac-picture-helper) on Mac, still off. The image
+[the nested picture helper](#the-mac-picture-helper) on Mac. The image
 stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it runs
 off the UI thread. On Windows:
 
@@ -611,11 +611,12 @@ ends its worker as sealing does (`shell-core::worker`). On Windows:
 
 A refusal, a crash and a broken reply all leave the source as code.
 
-### The dormant Mac picture helper
+### The Mac picture helper
 
 The brain package's `picture-helper` feature builds `kumochi-picture`, not another mode of
-the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
-as code and attaching is off.
+the Keychain-enabled brain. The [bundle task](mac-dev-bundle.md#picture-helper-container)
+requires it in Dev and Release but never launches it. The shell starts a new helper for
+each image or drawing.
 
 Before reading stdin the helper checks its live code against the edition's picture identifier
 from `AppleIds::admitted` (exit 75 on refusal). It requires App Sandbox on the task and exactly
@@ -640,14 +641,21 @@ pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
 
-The picker, the file reader and both worker starts ask `platform::picture_workers`. The
-Mac switch is off. Even with it on, only Dev on macOS 14 or later qualifies, never
-Release, Gate, first-light or test builds. This is not a signature check. The shell
-looks up the fixed nested helper in its own bundle and starts it in a new
+The picker, file reader and both worker starts share `picture_identity`: Dev and Release
+on macOS 14 or later, never Gate, first-light, tests or `test-support`. This isn't a
+signature check. The shell looks up the fixed nested helper in its own bundle and starts it in a new
 session with an empty environment, two one-way sockets, null stderr and a read-only lock on
-descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it. It checks the live
-IDs, common Apple Development team, hardened runtime, exact grants and footprint before
-handing out either socket. A refusal needs a confirmed reap. Suspending the child could strand
+descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it.
+
+Before handing out either socket the shell checks both live processes without network access.
+Each must be valid and not debugged, with its own edition's identifier, the shell's team
+and the same certificate class: Apple Development for Dev, Developer ID Application for
+Release. The child must have the hardened runtime alone, exactly the sandbox grant and
+an admitted footprint. A missing or refused helper gets no request. The image can't be
+sent and the words wait for a choice; a failed drawing stays code. Neither falls back
+to the brain or an in-process codec.
+
+A refusal after spawn needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
 Checking the live image can't prove no earlier program passed on a pipe if the install was replaced.
 
@@ -671,7 +679,8 @@ We found no supported way to deny these lookups. Some decoder dependencies use u
 
 #### What the Mac sandbox allows
 
-A compromised helper could do either of the following. These limits come from **inspection
+Both editions accept these two limits for 1.0. A compromised helper could do either of
+the following. These limits come from **inspection
 of the macOS 26.5.1 App Sandbox profile, not measurement**. Other privacy and file
 permissions can still deny access:
 

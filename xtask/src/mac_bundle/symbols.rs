@@ -3,33 +3,34 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{BRAIN_EXE, SHELL_EXE, SIGN_WAIT, bounded, command};
+use super::{BRAIN_EXE, PICTURE_EXE, SHELL_EXE, SIGN_WAIT, bounded, built_exe, command};
 
 pub(super) fn archive(
     dir: &Path,
-    built: Vec<(String, PathBuf)>,
+    built: &[(String, PathBuf)],
     shell: &Path,
     brain: &Path,
+    picture: &Path,
 ) -> Result<()> {
-    let shell_exe = shell.join("Contents/MacOS").join(SHELL_EXE);
-    let brain_exe = brain.join("Contents/MacOS").join(BRAIN_EXE);
-    for exe in [&shell_exe, &brain_exe] {
+    let mut images = Vec::new();
+    for (name, app) in [
+        (SHELL_EXE, shell),
+        (BRAIN_EXE, brain),
+        (PICTURE_EXE, picture),
+    ] {
+        let exe = app.join("Contents/MacOS").join(name);
         ensure!(
-            command("/usr/bin/lipo", &["-archs"], exe)? == b"arm64\n",
+            command("/usr/bin/lipo", &["-archs"], &exe)? == b"arm64\n",
             "release downloads require arm64 programs"
         );
+        images.push((built_exe(name, built)?.to_owned(), exe));
     }
     let installed = crate::release_paths::check(
-        &shell_exe,
-        &brain_exe,
+        images.iter().map(|(_, exe)| exe.as_path()),
         &shell.join("Contents/Resources"),
         &[],
     )?;
     println!("installed core: {installed} bytes");
-    let images = built.into_iter().map(|(name, path)| {
-        let app = if name == BRAIN_EXE { brain } else { shell };
-        (path, app.join("Contents/MacOS").join(name))
-    });
     crate::symbols::archive(dir, images)
 }
 
@@ -79,15 +80,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs both unsigned release binaries and dSYMs in target/release; cargo test -p xtask release_symbols -- --ignored"]
+    #[ignore = "needs all three unsigned release binaries and dSYMs in target/release; cargo test -p xtask release_symbols -- --ignored"]
     fn release_symbols_only_index_matching_executables_in_a_private_sibling() {
-        use crate::mac_bundle::{BRAIN_EXE, NSH_BIN};
+        use crate::mac_bundle::{BRAIN_EXE, DOCUMENTS, NSH_BIN, PICTURE_EXE, SHELL_EXE, stage_exe};
         use crate::symbols::{archive, create};
         use std::os::unix::fs::MetadataExt as _;
         use std::path::Path;
 
         let root = crate::scratch::dir("release-symbols");
-        let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release");
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let release = workspace.join("target/release");
         let shell = release.join(NSH_BIN);
         let brain = release.join(BRAIN_EXE);
         let out = root.join("beta");
@@ -95,15 +97,33 @@ mod tests {
         let saved = create(&out).unwrap();
         assert_eq!(saved, root.join("beta.symbols"));
         assert!(create(&out).is_err());
-        archive(
-            &saved,
-            [&shell, &brain].map(|exe| (exe.clone(), exe.clone())),
-        )
-        .unwrap();
+        let built = [
+            (SHELL_EXE.to_owned(), shell.clone()),
+            (BRAIN_EXE.to_owned(), brain.clone()),
+            (PICTURE_EXE.to_owned(), release.join(PICTURE_EXE)),
+        ];
+        let [outer, inner, picture] = ["shell", "brain", "picture"].map(|n| root.join(n));
+        let resources = stage_exe(SHELL_EXE, &outer, &built)
+            .unwrap()
+            .join("Resources");
+        std::fs::create_dir(&resources).unwrap();
+        for (source, name) in DOCUMENTS {
+            std::fs::copy(workspace.join(source), resources.join(name)).unwrap();
+        }
+        stage_exe(BRAIN_EXE, &inner, &built).unwrap();
+        let save = || super::archive(&saved, &built, &outer, &inner, &picture);
+        assert!(save().is_err());
+        assert!(!saved.join("index.txt").exists());
+        stage_exe(PICTURE_EXE, &picture, &built).unwrap();
+        save().unwrap();
         assert!(out.read_dir().unwrap().next().is_none());
         assert_eq!(saved.metadata().unwrap().mode() & 0o777, 0o700);
         assert!(!saved.join(format!("{NSH_BIN}.dSYM")).is_symlink());
         assert!(saved.join("index.txt").is_file());
+        let index = std::fs::read_to_string(saved.join("index.txt")).unwrap();
+        for (name, _) in &built {
+            assert!(index.contains(&format!("{name} image=")));
+        }
         let wrong = create(&root.join("wrong")).unwrap();
         let error = archive(&wrong, [(shell, brain)]).unwrap_err();
         assert!(error.to_string().contains("don't match"));

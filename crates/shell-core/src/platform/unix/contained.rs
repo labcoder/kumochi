@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kumochi_process::{SigningInfo, sandbox_only, spawn_lock_until};
+use kumochi_process::{AppleSigner, SigningInfo, sandbox_only, spawn_lock_until};
 use kumochi_protocol::constants::{AppleIds, DATA_DIR, ProductIdentity};
 
 use super::child::Darwin;
@@ -21,17 +21,26 @@ mod footprint;
 
 const SAMPLE: Duration = Duration::from_millis(1);
 const REAP: Duration = Duration::from_secs(2);
-const ENABLED: bool = false;
 
 pub(crate) fn picture_workers() -> bool {
-    ENABLED
-        && !cfg!(any(test, feature = "test-support"))
-        && !cfg!(feature = "first-light")
-        && supported(ProductIdentity::ACTIVE)
+    picture_identity().is_some()
 }
 
-fn supported(edition: ProductIdentity) -> bool {
-    edition == ProductIdentity::DEV && objc2::available!(macos = 14.0)
+fn picture_identity() -> Option<(AppleIds, AppleSigner)> {
+    if cfg!(any(test, feature = "test-support")) || cfg!(feature = "first-light") {
+        return None;
+    }
+    supported(ProductIdentity::ACTIVE)
+}
+
+fn supported(edition: ProductIdentity) -> Option<(AppleIds, AppleSigner)> {
+    let ids = AppleIds::admitted(edition)?;
+    let signer = if edition == ProductIdentity::DEV {
+        AppleSigner::Development
+    } else {
+        AppleSigner::DeveloperIdApplication
+    };
+    objc2::available!(macos = 14.0).then_some((ids, signer))
 }
 
 #[derive(Debug)]
@@ -81,10 +90,7 @@ pub(crate) fn start(
     worker: &ContainedWorker<'_>,
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<ContainedChild> {
-    if !picture_workers() {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;
+    let (ids, signer) = picture_identity().ok_or(io::ErrorKind::Unsupported)?;
     let exe = std::env::current_exe()?;
     let path = picture_path(&exe)?;
     if worker.exe != path {
@@ -98,7 +104,7 @@ pub(crate) fn start(
         remaining,
         picture_lock()?,
         |pid| {
-            SigningInfo::development_child(pid, ids.shell, ids.picture)
+            SigningInfo::signed_child(pid, signer, ids.shell, ids.picture)
                 .and_then(|info| info.entitlements())
                 .is_some_and(|grants| sandbox_only(&grants))
         },

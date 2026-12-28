@@ -22,6 +22,19 @@ pub const APPLE_DEVELOPMENT: &str = "anchor apple generic and \
     certificate 1[field.1.2.840.113635.100.6.2.1] exists and \
     certificate leaf[field.1.2.840.113635.100.6.1.12] exists";
 
+const DEVELOPER_ID_APPLICATION: &str = "anchor apple generic and \
+    certificate 1[field.1.2.840.113635.100.6.2.6] exists and \
+    certificate leaf[field.1.2.840.113635.100.6.1.13] exists";
+
+/// The one certificate chain both sides of a launch must satisfy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppleSigner {
+    /// Apple Development.
+    Development,
+    /// Developer ID Application, not Installer.
+    DeveloperIdApplication,
+}
+
 // SAFETY: SecCode.h declares these constant CFString keys and a retained dictionary output.
 unsafe extern "C" {
     static kSecCodeInfoEntitlementsDict: CFStringRef;
@@ -46,10 +59,10 @@ impl std::fmt::Debug for SigningInfo {
 }
 
 impl SigningInfo {
-    /// A live, hardened Apple Development child signed by this process's team.
+    /// A live, hardened child signed by this process's team and certificate class.
     /// The caller must hold the unreaped child throughout the check.
     #[must_use]
-    pub fn development_child(pid: i32, shell: &str, child: &str) -> Option<Self> {
+    pub fn signed_child(pid: i32, signer: AppleSigner, shell: &str, child: &str) -> Option<Self> {
         let own = SecCode::for_self(Flags::NONE).ok()?;
         let info = Self::information(own.as_CFTypeRef(), SIGNING)?;
         // SAFETY: Security's immutable key lives for the life of the process.
@@ -59,7 +72,7 @@ impl SigningInfo {
         attrs.set_pid(pid);
         let guest = SecCode::copy_guest_with_attribues(None, &attrs, Flags::NONE).ok()?;
         for (code, id) in [(&own, shell), (&guest, child)] {
-            let requirement = development_requirement(&team, id)?.parse().ok()?;
+            let requirement = signer.requirement(&team, id)?.parse().ok()?;
             code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement)
                 .ok()?;
             if !Self::valid_status(Self::status(code)?) {
@@ -137,16 +150,27 @@ impl SigningInfo {
     }
 }
 
-fn development_requirement(team: &str, id: &str) -> Option<String> {
-    let team_char = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
-    let id_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.');
-    if team.len() != 10 || !team.bytes().all(team_char) || id.is_empty() || !id.bytes().all(id_char)
-    {
-        return None;
+impl AppleSigner {
+    /// The same code requirement for a signed bundle and for a running process.
+    #[must_use]
+    pub fn requirement(self, team: &str, id: &str) -> Option<String> {
+        let team_char = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
+        let id_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.');
+        if team.len() != 10
+            || !team.bytes().all(team_char)
+            || id.is_empty()
+            || !id.bytes().all(id_char)
+        {
+            return None;
+        }
+        let chain = match self {
+            Self::Development => APPLE_DEVELOPMENT,
+            Self::DeveloperIdApplication => DEVELOPER_ID_APPLICATION,
+        };
+        Some(format!(
+            r#"{chain} and certificate leaf[subject.OU] = "{team}" and identifier "{id}""#
+        ))
     }
-    Some(format!(
-        r#"{APPLE_DEVELOPMENT} and certificate leaf[subject.OU] = "{team}" and identifier "{id}""#
-    ))
 }
 
 /// The complete grants must consist of just the App Sandbox boolean.

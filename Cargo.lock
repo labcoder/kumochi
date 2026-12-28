@@ -10551,6 +10551,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "keyring",
+ "kumochi-process",
  "kumochi-protocol",
  "kumochi-storage",
  "proc-macro2",

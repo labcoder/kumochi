@@ -215,8 +215,7 @@ fn stage(images: &Path, root: &Path, output: &Path, build_args: &[&str]) -> Resu
             .with_context(|| format!("staging {source}"))?;
     }
     crate::release_paths::check(
-        &output.join(SHELL_EXE),
-        &output.join(BRAIN_EXE),
+        IMAGES.map(|(_, name)| output.join(name)),
         output,
         build_args,
     )

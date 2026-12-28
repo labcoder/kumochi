@@ -502,8 +502,9 @@ press and write checks it against a fresh `Context`:
 - **What the box draws is `ImageShown`** in the pump's `Composer`: the chips, whether a file window is open,
   why the button is off (`NoPick`) and what a press of Send would be. It is none unless
   `Attachments::offered`, which needs both `ATTACH_IMAGES` and `platform::picture_workers`.
-  Windows caps the worker's memory. The [Mac helper](processes.md#the-dormant-mac-picture-helper)
-  uses a memory watch, not a hard cap, and is still off.
+  Windows caps the worker's memory. The [Mac helper](processes.md#the-mac-picture-helper)
+  uses a memory watch, not a hard cap. Its live signature is checked at launch, not when
+  the button is offered. A failed start blocks Send until the person deals with the image.
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.

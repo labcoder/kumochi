@@ -35,12 +35,14 @@ pub(crate) fn config(root: &Path) -> Result<String> {
 }
 
 pub(crate) fn check(
-    shell: &Path,
-    brain: &Path,
+    programs: impl IntoIterator<Item = impl AsRef<Path>>,
     documents: &Path,
     build_args: &[&str],
 ) -> Result<u64> {
-    let mut installed = check_file(shell)? + check_file(brain)?;
+    let mut installed = 0;
+    for program in programs {
+        installed += check_file(program.as_ref())?;
+    }
     for (_, name) in DOCUMENTS {
         installed += check_file(&documents.join(name))?;
     }
@@ -144,13 +146,21 @@ mod tests {
             std::fs::write(root.join(name), b"notice").unwrap();
         }
         assert_eq!(
-            check(&exe, &exe, root.path(), &[]).unwrap(),
+            check([&exe, &exe], root.path(), &[]).unwrap(),
             14 + 6 * u64::try_from(DOCUMENTS.len()).unwrap()
+        );
+        let helper = root.join("helper");
+        let programs = [&exe, &exe, &helper];
+        assert!(check(programs, root.path(), &[]).is_err());
+        std::fs::write(&helper, b"helper").unwrap();
+        assert_eq!(
+            check(programs, root.path(), &[]).unwrap(),
+            20 + 6 * u64::try_from(DOCUMENTS.len()).unwrap()
         );
         let doc = DOCUMENTS[0].1;
         let path = home().unwrap().join("private-marker");
         std::fs::write(root.join(doc), path.as_os_str().as_encoded_bytes()).unwrap();
-        let error = check(&exe, &exe, root.path(), &[]).unwrap_err();
+        let error = check([&exe, &exe], root.path(), &[]).unwrap_err();
         assert_eq!(error.to_string(), format!("{doc}: home path matches: 1"));
     }
 }

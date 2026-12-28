@@ -94,7 +94,7 @@ that task. Changing your words closes the question the same way as Not now. If t
 
 ## Attach images
 
-On Windows, the picture button beside the model's name attaches images to your next typed message:
+The picture button beside the model's name attaches images to your next typed message:
 up to five, PNG, JPEG, GIF or WebP, each up to 25 MB, 16 megapixels and 8,192 pixels a side. Each
 name shows above your words with **×** to remove it. Write a message to go with them, then send.
 Closing the panel keeps them; quitting Kumochi doesn't. The button is off while your message
@@ -112,14 +112,15 @@ The chat keeps no copy, only a note that what you attached may have been sent. *
 If one can't be attached, the box says which and why: choose another, or **Continue without it**.
 If the model, account or connection changes before you send, the images come off and the box says
 so. Your words never go without them unless you say so. An animated image sends one still, and
-picking an image that's only in OneDrive downloads it first.
+picking an image that's only in OneDrive on Windows downloads it first.
+On a Mac, download an image from iCloud before you choose it.
 
 ## Diagrams in answers
 
-On Windows, Kumochi draws the first two finished SVG drawings or Mermaid flowcharts in each answer,
+Kumochi draws the first two finished SVG drawings or Mermaid flowcharts in each answer,
 on this computer, loading nothing from the web. **Show code** turns a picture back into its code,
 and **Expand**, or a click, opens it bigger; **Close** or Esc closes it. A diagram Kumochi can't draw
-safely stays code, and so do all diagrams on a Mac. Shapes it doesn't have become boxes, and styles,
+safely stays code. Shapes it doesn't have become boxes, and styles,
 links and titles are left out.
 
 ## Include your screen
