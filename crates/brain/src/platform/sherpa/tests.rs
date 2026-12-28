@@ -1216,6 +1216,18 @@ fn a_source_that_misses_its_pin_leaves_nothing_staged() {
 }
 
 #[test]
+fn a_damaged_library_is_load_and_never_a_changed_voice_file() {
+    let root = stage_root("stage-damaged-library");
+    let source = root.join("source");
+    std::fs::create_dir(&source).expect("source directory");
+    for file in kumochi_protocol::voice::NATIVE_FILES {
+        std::fs::write(source.join(file.name), b"damaged").expect("a damaged library");
+    }
+    assert_eq!(Sherpa::load(&source, &root).err(), Some(NativeError::Load));
+    assert_eq!(std::fs::read_dir(staged_dir(&root)).unwrap().count(), 0);
+}
+
+#[test]
 fn nothing_rebinds_the_staged_pins_between_verification_and_load() {
     let scratch = stage_root("stage-held");
     let root = scratch.join("root");

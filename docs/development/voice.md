@@ -542,14 +542,16 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   On both Windows and Mac, install and repair check size and SHA-256, and so does every load:
-   at start, after an install, on the hold that follows an idle unload and on the reload after a
-   lost worker. The worker hashes Parakeet's four files through the handles it then keeps until
-   unload, before the model reader gets their paths. A file that misses its pin gives
-   `Failed { VoiceCorrupt, installed: true }` and is left in place; Retry replaces it. On Windows
-   those handles deny writers until unload. On the Mac a descriptor holds a file, not its name, so
-   `platform::model_files`' shortcut stays: this user could swap a checked name before the reader
-   opens it.
+   On both Windows and Mac, install and repair check size and SHA-256. Every load of Parakeet
+   and Supertonic checks them again: at start, after an install, on the hold that follows an idle
+   unload or turning Hold to talk back on, and on the reload after a lost worker. The worker
+   hashes the part's files through the handles it then keeps until unload, before the model
+   reader gets their paths. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
+   `installed` as recorded, and is left in place; Retry replaces it. On Windows those handles
+   deny writers until unload. On the Mac a descriptor holds a file, not its name, so
+   `platform::model_files`' shortcut stays: this user could rewrite the held file, or swap a
+   checked name before the reader opens it. English spoken replies (Phonon) are checked at
+   install and repair only: a file of the right size changed later still reaches its reader.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
@@ -562,7 +564,7 @@ stateDiagram-v2
   [*] --> Failed: corrupt, no handle, or delete failed
   [*] --> NotInstalled
   Loading --> Ready: Loaded
-  Loading --> Failed: Failed, Discarded or Unloaded
+  Loading --> Failed: Failed, Corrupt, Discarded or Unloaded
   Loading --> Unloaded: NoRoom
   Ready --> Unloaded: NoRoom
   Unloaded --> Loading: the next reply
@@ -596,7 +598,8 @@ queue order, with the current settings, and progress follows as `Voice`.
    `Downloading { done, total }` once it requests bytes. A failed fetch is `Failed` with its key
    (`VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt` or `VoiceStorage`), and nothing is written.
 3. A fetched part loads. A load that fails, or a fresh install lost twice while loading, is
-   `Failed { VoiceLoad, installed: false }`, with nothing written.
+   `Failed { VoiceLoad, installed: false }`, with nothing written. A load that finds a file
+   changed since the fetch is `Failed { VoiceCorrupt, installed: false }`.
 4. A loaded part stays `Loading` while the Activate write adds it to `installed`. The first
    spoken replies install turns `talk_back` on in the same write, unless the file already has a
    `talk_back` key, so a choice made during the install wins. The part is `Ready` only once the
@@ -1263,6 +1266,7 @@ the ask is the caller's own counter, and send one `LoadReport { ask, event }` pe
 | `Loaded` | the load (with its warm-up) finished and the ask is still the wanted one |
 | `Discarded` | the load finished after its unload or a newer ask; sent once the model is freed in the owner thread |
 | `Failed` | the load failed and its resources have been released |
+| `Corrupt` | speech input and Supertonic: a model file missed its pin, so nothing read it, and the handles have been released |
 | `Unloaded` | the ask's model is freed, or the owner never had that ask |
 | `Lost` | speech input only: its worker's exit is confirmed, or its load was definitively never dispatched |
 
@@ -1272,7 +1276,7 @@ its model: an unload for any other ask is reported `Unloaded` and changes nothin
 the owner's until its model has dropped, so no report says an ask is quiet while its model is
 still being freed, and an ask unloaded while an older model drops never starts loading. Reports
 go out under the state lock, so an unload's own report can't overtake the owner's. Every
-ask that starts loading ends in one of `Discarded`, `Failed`, `Unloaded` or `Lost` once release is
+ask that starts loading ends in one of `Discarded`, `Failed`, `Corrupt`, `Unloaded` or `Lost` once release is
 proved. If exit confirmation, dispatch disposition or the exit subscription is lost, speech
 input keeps its current ask without a terminal report. Its owner stops serving, and removal stays
 blocked rather than deleting files an unconfirmed worker may still hold.
@@ -1354,7 +1358,8 @@ already change the brain, so it isn't defended against. `kumochi-storage`'s
   finds the copies made. Windows lets go of it if the worker dies.
 - **Files.** A staged DLL that matches its pin is kept. Otherwise it's replaced by a copy of the
   source, read through a handle that refuses writers, with its size and SHA-256 checked as it
-  streams. A copy that fails or doesn't match is removed. Each staged DLL is then held against
+  streams. A copy that fails or doesn't match is removed, and the load fails as `Load`: only a
+  model file's pin says a voice file changed. Each staged DLL is then held against
   writers and deleters, checked like a folder (anyone else may not append either), and verified
   again through that handle.
 

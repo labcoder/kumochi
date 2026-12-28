@@ -436,9 +436,10 @@ impl Drop for ResultGuard<'_> {
     }
 }
 
-/// Opens `names` in `models` and checks each against its pin through the handle that then keeps
-/// it from being changed until the engine made from it drops. A name without a pin is refused, and
-/// a refused file is left as it is.
+/// Opens `names` in `models` and checks each against its pin through the handle that's then held
+/// until the engine made from it drops. On Windows that handle keeps the file from being changed;
+/// on the Mac it can't (see `platform::model_files`). A name without a pin is refused, and a
+/// refused file is left as it is.
 fn pinned(models: &Path, names: &[&str], pins: &[&ModelFile]) -> Result<ModelFiles, NativeError> {
     let mut held = ModelFiles::open(models, names).map_err(|error| match error {
         Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,

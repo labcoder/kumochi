@@ -620,7 +620,10 @@ fn run(
             (Err(SpeechError::Native(crate::speech::NativeError::ModelPath)), None) => {
                 LoadEvent::ModelPath
             }
-            (Err(SpeechError::Native(crate::speech::NativeError::Pin)), None) => LoadEvent::Corrupt,
+            (Err(SpeechError::Native(crate::speech::NativeError::Pin)), None) => {
+                tracing::warn!("a speech input file missed its pin, so nothing loaded");
+                LoadEvent::Corrupt
+            }
             (Err(error), None) => {
                 tracing::warn!(%error, "speech input failed to load");
                 LoadEvent::Failed
