@@ -2666,6 +2666,7 @@ pub(super) mod tests {
             let placement = WindowPlacement::new(WindowMode::Normal, bounds);
             let mut core = Core::new(TextEngine::default(), viewport);
             core.set_tokens(palette::tokens().expect("the product theme"));
+            core.set_font_scale(scale);
             core.set_environment(Environment {
                 window: viewport,
                 window_state: Some(WindowState::new(bounds, placement)),
