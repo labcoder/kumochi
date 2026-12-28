@@ -73,7 +73,8 @@ use crate::{
 pub(crate) const WM_NSH_WAKE: u32 = WM_APP + 1;
 /// A frame of the ticker ([`Surface::tick`]).
 pub(crate) const WM_NSH_TICK: u32 = WM_APP + 2;
-/// A closure from another thread ([`UiThread::invoke`]); `lparam` owns it.
+/// A closure from another thread waits in [`CALLS`] ([`UiThread::invoke`]).
+/// The message carries no payload.
 const WM_NSH_CALL: u32 = WM_APP + 3;
 /// A context menu to show ([`crate::chrome::show_popup`]).
 pub(crate) const WM_NSH_MENU: u32 = WM_APP + 4;
@@ -253,6 +254,7 @@ fn register_classes() {
             Some(hinstance),
             None,
         ) {
+            // Closures left by an ended thread whose window had this handle.
             let stale = calls().remove(&(hwnd.0 as isize));
             drop(stale);
             DISPATCHER.with(|d| d.set(hwnd.0 as isize));
