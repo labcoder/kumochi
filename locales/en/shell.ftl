@@ -30,6 +30,7 @@ quit-cancel = Cancel
 quit-save-failed = Couldn't save the preference. You can still quit.
 update-question = Restart { $app } to update?
 update-working = Kumo is still working on a task. Restarting stops it, and the task shows as Interrupted. You can ask Kumo to carry on once it's back.
+update-unsent = A message you haven't sent won't be kept.
 update-later = Later
 update-restart = Restart
 action-chat = Chat…

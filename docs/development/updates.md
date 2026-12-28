@@ -263,9 +263,9 @@ sequenceDiagram
   nothing, so a version whose install failed is tried again at a later start and not in a
   loop. After two starts of its installer a file is left alone, and the next version installs
   as usual.
-- **Restart to update** (About) sends `ControlToBrain::RestartToUpdate` and then quits as
-  Quit does. While a task works it asks first, whatever Quit's own warning is set to. The
-  brain keeps the request for the Quit that follows, also when it reads it only as the
+- **Restart to update** (About) asks first, every time and whatever Quit's own warning is set
+  to: a message that isn't sent won't be kept, and a task that works stops. On Restart it
+  sends `ControlToBrain::RestartToUpdate` and then quits as Quit does. The brain keeps the request for the Quit that follows, also when it reads it only as the
   connection ends. Once it has quit and the shell has gone, its last act starts a fresh shell
   with `--update-now`, whose first act asks the one-shot with `now`. If the install can't
   start, that shell opens as usual.
@@ -273,8 +273,8 @@ sequenceDiagram
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
   the second, when Restart to update is no longer offered.
-- **Not built yet:** the tray's Restart to update line, the question for a message that is
-  half written, going back to `Kumochi.previous`, and all of it on the Mac.
+- **Not built yet:** the tray's Restart to update line, going back to `Kumochi.previous`, and
+  all of it on the Mac.
 
 ## What a release owes the copies before it
 

@@ -69,8 +69,11 @@ impl QuitQuestion {
     pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
             Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
-            Ask::Question(ticket) => self.open(ticket, Text::QuitQuestion),
-            Ask::UpdateQuestion(ticket) => self.open(ticket, Text::UpdateQuestion),
+            Ask::Question(ticket) => self.open(ticket, Text::QuitQuestion, Some(Text::QuitWorking)),
+            Ask::UpdateQuestion(ticket, working) => {
+                let working = working.then_some(Text::UpdateWorking);
+                self.open(ticket, Text::UpdateQuestion, working);
+            }
             Ask::Saving(ticket) => self.set(ticket, Status::Saving),
             Ask::SaveFailed(ticket) => {
                 if self.current(ticket).is_some() {
@@ -83,9 +86,10 @@ impl QuitQuestion {
         }
     }
 
-    /// Opens the question `title` asks: Quit's, or Restart to update's, which has its own words
+    /// Opens the question `title` asks, with `working` as its sentence about a task: Quit's, or
+    /// Restart to update's, which has its own words, a line about an unsent message every time
     /// and no "Don't show this again".
-    fn open(self: &Rc<Self>, ticket: Ticket, title: Text) {
+    fn open(self: &Rc<Self>, ticket: Ticket, title: Text, working: Option<Text>) {
         if self.status.get_untracked().is_some() {
             return;
         }
@@ -110,7 +114,7 @@ impl QuitQuestion {
         let Some(window) = open_window(
             dialog
                 .on_close_press(move |_| close.answer(ticket, Decision::Cancel))
-                .content(move || this.content(ticket, title)),
+                .content(move || this.content(ticket, title, working)),
         ) else {
             self.closed(ticket);
             return;
@@ -248,12 +252,18 @@ impl QuitQuestion {
         );
     }
 
-    fn content(self: &Rc<Self>, ticket: Ticket, title: Text) -> impl IntoElement + use<> {
+    fn content(
+        self: &Rc<Self>,
+        ticket: Ticket,
+        title: Text,
+        working: Option<Text>,
+    ) -> impl IntoElement + use<> {
         let strings = catalog();
-        let (working, cancel_label, answer) = if title == Text::UpdateQuestion {
-            (Text::UpdateWorking, Text::UpdateLater, Text::UpdateRestart)
+        let update = title == Text::UpdateQuestion;
+        let (cancel_label, answer) = if update {
+            (Text::UpdateLater, Text::UpdateRestart)
         } else {
-            (Text::QuitWorking, Text::QuitCancel, Text::Quit)
+            (Text::QuitCancel, Text::Quit)
         };
         let window = current_window();
         let adopted = window.clone();
@@ -290,8 +300,9 @@ impl QuitQuestion {
             strings.with_app(title),
             view()
                 .gap(px(14.0))
-                .child(body(strings.get(working)))
-                .children((title == Text::QuitQuestion).then_some(suppressing))
+                .children(working.map(|working| body(strings.get(working))))
+                .children(update.then(|| body(strings.get(Text::UpdateUnsent))))
+                .children((!update).then_some(suppressing))
                 .child(when(
                     move || state.get() == Some((ticket, Status::SaveFailed)),
                     || muted(catalog().get(Text::QuitSaveFailed)),

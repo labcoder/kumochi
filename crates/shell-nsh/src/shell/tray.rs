@@ -53,8 +53,8 @@ pub(crate) enum Ask {
     /// The menu at the clicked anchor, mirroring the peek's Esc control while it shows.
     Menu(Ticket, TrayAnchor, Option<(Escape, u64)>),
     Question(Ticket),
-    /// Restart to update's question, asked while a task works.
-    UpdateQuestion(Ticket),
+    /// Restart to update's question, always asked, and whether a task works as it is.
+    UpdateQuestion(Ticket, bool),
     Saving(Ticket),
     SaveFailed(Ticket),
     Dismiss(Ticket),
@@ -155,16 +155,11 @@ impl Shell {
     }
 
     /// About's Restart to update: the Quit that ends with the brain starting a fresh shell,
-    /// which installs first. It is asked while a task works, whatever Quit's own warning is
-    /// set to, and not at all while the tray's menu or a question is up.
+    /// which installs first. Its question is always asked, whatever Quit's own warning is set
+    /// to, and nothing happens while the tray's menu or a question is up.
     pub(super) fn ask_restart_to_update(&mut self) {
-        if self.quitting_or_restarting() || self.tray.pending.is_some() {
-            return;
-        }
-        self.tray.update = true;
-        if self.attention.working().is_none() {
-            self.accept_tray_quit();
-        } else if self.tray.start(Flow::Quit(Question::Waiting)) {
+        if !self.quitting_or_restarting() && self.tray.start(Flow::Quit(Question::Waiting)) {
+            self.tray.update = true;
             self.capture.revoke();
         }
     }
@@ -373,10 +368,11 @@ impl Shell {
                     .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, escape))));
             }
             Flow::Quit(Question::Waiting) => {
-                if self.attention.working().is_some() {
+                let working = self.attention.working().is_some();
+                if working || self.tray.update {
                     self.tray.pending = Some((ticket, Flow::Quit(Question::Open)));
                     let ask = if self.tray.update {
-                        Ask::UpdateQuestion(ticket)
+                        Ask::UpdateQuestion(ticket, working)
                     } else {
                         Ask::Question(ticket)
                     };

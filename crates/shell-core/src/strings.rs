@@ -67,6 +67,7 @@ texts! {
     QuitSaveFailed => "quit-save-failed",
     UpdateQuestion => "update-question",
     UpdateWorking => "update-working",
+    UpdateUnsent => "update-unsent",
     UpdateLater => "update-later",
     UpdateRestart => "update-restart",
     OpenApp => "action-open-app",
