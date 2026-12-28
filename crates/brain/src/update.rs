@@ -6,7 +6,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kumochi_protocol::constants::{self, ProductIdentity};
@@ -27,6 +27,30 @@ const MAX_REDIRECTS: usize = 5;
 /// is [`platform::UPDATE_FILE`] in a folder named by its SHA-256, so what is there is always
 /// part of the file the name says.
 pub(crate) const FOLDER: &str = "updates";
+
+/// Removes the folders of files other than `keep` from `folder`, and says how many it found.
+/// `folder` is checked and held first, as a download's own folder is, so nothing is listed or
+/// removed through a link; one that is missing or refused is left to the download. Only folders
+/// named by a SHA-256 go: anything else there isn't a download's.
+fn clear_others(folder: &Path, keep: &str) -> usize {
+    let held =
+        platform::validate_model_path(folder).and_then(|()| platform::hold_model_chain(folder));
+    let Ok(_held) = held else {
+        return 0;
+    };
+    let others = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    others
+        .filter(|other| {
+            let name = other.file_name();
+            name != keep && unhex::<32>(name.as_encoded_bytes()).is_some()
+        })
+        .inspect(|other| {
+            if let Err(error) = platform::remove_model_tree(&other.path()) {
+                tracing::warn!(?error, "an earlier update's file wasn't removed");
+            }
+        })
+        .count()
+}
 
 /// Where this copy asks for a newer version: [`constants::UPDATE_SOURCE`], read once.
 #[derive(Clone, Debug)]
@@ -194,13 +218,7 @@ impl Source {
         if unhex::<32>(file.sha256.as_bytes()).is_none() {
             return Err(DownloadError::Hash);
         }
-        for other in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if other.file_name() != *file.sha256
-                && let Err(error) = platform::remove_model_entry(&other.path())
-            {
-                tracing::warn!(?error, "an earlier update's file wasn't removed");
-            }
-        }
+        clear_others(&folder, &file.sha256);
         let wanted = Wanted {
             dir: &file.sha256,
             name: platform::UPDATE_FILE,

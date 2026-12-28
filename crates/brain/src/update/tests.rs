@@ -327,6 +327,69 @@ async fn a_file_cut_short_does_not_spoil_the_next_one_offered() {
     assert!(!asked[1].to_lowercase().contains("range:"), "{}", asked[1]);
 }
 
+/// The clean-up before a fetch goes through no link. With `updates` a link to a folder outside,
+/// nothing there is listed, so nothing there is counted or removed, and the fetch is refused
+/// before a request. Listing first and leaving the refusal to each removal would already have
+/// read a folder that isn't the profile's.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_linked_folder_is_not_listed_or_cleared() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-linked");
+    let other = scratch.dir().join("outside").join(sha256(b"other"));
+    drop(crate::platform::create_model_dir(&other).expect("a private folder outside"));
+    std::fs::write(other.join(UPDATE_FILE), b"other").expect("another file's download");
+    let folder = scratch.dir().join(FOLDER);
+    let outside = other.parent().expect("its folder");
+    crate::platform::test_symlink_dir(outside, &folder).expect("a link of the test's own");
+
+    assert_eq!(super::clear_others(&folder, &sha256(b"abcdef")), 0);
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    let result = fetch(&source(&server), &scratch, &file, 6).await;
+    assert_eq!(result, Err(DownloadError::ModelPath));
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        std::fs::read(other.join(UPDATE_FILE)).expect("kept"),
+        b"other"
+    );
+}
+
+/// The clean-up removes other files' folders and nothing else. What is kept beside them in
+/// `updates`, as the signed offer an install reads at the next start, and a folder whose name
+/// isn't a SHA-256, is still there after a fetch that asked for the file and after one that
+/// found it whole.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn only_other_files_folders_are_cleared() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-offer-kept");
+    let folder = scratch.dir().join(FOLDER);
+    let other = folder.join(sha256(b"other"));
+    drop(crate::platform::create_model_dir(&other).expect("another file's folder"));
+    let offer = folder.join("offer");
+    std::fs::write(&offer, b"signed").expect("the offer");
+    let apart = folder.join("apart");
+    drop(crate::platform::create_model_dir(&apart).expect("a folder that is no download's"));
+    let source = source(&server);
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+
+    for asked in [1, 1] {
+        assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), asked);
+        assert_eq!(std::fs::read(&offer).expect("kept"), b"signed");
+        assert!(apart.exists(), "a folder that is no download's went");
+        assert!(!other.exists(), "another file's folder stays");
+    }
+}
+
 /// Every way a download ends without a file, and nothing of it is kept where what came isn't
 /// what the answer named: other bytes, another length. A file over the limit, a disk without
 /// room for it twice over, an address off the list and a hash that isn't one aren't asked for

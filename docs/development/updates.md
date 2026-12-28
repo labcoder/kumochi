@@ -162,7 +162,9 @@ the switch off.
   name until it is whole. The file's name is the build's own, and the folder's is 64 hex digits
   or nothing is fetched, so nothing an answer says steers a path. What is in a folder is always
   part of the file its name says: a file cut short never becomes the start of another. When a
-  fetch starts, every other folder there is removed. Delete everything removes `updates/` with
+  fetch starts, the other folders named by a SHA-256 there are removed, once `updates/` itself
+  has passed the check a download's folder passes: nothing is listed or removed through a link,
+  and nothing else kept in `updates/` is touched. Delete everything removes `updates/` with
   the rest of the profile.
 - **Where a request may go.** The file's address and every redirect follow the check's rule:
   HTTPS without credentials, a listed host, the port the answer's address uses. The request has
