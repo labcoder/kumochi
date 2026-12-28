@@ -194,15 +194,14 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
 
     let capable = "With screen sharing on, releasing the talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
-    for (drawing, counter, expected) in [
-        (false, Some(false), save_only),
-        (false, Some(true), save_only),
-        (true, Some(false), save_only),
-        (true, Some(true), capable),
-        #[cfg(windows)]
-        (true, None, capable),
-        #[cfg(target_os = "macos")]
-        (true, None, save_only),
+    for (drawing, counter, hears, expected) in [
+        (false, Some(false), true, save_only),
+        (false, Some(true), true, save_only),
+        (true, Some(false), true, save_only),
+        (true, Some(true), false, save_only),
+        (true, Some(true), true, capable),
+        #[cfg(any(windows, target_os = "macos"))]
+        (true, None, true, capable),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -214,6 +213,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         } else {
             Shell::new(link)
         };
+        shell.voice_models.speech_input = hears;
         if let Some(counter) = counter {
             shell.counter = counter.then_some::<fn() -> i64>(|| 0);
         } else {
@@ -247,7 +247,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         assert_eq!(
             copy,
             [expected, expected],
-            "drawing={drawing}, counter={counter:?}"
+            "drawing={drawing}, counter={counter:?}, hears={hears}"
         );
         assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
         assert!(!texts.iter().any(|text| text.contains("Try it here")));
@@ -763,7 +763,7 @@ fn welcome_with_grant_rows_records_permissions_without_waiting_for_access() {
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.grants = Grants::new(&[Grant::Keys]);
+    shell.grants = Grants::new(&[Grant::Keys, Grant::Screen]);
     connect(&mut shell, 1);
     let LinkEvent::Settings { mut view, .. } = fresh(1) else {
         unreachable!("fixture settings");
@@ -1836,10 +1836,10 @@ fn a_press_about_an_earlier_window_changes_nothing() {
 #[test]
 fn the_screen_never_prints_the_assistant_s_name() {
     let marker = "SENTINEL-NAME";
-    let next = Next::Screen(Screen {
+    let next = Next::Screen(Box::new(Screen {
         assistant: marker.to_owned(),
         ..Screen::default()
-    });
+    }));
     let printed = format!("{next:?}");
     assert!(!printed.contains(marker), "as text");
     let bytes = format!("{:?}", marker.as_bytes());

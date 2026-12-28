@@ -1,4 +1,5 @@
-//! Bounded, resumable model downloads against the pinned voice manifest.
+//! Bounded, resumable downloads: the models of the pinned voice manifest, and a newer version's
+//! file that a signed update answer named.
 
 mod archive;
 #[cfg(test)]
@@ -25,6 +26,7 @@ use crate::platform::{
     hold_model_creation, keep_model_final, model_final, open_model_write, publish_model,
     resume_model_write,
 };
+use crate::update::Source;
 
 const IDLE: Duration = Duration::from_secs(30);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -131,10 +133,35 @@ impl Fetch for Online {
     }
 }
 
+/// One file to fetch into the folder `dir` under the downloader's own: where from, and the size
+/// and SHA-256 it must have.
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    pub(crate) dir: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: &'a str,
+}
+
+impl From<&ModelFile> for Wanted<'static> {
+    fn from(model: &ModelFile) -> Self {
+        Self {
+            dir: model.part.dir(),
+            name: model.name,
+            url: model.url,
+            bytes: model.bytes,
+            sha256: model.sha256,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 enum Rules {
     #[default]
     Production,
+    /// A newer version's file: only where the update source lets a request go.
+    Update(Source),
     #[cfg(test)]
     Fixture { port: u16, hosts: Vec<String> },
 }
@@ -145,6 +172,7 @@ impl Rules {
             return false;
         }
         match self {
+            Self::Update(source) => source.accepts(url),
             Self::Production => {
                 url.port_or_known_default() == Some(443)
                     && (matches!(url.host(), Some(Host::Domain(host))
@@ -181,6 +209,23 @@ impl Downloader {
         Self::with_tls(models, tls, Rules::default())
     }
 
+    /// A downloader of a newer version's file into `folder`, going only where `source` allows.
+    pub(crate) fn for_update(folder: PathBuf, source: Source) -> Result<Self, DownloadError> {
+        #[cfg(test)]
+        {
+            let (roots, space) = (vec![source.root.clone()], source.space);
+            let mut downloader = Self::from_roots(folder, roots, Rules::Update(source))?;
+            downloader.space = space;
+            Ok(downloader)
+        }
+        #[cfg(not(test))]
+        Self::with_tls(
+            folder,
+            platform::native_http_builder(TrustDiagnostics::Quiet)?,
+            Rules::Update(source),
+        )
+    }
+
     #[cfg(test)]
     fn from_roots(
         models: PathBuf,
@@ -206,6 +251,12 @@ impl Downloader {
         rules: Rules,
     ) -> Result<Self, DownloadError> {
         let redirects = rules.clone();
+        let agent = if matches!(rules, Rules::Update(_)) {
+            // The same from every copy: an update request names no version.
+            constants::HTTP_USER_AGENT.to_owned()
+        } else {
+            format!("{}/{}", constants::DISPLAY_NAME, env!("CARGO_PKG_VERSION"))
+        };
         let client = tls
             .https_only(true)
             .no_proxy()
@@ -214,11 +265,7 @@ impl Downloader {
             .no_brotli()
             .no_deflate()
             .no_zstd()
-            .user_agent(format!(
-                "{}/{}",
-                constants::DISPLAY_NAME,
-                env!("CARGO_PKG_VERSION")
-            ))
+            .user_agent(agent)
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > 5
                     || !redirects.follows(attempt.previous().first(), attempt.url())
@@ -434,13 +481,26 @@ impl Downloader {
         Ok(())
     }
 
+    async fn fetch_files(
+        &self,
+        files: &[&ModelFile],
+        reserve: u64,
+        progress: &watch::Sender<Progress>,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let files: Vec<Wanted<'_>> = files.iter().map(|&model| model.into()).collect();
+        self.fetch_wanted(&files, reserve, progress, cancel).await
+    }
+
+    /// Fetches `files`, all of one folder, with `reserve` more bytes free than they need
+    /// themselves. A file already there whole is kept; one cut short is resumed.
     #[expect(
         clippy::too_many_lines,
         reason = "every phase shares the held folders and the checked handles of the one before"
     )]
-    async fn fetch_files(
+    pub(crate) async fn fetch_wanted(
         &self,
-        files: &[&ModelFile],
+        files: &[Wanted<'_>],
         reserve: u64,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
@@ -458,10 +518,10 @@ impl Downloader {
         let Some(first) = files.first() else {
             return Ok(());
         };
-        if files.iter().any(|model| model.part != first.part) {
+        if files.iter().any(|model| model.dir != first.dir) {
             return Err(DownloadError::Refused);
         }
-        let dir = self.models.join(first.part.dir());
+        let dir = self.models.join(first.dir);
         let mut held = create_model_dir(&self.models).map_err(path_error)?;
         let root_creation = hold_model_creation(&self.models).map_err(path_error)?;
         #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -579,7 +639,7 @@ impl Downloader {
 
     async fn fetch_file(
         &self,
-        model: &ModelFile,
+        model: Wanted<'_>,
         file: &mut PartialFile,
         report: &mut Reporter<'_>,
         cancel: &watch::Receiver<bool>,

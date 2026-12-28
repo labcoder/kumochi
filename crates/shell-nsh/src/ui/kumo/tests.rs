@@ -1162,7 +1162,7 @@ fn both_header_paths_send_the_header_palette() {
     const REPLY_AT: u32 = 150;
 
     thread_local! {
-        static PLACEMENT: std::cell::Cell<Option<(DockGeometry, Option<DockGeometry>)>> =
+        static PLACEMENT: std::cell::Cell<Option<(DockGeometry, Option<[DockGeometry; 2]>)>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1211,15 +1211,18 @@ fn both_header_paths_send_the_header_palette() {
             let reveal = Reveal::new(geometry, None);
             let live = signal(Told::only(Facts::READY));
             let appearance = signal(AppearanceSettings::default());
-            if let Some(toward) = toward {
+            if let Some([from, toward]) = toward {
                 let quiet = Facts {
                     voice: Voice::Off,
                     ..Facts::READY
                 };
                 live.set(Told::only(quiet));
                 appearance.update(|settings| settings.kumo_rate = KumoRate::Uncapped);
-                let opening = nsh_core::time::now() + FRAME * (REPLY_AT - 1);
+                let closing = nsh_core::time::now() + FRAME * (REPLY_AT - 8);
+                let opening = closing + FRAME * 7;
                 spawn(async move {
+                    timer_until(closing).await;
+                    geometry.set(Some(from));
                     timer_until(opening).await;
                     geometry.set(Some(toward));
                     timer_until(opening + FRAME).await;
@@ -1379,12 +1382,15 @@ fn both_header_paths_send_the_header_palette() {
         ..peek
     };
     let crossing = |from, toward, shown| {
-        let root = dock(from, Some(toward));
+        let root = dock(from, Some([from, toward]));
         submitted(&root, shown, REPLY_AT + 6)
     };
     let peek_crossing = crossing(peek, peek, Shown::Day);
     let panel_crossing = crossing(panel, panel, Shown::Day);
-    let rising = crossing(bar, peek, Shown::Day);
+    let cold = crossing(bar, peek, Shown::Day);
+    assert_eq!(palette(&cold), peek_day);
+    assert!(cold[34] > peek_crossing[34] * 0.35 && cold[34] < peek_crossing[34]);
+    let rising = submitted(&dock(peek, Some([bar, peek])), Shown::Day, REPLY_AT + 6);
     let direct = crossing(bar, panel, Shown::Day);
     let blending = crossing(peek, panel, Shown::Day);
 

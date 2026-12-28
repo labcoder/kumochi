@@ -52,8 +52,8 @@ version `2.0.1` and `96255a1b`, the stamp in the pinned source's `csrc/version.c
 the published dylib's stamp. Neither worker accepts a library path. Only the optional
 [graphics card voice](#the-gpu-runtime) still needs Windows DLLs beside its weights.
 On the Mac, the worker and its headless Dev fixture check the same signed package
-(`platform/macos/speech_package.rs`). Only an eligible [Mac Dev build](voice.md#the-speech-worker)
-starts the input worker.
+(`platform/macos/speech_package.rs`). Mac speech input runs only where
+[its worker is admitted](voice.md#the-speech-worker).
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac

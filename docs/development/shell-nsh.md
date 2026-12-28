@@ -1069,8 +1069,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); no release asks for the
-screen watch yet, since the Mac has no release counter. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock), which is also its release
+counter, so a release asks for the screen watch as on Windows. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1472,7 +1472,7 @@ flowchart LR
   model, by route and slug, with the show-screen choice on and the target on that model by the
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
-  keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
+  keys, and a release counter (`Watch::RELEASE_COUNTER`), which Windows and the Mac both have.
 - **Narration.** On a `Conducted` pair, a speech step waits for Kumo's sentence. Each connection
   attaches its own narration to the presenter, so no step waits for the last pair's voice.
   `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
@@ -1796,7 +1796,8 @@ uploads a new hit mask on an animation frame.
 An opening mounts and first lays out what it shows in the turn that asks for it, before the card
 moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
 line, and the surface itself (`Reveal::bounds` gives an asked peek or panel its starting bounds
-before its picture moves: the bar's, or the whole card's under reduced motion). The path's frames
+before its picture moves: the bar's, or the whole card's under reduced motion). On a peek,
+plain Kumo travels with the card and [takes on shading at rest](kumo.md). The path's frames
 then move and fade a card whose words stay as they are; a row or a line that changes while it
 opens still mounts then. Mounted inside the motion, Kumo on its first frame and the words about
 60 ms in, they cost it frames: on a 120 Hz MacBook Pro display an opening's largest frame gap was
@@ -2968,7 +2969,7 @@ field's sibling, so an image never makes the field again. Nothing shows while th
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen: where the system can't capture one, as on macOS today (`CAPTURES_DISPLAYS`, or the brain's
+screen: where the system can't capture one (`CAPTURES_DISPLAYS`, or the brain's
 answer), or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
@@ -3249,7 +3250,11 @@ answer), or with `TYPED_SCREEN` off.
   Only an answer about the default counts: one about a chat's own model, which this shell also asks
   for, would make moving between chats look like a change. A shell whose holds can't carry a
   picture, from the start or since its screen watch or keys were lost for good
-  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change.
+  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change. Neither does a
+  build without speech input, whose holds send nothing, or one
+  whose Screen Recording row read off (`recording_off`; a row not read, or whose read failed,
+  doesn't count), so no line says a hold could send a screenshot until that row reads on. The
+  hold itself still asks, and its own line names the permission.
   `Threads::screen_default` keeps the newest line true: one that waits for its place, or has nothing
   stored after it, is taken back once the default is another model or, while it waits, has no
   answer. The default's own answer is then said in its place once, even a refusal that is no change
@@ -4712,15 +4717,18 @@ revoke and refresh steps aren't run: no notice or marks show here, and a hold's 
 release read the choice in flight. The visible and accessible switch description and Welcome's
 shortcut step read the same disclosure from `PrivacyDisplay`. While local screenshot permission
 is saved, What leaves names the server address and the model's display name, never its file path.
-The pump checks for an admitted drawing owner and a counter for an implemented screen release,
-not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
-Mac retains its paint clock but has no release counter until its screen watch is implemented.
-Without both, no shortcut screenshot can be taken or sent in
-this session; the saved choice may apply after a restart. With both, the copy describes what an
+The pump checks for an admitted drawing owner, a counter for an implemented screen release and
+a build with speech input (`VoiceModels::speech_input`), not merely a wired keyboard, paint clock
+or live screen offer. Windows uses its input counter and the Mac its input stamp
+(`keys::input_stamp`).
+Without all three, no shortcut screenshot can be taken or sent in
+this session; the saved choice may apply after a restart. With them, the copy describes what an
 eligible hold may send and notes that the local Claude Code process may keep a copy.
+A typed message's screenshot needs no speech input, so `screen_hold_wired` doesn't ask for it.
 While sharing is on, it names the recipient only under `Shell::current_offer`, from the brain's
-offer for the current conversation, not the saved default. Without that offer it says a hold
-can't include a screenshot right now.
+offer for the current conversation, not the saved default, and only under `screen_hold_shows`:
+in a build that hears, and not while Screen Recording's row read off (`recording_off`). Without
+that offer it says a hold can't include a screenshot right now.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 "Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
 still owes physical cleanup, so old copies of deleted history are known to stay on disk until it

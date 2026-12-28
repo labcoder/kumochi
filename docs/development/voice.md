@@ -539,8 +539,8 @@ as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecti
 pending reports into the same installer before the opening view.
 
 The Mac app starts voice once the [helpers gate](processes.md#the-helpers-lock) opens, which can be
-after chat starts. It brings spoken replies: English in every build, and the other languages where
-[their worker is admitted](#the-speech-worker). Speech input stays off. A drawing
+after chat starts. It brings spoken replies in English in every build, and speech input and the
+other languages' replies where [their workers are admitted](#the-speech-worker). A drawing
 replay starts no voice. One channel belongs to the brain for that start. Its connected loop takes
 speech input and Supertonic's owner, each with its reports and either of them absent, and adds
 English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
@@ -1371,7 +1371,7 @@ the [signed library pair](voice-natives.md#signed-mac-speech-package) once for t
 of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
 drains work and drops the model and its files before replying.
 [Supertonic's owner](#spanish-french-and-brazilian-portuguese) starts its worker only to load the
-voice. Neither mode enables Hold to talk.
+voice.
 
 The separate opt-in
 [Dev fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) still accepts one `Unload`

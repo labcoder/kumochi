@@ -163,11 +163,12 @@ const HOLD: [Limit; 2] = [
 ];
 
 /// `[tuning.update]`. A copy asks one host about itself, so the waits only lengthen and the
-/// time an answer may take only shortens.
-const UPDATE: [Limit; 3] = [
+/// time an answer may take only shortens. The largest download is the person's to set.
+const UPDATE: [Limit; 4] = [
     limit("first_check_s", 300, 300, 3600),
     limit("check_every_s", 86_400, 86_400, 604_800),
     limit("answer_s", 30, 5, 30),
+    limit("download_mb", 200, 1, 1024),
 ];
 
 /// When a copy that updates itself asks for a newer version.
@@ -179,6 +180,8 @@ pub(crate) struct UpdateTuning {
     pub(crate) check_every: Duration,
     /// One whole check, from connecting to the answer's last byte.
     pub(crate) answer: Duration,
+    /// The largest file a newer version may be, in bytes.
+    pub(crate) download: u64,
 }
 
 impl Default for UpdateTuning {
@@ -193,11 +196,12 @@ impl UpdateTuning {
         Self::from_values(read(table, "update", &UPDATE, |_| true))
     }
 
-    fn from_values([first_check_s, check_every_s, answer_s]: [u64; 3]) -> Self {
+    fn from_values([first_check_s, check_every_s, answer_s, download_mb]: [u64; 4]) -> Self {
         Self {
             first_check: Duration::from_secs(first_check_s),
             check_every: Duration::from_secs(check_every_s),
             answer: Duration::from_secs(answer_s),
+            download: download_mb * 1024 * 1024,
         }
     }
 }

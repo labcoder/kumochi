@@ -383,14 +383,12 @@ mod tests {
 
     impl DormantWatch for Idle {}
 
-    /// The Mac's keys are its own, and `macos.rs` checks its whole report.
+    /// The Mac's keys and pointer are its own, and `macos.rs` checks its whole report.
     #[test]
     fn no_dormant_role_is_wired() {
-        let keys = (!cfg!(target_os = "macos")).then_some(Role::Keys);
-        for role in [Role::Pointer, Role::Dock, Role::Tray]
-            .into_iter()
-            .chain(keys)
-        {
+        let own = [Role::Keys, Role::Pointer];
+        let own = own.iter().filter(|_| !cfg!(target_os = "macos"));
+        for role in [Role::Dock, Role::Tray].iter().chain(own).copied() {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),

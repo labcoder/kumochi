@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
+use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::role::{Capability, Reason, Report};
@@ -297,6 +297,12 @@ impl Shell {
             let effects = self.grants.end(attempt, End::Invalid);
             self.grant_effects(effects);
         }
+    }
+
+    /// Whether Screen Recording's row read off; unread or failed doesn't count.
+    pub(super) fn recording_off(&self) -> bool {
+        (self.grants.row(Grant::Screen))
+            .is_some_and(|row| !row.failed && row.seen.access == Access::Off)
     }
 
     /// The box started to show its screen button, or that button's window took focus: reads

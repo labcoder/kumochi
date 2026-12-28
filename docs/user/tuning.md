@@ -206,8 +206,8 @@ drain_ms = 2000
 ## Update checks
 
 These apply to a version that updates itself. The waits can only lengthen, and the time one
-check may take can only shorten. To stop the checks, use **Settings → About → Update
-automatically**.
+check may take can only shorten. To stop the checks and the downloads, use **Settings → About →
+Update automatically**.
 
 ```toml
 [tuning.update]
@@ -217,4 +217,6 @@ first_check_s = 300
 check_every_s = 86400
 # 5–30 seconds: one whole update check, from connecting to the last byte of the answer.
 answer_s = 30
+# 1–1024 MiB: the largest newer version Kumochi downloads.
+download_mb = 200
 ```
