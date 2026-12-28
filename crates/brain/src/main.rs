@@ -48,6 +48,7 @@ enum Route {
     ForgetContainers,
     Uninstall(Scope),
     InstallUpdate(Install),
+    Check,
     Diagnostic(DevCheck),
 }
 
@@ -128,6 +129,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
             _ => Route::BadArguments,
         },
+        Some(arg) if arg == constants::CHECK_ARG => {
+            if args.next().is_none() {
+                Route::Check
+            } else {
+                Route::BadArguments
+            }
+        }
         Some(arg) if arg == constants::UPDATE_INSTALL_ARG => match (args.next(), args.next()) {
             (None, _) => Route::InstallUpdate(Install::Start),
             (Some(now), None) if now == constants::UPDATE_INSTALL_NOW => {
@@ -303,6 +311,8 @@ fn main() -> ExitCode {
             ExitCode::from(constants::UPDATE_INSTALLING)
         }
         Route::InstallUpdate(_) => ExitCode::SUCCESS,
+        Route::Check if kumochi_brain::check() => ExitCode::from(constants::CHECK_OK),
+        Route::Check => ExitCode::FAILURE,
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

@@ -109,7 +109,7 @@ pub use windows::presence;
 #[cfg(windows)]
 pub(crate) use windows::{contained, picked};
 #[cfg(windows)]
-pub use windows::{data_dir, keyboard_ticks, session_id};
+pub use windows::{data_dir, keyboard_ticks, run_brain, session_id};
 
 /// One role and memory budget. Windows also names its container profile.
 #[derive(Clone, Copy, Debug)]

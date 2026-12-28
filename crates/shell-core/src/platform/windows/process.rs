@@ -149,6 +149,18 @@ pub(crate) fn launch_detached(exe: &Path) -> io::Result<Child> {
     Ok(child)
 }
 
+/// Runs the brain beside this shell with `args`, with no console, and waits for its exit code.
+/// For the brain's one-shot modes, which end by themselves; it blocks, so only a start may ask.
+///
+/// # Errors
+/// Fails when the brain can't be found, started or waited for.
+pub fn run_brain(args: &[&str]) -> io::Result<Option<i32>> {
+    let brain = crate::platform::brain_path(&std::env::current_exe()?)?;
+    let mut command = command(&brain);
+    command.args(args).creation_flags(DETACHED_PROCESS.0);
+    Ok(spawn_locked(&mut command)?.wait()?.code())
+}
+
 /// What [`launch_detached`] starts, before its creation flags: this shell's environment, unchanged.
 fn command(exe: &Path) -> Command {
     let mut command = Command::new(exe);

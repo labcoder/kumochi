@@ -1,7 +1,8 @@
 //! The shell's launch flags: `--quit-after-ms=<1..=120000>`, in a Gate build
 //! `--open-typing-after-ms=<1..=120000>` and `--kumo-preset=<state>[:<option>]...`, and where
 //! [`draw_admission`] admits it `--draw-timing`. An owned Dev start can take `--live-budget=<count>`
-//! in a debug build. Each flag comes at most once.
+//! in a debug build. Each flag comes at most once. The brain gives `--update-now` and Setup
+//! `--after-update`.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use kumochi_protocol::constants::{
     self, DrawRefusal, GATE_IDENTITY, LIVE_BUDGET_ARG, ProductIdentity, Side, StartMode,
     live_budget_count,
 };
+use kumochi_protocol::update::Install;
 use kumochi_shell_core::platform::admits_owned;
 use kumochi_shell_core::startup::quit_after_ms;
 
@@ -28,6 +30,10 @@ pub(crate) struct Launch {
     /// turns; only where [`draw_admission`] admits it.
     pub(crate) draw_timing: bool,
     pub(crate) live_budget: Option<u32>,
+    /// Who asks this start to install a newer version the profile holds: the start itself,
+    /// the person with Restart to update (`--update-now`), or no one, right after an install
+    /// (`--after-update`).
+    pub(crate) install: Option<Install>,
 }
 
 /// Why the flags were refused. Unit variants only, so no argument value is kept or shown.
@@ -89,8 +95,20 @@ impl Launch {
         let (mut quit_after, mut open_typing_after, mut kumo) = (None, None, None);
         let mut draw_timing = false;
         let mut live_budget = None;
+        let mut install = Some(Install::Start);
         for arg in args {
             let arg = arg.to_str().ok_or(LaunchError::Unknown)?;
+            let asked = match arg {
+                constants::SHELL_UPDATE_NOW => Some(Some(Install::Pressed)),
+                constants::SHELL_AFTER_UPDATE => Some(None),
+                _ => None,
+            };
+            if let Some(asked) = asked {
+                if std::mem::replace(&mut install, asked) != Some(Install::Start) {
+                    return Err(LaunchError::Unknown);
+                }
+                continue;
+            }
             if let Some(value) = arg.strip_prefix(LIVE_BUDGET_ARG) {
                 let count = live_budget_count(value).ok_or(LaunchError::LiveBudget)?;
                 if live_budget.replace(count).is_some() {
@@ -132,6 +150,7 @@ impl Launch {
             kumo,
             draw_timing,
             live_budget,
+            install,
         })
     }
 }
@@ -166,6 +185,7 @@ mod tests {
             kumo: None,
             draw_timing: false,
             live_budget: None,
+            install: Some(Install::Start),
         }
     }
 
@@ -243,7 +263,28 @@ mod tests {
                     kumo: None,
                     draw_timing: false,
                     live_budget: None,
+                    install: Some(Install::Start),
                 }),
+            ),
+            (
+                &["--update-now"],
+                Ok(Launch {
+                    quit_after: None,
+                    install: Some(Install::Pressed),
+                    ..after(1)
+                }),
+            ),
+            (
+                &["--after-update"],
+                Ok(Launch {
+                    quit_after: None,
+                    install: None,
+                    ..after(1)
+                }),
+            ),
+            (
+                &["--update-now", "--after-update"],
+                Err(LaunchError::Unknown),
             ),
         ] {
             assert_eq!(parse(args), expected, "{args:?}");

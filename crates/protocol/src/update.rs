@@ -158,6 +158,28 @@ impl Answer {
     }
 }
 
+/// Who asks the brain to install the newer version a profile holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Install {
+    /// The shell, as its first act at a start: only with the switch on.
+    Start,
+    /// The person, with Restart to update: the switch isn't asked.
+    Pressed,
+}
+
+impl Install {
+    /// What the shell gives the brain to ask this.
+    #[must_use]
+    pub const fn args(self) -> &'static [&'static str] {
+        use crate::constants::{UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW};
+
+        match self {
+            Self::Start => &[UPDATE_INSTALL_ARG],
+            Self::Pressed => &[UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW],
+        }
+    }
+}
+
 /// The bytes a key signs for `body`.
 #[must_use]
 pub fn signed(body: &[u8]) -> Vec<u8> {

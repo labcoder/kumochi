@@ -42,6 +42,8 @@ UninstallText "$(UninstallPage)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
 !define STAGED "${PRODUCT_NAME}.update"
+; The pair of programs an update replaced, kept for going back.
+!define PREVIOUS "${PRODUCT_NAME}.previous"
 !define SHORTCUT "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
 !define /math PAYLOAD_KB ${PAYLOAD_BYTES} / 1024
 ; The brain's highest answer: every bit it can add.
@@ -57,6 +59,12 @@ Var DeleteBox
 Var DeleteData
 ; The done page's box. A silent Setup has none.
 Var OpenBox
+; 1 when Kumochi started this Setup to update the copy it runs from (${SETUP_UPDATE_FLAG}): it
+; makes no new copy, waits for Kumochi to close, asks both new programs whether they run here,
+; keeps the pair it replaces, and opens Kumochi again however it ends.
+Var Update
+; How many more half seconds an update waits for Kumochi to close.
+Var Waits
 
 ; Every file but the brain, which Uninstall keeps until last.
 !macro PayloadButBrain operation
@@ -113,6 +121,12 @@ Var OpenBox
 !macro ReplaceFile name
   System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${STAGED}\${name}", w "$INSTDIR\${name}", i 9) i .r0'
   StrCmp $0 0 halfway
+!macroend
+
+; Copies an installed program aside while it is still in place, so its place is never empty.
+!macro KeepFile name
+  System::Call 'kernel32::CopyFileW(w "$INSTDIR\${name}", w "$INSTDIR\${PREVIOUS}\${name}", i 0) i .r0'
+  StrCmp $0 0 failed
 !macroend
 
 !macro RemoveStagedFile name
@@ -267,8 +281,24 @@ Function ShowInstalled
   Call ShowEnd
 FunctionEnd
 
-; Runs when the person leaves the done page.
+Function .onInit
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "${SETUP_UPDATE_FLAG}" $1
+  IfErrors +2
+    StrCpy $Update 1
+FunctionEnd
+
+; An update opens Kumochi again, with the flag that keeps that start from installing: after one
+; that failed, the old copy opens as usual and tries again at a later start.
+Function Reopen
+  StrCmp $Update 1 0 +2
+    Exec '"$INSTDIR\${SHELL_EXE}" ${SHELL_AFTER_UPDATE}'
+FunctionEnd
+
+; Runs when the person leaves the done page, and at the end of a silent Setup.
 Function .onInstSuccess
+  Call Reopen
   StrCmp $OpenBox "" silent
   SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0
   StrCmp $0 ${BST_CHECKED} 0 silent
@@ -303,9 +333,13 @@ Function .onInstFailed
     Delete "$INSTDIR\${INSTALL_RECORD}"
     RMDir "$INSTDIR"
   untouched:
+  Call Reopen
 FunctionEnd
 
 Section
+  ; An update is of the copy that asked for it.
+  StrCmp $Update 1 0 +2
+    IfFileExists "$INSTDIR\${INSTALL_RECORD}" 0 failed
   ${GetParent} "$INSTDIR" $3
   StrCmp $3 "" failed
   ; Browse adds the product's name to a chosen folder. If that folder is itself a copy, it's the one
@@ -362,9 +396,25 @@ Section
   StrCmp $0 "${PAYLOAD_BYTES}" 0 failed
   WriteUninstaller "$INSTDIR\${STAGED}\${UNINSTALL_EXE}"
   IfErrors failed
+  StrCpy $Waits 30
   closed:
   !insertmacro RequireClosed "${SHELL_EXE}"
   !insertmacro RequireClosed "${BRAIN_EXE}"
+  StrCmp $Update 1 0 replace
+  ; Before an update replaces anything, both new programs must load on this computer, and the new
+  ; brain must know this profile's store, which it can read only once the old brain has closed.
+  ClearErrors
+  ExecWait '"$INSTDIR\${STAGED}\${SHELL_EXE}" ${CHECK_ARG}' $0
+  IfErrors failed
+  StrCmp $0 ${CHECK_OK} 0 failed
+  ExecWait '"$INSTDIR\${STAGED}\${BRAIN_EXE}" ${CHECK_ARG}' $0
+  IfErrors failed
+  StrCmp $0 ${CHECK_OK} 0 failed
+  !insertmacro RefuseLink "$INSTDIR\${PREVIOUS}" failed
+  CreateDirectory "$INSTDIR\${PREVIOUS}"
+  !insertmacro KeepFile "${SHELL_EXE}"
+  !insertmacro KeepFile "${BRAIN_EXE}"
+  replace:
   ; The uninstaller goes first. If Setup stops partway, a new one with an old brain says it can't tell
   ; what's left; an old one with a new brain could remove the app and say nothing of the connections.
   !insertmacro ReplaceFile "${UNINSTALL_EXE}"
@@ -401,6 +451,13 @@ Section
     WriteRegStr HKCU "${RUN_KEY}" "${PRODUCT_NAME}" '"$INSTDIR\${SHELL_EXE}"'
     Goto done
   open:
+    ; Kumochi is closing when it asks for an update: Setup gives it 15 s.
+    StrCmp $Update 1 0 ask
+    IntOp $Waits $Waits - 1
+    StrCmp $Waits 0 failed
+    Sleep 500
+    Goto closed
+  ask:
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" /SD IDCANCEL IDRETRY closed
     StrCpy $Reason "$(StoppedOpen)"
     Goto failed
@@ -532,6 +589,9 @@ Section "Uninstall"
   !insertmacro RefuseStaged staged_kept
   !insertmacro RemoveStaged
   staged_kept:
+  Delete "$INSTDIR\${PREVIOUS}\${SHELL_EXE}"
+  Delete "$INSTDIR\${PREVIOUS}\${BRAIN_EXE}"
+  RMDir "$INSTDIR\${PREVIOUS}"
   ClearErrors
   !insertmacro PayloadButBrain RemoveFile
   IfErrors failed

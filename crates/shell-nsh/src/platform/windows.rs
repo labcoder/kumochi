@@ -79,7 +79,7 @@ use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::{GateRun, data_dir};
+use kumochi_shell_core::platform::{GateRun, data_dir, run_brain};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
@@ -174,10 +174,19 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     {
         return Err(ExitCode::FAILURE);
     }
-    startup::start(InstanceLock::admit_current_session, launch, || {
+    let (launch, held) = startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })
-    .map_err(Refused::exit_code)
+    .map_err(Refused::exit_code)?;
+    // The first act, with the lock held and no brain started: a copy that updates itself hands
+    // a newer version it holds to the brain's one-shot, and ends when Setup runs.
+    if let (Some(_), Some(asked), Some(data)) =
+        (constants::UPDATE_SOURCE, launch.install, data_dir())
+        && startup::installing(&data, constants::UPDATE_SETUP, || run_brain(asked.args()))
+    {
+        return Err(ExitCode::SUCCESS);
+    }
+    Ok((launch, held))
 }
 
 fn claim_shell(set: impl Fn(&str) -> bool, claim: impl FnOnce() -> bool) -> bool {

@@ -135,6 +135,8 @@ fn only_the_first_flag_selects_a_route() {
             Route::InstallUpdate(Install::Pressed),
         ),
         (&["--install-update", "later"], Route::BadArguments),
+        (&["--check"], Route::Check),
+        (&["--check", "Other"], Route::BadArguments),
         (&["--install-update", "now", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (

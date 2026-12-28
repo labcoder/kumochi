@@ -560,6 +560,14 @@ pub const UNINSTALL_OTHERS: i32 = 0x80;
 /// An erase that began earlier is still owed, and the next start finishes it.
 pub const UNINSTALL_OWED: i32 = 0x100;
 
+/// The folder in the profile's data that holds a newer version until it is installed: each
+/// download in a folder named by its SHA-256, under [`UPDATE_SETUP`] or [`UPDATE_ARCHIVE`].
+pub const UPDATE_FOLDER: &str = "updates";
+/// The name Windows' download is kept under: the installer.
+pub const UPDATE_SETUP: &str = "Setup.exe";
+/// The name the Mac's download is kept under: the zipped app.
+pub const UPDATE_ARCHIVE: &str = "app.zip";
+
 /// The brain's argument that installs the newer version this profile holds and exits, for the
 /// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
 /// Restart to update, so the switch isn't asked.
@@ -572,6 +580,19 @@ pub const UPDATE_INSTALLING: u8 = 81;
 /// Setup's flag, after `/S`, for an update Kumochi started itself: it waits for both programs
 /// to end, and opens Kumochi again whatever happened.
 pub const SETUP_UPDATE_FLAG: &str = "/UPDATE";
+/// The shell's flag at the start that follows Restart to update: its first act installs
+/// whatever the switch says.
+pub const SHELL_UPDATE_NOW: &str = "--update-now";
+/// The shell's flag at the start Setup makes once an update ended, well or badly: this start
+/// installs nothing, so a version that couldn't be installed is tried at a later start and not
+/// in a loop. A later version's Setup gives it to this shell, so its name never changes.
+pub const SHELL_AFTER_UPDATE: &str = "--after-update";
+/// The one argument Setup gives each staged program before it replaces an installed one. The
+/// program answers with [`CHECK_OK`] and does nothing else; a program that can't load on this
+/// computer, or a brain that can't open this profile, answers otherwise or not at all.
+pub const CHECK_ARG: &str = "--check";
+/// [`CHECK_ARG`]'s exit code: this program runs here.
+pub const CHECK_OK: u8 = 82;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate

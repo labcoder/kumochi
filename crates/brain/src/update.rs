@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use kumochi_protocol::constants::{self, ProductIdentity};
 use kumochi_protocol::update::{
-    Answer, File, MAX_BYTES, PublicKey, Refusal, Signature, Version, unhex,
+    Answer, File, Install, MAX_BYTES, PublicKey, Refusal, Signature, Version, unhex,
 };
 use reqwest::header::ACCEPT_ENCODING;
 use ring::signature::{ED25519, UnparsedPublicKey};
@@ -35,7 +35,7 @@ pub(crate) const MAX_TRIES: u8 = 2;
 /// The folder in the profile's data that holds a newer version until it is installed: the file
 /// is [`platform::UPDATE_FILE`] in a folder named by its SHA-256, so what is there is always
 /// part of the file the name says.
-pub(crate) const FOLDER: &str = "updates";
+pub(crate) const FOLDER: &str = constants::UPDATE_FOLDER;
 
 /// The file in [`FOLDER`] that holds the signed answer whose file is whole there. An install
 /// reads it again and trusts its signature: nothing else a profile keeps says what to run.
@@ -287,15 +287,6 @@ fn ready(folder: &Path, accepted: u64) -> Option<(File, PathBuf, std::fs::File)>
         size += u64::try_from(read).ok()?;
     }
     (size == file.size && hash_matches(hash, &file.sha256)).then_some((file, path, held))
-}
-
-/// Who asks for an install.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Install {
-    /// The shell, as its first act at a start: only with the switch on.
-    Start,
-    /// The person, with Restart to update: the switch isn't asked.
-    Pressed,
 }
 
 /// Starts the installer for the newer version `profile` holds, with `run`, which is given the

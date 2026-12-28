@@ -43,10 +43,10 @@ mod tap;
 mod test_support;
 mod update;
 pub use erase::uninstall::Scope;
+pub use kumochi_protocol::update::Install;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
-pub use update::Install;
 #[cfg_attr(
     not(test),
     expect(
@@ -250,6 +250,13 @@ pub fn forget_containers() -> std::io::Result<()> {
 #[must_use]
 pub fn install_update(asked: Install) -> bool {
     startup::install_update(asked)
+}
+
+/// Whether this brain can open this computer's profile, for Setup to ask of a staged brain
+/// before it replaces the installed one. It changes nothing.
+#[must_use]
+pub fn check() -> bool {
+    store::default_path().is_ok_and(|store| store::fits(&store))
 }
 
 /// How long an uninstall may take before it counts as not finished [guess]. It can be run again.

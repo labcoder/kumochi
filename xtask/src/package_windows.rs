@@ -5,9 +5,10 @@ use std::process::Command;
 use crate::notices::{SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
-    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP,
-    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
+    BRAIN_EXE, CHECK_ARG, CHECK_OK, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION,
+    NSH_SHELL_EXE, ProductIdentity, SETUP_UPDATE_FLAG, SHELL_AFTER_UPDATE, SHELL_EXE,
+    UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP, UNINSTALL_OPEN,
+    UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -121,6 +122,10 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DUNINSTALL_OTHERS={UNINSTALL_OTHERS}"))
         .arg(format!("/DUNINSTALL_OWED={UNINSTALL_OWED}"))
         .arg(format!("/DUNINSTALL_DONE={UNINSTALL_DONE}"))
+        .arg(format!("/DSETUP_UPDATE_FLAG={SETUP_UPDATE_FLAG}"))
+        .arg(format!("/DSHELL_AFTER_UPDATE={SHELL_AFTER_UPDATE}"))
+        .arg(format!("/DCHECK_ARG={CHECK_ARG}"))
+        .arg(format!("/DCHECK_OK={CHECK_OK}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -410,8 +415,10 @@ mod tests {
     }
 
     /// Setup writes the startup entry as the shell writes it and nothing else but its own entry in
-    /// Installed apps. It starts nothing but the shell, and that only from the done page's box: an
-    /// uninstaller it ran would take the user's connections with it, and a silent Setup opens nothing.
+    /// Installed apps. It starts the shell from the done page's box, and nothing else, unless
+    /// Kumochi asked it to update: then it asks each staged program whether it runs here and opens
+    /// the shell again at the end. An uninstaller it ran would take the user's connections with
+    /// it, and any other silent Setup opens nothing.
     #[test]
     fn setup_writes_only_its_two_entries_and_starts_only_the_shell_from_its_box() {
         let script = include_str!("../windows/installer.nsi");
@@ -432,19 +439,52 @@ mod tests {
         let starts: Vec<_> = (0..lines.len())
             .filter(|&at| lines[at].starts_with("Exec"))
             .collect();
-        let [exec] = starts[..] else {
+        let [reopen, exec, shell, brain] = starts[..] else {
             panic!("Setup starts {} programs", starts.len());
         };
         assert_eq!(
-            lines[exec - 4..=exec],
+            lines[reopen - 2..=reopen],
+            [
+                "Function Reopen",
+                "StrCmp $Update 1 0 +2",
+                r#"Exec '"$INSTDIR\${SHELL_EXE}" ${SHELL_AFTER_UPDATE}'"#,
+            ]
+        );
+        assert_eq!(
+            lines[exec - 5..=exec],
             [
                 "Function .onInstSuccess",
+                "Call Reopen",
                 r#"StrCmp $OpenBox "" silent"#,
                 "SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0",
                 "StrCmp $0 ${BST_CHECKED} 0 silent",
                 r#"Exec '"$INSTDIR\${SHELL_EXE}"'"#,
             ]
         );
+        // Both checks come only in an update, once Kumochi has closed and before any file is
+        // replaced or kept aside.
+        let at = |step: &str| {
+            let found = lines.iter().position(|line| *line == step);
+            found.unwrap_or_else(|| panic!("no {step}"))
+        };
+        let order = [
+            at(r#"!insertmacro RequireClosed "${BRAIN_EXE}""#),
+            at("StrCmp $Update 1 0 replace"),
+            shell,
+            brain,
+            at(r#"!insertmacro KeepFile "${SHELL_EXE}""#),
+            at("replace:"),
+            at(r#"!insertmacro ReplaceFile "${UNINSTALL_EXE}""#),
+        ];
+        assert!(order.is_sorted(), "{order:?}");
+        for (program, check) in [("SHELL_EXE", shell), ("BRAIN_EXE", brain)] {
+            let run =
+                format!(r#"ExecWait '"$INSTDIR\${{STAGED}}\${{{program}}}" ${{CHECK_ARG}}' $0"#);
+            assert_eq!(
+                lines[check..check + 3],
+                [&*run, "IfErrors failed", "StrCmp $0 ${CHECK_OK} 0 failed"]
+            );
+        }
         for acts in ["Exec", "Delete ", "RMDir", "WriteReg", "WriteINI"] {
             assert!(!LOOK.contains(acts), "look.nsh uses {acts}");
         }

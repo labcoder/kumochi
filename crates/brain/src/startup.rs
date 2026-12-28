@@ -669,7 +669,7 @@ pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
 /// start or after Restart to update: true once it runs, and the shell then ends so both
 /// programs can be replaced. Nothing is installed in a copy that doesn't update itself, or
 /// while a brain has the profile.
-pub(crate) fn install_update(asked: crate::update::Install) -> bool {
+pub(crate) fn install_update(asked: kumochi_protocol::update::Install) -> bool {
     if SCOPED_GATE || crate::update::Source::compiled().is_none() {
         return false;
     }

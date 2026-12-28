@@ -445,9 +445,9 @@ pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is u
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
 /// The name a downloaded newer version is kept under: Setup on Windows, the zipped app elsewhere.
 pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
-    "Setup.exe"
+    kumochi_protocol::constants::UPDATE_SETUP
 } else {
-    "app.zip"
+    kumochi_protocol::constants::UPDATE_ARCHIVE
 };
 /// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
 #[cfg(not(windows))]

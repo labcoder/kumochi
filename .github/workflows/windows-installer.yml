@@ -494,6 +494,65 @@ jobs:
           for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
           Assert ((Get-Process kumochi -ErrorAction SilentlyContinue).Path -eq "$installed\kumochi.exe") 'Finish opens the installed app'
           Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+          Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+
+          # Kumochi updating itself: its brain starts Setup like this once a download has passed its
+          # check. Setup then opens Kumochi again however it ended, told not to install at that start;
+          # Start-Process would wait for that Kumochi too, so Setup alone is waited for.
+          function Update($reopens = $true, $folder = $installed) {
+            $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /UPDATE /D=$folder" -PassThru
+            if (-not $setup.WaitForExit(120000)) { $setup.Kill(); throw 'failed: an update still ran after 120 s' }
+            if ($reopens) {
+              for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
+              $line = (Get-CimInstance Win32_Process -Filter "Name = 'kumochi.exe'").CommandLine
+              Assert ($line -eq "`"$installed\kumochi.exe`" --after-update") "an update opens Kumochi again, told not to install (it ran: $line)"
+              Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+              Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+            }
+            $setup.ExitCode
+          }
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=15000' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          foreach ($program in 'kumochi.exe', 'kumochid.exe') {
+            Assert ((Exit-Code "$installed\$program" '--check') -eq 82) "$program answers Setup's check"
+          }
+          Set-Startup $other
+          Remove-Item "$start\Kumochi.lnk"
+          Set-ItemProperty "$apps\Kumochi" DisplayVersion '0.0.1'
+          # A store a later Kumochi wrote: SQLite keeps the schema's version in the four bytes at 60.
+          $store = "$userData\history.db"
+          Assert (-not (Test-Path "$store-wal")) 'the store was closed whole'
+          $bytes = [IO.File]::ReadAllBytes($store)
+          $bytes[62] = 1
+          [IO.File]::WriteAllBytes($store, $bytes)
+          Assert ((Exit-Code "$installed\kumochid.exe" '--check') -eq 1) 'a brain refuses a store newer than it knows'
+          $old = Age $installed
+          Assert ((Update) -eq 2) 'an update fails when its brain refuses the profile'
+          Assert ((Files $installed) -eq $old) 'and replaces and keeps nothing'
+          $bytes[62] = 0
+          [IO.File]::WriteAllBytes($store, $bytes)
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=45000' -PassThru
+          Start-Sleep 5
+          Assert ((Update $false) -eq 2) 'an update gives up on a Kumochi that stays open'
+          Assert (-not $app.HasExited) 'which was open all that time'
+          Assert ((Files $installed) -eq $old) 'and replaces nothing'
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Assert ((Update $false "$env:RUNNER_TEMP\No Kumochi") -eq 2) "an update is refused where Kumochi isn't installed"
+          Assert (-not (Test-Path "$env:RUNNER_TEMP\No Kumochi")) 'and makes nothing there'
+          # Older bytes in the pair's place show which pair is kept.
+          $pair = 'kumochi.exe', 'kumochid.exe'
+          $null = Age $installed $pair
+          Assert ((Update) -eq 0) 'Kumochi updates itself'
+          foreach ($name in $pair) {
+            Assert ((Get-Content "$installed\Kumochi.previous\$name") -eq "an older $name") "the $name it replaced is kept beside the new one"
+          }
+          Remove-Item "$installed\Kumochi.previous" -Recurse
+          Assert-Installed 'after updating itself'
+          Assert-Entries 'after updating itself'
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'updating itself leaves a removed shortcut away'
+          Assert ((Startup) -ceq $other) 'and a startup entry as it is'
 
           $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
           Assert (($record -join ',') -eq '3,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"

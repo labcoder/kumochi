@@ -438,6 +438,15 @@ pub fn default_path() -> Result<PathBuf, StoreError> {
         .join(constants::STORE_FILE))
 }
 
+/// Whether this build can open the store at `path`: one that isn't there yet, or one whose
+/// schema isn't newer than this build's. Read-only, so asking changes nothing.
+pub(crate) fn fits(path: &Path) -> bool {
+    match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => schema::pending(&conn).is_ok(),
+        Err(_) => matches!(path.try_exists(), Ok(false)),
+    }
+}
+
 impl Store {
     #[cfg(test)]
     pub(crate) fn path(&self) -> &std::path::Path {

@@ -86,6 +86,33 @@ fn held(lock: Result<Option<InstanceLock>, SessionLockError>) -> Result<Instance
     }
 }
 
+/// The shell's first act at a start, with its lock held and before any brain runs: whether the
+/// installer of a newer version was started, so that this shell ends at once and both programs
+/// can be replaced. `data` is the profile's data folder and `file` the name a whole download
+/// has there. `run` asks the brain beside this shell to install and gives its exit code; it is
+/// asked only when a whole download is there, so a start with nothing to install costs one
+/// look at a folder. The brain decides everything else, at the moment of use.
+pub fn installing(
+    data: &std::path::Path,
+    file: &str,
+    run: impl FnOnce() -> std::io::Result<Option<i32>>,
+) -> bool {
+    use kumochi_protocol::constants::{UPDATE_FOLDER, UPDATE_INSTALLING};
+
+    let held = std::fs::read_dir(data.join(UPDATE_FOLDER));
+    let mut held = held.into_iter().flatten().flatten();
+    if !held.any(|held| held.path().join(file).is_file()) {
+        return false;
+    }
+    match run() {
+        Ok(code) => code == Some(UPDATE_INSTALLING.into()),
+        Err(error) => {
+            tracing::warn!(%error, "couldn't ask the brain to install the newer version");
+            false
+        }
+    }
+}
+
 /// The deadline `--quit-after-ms=<value>` names: 1 to 120000 milliseconds.
 #[must_use]
 pub fn quit_after_ms(value: &str) -> Option<Duration> {
@@ -321,6 +348,36 @@ mod tests {
             "one error line names the failure: {log:?}"
         );
         assert_eq!(log.lines().count(), 1, "one line");
+    }
+
+    #[test]
+    fn a_start_asks_the_brain_only_for_a_whole_download_and_ends_only_when_setup_runs() {
+        let data = scratch::dir("startup-update");
+        let updates = data.join(kumochi_protocol::constants::UPDATE_FOLDER);
+        let asked = std::cell::Cell::new(0);
+        let installing = |code| {
+            installing(&data, "Setup.exe", || {
+                asked.set(asked.get() + 1);
+                code
+            })
+        };
+        assert!(!installing(Ok(Some(81))), "no folder");
+        fs::create_dir_all(updates.join("ab")).expect("a download's folder");
+        fs::write(updates.join("offer"), b"signed").expect("the offer");
+        fs::write(updates.join("ab").join("Setup.exe.part"), b"half").expect("a part");
+        assert!(!installing(Ok(Some(81))), "a part isn't a whole download");
+        assert_eq!(asked.get(), 0, "so the brain isn't started");
+        fs::write(updates.join("ab").join("Setup.exe"), b"whole").expect("the file");
+        assert!(installing(Ok(Some(81))), "Setup runs");
+        for code in [
+            Ok(Some(0)),
+            Ok(Some(82)),
+            Ok(None),
+            Err(std::io::ErrorKind::NotFound.into()),
+        ] {
+            assert!(!installing(code), "nothing was started: Kumochi opens");
+        }
+        assert_eq!(asked.get(), 5);
     }
 
     #[test]
