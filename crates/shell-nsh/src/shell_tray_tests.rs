@@ -234,6 +234,12 @@ fn restart_to_update_tells_the_brain_then_quits_and_asks_first_while_a_task_work
     answer(&mut shell, plain, Decision::Quit { suppress: false }, now);
     assert!(shell.quit);
     assert_eq!(sent(&heard), [], "a Quit after Later is a plain one");
+
+    let (mut shell, heard) = active_panel(now);
+    drop(shell.end_session());
+    shell.ask_restart_to_update();
+    assert!(!shell.quit, "no brain to tell, so nothing quits");
+    assert_eq!(sent(&heard), []);
 }
 
 #[test]

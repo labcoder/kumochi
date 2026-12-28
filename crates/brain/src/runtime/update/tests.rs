@@ -587,6 +587,8 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         .update_event(brought(5, "0.0.1", None), Some(&mut link))
         .expect("handled");
     assert!(!whole.exists(), "nothing newer: the download goes");
+    restart(&mut brain, NOW + 120);
+    assert_eq!(brain.update.file, UpdateDownload::None, "an offer alone");
     brain.close().await;
 }
 

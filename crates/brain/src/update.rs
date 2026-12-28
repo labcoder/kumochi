@@ -273,13 +273,13 @@ fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
 }
 
 /// The newer version an earlier run left whole in `folder`, for a brain to say so from its
-/// start: what the signed offer names, when a file of that size is where a download is put
-/// only once it passed its check. Nothing is hashed here; an install checks it all again.
+/// start: what the signed offer names, when a file is where a download is put only once it
+/// passed its check. Nothing is read or hashed here; an install checks it all again.
 pub(crate) fn kept(folder: &Path, accepted: u64) -> Option<(Version, File)> {
     let _held = hold(folder).ok()?;
     let (version, file, path) = offered(folder, accepted)?;
     let whole = std::fs::symlink_metadata(path).ok()?;
-    (whole.is_file() && whole.len() == file.size).then_some((version, file))
+    whole.is_file().then_some((version, file))
 }
 
 /// Opens `file`, the download kept at `path`, so that nothing changes it before it runs: none

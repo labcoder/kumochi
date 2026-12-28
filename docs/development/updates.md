@@ -204,8 +204,8 @@ the switch off.
   whatever ends a download ends that write too. It is the only thing a profile keeps that
   says what may be installed, and it says so only through its signature.
 - **After a start** the brain reads that offer. When it still stands (signed for this edition,
-  not older than the serial the profile accepted, a higher version than this copy's) and a
-  file of the size it names is where a download is put only after its check, the newer
+  not older than the serial the profile accepted, a higher version than this copy's) and its
+  file is where a download is put only after its check, the newer
   version is ready from the first moment, with the switch on or off. Nothing is hashed for
   that; an install checks everything again. A profile with no `updates` folder reads nothing.
 - **An answer that offers nothing newer** removes every download's folder: that is how the
