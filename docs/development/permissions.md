@@ -205,9 +205,12 @@ does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen R
 consent".
 
 The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), as
-the Mac's does. **Not measured yet**: that the alert shows from the signed bundle, whether a
-running Kumochi sees a grant without a reopen, and whether macOS charges the brain's worker to
-Kumochi, so that the row speaks for the process that captures, are steps of the signed check.
+the Mac's does. A signed build on 28 December 2026 showed that macOS charges the brain's worker
+to the app, so the row speaks for the process that captures: System Settings listed the app by
+its own name, and with it allowed there a hold and a typed message each sent a screenshot. With
+it switched off again no screenshot went and macOS asked nothing; switched back on, a screenshot
+went only after a quit and reopen. **Not measured yet**: that the alert shows from the signed
+bundle, and whether a running Kumochi sees a first grant without a reopen.
 
 ### Other apps
 

@@ -57,7 +57,8 @@ prompt, the row also offers **Ask macOS instead**, which makes macOS show it. Wh
 tile to offer, **Allow** makes macOS show that prompt the first time, and opens the list after that.
 A hold or a message never makes Kumochi ask. macOS may still show its own reminder that Kumochi
 can record the screen. Until it's allowed, a hold still sends your words, and the peek says
-"Screen not included: Kumochi isn't allowed to record the screen". The Mac also needs
+"Screen not included: Kumochi isn't allowed to record the screen". If you allowed it while
+Kumochi was open and screenshots still aren't included, quit and reopen Kumochi. The Mac also needs
 [Input Monitoring](shortcut.md#on-a-mac), which the talk shortcut already uses.
 
 Three things are left out: Kumochi's own dock and panels; windows of apps that ask Windows to

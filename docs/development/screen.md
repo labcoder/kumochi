@@ -94,7 +94,9 @@ release worker. Windows UI Automation supplies the element operation; OCR is not
 
 On macOS the screen worker is a leaf (`kumochid --screen`) that the root starts through the
 helpers' gate ([processes.md](processes.md#the-helpers-lock)). That start, its late offer and its
-end at Quit are tested with a scripted leaf; a real leaf under the signed app is not verified yet.
+end at Quit are tested with a scripted leaf. A real leaf under a signed build captured for a hold
+and for a typed message on 28 December 2026 and ended at Quit; a late start behind a busy lock
+has run only with the scripted leaf.
 
 ## Local shell exclusion
 
@@ -191,7 +193,10 @@ marker found its window in the shell's process, and the drawing host's cover tha
 panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
 every surface the shell shows belongs to the process the worker leaves out. The tray menu, the
-quit question and an open file window keep their fences. No real frame has shown this yet.
+quit question and an open file window keep their fences. A signed build's typed screenshot on
+28 December 2026 had no dock, Kumo or Chat window in it, by the model's account of the picture.
+Drawings, the permission helper and the menus haven't been checked in a real frame, and no frame
+was inspected pixel by pixel.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
@@ -271,7 +276,7 @@ checks above refused:
 - **Plain Esc that Kumochi holds.** Whether the tap also hears it is unknown; the pump's own Esc
   clears the marks either way.
 
-Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
+Still unknown on a real Mac: whether trackpad momentum reaches the global monitor
 (the first scroll already counts), whether a magnify mask on that monitor hears a pinch, and
 whether a system panel that takes the keys while one of
 Kumochi's windows stays key (Spotlight) is heard after its opening key.
@@ -341,7 +346,8 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
   captures nothing. Display capture is on (`DISPLAY_CAPTURE`): the root starts the worker
   through the helpers' gate ([processes.md](processes.md#the-helpers-lock)), except under the
-  drawing replay, which opens no gate. No capture has run under the signed app yet. Other platforms refuse every
+  drawing replay, which opens no gate. A signed build captured for a hold and for a typed message
+  on 28 December 2026. Other platforms refuse every
   capture as `Unsupported`.
 - **macOS display capture.** It maps each active display onto physical pixels at its own whole
   scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
@@ -386,8 +392,9 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   checks can refuse. The seal accepts only the display that capture sampled, still at the same
   bounds and DPI, so a same-sized display moved into its place doesn't pass.
 - **Keeping Kumochi out of a display frame differs by platform.** On Windows the frame must be
-  drawn after the exclusion stamp, as described under "Display under a point". On macOS (not
-  yet checked against real pixels) the stamp only has to be nonzero, and the frame comes through a content filter that
+  drawn after the exclusion stamp, as described under "Display under a point". On macOS (one signed
+  build's screenshot had nothing of Kumochi's in it, by the model's account; no pixels were
+  inspected) the stamp only has to be nonzero, and the frame comes through a content filter that
   excludes exactly the application whose process is the connected shell's. When that process can't
   be identified or the filter can't be built exactly, the capture refuses `Excluded` before any
   screenshot. The screenshot is requested only after the stamp, but Apple's documentation for
