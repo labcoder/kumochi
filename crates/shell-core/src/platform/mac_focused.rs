@@ -56,6 +56,8 @@ pub(crate) struct Focused {
     chord: Option<ShortcutChord>,
     /// The chord's function key is down, as its own events say in their order.
     function: bool,
+    /// The saved chord's keys down after the last key it was told.
+    told: TalkHeld,
     /// Reads the saved chord from any app, rather than for an editor.
     pub(crate) live: bool,
 }
@@ -110,6 +112,7 @@ impl Focused {
         }
         self.state = State::Reading;
         self.function = false;
+        self.told = TalkHeld::default();
         self.origin = seen.now;
         Some(Event::Neutral)
     }
@@ -136,11 +139,22 @@ impl Focused {
         }
         match self.meaning(raw, &down) {
             Meaning::Skip => None,
-            Meaning::Key(event @ Event::Key { key, .. }) if self.has(key) => {
+            Meaning::Key(
+                event @ Event::Key {
+                    id,
+                    key,
+                    edge,
+                    held,
+                },
+            ) if self.has(key) => {
                 let ordered = seen
                     .stamp
                     .is_some_and(|stamp| stamp > self.origin && stamp <= seen.now);
-                Some(if ordered && self.alone(&down) {
+                // No autorepeat is a key here, so one that goes down while told down lost its
+                // release: taken for a repeat, its next release would send what was heard between.
+                let again = edge == Edge::Down && self.told.0.contains(&Some(id));
+                Some(if ordered && self.alone(&down) && !again {
+                    self.told = held;
                     event
                 } else {
                     Event::Uncertain

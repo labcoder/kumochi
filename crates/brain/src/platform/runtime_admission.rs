@@ -51,14 +51,12 @@ fn speech(selected: SpeechMode, identity: ProductIdentity) -> SpeechMode {
     #[cfg(not(target_os = "macos"))]
     let supported = false;
     if supported
-        && identity == ProductIdentity::DEV
-        && cfg!(all(
-            debug_assertions,
-            target_arch = "aarch64",
-            not(feature = "first-light"),
-            not(feature = "speech-leaf-fixture"),
-            not(feature = "gate-fixture")
-        ))
+        && identity.mac_speech()
+        && cfg!(not(any(
+            feature = "first-light",
+            feature = "speech-leaf-fixture",
+            feature = "gate-fixture"
+        )))
     {
         selected
     } else {
@@ -104,15 +102,15 @@ mod tests {
         };
 
         assert_eq!(speech(Off, ProductIdentity::DEV), Off);
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(target_os = "macos")]
         let eligible = objc2::available!(macos = 14.0)
-            && cfg!(debug_assertions)
+            && ProductIdentity::DEV.mac_speech()
             && !cfg!(any(
                 draw_replay,
                 speech_leaf_fixture,
                 feature = "gate-fixture"
             ));
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        #[cfg(not(target_os = "macos"))]
         let eligible = false;
         for on in [Replies, Leaf] {
             assert_eq!(speech(on, ProductIdentity::GATE), Off);

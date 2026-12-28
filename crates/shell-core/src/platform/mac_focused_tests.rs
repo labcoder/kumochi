@@ -427,6 +427,53 @@ fn both_chord_keys_may_change_in_the_same_instant() {
     );
 }
 
+/// A saved chord's key that goes down again with no release between lost that release. The
+/// gesture ends there: taken for a repeat, the key's next release would send what the microphone
+/// heard in between. Mutation: tell the second press as the key's.
+#[test]
+fn a_saved_chord_key_pressed_again_without_its_release_ends_the_gesture() {
+    let both = |code: u16| [59, F6_CODE].contains(&code);
+    let mut live = live();
+    live.hear(flags(59, 0x1), NOW, Wants::Chord, both);
+    assert_eq!(
+        live.hear(press(F6_CODE, 0x1), LATER, ALL, both),
+        Some(key(F6_CODE, F6, Edge::Down, held([59, F6_CODE])))
+    );
+    assert_eq!(
+        live.hear(press(F6_CODE, 0x1), LATER, ALL, both),
+        Some(Event::Uncertain),
+        "the function key"
+    );
+    let mut live = self::live();
+    live.hear(flags(59, 0x1), NOW, Wants::Chord, both);
+    assert_eq!(
+        live.hear(flags(59, 0x1), LATER, ALL, both),
+        Some(Event::Uncertain),
+        "the modifier"
+    );
+}
+
+/// An autorepeat of a held chord key still tells nothing, and the key's release after it is still
+/// its release. Mutation: end the gesture on any second down.
+#[test]
+fn an_autorepeat_of_a_saved_chord_key_tells_nothing() {
+    let both = |code: u16| [59, F6_CODE].contains(&code);
+    let mut live = live();
+    live.hear(flags(59, 0x1), NOW, Wants::Chord, both);
+    live.hear(press(F6_CODE, 0x1), LATER, ALL, both);
+    let repeat = Raw::KeyDown {
+        keycode: F6_CODE,
+        repeat: true,
+        flags: Flags(0x1),
+        posted: false,
+    };
+    assert_eq!(live.hear(repeat, LATER, ALL, both), None);
+    assert_eq!(
+        live.hear(release(F6_CODE, 0x1), LATER, ALL, |code| code == 59),
+        Some(key(F6_CODE, F6, Edge::Up, held([59])))
+    );
+}
+
 /// fn may be down beside a chord with a function key, which a Mac keyboard can need it for, and
 /// beside no other. Mutations: refuse fn always; allow it always.
 #[test]

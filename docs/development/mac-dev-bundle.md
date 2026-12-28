@@ -51,7 +51,11 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 
 `AppleIds::admitted` in `constants.rs` is the one rule for which editions may run on the Mac: Dev
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
-Keychain items and the Input Monitoring grant tile all ask it.
+Keychain items and the Input Monitoring grant tile all ask it. `ProductIdentity::mac_speech` beside
+it is the one rule for which Mac builds may run the speech workers: an arm64 debug build of Dev,
+and a bundle only one made with [`--speech-libraries`](#speech-libraries-and-the-speech-leaf-check).
+The brain's start and the shell's Voice page both ask it, and each leaves out its own first-light
+and fixture builds.
 
 Kumochi's test switches stay out of Release. First light and the storage test hooks don't compile
 in a release build, and the `KUMOCHI_*` test variables and `--live-budget` do nothing or are
@@ -63,11 +67,12 @@ has run yet, so whether macOS keeps the two signed apps' Keychain groups apart, 
 behave side by side, is unproved. Both start with the same default shortcut, so one press should
 reach both until one of them is changed. The menu bar item's tooltip names its edition.
 
-## Dormant speech leaf check
+## Speech libraries and the speech leaf check
 
-In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
-feature. The voice for Spanish, French and Portuguese needs it: without the pair, Settings doesn't
-offer that voice. Like the fixture, the pair excludes
+In plain Dev, `--speech-libraries <dir>` stages the pinned pair and builds the shell and the brain
+with `kumochi-protocol/mac-speech-libraries`, which tells them the pair is there. Speech input and
+the voice for Spanish, French and Portuguese need it: a bundle made without it starts neither, and
+Settings says speech input isn't available in this build. Like the fixture, the pair excludes
 `--beta`, `--first-light` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
@@ -88,8 +93,10 @@ then signs the shell. It checks the signed constraint and both sealed file pins 
 usual bare launch. No download, speech request or library load is part of packaging.
 Only the combination of both speech options selects the brain's `speech-leaf-libraries`
 feature, which requires the pair. With `--speech-leaf-fixture`, omit
-`--speech-libraries` for the original empty control. Only the explicitly run signed
-package and model tests load the libraries, on the first valid `Unload` or `Load`.
+`--speech-libraries` for the original empty control. In a fixture build, only the explicitly run
+signed package and model tests load the libraries, on the first valid `Unload` or `Load`. An
+ordinary Dev bundle made with the pair loads them when speech input or the other languages' voice
+first loads.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 

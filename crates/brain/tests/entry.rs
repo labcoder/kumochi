@@ -255,7 +255,7 @@ use kumochi_brain::platform::speech_fixture::Check;
 
 #[cfg(speech_leaf_fixture)]
 #[test]
-#[ignore = "requires authorization, a pinned signed nested Dev helper and fresh private APFS scratch; use the matching speech-leaf-fixture or speech-leaf-libraries command with the hash check in docs/development/mac-dev-bundle.md (Dormant speech leaf check)"]
+#[ignore = "requires authorization, a pinned signed nested Dev helper and fresh private APFS scratch; use the matching speech-leaf-fixture or speech-leaf-libraries command with the hash check in docs/development/mac-dev-bundle.md (Speech libraries and the speech leaf check)"]
 fn speech_fixture_signed_nested_brain_round_trip() {
     println!("{}", signed_round_trip(Check::Unload));
 }

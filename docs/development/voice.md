@@ -1416,9 +1416,13 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Replies`, which
-starts only Supertonic's owner; `SpeechMode::Leaf` would start speech input as well. Either admits only
-arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
+On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Leaf`, which
+starts speech input and Supertonic's owner; `SpeechMode::Replies` would start only the second. Either
+admits only arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures, and a
+bundle only when `mac-bundle --speech-libraries` put the libraries in it. The
+build part of that is one rule, `ProductIdentity::mac_speech` in `constants.rs`: the brain starts the
+workers by it and the Mac shell's `VOICE_MODELS` offers speech input by it, so any other build
+still says it has none. Only a
 normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends both path fields
@@ -1440,7 +1444,7 @@ drains work and drops the model and its files before replying.
 voice. Neither mode enables Hold to talk.
 
 The separate opt-in
-[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+[Dev fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
 can instead start with `Load`. Both path fields must be empty on every load: the worker
 chooses its sealed libraries and derives the disposable profile from the inherited lock
