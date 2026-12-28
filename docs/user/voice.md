@@ -4,10 +4,6 @@ Voice runs on your computer: you hold the [shortcut](shortcut.md) to talk, and K
 answers aloud. Your voice stays on your computer: your words go to the model as text, with a
 screenshot of your screen if [that setting](screen.md#when-you-hold-to-talk) is on.
 
-**Not yet on Windows:** a copy installed with Setup can't run speech input (holding to talk), so
-don't press **Install** for it, even though Settings → Voice offers it. Replies in Spanish, French and
-Portuguese aren't offered there yet.
-
 ## Install the voices
 
 Each part is a separate download. In **Settings → Voice**, press **Install** on its row, and

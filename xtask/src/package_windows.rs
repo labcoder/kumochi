@@ -89,7 +89,12 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
-    let staged = stage(&images, root, output)?;
+    let staged = stage(
+        &images,
+        root,
+        output,
+        shipped.args().contains(&WINDOWS_SPEECH),
+    )?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -201,7 +206,7 @@ fn dumpbin() -> Result<PathBuf> {
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.
-fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
+fn stage(images: &Path, root: &Path, output: &Path, windows_speech: bool) -> Result<u64> {
     for (built, name) in IMAGES {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
@@ -214,7 +219,12 @@ fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
         fs::copy(root.join(source), output.join(shipped))
             .with_context(|| format!("staging {source}"))?;
     }
-    crate::release_paths::check(&output.join(SHELL_EXE), &output.join(BRAIN_EXE), output)
+    crate::release_paths::check(
+        &output.join(SHELL_EXE),
+        &output.join(BRAIN_EXE),
+        output,
+        windows_speech,
+    )
 }
 
 /// The app's icon as the `.ico` NSIS takes: a directory of sizes, then each PNG as it is.
@@ -508,7 +518,7 @@ mod tests {
             .iter()
             .map(|(source, _)| std::fs::metadata(root.join(source)).expect(source).len())
             .sum();
-        let installed = stage(&images, root, &output);
+        let installed = stage(&images, root, &output, true);
         let staged: u64 = std::fs::read_dir(&output)
             .expect("the output folder")
             .map(|entry| entry.expect("an entry").metadata().expect("its size").len())

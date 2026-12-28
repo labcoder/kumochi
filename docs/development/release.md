@@ -112,7 +112,8 @@ failed command can leave an incomplete output directory; it never reuses one.
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
 installed core (every file Setup copies; its uninstaller and install record come on top), and
 the Parakeet model files Setup doesn't carry. Packaging stops before compiling Setup if the
-installed core reaches **50,000,000 bytes**. The download targets (about 15 MB for the beta
+installed core reaches **50,000,000 bytes**, plus **14,000,000 bytes** only for the engine
+linked with `windows-speech`. The download targets (about 15 MB for the beta
 and, long-term, smaller than comparable desktop assistants) don't block packaging.
 
 The first NativeShell build, before the size check, was 20,727,539 bytes to download and
