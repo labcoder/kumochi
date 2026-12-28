@@ -3800,7 +3800,7 @@ its row says that Retry is in Settings → Connections.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
-notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each
+notice review, nothing sent), then **Sign in…**, and **Cancel** while signing in. Each
 is an `ActionKind::SignIn` or `CancelSignIn` whose label the view chose. `Connections::rows`
 draws a control only where the account owner allows its op; at press time
 `Connections::sign_in` picks the op from the view alone and dispatches through

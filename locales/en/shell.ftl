@@ -1117,7 +1117,7 @@ onboarding-voice-check-stop = Stop
 onboarding-voice-heard = { $assistant } hears you
 onboarding-voice-check-busy = The microphone is busy. Try again in a moment.
 onboarding-ready = You’re ready
-onboarding-ready-help = Open the dock to start a conversation. You can change these choices in Settings.
+onboarding-ready-help = Open the dock to start a conversation. You can change these choices in Settings. { chat-ai-notice }
 onboarding-tour = Take a short tour
 # The short tour's tips, shown together on Welcome's last page.
 tour-home = I live in the dock, the short line on your screen. Point at it to see me.

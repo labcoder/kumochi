@@ -121,6 +121,9 @@ this window didn't ask for (another page, or no press) still closes quietly with
 
 ### The short tour
 
+Ready's existing help ends with the same AI notice as the typed composer, so a person who
+uses only voice can see it during Welcome without opening Chat.
+
 **Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
 `tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
 way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard

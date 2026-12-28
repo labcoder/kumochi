@@ -1211,6 +1211,7 @@ pub(crate) fn field(
     });
     let keyed = relinked(address, admitted, composer, editor);
     cleanup(move || editor.unmount());
+    let (spacer, notice) = composer_foot(inset);
     view().size_full().flex_col().child(offline).child(
         view()
             .flex_1()
@@ -1252,24 +1253,30 @@ pub(crate) fn field(
                             })
                             .mt(px(RING_REACH)),
                     )
-                    .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
+                    .child(spacer),
             )
-            .child(ai_notice(inset)),
+            .child(notice),
     )
 }
 
-fn ai_notice(inset: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
+fn composer_foot(inset: impl Fn() -> Points + Copy + 'static) -> (View, impl IntoElement) {
     let short = short_for_text();
-    when(
+    let gap = px(8.0);
+    let spacer = view()
+        .h(move || if short.get() { inset() } else { gap })
+        .min_h(move || if short.get() { px(RING_REACH) } else { gap })
+        .flex_shrink(1.0);
+    let notice = when(
         move || !short.get(),
         move || {
             caption(catalog().get(Text::ChatAiNotice))
                 .px(inset)
-                .pb(|| px(RING_REACH))
+                .pb(move || gap)
                 .text_center()
                 .flex_shrink_0()
         },
-    )
+    );
+    (spacer, notice)
 }
 
 /// The old field hears keys until it is made again, and a native field drops its listeners at
