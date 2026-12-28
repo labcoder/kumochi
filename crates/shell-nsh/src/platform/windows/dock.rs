@@ -9,7 +9,6 @@ use std::task::Poll;
 use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
 
-use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;

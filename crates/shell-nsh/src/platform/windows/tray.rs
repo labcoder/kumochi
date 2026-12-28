@@ -7,7 +7,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
-use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::platform::presence::{TrayIcon, TrayMenu, TrayMessage, WindowError};
 use nsh_core::element::Owner;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -352,7 +351,7 @@ pub(super) mod tests {
     #[test]
     fn a_new_trays_menu_checks_nothing_and_an_offer_enables_retry() {
         let state = TrayState::new();
-        let menu = state.menu(None);
+        let menu = state.menu(MenuShows::default());
         let open = format!("Open {}", kumochi_protocol::constants::DISPLAY_NAME);
         assert_eq!(menu.open, Some(open.as_str()));
         assert_eq!(menu.settings, Some("Settings"));
@@ -360,10 +359,10 @@ pub(super) mod tests {
         assert_eq!(menu.retry, None);
         assert_eq!((menu.position, menu.retry_enabled), (usize::MAX, false));
         assert!(!state.offer(Some(1)), "no icon, so nothing to offer it in");
-        assert!(state.menu(None).retry_enabled);
-        assert_eq!(state.menu(None).retry, Some("Retry"));
+        assert!(state.menu(MenuShows::default()).retry_enabled);
+        assert_eq!(state.menu(MenuShows::default()).retry, Some("Retry"));
         assert!(!state.offer(None));
-        assert!(!state.menu(None).retry_enabled, "withdrawn");
+        assert!(!state.menu(MenuShows::default()).retry_enabled, "withdrawn");
     }
 
     #[test]
@@ -494,12 +493,12 @@ pub(super) mod tests {
         binding::watch(natives);
         let first = Ticket::new(3);
         assert!(
-            !state.queue_menu(proxy.0, first, [10, 20], None),
+            !state.queue_menu(proxy.0, first, [10, 20], MenuShows::default()),
             "no installed icon"
         );
         state.install(proxy.0);
-        assert!(state.queue_menu(proxy.0, first, [10, 20], None));
-        assert!(!state.queue_menu(proxy.0, Ticket::new(4), [30, 40], None));
+        assert!(state.queue_menu(proxy.0, first, [10, 20], MenuShows::default()));
+        assert!(!state.queue_menu(proxy.0, Ticket::new(4), [30, 40], MenuShows::default()));
         state.forget(Some(proxy.0));
         assert!(matches!(
             heard.try_recv(),
@@ -523,7 +522,7 @@ pub(super) mod tests {
         let other = TrayState::new();
         other.install(proxy.0);
         let second = Ticket::new(4);
-        assert!(other.queue_menu(proxy.0, second, [30, 40], None));
+        assert!(other.queue_menu(proxy.0, second, [30, 40], MenuShows::default()));
         other.tray.get().expect("installed").forget();
         tick(&other);
         assert!(matches!(
