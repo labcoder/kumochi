@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kumochi_protocol::constants::{self, ProductIdentity};
-use kumochi_protocol::update::{Answer, File, MAX_BYTES, Refusal};
+use kumochi_protocol::update::{Answer, File, MAX_BYTES, Refusal, unhex};
 use reqwest::header::ACCEPT_ENCODING;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use tokio::sync::watch;
@@ -23,12 +23,10 @@ use crate::voice::download::{DownloadError, Downloader, Progress, Wanted};
 /// The most redirects one check follows.
 const MAX_REDIRECTS: usize = 5;
 
-/// The folder in the profile's data that holds a newer version until it is installed.
+/// The folder in the profile's data that holds a newer version until it is installed: the file
+/// is [`platform::UPDATE_FILE`] in a folder named by its SHA-256, so what is there is always
+/// part of the file the name says.
 pub(crate) const FOLDER: &str = "updates";
-
-/// Where in that folder a downloaded version is, as a folder and a file name. This build's own
-/// names, so nothing an answer says names a path.
-pub(crate) const HELD: (&str, &str) = ("download", platform::UPDATE_FILE);
 
 /// Where this copy asks for a newer version: [`constants::UPDATE_SOURCE`], read once.
 #[derive(Clone, Debug)]
@@ -179,9 +177,9 @@ impl Source {
         Ok(file)
     }
 
-    /// Fetches `file`, which an admitted answer named for this computer, to [`HELD`] in
-    /// `folder`, going on from what an earlier try left there. A file over `most` bytes isn't
-    /// asked for at all.
+    /// Fetches `file`, which an admitted answer named for this computer, into its own folder in
+    /// `folder`, going on from what an earlier try left of it. Other files' folders are removed
+    /// first. A file over `most` bytes isn't asked for at all.
     pub(crate) async fn download(
         &self,
         folder: PathBuf,
@@ -192,9 +190,20 @@ impl Source {
         if file.size > most {
             return Err(DownloadError::Size);
         }
+        // The folder's name is 64 hex digits or nothing is fetched: no answer steers a path.
+        if unhex::<32>(file.sha256.as_bytes()).is_none() {
+            return Err(DownloadError::Hash);
+        }
+        for other in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if other.file_name() != *file.sha256
+                && let Err(error) = platform::remove_model_entry(&other.path())
+            {
+                tracing::warn!(?error, "an earlier update's file wasn't removed");
+            }
+        }
         let wanted = Wanted {
-            dir: HELD.0,
-            name: HELD.1,
+            dir: &file.sha256,
+            name: platform::UPDATE_FILE,
             url: &file.url,
             bytes: file.size,
             sha256: &file.sha256,

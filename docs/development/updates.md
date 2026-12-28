@@ -126,9 +126,13 @@ flowchart TD
   its way are ended, and `CheckForUpdates` is refused, because the approved privacy sentence
   allows only a check the person can switch off. A file that can't be read counts as off.
 - **Quit and Delete everything** end a check that is asking and a download on its way as they
-  begin. No check starts while Delete everything is under way or once shutdown has begun, so
-  nothing of updates reaches out or writes to the profile after either. An erase that couldn't
-  go through lets the next check start, five minutes later.
+  begin, and no check starts while Delete everything is under way or once shutdown has begun.
+  So nothing of updates reaches out, and no file of a download is written, after either. What
+  an answer left to keep (`[update]` in `config.toml`) is a settings save like any other: one
+  already accepted may still finish before the profile is handed over, under the profile's
+  lock. When Delete everything ended a check or a download, the shell is told at once that
+  none is on its way, and the next check is five minutes away, for an erase that doesn't go
+  through.
 - **What is kept.** `[update] serial`, `checked` and `newer` in `config.toml`: the highest
   serial accepted, when an answer was last read, and the version the last answer offered this
   computer. The serial is what `Answer::open` is given next time, so a replay stays refused
@@ -153,10 +157,13 @@ When an admitted answer offers this computer a newer version and the switch is o
 fetches the file the answer names. Nothing else starts a download, and nothing is fetched with
 the switch off.
 
-- **Where it is kept.** `updates/download/` in the profile's data folder, as `Setup.exe` on
-  Windows and `app.zip` on the Mac, with `.part` after the name until it is whole. The names are
-  the build's own, so nothing an answer says names a path. Delete everything removes the folder
-  with the rest of the profile.
+- **Where it is kept.** In `updates/` in the profile's data folder, in a folder named by the
+  file's SHA-256, as `Setup.exe` on Windows and `app.zip` on the Mac, with `.part` after the
+  name until it is whole. The file's name is the build's own, and the folder's is 64 hex digits
+  or nothing is fetched, so nothing an answer says steers a path. What is in a folder is always
+  part of the file its name says: a file cut short never becomes the start of another. When a
+  fetch starts, every other folder there is removed. Delete everything removes `updates/` with
+  the rest of the profile.
 - **Where a request may go.** The file's address and every redirect follow the check's rule:
   HTTPS without credentials, a listed host, the port the answer's address uses. The request has
   `User-Agent: Kumochi`, `Accept-Encoding: identity` and, when it goes on from a part, `Range`.
@@ -173,12 +180,17 @@ the switch off.
 | How it ends | `UpdateDownload` | What is kept | Tried again |
 |---|---|---|---|
 | Whole, with the answer's size and SHA-256 | `Ready` | The file | No need |
-| Another size or SHA-256, or over the limit | `Refused` | Nothing: what arrived is deleted | Not for that version while the brain runs |
+| Another size or SHA-256, or over the limit | `Refused` | Nothing: what arrived is deleted | Not while the answers offer that file and the brain runs |
 | No room on the disk | `NoSpace` | Nothing was asked for | With the next answer that offers it |
 | Anything else: the connection, the host's refusal, an address off the list | `Cut` | What arrived | With the next answer that offers it |
 
 - **The next answer that offers it** is the next daily check, a pressed check, or the first
   check after a start. Turning the switch back on puts the next check `first_check_s` away.
+- **A download and its result belong to the file the last answer offered:** its address, size
+  and SHA-256. An answer that offers another file, also under the same version, ends a
+  download on its way, forgets where the older file stood and starts on the new one. An answer
+  that offers none does the same and starts nothing. So "ready" is only ever said of the file
+  offered now.
 - **The switch off** ends a download at once and keeps what arrived. A file that is already
   whole stays ready, and About says then that it installs only when the person chooses.
 - **After a start** the brain doesn't know where the file stands until that first check has

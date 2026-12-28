@@ -62,7 +62,7 @@ pub(crate) struct Server {
     pub(crate) requests: async_mpsc::UnboundedReceiver<String>,
     pub(crate) accepted: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    release: mpsc::Sender<()>,
+    pub(crate) release: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
 }
 

@@ -45,9 +45,12 @@ pub(super) struct Updates {
     state: UpdateState,
     /// The last check the person pressed for brought no answer.
     failed: bool,
-    /// The newer version's file on its way.
+    /// The file the last answer offered this computer. The two below are about this file and
+    /// no other.
+    offer: Option<File>,
+    /// Its download on its way.
     download: Option<Download>,
-    /// Where that file stands once nothing is on its way.
+    /// Where it stands once nothing is on its way.
     file: UpdateDownload,
 }
 
@@ -132,6 +135,7 @@ impl Updates {
             check: None,
             state,
             failed: false,
+            offer: None,
             download: None,
             file: UpdateDownload::None,
         };
@@ -178,16 +182,14 @@ impl Updates {
     }
 
     /// Ends a check that is asking and a download on its way, as Quit and Delete everything
-    /// do. What a download left on disk stays.
-    pub(super) fn stop(&mut self) {
-        if let Some((check, _)) = self.check.take() {
-            check.abort();
-        }
-        self.download = None;
+    /// do, and says whether there was either. What a download left on disk stays.
+    pub(super) fn stop(&mut self) -> bool {
+        let asking = self.check.take().map(|(check, _)| check.abort());
+        asking.is_some() | self.download.take().is_some()
     }
 
     /// Starts fetching `file`, the newer version an answer offered this computer, unless it's
-    /// on its way already or what came for this version wasn't what the answer named.
+    /// on its way already or what came for it wasn't what the answer named.
     fn fetch(&mut self, file: &File) {
         let Some(source) = self.source.clone() else {
             return;
@@ -289,7 +291,11 @@ impl Brain {
                     newer: offered.map(|_| answer.version.clone()),
                 };
                 let update = &mut self.update;
-                if state.newer != update.state.newer {
+                // Another file, or none: the last one's download and where it stood aren't
+                // this one's, whatever the version is called.
+                if offered != update.offer.as_ref() {
+                    update.offer = offered.cloned();
+                    update.download = None;
                     update.file = UpdateDownload::None;
                 }
                 update.state = state.clone();
@@ -314,7 +320,7 @@ impl Brain {
     }
 
     /// The download ended. A file that is whole and passed its check stays; one that isn't what
-    /// the answer named is already deleted, and that version isn't fetched again.
+    /// the answer named is already deleted, and that file isn't fetched again.
     fn update_downloaded(
         &mut self,
         result: Result<(), DownloadError>,
@@ -347,13 +353,29 @@ impl Brain {
         self.tell_update(link)
     }
 
+    /// Delete everything is fenced: a check that is asking and a download on its way end. When
+    /// there was either, the shell hears where updates stand now, and the next check is
+    /// `first_check` away for an erase that doesn't go through.
+    pub(super) fn fence_updates(&mut self) -> Option<ControlToShell> {
+        if !self.update.stop() {
+            return None;
+        }
+        self.update.wait(self.update.tuning.first_check);
+        self.update_view()
+    }
+
     /// Tells the shell where this copy stands, when it updates itself.
     pub(super) fn tell_update(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        match (link, self.update_view()) {
+            (Some(link), Some(view)) => link.control(&view),
+            _ => Ok(()),
+        }
+    }
+
+    fn update_view(&self) -> Option<ControlToShell> {
         let update = &self.update;
-        let (Some(link), Some(source)) = (link, &update.source) else {
-            return Ok(());
-        };
-        link.control(&ControlToShell::Update(UpdateView {
+        let source = update.source.as_ref()?;
+        Some(ControlToShell::Update(UpdateView {
             automatic: self.config.auto_update(),
             checked: update.state.checked,
             newer: update.state.newer.as_ref().map(Version::to_string),

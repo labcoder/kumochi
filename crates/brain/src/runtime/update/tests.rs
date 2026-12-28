@@ -2,7 +2,7 @@
 //! on `127.0.0.1:0`.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use kumochi_protocol::message::{
     ControlToShell, ErrorKey, SettingsOp, UpdateCheck, UpdateDownload, UpdateView,
 };
-use kumochi_protocol::update::Version;
+use kumochi_protocol::update::{File, Version};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, timeout};
 
@@ -487,11 +487,10 @@ async fn fetched(
     }
 }
 
-/// Waits until the unfinished file in `scratch` holds `arrived`.
-async fn arrived(scratch: &Scratch, arrived: &[u8]) {
-    let part = held(scratch).1;
+/// Waits until the unfinished file `part` holds `arrived`.
+async fn arrived(part: &Path, arrived: &[u8]) {
     timeout(BOUND, async {
-        while std::fs::read(&part).ok().as_deref() != Some(arrived) {
+        while std::fs::read(part).ok().as_deref() != Some(arrived) {
             tokio::time::sleep(QUIET / 10).await;
         }
     })
@@ -543,7 +542,7 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         fetched(&mut brain, &mut link, &mut frames).await,
         with(known(), UpdateDownload::Ready)
     );
-    let whole = held(&scratch).0;
+    let whole = held(&scratch, b"a newer version").0;
     assert_eq!(std::fs::read(&whole).expect("the file"), b"a newer version");
 
     restart(&mut brain, NOW + 60);
@@ -702,7 +701,8 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
     let known = || shown(Some(NOW), Some("9.0.0"), UpdateCheck::Idle);
 
     pressed(&mut brain, &mut link, &mut frames).await;
-    arrived(&scratch, b"abc").await;
+    let part = held(&scratch, b"abcdef").1;
+    arrived(&part, b"abc").await;
     let fetching = |brain: &Brain| {
         let download = brain.update.download.as_ref().expect("a download");
         download.task.abort_handle()
@@ -716,7 +716,9 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
     assert_eq!(told(&mut frames).pop(), Some(ControlToShell::Update(off)));
     assert!(brain.update.download.is_none());
     ended(&task).await;
-    assert_eq!(std::fs::read(held(&scratch).1).expect("kept"), b"abc");
+    // The server has shown what it had to; a reply it holds must not outwait its patience.
+    drop(server);
+    assert_eq!(std::fs::read(&part).expect("kept"), b"abc");
     assert!(brain.update.due.0 > Instant::now() + DAY - BOUND);
     change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(true)).await;
     assert!(
@@ -724,7 +726,6 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
         "the day is waited out"
     );
     brain.close().await;
-    drop(server);
 
     let ways: [fn(Brain) -> Closing; 2] =
         [Brain::close, |brain| brain.quit(Instant::now() + BOUND)];
@@ -734,37 +735,176 @@ async fn the_switch_off_and_quit_end_a_download_and_keep_what_arrived() {
         let mut brain = updating(&scratch, source(&server), Duration::ZERO);
         let mut link = Link::new(&out, &queue, &ready, &mut tap);
         pressed(&mut brain, &mut link, &mut frames).await;
-        arrived(&scratch, b"abc").await;
+        let part = held(&scratch, b"abcdef").1;
+        arrived(&part, b"abc").await;
         let task = fetching(&brain);
         // As far as its first wait: by then nothing of updates is left running.
         let mut closing = way(brain);
         let waits = std::future::poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx).is_pending()));
         assert!(waits.await, "shutdown waits for the store");
         ended(&task).await;
+        drop(server);
         closing.await;
-        assert_eq!(std::fs::read(held(&scratch).1).expect("kept"), b"abc");
+        assert_eq!(std::fs::read(&part).expect("kept"), b"abc");
     }
 }
 
-/// A file that wasn't what the answer named isn't fetched again while the answers offer that
-/// version, and the next version is. Without the reset in `update_checked` one wrong file would
-/// end every later download too.
+/// The answer for `version` as a check would bring it, offering `file`.
+fn brought(serial: u64, version: &str, file: Option<&File>) -> Event {
+    let signed = file.map_or_else(
+        || answer(serial, version),
+        |file| offer(serial, version, file),
+    );
+    let (_, body) = signed.split_once('\n').expect("a signature line");
+    let answer = serde_json::from_str(body).expect("an answer");
+    Event::Checked(Ok(answer), Asked::Daily)
+}
+
+/// A download and where a file stands belong to the file the last answer offered. The same
+/// file offered again changes nothing: a wrong one isn't fetched again, and one on its way goes
+/// on. Another file, also under the same version, starts its own download and ends the older
+/// one; an offer withdrawn ends it and forgets where the file stood. Without the `offer` test
+/// in `update_checked` an older file's download would be called ready under the newer one.
 #[tokio::test]
-async fn a_wrong_file_is_fetched_again_only_for_another_version() {
-    let scratch = Scratch::new("update-another");
+async fn a_download_belongs_to_the_file_the_last_answer_offered() {
+    let scratch = Scratch::new("update-offer");
     let closed = source(&Server::start(vec![]));
     let mut brain = updating(&scratch, closed, DAY);
-    brain.update.state = kept(4, Some("9.0.0"));
-    brain.update.file = UpdateDownload::Refused;
-    for (version, fetched) in [("9.0.0", false), ("9.0.1", true)] {
-        let signed = answer(5, version);
-        let (_, body) = signed.split_once('\n').expect("a signature line");
-        let offered = serde_json::from_str(body).expect("an answer");
+    let address = "https://example.test/file".parse().expect("address");
+    let (wrong, other) = (named(&address, b"wrong"), named(&address, b"other"));
+    let offered = |brain: &mut Brain, version, file| {
         brain
-            .update_event(Event::Checked(Ok(offered), Asked::Daily), None)
+            .update_event(brought(5, version, file), None)
             .expect("handled");
-        assert_eq!(brain.update.download.is_some(), fetched, "{version}");
-    }
+    };
+    brain.update.offer = Some(wrong.clone());
+    brain.update.file = UpdateDownload::Refused;
+    offered(&mut brain, "9.0.0", Some(&wrong));
+    assert!(brain.update.download.is_none(), "a wrong file again");
+    offered(&mut brain, "9.0.0", Some(&other));
+    assert!(brain.update.download.is_some(), "other bytes");
+
+    let (_progress, shown) = watch::channel(Progress {
+        phase: FetchPhase::Downloading,
+        done: 0,
+        total: 1,
+    });
+    let task = tokio::spawn(std::future::pending());
+    let older = task.abort_handle();
+    brain.update.download = Some(Download {
+        task,
+        progress: shown,
+    });
+    offered(&mut brain, "9.0.1", Some(&other));
+    tokio::time::sleep(QUIET / 10).await;
+    assert!(!older.is_finished(), "ended while its file is offered");
+    brain.update.file = UpdateDownload::Ready;
+    offered(&mut brain, "0.0.1", None);
+    ended(&older).await;
+    let update = &brain.update;
+    assert!(update.download.is_none() && update.offer.is_none());
+    assert_eq!(update.file, UpdateDownload::None, "an offer withdrawn");
+    brain.close().await;
+}
+
+/// The reviewer's two orders with real files. A newer file offered while an older one's
+/// download is on its way: the older download ends and the newer file is told ready under its
+/// own name. Then the same version with other bytes, switched off midway: nothing is called
+/// ready, since the file that was isn't the one offered now.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn ready_is_said_only_of_the_file_offered_now() {
+    let stalled = |body: &str| Reply {
+        wire: format!("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n{body}")
+            .into_bytes(),
+        hold: true,
+    };
+    let server = Server::start_with(|base| {
+        let older = named(&base.join("file").expect("address"), b"abcdef");
+        let offered = served(&offer(4, "9.0.0", &older));
+        vec![offered, stalled("abc"), served("uvwxyz"), stalled("123")]
+    });
+    let scratch = Scratch::trusted("update-offered-now");
+    let mut brain = updating(&scratch, source(&server), Duration::ZERO);
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let address = server.base.join("file").expect("address");
+
+    pressed(&mut brain, &mut link, &mut frames).await;
+    arrived(&held(&scratch, b"abcdef").1, b"abc").await;
+    let download = brain.update.download.as_ref().expect("a download");
+    let older = download.task.abort_handle();
+    let newer = named(&address, b"uvwxyz");
+    brain
+        .update_event(brought(5, "9.0.1", Some(&newer)), Some(&mut link))
+        .expect("handled");
+    settle(&mut brain, &mut link).await;
+    ended(&older).await;
+    // The server lets go of the reply it held and answers the newer download.
+    server.release.send(()).expect("the server waits");
+    assert_eq!(
+        fetched(&mut brain, &mut link, &mut frames).await,
+        with(
+            view(Some(NOW), Some("9.0.1"), UpdateCheck::Idle),
+            UpdateDownload::Ready
+        )
+    );
+    let whole = held(&scratch, b"uvwxyz").0;
+    assert_eq!(std::fs::read(whole).expect("the file"), b"uvwxyz");
+
+    let other = named(&address, b"123456");
+    brain
+        .update_event(brought(6, "9.0.1", Some(&other)), Some(&mut link))
+        .expect("handled");
+    settle(&mut brain, &mut link).await;
+    arrived(&held(&scratch, b"123456").1, b"123").await;
+    drop(server);
+    change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(false)).await;
+    let off = UpdateView {
+        automatic: false,
+        ..shown(Some(NOW), Some("9.0.1"), UpdateCheck::Idle)
+    };
+    assert_eq!(told(&mut frames).pop(), Some(ControlToShell::Update(off)));
+    brain.close().await;
+}
+
+/// Delete everything, once fenced, tells the shell that the download it ended is no longer on
+/// its way, and puts the next check `first_check` away, so an erase that is refused doesn't
+/// leave a dead progress line and a day's wait. With nothing to end it says nothing and leaves
+/// the day's wait alone.
+#[tokio::test]
+async fn a_fenced_delete_everything_tells_what_it_ended_and_checks_again_soon() {
+    let scratch = Scratch::new("update-fence-told");
+    let closed = source(&Server::start(vec![]));
+    let mut brain = updating(&scratch, closed, Duration::from_mins(5));
+    brain.update.wait(DAY);
+    let (_progress, shown) = watch::channel(Progress {
+        phase: FetchPhase::Downloading,
+        done: 1,
+        total: 2,
+    });
+    let task = tokio::spawn(std::future::pending());
+    let fetching = task.abort_handle();
+    brain.update.download = Some(Download {
+        task,
+        progress: shown,
+    });
+
+    let told = brain.fence_updates();
+    assert_eq!(told, Some(view(None, None, UpdateCheck::Idle)));
+    ended(&fetching).await;
+    assert!(brain.update.due.0 <= Instant::now() + Duration::from_mins(5));
+
+    brain.update.wait(DAY);
+    assert_eq!(brain.fence_updates(), None, "nothing was ended");
+    assert!(brain.update.due.0 > Instant::now() + DAY - BOUND);
     brain.close().await;
 }
 
@@ -840,12 +980,14 @@ async fn delete_everything_ends_a_check_that_is_asking() {
     let effects = brain.erase_profile(1, crate::erase::Models::Keep);
     assert!(
         matches!(
-            effects.last(),
-            Some(crate::runtime::Effect::Store(
-                crate::runtime::StoreOp::EraseAdmits { .. }
-            ))
+            effects.as_slice(),
+            [
+                ..,
+                crate::runtime::Effect::Store(crate::runtime::StoreOp::EraseAdmits { .. }),
+                crate::runtime::Effect::Control(ControlToShell::Update(_)),
+            ]
         ),
-        "the erase is fenced and sent to the store, not {effects:?}"
+        "the erase is fenced and the shell told, not {effects:?}"
     );
     assert!(brain.update.check.is_none());
     ended(&asking).await;

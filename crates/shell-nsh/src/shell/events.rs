@@ -660,7 +660,7 @@ pub(crate) enum Next {
     /// The richest backdrop the system can draw changed.
     Drawable(Backdrop),
     /// What the app window shows changed.
-    Screen(Screen),
+    Screen(Box<Screen>),
     Connections(Box<connections::Projection>),
     CopyConnectionCode(connections::Challenge),
     Microphone(voice_settings::Work),

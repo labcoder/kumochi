@@ -341,7 +341,7 @@ impl Shell {
             update: self.prefs.update().cloned().map(std::sync::Arc::new),
         };
         self.screen = screen.clone();
-        self.owed.push(Owed::Next(Next::Screen(screen)));
+        self.owed.push(Owed::Next(Next::Screen(Box::new(screen))));
     }
 
     fn general_display(&self) -> GeneralDisplay {

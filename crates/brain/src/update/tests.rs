@@ -12,7 +12,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use url::Url;
 
-use super::{CheckError, FOLDER, HELD, Source, system};
+use super::{CheckError, FOLDER, Source, system};
+use crate::platform::UPDATE_FILE;
 use crate::test_support::Scratch;
 pub(crate) use crate::voice::download::tests::{Reply, Server};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
@@ -34,18 +35,22 @@ pub(crate) fn answer(serial: u64, version: &str) -> String {
     offer(serial, version, &file)
 }
 
-/// What an answer says of the file `body` at `url`.
-pub(crate) fn named(url: &Url, body: &[u8]) -> File {
-    let sha256 = Sha256::digest(body)
+/// The SHA-256 of `body` in lowercase hex.
+fn sha256(body: &[u8]) -> String {
+    Sha256::digest(body)
         .iter()
         .fold(String::new(), |mut hex, byte| {
             write!(hex, "{byte:02x}").expect("writing to a string");
             hex
-        });
+        })
+}
+
+/// What an answer says of the file `body` at `url`.
+pub(crate) fn named(url: &Url, body: &[u8]) -> File {
     File {
         url: url.to_string(),
         size: u64::try_from(body.len()).expect("a length"),
-        sha256,
+        sha256: sha256(body),
     }
 }
 
@@ -231,10 +236,13 @@ async fn fetch(
         .await
 }
 
-/// Where a fetched file is in `scratch`, and where its unfinished part is.
-pub(crate) fn held(scratch: &Scratch) -> (PathBuf, PathBuf) {
-    let dir = scratch.dir().join(FOLDER).join(HELD.0);
-    (dir.join(HELD.1), dir.join(format!("{}.part", HELD.1)))
+/// Where the fetched file `body` is in `scratch`, and where its unfinished part is.
+pub(crate) fn held(scratch: &Scratch, body: &[u8]) -> (PathBuf, PathBuf) {
+    let dir = scratch.dir().join(FOLDER).join(sha256(body));
+    (
+        dir.join(UPDATE_FILE),
+        dir.join(format!("{UPDATE_FILE}.part")),
+    )
 }
 
 /// A download cut short keeps what arrived, and the next try asks only for the rest, with a
@@ -256,7 +264,7 @@ async fn a_cut_download_goes_on_from_what_arrived_and_a_whole_file_asks_nothing(
     let scratch = Scratch::trusted("update-resumed");
     let source = source(&server);
     let file = named(&server.base.join("file").expect("address"), b"abcdef");
-    let (whole, part) = held(&scratch);
+    let (whole, part) = held(&scratch, b"abcdef");
 
     let cut = fetch(&source, &scratch, &file, 6).await;
     assert_eq!(cut, Err(DownloadError::Transport));
@@ -286,10 +294,43 @@ async fn a_cut_download_goes_on_from_what_arrived_and_a_whole_file_asks_nothing(
     assert_eq!(server.accepted.load(Ordering::SeqCst), 2, "asked again");
 }
 
+/// A file cut short doesn't spoil the next one offered: each file has a folder named by its
+/// own SHA-256, so the newer one starts from nothing, and the older one's folder is removed.
+/// Under one shared name the newer file would go on from the older one's bytes, fail its check
+/// and be called wrong.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_file_cut_short_does_not_spoil_the_next_one_offered() {
+    let mut server = Server::start(vec![
+        Reply::raw("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nxyz"),
+        served("abcdef"),
+    ]);
+    let scratch = Scratch::trusted("update-next");
+    let source = source(&server);
+    let address = server.base.join("file").expect("address");
+    let older = fetch(&source, &scratch, &named(&address, b"xyzuvw"), 6).await;
+    assert_eq!(older, Err(DownloadError::Transport));
+    let left = held(&scratch, b"xyzuvw").1;
+    assert_eq!(std::fs::read(&left).expect("what arrived"), b"xyz");
+
+    let newer = fetch(&source, &scratch, &named(&address, b"abcdef"), 6).await;
+    assert_eq!(newer, Ok(()));
+    let whole = held(&scratch, b"abcdef").0;
+    assert_eq!(std::fs::read(whole).expect("the file"), b"abcdef");
+    assert!(!left.exists(), "the older file's part stays");
+    let asked: Vec<String> = std::iter::from_fn(|| server.requests.try_recv().ok()).collect();
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[1].to_lowercase().contains("range:"), "{}", asked[1]);
+}
+
 /// Every way a download ends without a file, and nothing of it is kept where what came isn't
 /// what the answer named: other bytes, another length. A file over the limit, a disk without
-/// room for it twice over and an address off the list aren't asked for at all, and a redirect
-/// off the list isn't followed.
+/// room for it twice over, an address off the list and a hash that isn't one aren't asked for
+/// at all, and a redirect off the list isn't followed.
 #[tokio::test]
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
@@ -311,7 +352,7 @@ async fn a_file_that_is_not_what_the_answer_named_is_not_kept_or_not_asked_for()
         let file = named(&server.base.join("file").expect("address"), b"abcdef");
         let result = fetch(&source(&server), &scratch, &file, 6).await;
         assert_eq!(result, Err(error));
-        let (whole, part) = held(&scratch);
+        let (whole, part) = held(&scratch, b"abcdef");
         let part = std::fs::read(part).unwrap_or_default();
         assert!(!whole.exists() && part.is_empty(), "kept after {error:?}");
         assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
@@ -331,10 +372,19 @@ async fn a_file_that_is_not_what_the_answer_named_is_not_kept_or_not_asked_for()
         url: file.url.replace("127.0.0.1", "localhost"),
         ..file.clone()
     };
+    // A hash that isn't 64 hex digits would name a folder of the answer's choosing.
+    let steering = File {
+        sha256: format!("{}x", "../".repeat(21)),
+        ..file.clone()
+    };
     let unasked = [
         (
             fetch(&source, &scratch, &file, 5).await,
             DownloadError::Size,
+        ),
+        (
+            fetch(&source, &scratch, &steering, 6).await,
+            DownloadError::Hash,
         ),
         (
             fetch(&full, &scratch, &file, 6).await,
