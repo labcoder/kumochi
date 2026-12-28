@@ -24,7 +24,8 @@ use kumochi_protocol::message::{
     HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
     SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UpdateView, UserError, VoicePreviewAction,
+    VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -170,6 +171,11 @@ pub enum LinkEvent {
     LocalServer {
         generation: u64,
         saved: Option<LocalServerView>,
+    },
+    /// Where this copy stands with updates, from a brain whose copy updates itself.
+    Update {
+        generation: u64,
+        view: UpdateView,
     },
     /// What the server at `address` lists, or why that wasn't read.
     LocalModels {
@@ -4289,6 +4295,14 @@ fn watch<const SCOPED: bool>(
             Ok(Some(ControlToShell::LocalServer(saved))) => {
                 if events
                     .send_blocking(LinkEvent::LocalServer { generation, saved })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::Update(view))) => {
+                if events
+                    .send_blocking(LinkEvent::Update { generation, view })
                     .is_err()
                 {
                     return;

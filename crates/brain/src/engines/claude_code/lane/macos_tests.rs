@@ -52,6 +52,7 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
     };
     let call = Call {
         generation: 0,
+        run: Run::new,
         stdio: Stdio::Piped,
         cap: 0,
         deadline: Duration::from_millis(50),
@@ -89,6 +90,7 @@ fn a_missing_program_leaves_the_lane_open_for_retry() {
     };
     let call = Call {
         generation: 0,
+        run: Run::new,
         stdio: Stdio::Piped,
         cap: super::VERSION_CAP,
         deadline: super::DEADLINE,

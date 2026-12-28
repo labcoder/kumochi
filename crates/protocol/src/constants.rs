@@ -22,8 +22,8 @@ pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
 /// Where Kumochi's user guide is published.
 pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
 
-/// Keep the draft and the crash offer off until the mailbox accepts reports.
-pub const REPORTS_ENABLED: bool = false;
+/// Whether About offers a report draft and Chat offers one after a crash.
+pub const REPORTS_ENABLED: bool = true;
 
 /// The only recipient of an About problem report draft.
 pub const SUPPORT_ADDRESS: &str = "support@kumochi.ai";
@@ -136,12 +136,45 @@ pub struct ProductIdentity {
     pub seal_container: &'static str,
     /// The SVG drawing worker's `AppContainer` profile.
     pub svg_container: &'static str,
+    /// The Ed25519 keys whose signature makes an update answer this edition's
+    /// ([`crate::update`]); either one does, so a lost key strands no copy.
+    pub update_keys: &'static [crate::update::PublicKey],
+}
+
+/// Where a copy that updates itself asks for a newer version, and where it may go from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateSource {
+    /// The one address every copy fetches the signed answer from.
+    pub answer: &'static str,
+    /// The page where a person gets the latest version themselves.
+    pub page: &'static str,
+    /// The only hosts the answer, a file it names and every redirect on the way may be on.
+    pub hosts: &'static [&'static str],
+}
+
+/// Who updates this copy, fixed when it is built: itself, from this source, or with `None`
+/// not Kumochi. A copy with `None` holds no check, no download, no switch and no address.
+/// Pending (OSC-785): until the address is settled that is every copy.
+pub const UPDATE_SOURCE: Option<UpdateSource> = None;
+
+/// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
+/// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
+const REHEARSAL_UPDATE_KEYS: [crate::update::PublicKey; 2] = [
+    update_key(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+    update_key(b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+];
+
+const fn update_key(hex: &[u8]) -> crate::update::PublicKey {
+    match crate::update::unhex(hex) {
+        Some(key) => key,
+        None => panic!("an update key is 64 lowercase hex digits"),
+    }
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
-/// and its `AppContainer` prefix, so each edition spells its name once.
+/// and its `AppContainer` prefix, so each edition spells its name once, and gives it its update keys.
 macro_rules! identity {
-    ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
+    ($name:literal, $prefix:literal, $app_id:literal, $container:literal, $keys:expr) => {
         ProductIdentity {
             display_name: $name,
             data_dir: $name,
@@ -154,20 +187,23 @@ macro_rules! identity {
             voice_container: concat!($container, ".Voice"),
             seal_container: concat!($container, ".Seal"),
             svg_container: concat!($container, ".Svg"),
+            update_keys: $keys,
         }
     };
 }
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi");
+    /// Its update keys are pending (OSC-785): until they're here, no answer is Kumochi's.
+    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi", &[]);
 
     /// Isolated development namespaces.
     pub const DEV: Self = identity!(
         "Kumochi Dev",
         "kumochi-dev",
         "ai.kumochi.dev.shell",
-        "KumochiDev"
+        "KumochiDev",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// The gate tools' own namespaces (OSC-680), so a gate run never touches either real identity.
@@ -177,7 +213,8 @@ impl ProductIdentity {
         "Kumochi Gate",
         "kumochi-gate",
         "ai.kumochi.gate.shell",
-        "KumochiGate"
+        "KumochiGate",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// Names used by the running app, unchanged from the profile-dependent aliases.
@@ -200,17 +237,47 @@ const _: () = {
 };
 
 const fn require_bundle_identity(expected: ProductIdentity) {
-    let expected = expected.object_prefix.as_bytes();
-    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
-    let mut matched = 0;
-    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
-    {
-        matched += 1;
-    }
     assert!(
-        matched == expected.len() && matched == active.len(),
+        ProductIdentity::ACTIVE.is(expected),
         "macOS bundle edition does not match the compiled product identity"
     );
+}
+
+impl ProductIdentity {
+    /// Whether this is the edition `other`, for constants: each edition has its own prefix.
+    const fn is(self, other: Self) -> bool {
+        let (own, other) = (
+            self.object_prefix.as_bytes(),
+            other.object_prefix.as_bytes(),
+        );
+        let mut matched = 0;
+        while matched < own.len() && matched < other.len() && own[matched] == other[matched] {
+            matched += 1;
+        }
+        matched == own.len() && matched == other.len()
+    }
+
+    /// Whether a Mac build of this edition may run the speech workers: only an arm64 debug build
+    /// of Dev, and a bundle only with the speech libraries in it (`mac-speech-libraries`). A
+    /// plain Cargo build starts no brain, so only tests ask it there. This is the one rule: the
+    /// brain starts the workers by it and the shell offers speech input by it. Each then leaves
+    /// out its own builds without them, by its own features (first light, the brain's fixtures),
+    /// and the brain also needs macOS 14.
+    #[must_use]
+    pub const fn mac_speech(self) -> bool {
+        cfg!(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            debug_assertions,
+            any(
+                not(any(
+                    feature = "mac-bundle-dev",
+                    feature = "mac-bundle-release"
+                )),
+                feature = "mac-speech-libraries"
+            )
+        )) && self.is(Self::DEV)
+    }
 }
 
 /// An edition's macOS bundle identifiers and group names.

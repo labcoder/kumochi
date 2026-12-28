@@ -6,8 +6,10 @@
 
 use std::fs::File;
 use std::io::BufReader;
+use std::path::Path;
+use std::process::Command;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::PIPE_TAP_ENV;
 use kumochi_protocol::tap;
 
@@ -15,6 +17,7 @@ use kumochi_protocol::tap;
 mod bench;
 mod check_core;
 mod check_platform_cfg;
+mod file_digest;
 #[cfg(windows)]
 mod gate;
 // The gate build is Windows-only; its folder rule is tested everywhere.
@@ -31,6 +34,8 @@ mod notices;
 mod package_windows;
 #[cfg(windows)]
 mod platform;
+#[cfg(any(windows, test))]
+mod release;
 #[cfg(any(windows, target_os = "macos"))]
 mod release_paths;
 #[cfg(test)]
@@ -43,9 +48,12 @@ mod slice2;
 mod stage_nsh;
 #[cfg(any(windows, target_os = "macos"))]
 mod symbols;
+mod update_answer;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;
+#[cfg(windows)]
+mod voice_engine;
 #[cfg(any(windows, test))]
 mod windows_imports;
 
@@ -129,7 +137,7 @@ tasks:
                     Kumochi's folder for it; only the view's state is printed; refuses
                     while any product process runs; needs the owner at the desk
   live claude-question
-                    three Claude Code questions on the dev brain's own Claude Code sign-in,
+                    two Claude Code questions on the dev brain's own Claude Code sign-in,
                     capped in code; no ChatGPT or Anthropic key model request; prints
                     counts, lengths and yes or no only; refuses while any product
                     process runs; run only when the owner starts it
@@ -169,16 +177,23 @@ tasks:
                     refuse new plain OS cfg gates outside product platform modules
   check-vendor      fail unless every crate in vendor/ is what Cargo.lock builds;
                     CI runs it so a GPUI bump can't silently drop a vendored patch
-  notices [--check] generate or check the third-party notices for the shipped Windows build
+  notices [--check] generate or check the shared Windows and Mac third-party notices
   package-windows <new-output-dir>
                     build the Windows x64 release pair and unsigned installer with NSIS
+  release --dry-run <new-output-dir>
+                    check main, version and notices, build unsigned Windows Setup,
+                    rehearse the update answer and write SHA256SUMS; publish nothing
+  voice-engine build | verify
+                    build the Windows x64 CPU speech kit from pinned sources, or verify it offline
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
                     and beside target\\{{debug,release}}\\kumochid.exe; never copies or downloads
-{mac}  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
+{mac}{}
+  pipe-dump <file>  decode a pipe recording; a debug brain writes one when
                     {PIPE_TAP_ENV} names a file
-  help              show this message"
+  help              show this message",
+        update_answer::USAGE
     )
 }
 
@@ -193,10 +208,15 @@ fn main() -> Result<()> {
         Some("check-platform-cfg") => check_platform_cfg::run(args),
         Some("check-vendor") => vendor::run(),
         Some("notices") => notices::run(args),
+        Some("update-answer") => update_answer::run(args),
         #[cfg(windows)]
         Some("package-windows") => package_windows::run(args),
         #[cfg(not(windows))]
         Some("package-windows") => bail!("package-windows requires Windows"),
+        #[cfg(windows)]
+        Some("release") => release::run(args),
+        #[cfg(not(windows))]
+        Some("release") => bail!("release --dry-run requires Windows"),
         Some("pipe-dump") => pipe_dump(
             &args
                 .next()
@@ -221,11 +241,26 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Some("voice-assets") => voice_assets::run(args),
         #[cfg(windows)]
+        Some("voice-engine") => voice_engine::run(args),
+        #[cfg(not(windows))]
+        Some("voice-engine") => bail!("voice-engine requires Windows x64"),
+        #[cfg(windows)]
         Some("input-quiet") => platform::input_session::quiet(quiet_seconds(args)?),
         #[cfg(not(windows))]
         Some("bench") => bail!("idle benchmarking requires Windows"),
         Some(other) => bail!("unknown task {other:?}\n\n{}", usage()),
     }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git").args(args).current_dir(root).output()?;
+    ensure!(
+        output.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    String::from_utf8(output.stdout).context("git output must be UTF-8")
 }
 
 #[cfg(windows)]

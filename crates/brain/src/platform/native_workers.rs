@@ -2,12 +2,12 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
-use super::{Containment, ContainmentTier, Job, Mode};
+use super::{Containment, ContainmentTier, Job, Mode, SpeechMode};
 use crate::{BrainError, config::Config, runtime::Brain};
 
 use crate::engines::claude_code::lane::{Host, Lane};
-use crate::runtime::voice::Started;
-use crate::voice::{stt::SttHandle, tts::TtsHandle};
+use crate::runtime::voice::{Speech, Started, absent};
+use crate::voice::{stt::SttHandle, supertonic::Supertonic, tts::TtsHandle};
 use crate::{runtime::claude, speech, voice};
 
 pub(crate) enum ClaudeSetting {
@@ -97,11 +97,18 @@ pub(crate) fn start(
     drop(claude);
 }
 
-pub(crate) fn late_input(job: Arc<super::HelpersJob>) -> Started<SttHandle> {
+/// The speech workers of a start whose helpers' job is made late: speech input only in
+/// [`SpeechMode::Leaf`], and Supertonic's owner.
+pub(crate) fn late_speech(mode: SpeechMode, job: Arc<super::HelpersJob>) -> Speech {
     let Ok((exe, jobs)) = super::helpers_start(job) else {
-        return crate::runtime::voice::absent();
+        return (absent(), absent());
     };
-    start_speech(&tokio::runtime::Handle::current(), &exe, &jobs)
+    let input = if mode == SpeechMode::Leaf {
+        start_speech(&tokio::runtime::Handle::current(), &exe, &jobs)
+    } else {
+        absent()
+    };
+    (input, start_supertonic(&exe, &jobs))
 }
 
 fn start_speech(
@@ -123,6 +130,38 @@ fn start_speech(
     (stt, heard)
 }
 
+/// Whether the app carries the two libraries a speech worker loads: beside the brain on Windows, in
+/// its helper's `Frameworks` on the Mac. It decides only what's offered; the worker checks the
+/// libraries themselves at each load.
+fn has_speech_libraries(exe: &Path) -> bool {
+    use kumochi_protocol::voice::{NATIVE_FILES, mac_arm64};
+
+    let Some(beside) = exe.parent() else {
+        return false;
+    };
+    if cfg!(target_os = "macos") {
+        let frameworks = beside.with_file_name("Frameworks");
+        [mac_arm64::ORT, mac_arm64::SHERPA]
+            .iter()
+            .all(|file| frameworks.join(file.name).is_file())
+    } else {
+        NATIVE_FILES
+            .iter()
+            .all(|file| beside.join(file.name).is_file())
+    }
+}
+
+/// Supertonic's owner, which starts its worker only to load the voice. Absent, so the voice isn't
+/// offered, without the libraries it needs.
+fn start_supertonic(exe: &Path, jobs: &Arc<Job>) -> Started<Supertonic> {
+    if !has_speech_libraries(exe) {
+        return absent();
+    }
+    let (reports, heard) = voice::Reports::new();
+    let owner = Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), reports, None);
+    (Some(owner), heard)
+}
+
 /// English spoken replies: a thread in the brain, with no worker process.
 pub(crate) fn start_replies(runtime: tokio::runtime::Handle) -> Started<TtsHandle> {
     let (reports, heard) = voice::Reports::new();
@@ -142,20 +181,15 @@ fn start_voice(
     jobs: &Arc<Job>,
 ) {
     use voice::Reports;
-    use voice::supertonic::Supertonic;
 
     let runtime = tokio::runtime::Handle::current();
     let input = start_speech(&runtime, exe, jobs);
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
-    let (supertonic_reports, supertonic_heard) = Reports::new();
-    let supertonic = windows_x64.then(|| {
-        Supertonic::start(
-            exe.to_path_buf(),
-            Arc::clone(jobs),
-            supertonic_reports,
-            None,
-        )
-    });
+    let supertonic = if windows_x64 {
+        start_supertonic(exe, jobs)
+    } else {
+        absent()
+    };
     let replies = start_replies(runtime);
     if brain.gpu_container_unowned(&models) {
         drop(tokio::task::spawn_blocking(
@@ -176,17 +210,35 @@ fn start_voice(
     brain.attach_voice(
         models,
         stuck,
-        (
-            input,
-            replies,
-            (gpu, gpu_heard),
-            (supertonic, supertonic_heard),
-        ),
+        (input, replies, (gpu, gpu_heard), supertonic),
         fetcher,
     );
     if windows_x64 {
         brain.find_card_voice();
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn gpu_voice_runtime() -> io::Result<bool> {
+    runtime_present(&super::windows::system_dir()?)
+}
+
+#[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "only the Windows probe can fail")]
+pub(crate) fn gpu_voice_runtime() -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(any(windows, test))]
+fn runtime_present(system: &Path) -> io::Result<bool> {
+    for name in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+        match std::fs::metadata(system.join(name)) {
+            Ok(file) if file.is_file() => {}
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The folder Claude Code's sign-in folder is made in: Kumochi's folder under the local
@@ -249,6 +301,26 @@ fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
 
 #[cfg(test)]
 #[test]
+fn the_gpu_voice_needs_only_its_three_visual_cpp_imports() {
+    #[cfg(not(windows))]
+    assert!(gpu_voice_runtime().unwrap());
+    let root = crate::test_support::Scratch::new("gpu-runtime");
+    let system = root.dir();
+    std::fs::create_dir(system).unwrap();
+    let names = ["vcruntime140_1.dll", "msvcp140.dll", "vcruntime140.dll"];
+    for name in names {
+        std::fs::write(system.join(name), b"present").unwrap();
+    }
+    assert!(runtime_present(system).unwrap());
+    for name in names {
+        std::fs::remove_file(system.join(name)).unwrap();
+        assert!(!runtime_present(system).unwrap(), "{name} missing");
+        std::fs::write(system.join(name), b"present").unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn only_job_containment_admits_native_workers() {
     use ContainmentTier::{Group, Kernel};
 
@@ -298,6 +370,52 @@ async fn requested_native_workers_refuse_without_containment() {
     }
 }
 
+/// An install would download 145 MB that nothing here can load.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[tokio::test]
+async fn the_other_languages_are_offered_only_with_both_speech_libraries() {
+    use kumochi_protocol::message::PartState;
+
+    let (folder, names) = if cfg!(windows) {
+        ("bin", ["sherpa-onnx-c-api.dll", "onnxruntime.dll"])
+    } else {
+        (
+            "Frameworks",
+            ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"],
+        )
+    };
+    let scratch = crate::test_support::Scratch::trusted("voice-libraries");
+    let models = scratch.dir().join("models");
+    drop(super::create_model_dir(&models).unwrap());
+    let exe = scratch.dir().join("bin").join("kumochid");
+    let libraries = scratch.dir().join(folder);
+    std::fs::create_dir_all(&libraries).unwrap();
+    let jobs = Arc::new(super::voice_job().unwrap());
+    for (present, offered) in [
+        (&names[..0], None),
+        (&names[..1], None),
+        (&names[..], Some(PartState::NotInstalled)),
+    ] {
+        for name in present {
+            std::fs::write(libraries.join(name), "").unwrap();
+        }
+        let mut brain = crate::test_support::brain(&scratch, "");
+        brain.attach_voice(
+            models.clone(),
+            &[],
+            (
+                absent(),
+                start_replies(tokio::runtime::Handle::current()),
+                absent(),
+                start_supertonic(&exe, &jobs),
+            ),
+            Arc::new(voice::download::Online(models.clone())),
+        );
+        assert_eq!(brain.attached_voice().multilingual, offered, "{present:?}");
+        brain.close().await;
+    }
+}
+
 #[cfg(all(test, windows))]
 #[tokio::test]
 async fn missing_speech_worker_leaves_the_windows_reply_owners_running() {
@@ -310,6 +428,9 @@ async fn missing_speech_worker_leaves_the_windows_reply_owners_running() {
     let mut brain = crate::test_support::brain(&scratch, "");
     assert!(!brain.gpu_container_unowned(&models));
     let exe = scratch.dir().join("missing.exe");
+    for file in kumochi_protocol::voice::NATIVE_FILES {
+        std::fs::write(scratch.dir().join(file.name), "").unwrap();
+    }
     let jobs = Arc::new(Job::new().unwrap());
     start_voice(&mut brain, models, &[], &exe, &jobs);
     let view = brain.attached_voice();

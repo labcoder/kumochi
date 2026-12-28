@@ -183,8 +183,8 @@ run: there's no list of versions.
   the text guard closes on any stop without reading the block index.
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
   `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and `CLAUDE_CODE_TMPDIR` point at Kumochi's own
-  folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA` and
-  `LOCALAPPDATA` (see Connect below). `ANTHROPIC_CONFIG_DIR` is `appdata\Anthropic` in
+  folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA`,
+  `LOCALAPPDATA`, `TEMP` and `TMP` (see Connect below). `ANTHROPIC_CONFIG_DIR` is `appdata\Anthropic` in
   Kumochi's folder for every entry point, `auth login` included: a Console sign-in without an
   API key keeps an Anthropic profile there instead of `.credentials.json`, and by default that
   store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
@@ -205,13 +205,13 @@ run: there's no list of versions.
   `SystemDrive` and `PATH` come from the OS (`platform::system_env`): `PATH` is the system folder
   then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. The Windows
   test sets a known parent `PATH` in an isolated test process rather than relying on Cargo's
-  test-executable layout. `auth login` gets the same environment, and Kumochi sets no `BROWSER`.
-  Claude Code's opener runs as a child of the launch, so it inherits this environment and the
-  brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
-  `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
+  test-executable layout. `auth login` gets the same values, and Kumochi sets no `BROWSER`:
+  Claude Code opens the sign-in page itself, with `rundll32 url,OpenURL` on Windows, as a child of
+  the launch. A browser that was closed inherits this environment.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
-  run job in the brain job and keeps the process handle private. The listener shares only
+  run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle
+  private. The listener shares only
   the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
   that couldn't start the program reports that nothing ran, so the lane can retry.
   The Mac host stays off. Only stand-ins use the Mac bridge in tests.
@@ -305,8 +305,8 @@ sequenceDiagram
   without it is malformed, which keeps the check that Claude Code read Kumochi's own sign-in.
   Whatever sign-in the user
   chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
-  Connect text steers to the subscription.
-- **One job per process,** nested in the brain job. A call ends only when its job is terminated and
+  Connect text names both a Claude subscription and Anthropic Console.
+- **One job per process,** nested in the brain job except for a sign-in's. A call ends only when its job is terminated and
   confirmed empty, its root has finished exiting (up to `PIPE_GRACE`, 1 s, so its handles on its
   working folder are closed before the next job can delete the folder), and both pipes have ended.
   A root still closing after that grace doesn't stick the lane, since an empty job runs nothing.
@@ -370,12 +370,22 @@ stateDiagram-v2
 ```
 
 - **Connect** gives `auth login` up to 5 minutes, including the wait to start. It runs in its
-  own job in a console the user answers, then Status checks the result. Only this call gets
+  own job in a console the user answers, then Status checks the result. That job
+  (`Job::root_only`) holds only Claude Code: what it starts runs outside every job of Kumochi's,
+  because a browser that was closed is started by it and belongs to the user. Claude Code ends
+  with the call, with Cancel and with the brain; the browser stays, and so would anything else
+  `auth login` starts. The job isn't nested in the brain job, which would hold the browser until
+  Kumochi quits. Only this call gets
   the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
   from the profile, roaming and local application data Known Folders, never the brain's
   environment, so the browser it opens uses the user's real profile instead of making one in
-  Kumochi's folder. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, the switches and the temporary
-  folders stay Kumochi's, so the stores Claude Code documents are Kumochi's: `.credentials.json`
+  Kumochi's folder. Its `TEMP` and `TMP` are always `Temp` in that local folder, even if the user's own
+  variables name another, and its working folder is the Windows folder. So a browser it opens
+  inherits no working folder of Kumochi's, which would keep Disconnect from deleting the folder,
+  and no `TEMP` of Kumochi's. Its environment still names four of Kumochi's folders: `HOME`,
+  `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR` and `CLAUDE_CODE_TMPDIR`, which Claude Code
+  documents for its own temporary files. A program that opens a file in one of them can still leave
+  Disconnect unfinished. The switches stay Kumochi's too, so the stores Claude Code documents are Kumochi's: `.credentials.json`
   in `config`, an Anthropic profile in `appdata\Anthropic`, or, for the legacy route that creates
   a Console API key, Claude Code's own `config\.claude.json`. All three are Claude Code's own
   files holding its sign-in, under the exemption above: Kumochi never reads them, and Disconnect
@@ -397,9 +407,9 @@ stateDiagram-v2
   ended part way through Claude Code's save may have left a sign-in file no view would offer to
   remove. Only two failures of either call delete nothing: Busy (another brain holds the lock)
   and Refused (the lane is stuck). A second
-  Cancel while the first's Status is out is ignored. For now the expected path is the paste-code
-  fallback (OSC-244): the user opens the link the console prints, signs in, and pastes the code
-  the page shows back into the console. Kumochi never reads or relays that link or code.
+  Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
+  the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
+  never reads or relays that link or code.
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the
   folder as a new file, never truncating or following what's at that name; one an earlier
   Disconnect left is taken only if it's a plain file with no other name that passes the folder
@@ -600,8 +610,8 @@ What the sweep leaves, and why it stays small (seen on the reference machine by 
 ## A question
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
-attempts. A run's round, or a title or summary job, whose choice names Claude Code asks one: the
-runtime's `Brain::owned_engine` calls `Claude::question` for both. Admission requires an exact
+attempts. The runtime's `Brain::owned_engine` calls `Claude::question` for a run's round. No
+Claude Code sign-in starts a title or summary job after a run. Admission requires an exact
 model and level from the catalog. The launcher checks the same pair against `MODELS` before
 passing the alias as `--model` and mapping the level to its CLI word (`low`, `medium`, `high`,
 `xhigh`, `max`). It fixes the snapshot's tool offer and takes a fresh attempt. A
@@ -624,7 +634,7 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   generation, the tools it offers (`Offer::Nothing`, or `Offer::Mcp` with the authorized tools:
   `Offer::authorized` keeps those of the built request's tools that the origin may also call over
   MCP) and the version. A foreground build can call `draw` and `draft_issue`
-  with title and body only, each when the build offers it. Jobs and tool-free builds, including
+  with title and body only, each when the build offers it. Tool-free builds, including
   inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list and the
   start check's expected names. Model-only history schemas aren't
   offered. Tool-shaped text in instructions, user text, history or stdout grants no authority.
@@ -668,9 +678,8 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
      and spends no question);
   5. reserves one question from `KUMOCHI_CLAUDE_QUESTIONS` (debug builds only; out means
      `ClaudeCodeBudget` and the lease goes back unused). Every seeded launch reserves one, not
-     every user turn: a compaction the run needs before its answer, and the title and compaction
-     jobs after it, each count, so a cap of 1 can be spent before a long thread's first answer;
-     `claude-question` budgets its title job for this reason;
+     every user turn: if the run needs to rewrite an existing summary before answering, that
+     counts too, so a cap of 1 can be spent before the answer starts;
   6. moves the lease into the launch, and seeds.
 
   Then every `system:init` gets [the start check](#the-start-check). The gate passes at the first

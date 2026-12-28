@@ -3152,6 +3152,25 @@ fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
 }
 
 #[test]
+fn checking_an_ollama_download_keeps_the_bar_full() {
+    use kumochi_protocol::message::{OllamaFile, OllamaModel, PullState};
+
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.send_local(LocalPress::Discover);
+    page.list_ollama(OllamaFile::Missing);
+    page.send_local(LocalPress::Download(OllamaModel::Light));
+    for (state, expected) in [
+        (PullState::Downloading(OllamaModel::Light.bytes() - 1), 99.0),
+        (PullState::Checking, 100.0),
+    ] {
+        page.progress(state);
+        let (_, bar) = page.named(AccessibilityRole::Progressbar, "LFM3-VL 2B · Recommended");
+        assert_eq!(bar.value.as_ref().unwrap().now, Some(expected), "{state:?}");
+    }
+    assert!(!page.words().iter().any(|line| line.contains("100%")));
+}
+
+#[test]
 fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
     use kumochi_protocol::message::{OllamaFile, OllamaModel, PullState};
 
@@ -3293,6 +3312,22 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
     let chat = tab_node(&page.page.items, "Chat");
     assert!(page.page.items.iter().rev().any(|item| matches!(item,
         MountItem::ViewProps { id, props } if *id == chat && props.accessibility.state.selected)));
+    let field = super::tests::labelled(&page.page.items, "Message Kumo");
+    let focus = page.page.items[before..]
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        });
+    assert_eq!(
+        focus,
+        Some(field),
+        "Use for Chat should be ready for typing"
+    );
 }
 
 /// The suggested models come first by their own names, the best one marked, and each says what is

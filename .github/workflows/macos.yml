@@ -32,7 +32,11 @@ jobs:
             xcrun --sdk macosx metal --version
           fi
       - name: Fetch locked dependencies
-        run: cargo fetch --locked --target aarch64-apple-darwin
+        run: cargo fetch --locked --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
+      - name: Check third-party notices
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo xtask notices --check
       - name: Clippy
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -76,6 +80,13 @@ jobs:
         run: cargo test --locked --offline --no-fail-fast -p kumochi-storage -p kumochi-session
       - name: Renderer tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-render
+      - name: A bundle without the speech libraries has no speech
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast -p kumochi-protocol \
+            --features mac-bundle-dev --lib only_an_arm64_debug_dev_build_runs_mac_speech 2>&1 \
+            | tee "$RUNNER_TEMP/speech-libraries.log"
+          grep -q 'only_an_arm64_debug_dev_build_runs_mac_speech \.\.\. ok' "$RUNNER_TEMP/speech-libraries.log"
       - name: macOS platform tests
         run: |
           set -o pipefail

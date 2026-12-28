@@ -1,12 +1,28 @@
 //! The app's text styles: body, muted, caption and heading, on the theme's type tokens.
 
-use nsh_base::theme;
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::{TextViewClasses, TextViewMenuItem, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, AdaptiveColor, AnyElement, FontWeight, IntoElement,
     IntoReactive, ParentElement, SharedString, Styled, font_scale, px, text, view,
 };
 
 use super::theme::{Size, length};
+
+pub(crate) fn link_classes() -> TextViewClasses {
+    TextViewClasses {
+        link: Some("text-info decoration-info transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground".into()),
+        ..TextViewClasses::default()
+    }
+}
+
+pub(crate) fn link_menu(strings: &Strings) -> [TextViewMenuItem; 2] {
+    [
+        (TextViewMenuItem::OPEN_LINK, Text::ChatOpenLink),
+        (TextViewMenuItem::COPY_LINK, Text::ChatCopyLink),
+    ]
+    .map(|(id, label)| TextViewMenuItem::new(id).with_label(strings.get(label)))
+}
 
 pub(crate) fn body(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
     text(content)

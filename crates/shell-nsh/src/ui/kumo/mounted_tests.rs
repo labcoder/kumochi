@@ -978,6 +978,9 @@ fn chat_leaves_a_half_shaded_or_still_waiting_peek_plain_until_its_own_landing()
                     opacity = style.opacity;
                 }
             }
+            if ms == 65 && !late {
+                assert!(opacity > 0.5, "placing Chat hasn't moved the picture yet");
+            }
             if ms == 81 || ms == 215 {
                 assert!(!layers(&items).is_empty(), "a new placement at {ms} ms");
             }

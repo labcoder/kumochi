@@ -3770,7 +3770,7 @@ fn esc_held(shell: &mut Shell) {
     shell.plain_escape.failed = false;
 }
 
-const SKIPPED: &str = "Marks skipped: your screen changed";
+const SKIPPED: &str = "Marks skipped: your screen may have changed";
 
 /// The answer on screen whose marks were skipped says so on the peek's second line. Mutation:
 /// the peek never reads the skip.

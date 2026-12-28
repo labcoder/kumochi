@@ -26,8 +26,8 @@ access; the Mac requires a live, still-named admitted log. An early panic, a con
 retired sink or a failed write can leave no new record. Delete everything sweeps these files
 with the logs. There is no upload.
 
-With reporting enabled, the shell asks once per healthy connection, from visible Chat,
-whether either file contains an unoffered `panic-v1` record. Storage opens only existing
+`constants::REPORTS_ENABLED` is on, so the shell asks once per healthy connection, from
+visible Chat, whether either file contains an unoffered `panic-v1` record. Storage opens only existing
 private files and reads at most 1 KiB each. Logging checks the role, header, optional image
 and location, stack and final newline. Storage appends one more newline through the same
 handle and flushes before returning success. The blank line leaves the record readable

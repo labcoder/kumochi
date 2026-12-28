@@ -2068,6 +2068,7 @@ impl Shell {
             super::chat::Chat::default(),
             super::CutView::default(),
         );
+        shell.voice_models = super::VoiceModels::NONE;
         connect(&mut shell, 1);
         let mut event = fresh(1);
         let LinkEvent::Settings { view, .. } = &mut event else {
@@ -2192,6 +2193,75 @@ fn welcome_checks_the_allowed_mac_microphone_locally_without_a_model() {
         1
     );
     assert_eq!(sent(&heard), []);
+}
+
+/// Speech input is offered only in the builds whose brain starts its worker; any other Mac build
+/// says it has none and refuses a hold with that sentence. Replies install in all of them.
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_offers_speech_input_only_where_its_worker_runs() {
+    use kumochi_protocol::message::{PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+    use kumochi_shell_core::strings::Text;
+
+    let hears = kumochi_protocol::constants::ProductIdentity::ACTIVE.mac_speech()
+        && cfg!(not(feature = "first-light"));
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    let refused = shell.prefs.hold_to_talk_notice(shell.voice_models);
+    assert_eq!(refused == Some(Text::VoiceInputUnsupported), !hears);
+    let section = shell.prefs.voice_section(shell.voice_host());
+    assert_eq!(section.hearing_you.supported, hears);
+    let hearing = section.hearing_you.setup.map(|setup| setup.action);
+    assert_eq!(hearing, hears.then_some(VoiceAction::Install));
+    let install = section
+        .talking_back
+        .setup
+        .expect("replies can be installed");
+    assert_eq!(install.action, VoiceAction::Install);
+}
+
+/// The brain's switch alone would leave these rows hidden.
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_shows_the_languages_once_the_brain_offers_their_voice() {
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    for multilingual in [None, Some(PartState::NotInstalled)] {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::NotInstalled,
+                multilingual,
+                gpu: None,
+            },
+        });
+        let section = shell.prefs.voice_section(shell.voice_host());
+        let shown = section.languages.map(|languages| {
+            let install = languages.model.setup.expect("the voice can be installed");
+            (languages.language.choice, install.action)
+        });
+        let expected = (Some(SpokenLanguage::English), VoiceAction::Install);
+        assert_eq!(shown, multilingual.map(|_| expected));
+    }
 }
 
 #[test]

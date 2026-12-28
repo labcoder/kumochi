@@ -2,7 +2,7 @@
 
 mod archive;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::File;
 use std::future::Future;
@@ -77,6 +77,8 @@ pub(crate) enum DownloadError {
     Cancelled,
     #[error("the speech model path is unsafe")]
     ModelPath,
+    #[error("the graphics card voice runtime is missing")]
+    RuntimeMissing,
 }
 
 impl From<NativeTlsError> for DownloadError {
@@ -117,7 +119,14 @@ impl Fetch for Online {
     ) -> Pin<Box<dyn Future<Output = Result<(), DownloadError>> + Send + 'a>> {
         Box::pin(async move {
             let downloader = Downloader::new(self.0.clone())?;
-            downloader.fetch(part, progress, cancel).await
+            downloader
+                .fetch(
+                    part,
+                    progress,
+                    cancel,
+                    platform::native_workers::gpu_voice_runtime,
+                )
+                .await
         })
     }
 }
@@ -240,7 +249,11 @@ impl Downloader {
         part: VoicePart,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
+        gpu_runtime: impl FnOnce() -> std::io::Result<bool>,
     ) -> Result<(), DownloadError> {
+        if part == VoicePart::SpokenRepliesGpu && !gpu_runtime().map_err(|_| DownloadError::Io)? {
+            return Err(DownloadError::RuntimeMissing);
+        }
         let files = part.files().collect::<Vec<_>>();
         self.fetch_with(
             &files,

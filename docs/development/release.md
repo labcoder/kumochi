@@ -5,6 +5,37 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Rehearse a Windows release
+
+1. Use a clean checkout with the [Windows installer prerequisites](#windows-installer).
+   Fetch the release tags and main first (`git fetch origin --tags main`). The task checks
+   local Git data, not GitHub. `HEAD` must be on `origin/main`; the workspace version must
+   be higher than every `v<version>` tag by SemVer precedence, including betas.
+2. Run `cargo xtask release --dry-run target/rehearsal` with a new directory under `target`
+   or outside the checkout. Its parent must exist. Avoid `=` in the path: it separates
+   fields in the update task. An untracked output in the source tree fails the final
+   clean-tree check. On failure discard the incomplete output and retry with a new name.
+3. The task checks notice freshness, runs `package-windows` once into `package`, then
+   makes and checks `rehearsal.answer` against that exact Setup. From the output directory
+   run `sha256sum -c SHA256SUMS` in Git Bash. Only Setup and the checksum list are for a
+   tester. Keep `package.symbols` private. The [Gate answer](updates.md) has a public test
+   key and unusable addresses; it is never an update for an installed release.
+
+Setup is **unsigned**. The task does not install, launch, tag or publish anything.
+It does not replace the disposable Windows installer check, a [linked-file notice
+audit](#source-package-notices), or a clean-machine check of Windows warnings and blocks.
+
+## Unsigned Windows build on GitHub
+
+The repository owner can select **Actions → Release → Run workflow** on `main`.
+It runs the rehearsal above and the existing Windows installer check on the same Setup.
+After all checks pass, it verifies the checksum again and uploads only `package/Kumochi-Setup.exe`
+and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
+can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
+
+The workflow has read-only repository access, uses no signing secrets and makes no release
+or tag. Running **Windows installer (manual)** directly still uploads only its test pictures.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
@@ -97,8 +128,8 @@ as `kumochi.exe`, the name the brain admits.
 
 The shell and brain link the C runtime statically on x64 MSVC, including Gate builds.
 Starting Kumochi needs no separate Visual C++ install. A security fix to the linked runtime
-requires rebuilding and updating Kumochi. The optional [voice DLLs](voice-natives.md)
-still need the system's Visual C++ Redistributable.
+requires rebuilding and updating Kumochi. The optional [GPU voice DLLs](voice-natives.md#the-gpu-runtime)
+still need the system's Visual C++ Redistributable. The static CPU speech libraries don't.
 
 The NativeShell shell embeds its text, theme and shader sources. Both of its Direct3D 12 renderers, NativeShell's
 shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
@@ -233,8 +264,8 @@ fails if Setup's compressor changes without a new license review. NSIS's LZMA co
 CPL-1.0, which Kumochi doesn't ship.
 System calls Windows to claim the new directory atomically, compare the installed
 path exactly before replacing or deleting files, replace each one, and lay out and draw the pages. The compiler itself does not ship. This is not an invitation
-package: the [voice DLL license and native checks](voice-natives.md) must be closed
-before those DLLs can be added, and model weights are never bundled. Profile
+package: check the [speech library credits](voice-natives.md#licenses) against the
+final worker link before distribution. Model weights are never bundled. Profile
 provisioning, signing and updates are separate work.
 
 ## Source-package notices
@@ -249,29 +280,29 @@ or if the generated file is missing or stale. This is a source-package notice, n
 complete audit of the linked product. Before any distribution, packaging must audit
 the actual linked installer and bundled files and close any remaining notice gaps.
 
-The Windows closure starts at `kumochi-shell-nsh` and `kumochi-brain` (`SHIPPED_PACKAGES` in `notices.rs`,
-which `package-windows` builds too), with their shipped
-default features. Locked, platform-filtered Cargo metadata supplies package identities
-and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell-nsh
--p kumochi-brain --edges normal` supplies the production-root selection: workspace
-metadata alone unifies development features and otherwise includes test-only optional
-dependencies. Build/dev edges and workspace-owned packages are not included. The
-normal-edge graph deliberately keeps proc-macro crates and their host dependencies,
-since code expanded by those macros ships. Ambiguous name/version identities fail
-rather than guessing a package source.
+Both closures start at `kumochi-shell-nsh` and `kumochi-brain`, the same roots used by
+packaging. The Windows x64 installer uses their default features; the Apple silicon
+beta adds `kumochi-protocol/mac-bundle-release`, not the Dev bundle's extra features.
+Locked, target-filtered Cargo metadata supplies package identities and license paths.
+`cargo tree --edges normal` with each package and target selection supplies the
+production graph: workspace metadata alone unifies development features and brings
+in test-only optional dependencies. Build/dev edges and workspace-owned packages
+are not included. The normal-edge graph deliberately keeps proc-macro crates and
+their host dependencies, since code expanded by those macros ships. Ambiguous
+name/version identities fail rather than guessing a package source.
 
-The file is the same on every host. `cargo tree` resolves a proc-macro's own dependencies
-for the machine it runs on, so a Mac or Linux host drops the ones gated on `cfg(windows)`
-(`windows-sys` 0.48, for one). The generator adds them back: a second tree without
-proc-macros names the target-side packages, and the Windows-filtered metadata, whose
-edges Cargo evaluates for Windows on any host, supplies the cfg-gated edges of the
-host-side rest and everything those reach. Because that metadata unifies features across
-the whole workspace, only gated edges are followed from the tree's own packages. Two
-limits remain, and `cargo xtask notices --check` on macOS and Windows shows either one. A
-dependency of a proc-macro that only a non-Windows host would add isn't removed. A package
-on both the target side and the host side keeps only its target-side gated edges, so a
-`cfg(windows)` optional dependency that only its host-side features turn on is missed
-on a non-Windows host.
+The one file is a union: platform-specific notices do not claim that the other
+package includes the same code. Both platforms' CI run the same `--check`.
+`cargo tree` resolves a proc-macro's own dependencies for the current build host,
+so a Mac host drops edges gated on `cfg(windows)`. For each target, a second tree
+without proc macros identifies target-side packages. Target-filtered metadata
+supplies gated edges for the remaining host-side packages and everything those
+edges reach. Package identities come from both metadata catalogs, since a Mac
+tree on Windows can name a proc-macro dependency absent from Mac metadata.
+Following only gated edges from the initial set avoids pulling in unrelated
+workspace features. The tree can still include extra current-host
+dependencies, and the recovery can miss a gated edge activated only by host-side
+features of a crate that also appears on the target side.
 
 The generator reads `deny.toml`'s license allow list, named exceptions and confidence
 threshold. SPDX expressions select one permitted OR branch and every required AND
@@ -292,8 +323,9 @@ headers are considered in crates with a Cargo build target, not in unrelated C
 tools packaged with Rust-only crates. This doesn't resolve every compilation
 condition. Versioned exclusions in `notices/sources.rs` name known nonshipping inputs.
 Versioned entries in `notices/sources/scoped.rs` retain specific non-leading grants
-and the Perl sources for two ring Windows x64 objects. Missing or ambiguous selected
-text, or a rule for a crate that no longer ships, fails the check.
+and grants from the Perl sources of ring's Windows x64 and Apple silicon objects.
+Missing or ambiguous selected text, or a rule for a crate that no longer ships,
+fails the check.
 
 Other non-leading comments, embedded shaders and data loaded by `include_str!` or
 `include_bytes!`, symlinked directories, folders named `fixtures`, `examples` or
@@ -309,16 +341,22 @@ not a generic-license fallback. The generator never fetches them automatically a
 cannot silently reuse one version's text for a new version.
 
 `assets/licenses/inventory.json` separately pins model files and native libraries. It records sources, licenses and required notice texts.
-Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts, emoji data or syntax sets.
+Every current voice-manifest file must be covered exactly once with its hash and source, and so must the Mac's two pinned speech libraries (`voice-native-runtime-mac`), which only a build made with them carries. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts, emoji data or syntax sets.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
-Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. The native
-runtime's Eigen MPL-2.0 exception, the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices)
-and the named `nsis` exception for NSIS's bzip2 module (Setup's compressor only) do not broaden crate policy.
+Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant.
+Only `voice-native-runtime` adds utf8proc's old Unicode notice alongside Unicode-3.0,
+MurmurHash3's public-domain dedication, Lucent's RE2 notice, SemVer's pattern (CC BY 3.0),
+g3log (Unlicense), Pillow (HPND) and Stack Overflow and cppreference credits (CC BY-SA
+3.0 and 4.0). Attribution doesn't settle the scope of share-alike. These asset decisions,
+Eigen's MPL-2.0, BSL-1.0 and Apache-2.0 WITH LLVM-exception for named native assets, and
+`nsis` for Setup's bzip2 compressor do not broaden crate policy.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
-does not establish their presence or an exact-build SBOM. The additional prerequisites
-in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.
+does not establish their presence or an exact-build SBOM.
 
-Output keeps handwritten source notices first, asset notices second and grouped crate
-license texts last. CI checks freshness; this is the notice file for packaging and About.
+Output keeps handwritten source notices first, followed by asset notices, an entry for
+Rust's statically linked standard library and compiler builtins, and grouped Cargo crate
+license texts. The toolchain entry is outside Cargo metadata; when changing the pinned
+toolchain, retain its runtime texts in `assets/licenses/rust-runtime-<version>.txt`.
+CI checks freshness; this is the notice file for packaging and About.

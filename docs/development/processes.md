@@ -124,7 +124,8 @@ macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and ru
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-No macOS helper launch is enabled by this tier: a parent-bound brain starts no helper.
+This tier alone starts no helper: a parent-bound brain starts one only through the
+[helpers' gate](#the-helpers-lock), which can admit a speech leaf.
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a
@@ -198,7 +199,8 @@ still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
-Both `platform::DISPLAY_CAPTURE` and `platform::MAC_SPEECH` are off. A
+`platform::DISPLAY_CAPTURE` is off, and `platform::MAC_SPEECH` starts speech input's worker and
+the other languages' voice. A
 spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
 workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
@@ -257,7 +259,7 @@ and earns a `LeafRole::Speech` seat (tag 1). Before checking the parent code, sp
 that the [helper's signing files](voice-natives.md#signed-mac-speech-package) are local.
 Only then can a seated worker serve its pipes. Neither leaf opens a log.
 
-The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
+The [optional Dev speech fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
@@ -309,8 +311,10 @@ unavailable, not that a leaf is alive.
   When enabled, `HoldClient::start_when_open` hands the screen worker's client to the brain's seat
   (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
   since the first offer can go out before the gate opens.
-  An enabled speech start registers only after ordinary admission, never during erase
-  maintenance or drawing replay. It uses the job's own admitted image. The gate hands its result to the
+  The one voice start registers only after ordinary admission, never during erase
+  maintenance or drawing replay. It brings English spoken replies, which run in the brain.
+  `platform::MAC_SPEECH` says which speech workers it also starts, from the job's own admitted
+  image. The gate hands its result to the
   [existing brain](voice.md#the-installer), not to the connection that happened to be open.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
@@ -633,7 +637,10 @@ pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
 
-The disabled shell adapter refuses Release. It starts the fixed nested Dev helper in a new
+The picker, the file reader and both worker starts ask `platform::picture_workers`. The
+Mac switch is off. Even with it on, only Dev on macOS 14 or later qualifies, never
+Release, Gate, first-light or test builds. This is not a signature check. The shell
+looks up the fixed nested helper in its own bundle and starts it in a new
 session with an empty environment, two one-way sockets, null stderr and a read-only lock on
 descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it. It checks the live
 IDs, common Apple Development team, hardened runtime, exact grants and footprint before
@@ -659,11 +666,11 @@ desktop access. Mac App Sandbox lets the helper find the clipboard, Services, wi
 and settings services. Finding a service doesn't establish what it will let the caller do.
 We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
 
-#### Before turning on either Mac picture feature
+#### What the Mac sandbox allows
 
-Keep both features off. Enabling either needs a separate decision accepting both risks
-together, after disclosure. These come from **inspection of the macOS 26.5.1 App Sandbox
-profile, not measurement**. Other privacy and file permissions can still deny access:
+A compromised helper could do either of the following. These limits come from **inspection
+of the macOS 26.5.1 App Sandbox profile, not measurement**. Other privacy and file
+permissions can still deny access:
 
 - Ask macOS to open an app, file or address. An app opened this way runs outside the
   helper's limits. No network and no new processes cover only what the helper does itself.
@@ -693,8 +700,10 @@ On startup and Try again, the brain needs the exclusive lock before either a swe
 retry of marker removal. A stopped orphan that never exits keeps deletion incomplete until
 it exits or the Mac shuts down. No attempt waits for a worker or signals an old PID.
 Like the helpers lock, the empty file stays after deletion so overlapping opens always meet
-at one file. The lock coordinates cooperating processes, not another writer replacing it
-between launches. [Container removal](mac-dev-bundle.md#picture-helper-container) is separate.
+at one file. The lock coordinates cooperating processes. It can't stop another writer
+replacing the file between launches or a compromised helper closing its share early.
+Taking the lock doesn't prove the helper has exited.
+[Container removal](mac-dev-bundle.md#picture-helper-container) is separate.
 
 ### Resource command receipts
 

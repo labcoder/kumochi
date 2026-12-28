@@ -46,6 +46,17 @@ fn a_run_job_ends_its_child_and_leaves_the_screen_worker() {
     );
 }
 
+/// How a killed brain ends Claude Code during a sign-in: its last handle closes.
+#[test]
+fn a_root_only_job_ends_its_root_when_it_closes() {
+    let job = Job::root_only().expect("root-only job");
+    let (root, _pipes) =
+        Job::spawn_piped(Path::new(WORKER), SCREEN_WORKER, &[&job]).expect("the root");
+    assert!(!root.exits_within(SETTLE).expect("wait"), "it runs");
+    drop(job);
+    assert!(root.exits_within(Duration::from_secs(1)).expect("wait"));
+}
+
 #[test]
 fn a_limited_job_refuses_a_process_past_its_limit() {
     let brain = Job::new().expect("brain job");

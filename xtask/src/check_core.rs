@@ -20,13 +20,14 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 36] = [
+const DEPENDENCIES: [&str; 37] = [
     "arc-swap",
     "async-channel",
     "block2",
     "cc",
     "cpal",
     "fluent-bundle",
+    "fluent-syntax",
     "keyring",
     "kumochi-attach-seal",
     "kumochi-audio",
@@ -124,11 +125,11 @@ const WGPU_FEATURES_LINUX: [&str; 3] = ["parking_lot", "std", "wgsl"];
 /// The same on the Mac: Metal.
 const WGPU_FEATURES_MAC: [&str; 4] = ["metal", "parking_lot", "std", "wgsl"];
 /// The target whose tree holds the renderer's GPU back end.
-const WINDOWS: &str = "x86_64-pc-windows-msvc";
+pub(crate) const WINDOWS: &str = "x86_64-pc-windows-msvc";
 /// A target without it.
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 /// The Mac's target, whose tree holds Metal.
-const MAC: &str = "aarch64-apple-darwin";
+pub(crate) const MAC: &str = "aarch64-apple-darwin";
 
 /// Paths the renderer's stage side may not name: the scene and the presenter, directly or
 /// through the owner side's modules. This reads spellings, so it is a lint that catches a

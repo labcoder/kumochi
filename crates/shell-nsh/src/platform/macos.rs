@@ -25,6 +25,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::platform::macos::{Admitted, support_dir};
 use kumochi_shell_core::presence::role::{Report, Role};
+use kumochi_shell_core::settings::VoiceModels;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
@@ -133,6 +134,13 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 
 impl Host for Mac {
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
+
+    /// Speech input only where the brain starts its worker: `ProductIdentity::mac_speech`,
+    /// outside first light. Any other build's Settings says it has none.
+    const VOICE_MODELS: VoiceModels = VoiceModels {
+        speech_input: ProductIdentity::ACTIVE.mac_speech() && cfg!(not(feature = "first-light")),
+        spoken_replies: true,
+    };
 
     /// The dock's window, plain Esc, drawings and the dock's keys, which only an edition `start`
     /// admits reaches. Keys whose tap is refused, as without Input Monitoring, tell the pump

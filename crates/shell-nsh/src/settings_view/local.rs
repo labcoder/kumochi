@@ -531,7 +531,7 @@ fn download(
                     .child(when(active, move || {
                         view()
                             .child(super::download_bar(bar.clone(), move || {
-                                f32::from(percent().unwrap_or(0))
+                                f32::from(percent().unwrap_or(100))
                             }))
                             .child(caption(catalog().with_app(Text::OllamaKeepOpen)))
                     }))
@@ -558,7 +558,7 @@ fn download(
         };
         let button = action_button(verb, Kind::Secondary, move || waiting() && !held.get())
             .element_ref(&button)
-            .accessibility_label(move || Some(format!("{label}, {}", verb()).into()))
+            .accessibility_label(move || Some(catalog().row_action(&label, &verb()).into()))
             .accessibility_description(move || SharedString::from(row.with(|m| m.notes.join(" "))))
             .on_press(move || {
                 if waiting() {

@@ -862,4 +862,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
-mod helpers_tests;
+pub(in crate::platform) mod helpers_tests;

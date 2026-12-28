@@ -639,6 +639,12 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
     )
 }
 
+fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElement {
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(when(shown, move || caption(catalog().get(message))))
+}
+
 fn launch(url: impl Into<String>, failed: Signal<bool>) {
     failed.set(false);
     let opened = open_url(url);

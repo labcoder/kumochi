@@ -842,8 +842,10 @@ flowchart LR
 - **The first peek frame.** Plain Kumo mounts with the live shader, sharing its `Place` and
   mood lift. Ready means submitted, not visible: the shaded picture can trail the card.
   Keep him plain through travel and two display callbacks at the final peek or Chat position.
-  Once both that wait and Ready have passed, fade in the shading over 120 ms. Moving again
-  mid-fade returns him to plain and restarts the wait. Reduced motion takes full shading at rest.
+  Once both that wait and Ready have passed, fade in the shading over 120 ms. A request for
+  Chat can leave the peek still while the controls mount. Keep an active fade going until
+  the card actually moves. If it moves mid-fade, return him to plain and restart the wait.
+  Reduced motion takes full shading at rest.
   Keep the plain body beneath it for at least two callbacks after Ready. A pull never waits.
   Refusal leaves him plain. Direct Chat and fixed faces keep their 500 ms wait for plain art.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with

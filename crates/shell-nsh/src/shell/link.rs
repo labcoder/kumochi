@@ -424,6 +424,14 @@ impl Shell {
                 self.prefs.set_local_server(saved);
                 None
             }
+            LinkEvent::Update { generation, view } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_update(view);
+                None
+            }
             LinkEvent::Ollama { generation, reply } => {
                 if let Some(session) = self.session.as_ref().filter(|s| s.generation() == generation && s.open()) {
                     self.prefs.ollama_reply(reply, |op| self.link.send_control(session, ControlToBrain::Settings(op)));
@@ -550,6 +558,7 @@ impl Shell {
             // Another connection's.
             | LinkEvent::LocalServer { .. }
             | LinkEvent::LocalModels { .. }
+            | LinkEvent::Update { .. }
             // These control events were offered to their mounted owners above.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }

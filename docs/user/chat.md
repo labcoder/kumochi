@@ -12,7 +12,14 @@ as it streams. Shift+Tab from the message box moves into the conversation. Up an
 between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
 the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
+If an answer ends with an unclosed formatting mark, the passage you're reading in that paragraph may shift by one line.
 If messages can't load, **Try again** reads them again; it never resends a message.
+
+In long chats, Kumo gets the newest exchanges that fit. ChatGPT and a connected Anthropic key
+can also summarize earlier messages. If older exchanges don't fit and no summary covers them,
+the chat says so once, until you change models. If your next message interrupts a summary,
+the notice waits to see whether those exchanges are still missing on a later answer.
+Those messages stay in your history.
 
 When a message fails, a line under it says so, and why if Kumochi knows. If the newest one was never
 sent, **Try again** sends it again. If the model may already have read it, the button says **Ask
@@ -20,18 +27,18 @@ again**, and asking can repeat earlier work, including what tools did. Neither s
 again. Where something else fixes it, the line offers that instead: **Sign in again**, **Open
 Connections** or **Pick another model**. Kumochi never sends a failed message again by itself.
 
-As Kumo writes, completed paragraphs show their formatting. Headings, list markers and code
-start to take shape right away. Each list item formats as the next begins. You still see
-marks like `**` until the paragraph or step ends. Selecting text holds the formatting in
-place while new words arrive. When the answer is complete, wide code blocks and tables
-scroll sideways.
+As Kumo writes, bold, italic and code appear in the paragraph or list item you're reading.
+Very long paragraphs and list items are formatted when they end.
+A link shows its words before you can open it: you can open it once its paragraph ends.
+Selecting text holds its formatting in place while new words arrive. Tables stay plain
+until the block ends. When the answer is complete, wide code blocks and tables scroll sideways.
 Hold Shift and press an arrow key to move the end you dragged. On Windows, Shift+Home or End selects to the start or end of the line, and Ctrl+Shift+Home or End to the start or end of the answer. On a Mac, Shift+Home or End selects to the start or end of the answer.
 **Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it. If the link has scrolled
 out of sight, the first Enter brings it back into view and the next one opens it.
-On Windows the menu key does the same. Screen readers name it as a link.
+On Windows the menu key does the same. Screen readers announce each link by its words.
 A link's menu (right-click, or the menu key) offers **Load preview**: only that click
 contacts the linked site, from your machine and following its redirects, and the answer then
 shows that page's title and description under the text, with the site it came from. Nothing is
@@ -73,9 +80,9 @@ the connection keeps them. If a message can't be sent, a line says why.
 ## Send and stop
 
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
-panel. What he already wrote stays. If you had just started holding the shortcut to speak, **Stop**
-ends that too, and nothing you said is sent. While Kumo's question about a working task is up, Esc
-closes the question instead and stops nothing.
+panel. What he already wrote stays. If you're still holding the shortcut to speak, **Stop**
+cancels that hold too. While Kumo's question about a working task is up, Esc closes the question
+instead and stops nothing.
 
 **Stop** also shows while a drawing is still moving after its answer is done, and ends the drawing
 where it is. Press Enter to send a message without ending the drawing. While Kumo answers that
@@ -117,5 +124,6 @@ links and titles are left out.
 
 ## Include your screen
 
-The screen button beside the model's name sends one screenshot with your next typed message:
-[Your screen](screen.md#include-your-screen).
+The screen button beside the model's name adds one [screenshot](screen.md#include-your-screen)
+to your next typed message. Once you press **Send** or Enter, the screenshot may already have
+reached the model, even if you press Esc before you see an answer.

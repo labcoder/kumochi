@@ -203,7 +203,7 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
 
 #[tokio::test]
 async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
-    use crate::platform::{native_workers::late_input, speech_wire::SpeechUse};
+    use crate::platform::{SpeechMode, native_workers::late_speech, speech_wire::SpeechUse};
     use crate::speech::{DEADLINES, SpeechError, SpeechSupervisor};
 
     let idle = format!("[ \"$1\" = '{SPEECH}' ] || exit 1\n{ADMIT}exec /bin/sleep 30\n");
@@ -216,10 +216,10 @@ async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
         .unwrap();
         let (send, started) = tokio::sync::oneshot::channel();
         gate.when_open(Box::new(move |job| {
-            let input = late_input(Arc::clone(&job));
-            drop(send.send((job, input)));
+            let speech = late_speech(SpeechMode::Leaf, Arc::clone(&job));
+            drop(send.send((job, speech)));
         }));
-        let (job, (input, mut reports)) =
+        let (job, ((input, mut reports), _voice)) =
             tokio::time::timeout(BOUND, started).await.unwrap().unwrap();
         assert_eq!(input.is_some(), admitted);
         if admitted {
@@ -258,7 +258,7 @@ async fn refusal_on_each_load_spends_one_retry_then_shows_the_load_failure() {
     use kumochi_protocol::message::{ErrorKey, PartState};
     use kumochi_protocol::voice::VoicePart::SpeechInput;
 
-    use crate::platform::native_workers::late_input;
+    use crate::platform::{SpeechMode, native_workers::late_speech};
     use crate::voice::LoadEvent;
     use crate::voice::installer::Durable::{Absent, Installed};
     use crate::voice::installer::{Effect, Installer};
@@ -268,7 +268,7 @@ async fn refusal_on_each_load_spends_one_retry_then_shows_the_load_failure() {
         &format!("{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 70\n"),
     );
     let job = Arc::new(Job::admitted(held(&path), image, LeafLaunch::fixture()).unwrap());
-    let (input, mut reports) = late_input(Arc::clone(&job));
+    let ((input, mut reports), _voice) = late_speech(SpeechMode::Leaf, Arc::clone(&job));
     let input = input.unwrap();
     let (mut installer, mut effects) = Installer::start(
         [Installed, Absent, Absent, Absent],
@@ -353,7 +353,29 @@ fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
 
 const SPEAKS_ONCE: &str = "/bin/cat loaded\nTAKE_SPEAK\n/bin/cat spoken\nexec /bin/sleep 30\n";
 
-fn pids(image: &Path) -> Vec<u32> {
+/// The helpers' job, whose workers each take a voice's load and speak once, and their image, laid out
+/// as in an app that carries the speech libraries, so the voice is offered.
+pub(crate) fn speaking_workers(label: &str) -> (Scratch, Arc<Job>, PathBuf) {
+    use kumochi_protocol::voice::mac_arm64::{ORT, SHERPA};
+
+    let (scratch, path, leaf) = voice_leaf(label, SPEAKS_ONCE);
+    let [bin, frameworks] = ["MacOS", "Frameworks"].map(|name| scratch.dir().join(name));
+    for folder in [&bin, &frameworks] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    for name in ["leaf", "loaded", "spoken"] {
+        std::fs::rename(leaf.with_file_name(name), bin.join(name)).unwrap();
+    }
+    for file in [ORT, SHERPA] {
+        std::fs::write(frameworks.join(file.name), "").unwrap();
+    }
+    let image = bin.join("leaf");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    (scratch, Arc::new(job), image)
+}
+
+/// The pid of each worker `image` started, in order.
+pub(crate) fn pids(image: &Path) -> Vec<u32> {
     let pids = std::fs::read_to_string(image.with_file_name("pids")).unwrap_or_default();
     pids.lines().map(|pid| pid.parse().unwrap()).collect()
 }
@@ -385,12 +407,11 @@ async fn report(heard: &mut UnboundedReceiver<LoadReport>) -> (u64, LoadEvent) {
 /// joins only the helpers' job; ending it shuts that job down.
 #[tokio::test]
 async fn a_voice_and_speech_input_each_end_without_the_other() {
-    let (_scratch, path, image) = voice_leaf("helpers-voice", SPEAKS_ONCE);
-    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
-    let (input, _reports) = crate::platform::native_workers::late_input(Arc::clone(&job));
-    let input = input.unwrap();
-    let (reports, mut heard) = Reports::new();
-    let owner = Supertonic::start(image.clone(), Arc::clone(&job), reports, None);
+    use crate::platform::{SpeechMode, native_workers::late_speech};
+
+    let (_scratch, job, image) = speaking_workers("helpers-voice");
+    let ((input, _reports), (owner, mut heard)) = late_speech(SpeechMode::Leaf, Arc::clone(&job));
+    let (input, owner) = (input.unwrap(), owner.unwrap());
     let load = async |ask, heard: &mut UnboundedReceiver<LoadReport>| {
         owner.load(PathBuf::new(), ask);
         assert_eq!(report(heard).await, (ask, LoadEvent::Loaded));

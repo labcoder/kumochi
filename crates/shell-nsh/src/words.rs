@@ -1,11 +1,34 @@
-//! The English catalog, parsed once per thread and shared by every call site on it.
+//! One language per launch, one immutable bundle per thread.
 
 use std::rc::Rc;
+use std::sync::OnceLock;
 
-use kumochi_shell_core::strings::Strings;
+use kumochi_shell_core::strings::{Catalog, Strings};
+use time::{Date, macros::format_description};
+
+static SELECTED: OnceLock<Catalog> = OnceLock::new();
+
+pub(crate) fn select_language() {
+    SELECTED.get_or_init(|| {
+        let languages = nsh_core::element::locale_settings().languages;
+        Catalog::preferred(
+            languages
+                .as_slice()
+                .iter()
+                .map(nsh_core::platform::Locale::language),
+        )
+    });
+}
 
 thread_local! {
-    static WORDS: Rc<Strings> = Rc::new(Strings::english());
+    static WORDS: Rc<Strings> = Rc::new(SELECTED.get().copied().unwrap_or(Catalog::ENGLISH).load());
+}
+
+pub(crate) fn date_label(date: Date) -> Option<String> {
+    date.format(format_description!(
+        "[month repr:short] [day padding:none], [year]"
+    ))
+    .ok()
 }
 
 /// This thread's catalog. Cloning shares it; the catalog is parsed at most once per thread.

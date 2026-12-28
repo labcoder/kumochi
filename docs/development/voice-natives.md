@@ -1,9 +1,48 @@
 # Voice native runtime
 
 Speech input runs Parakeet through sherpa-onnx's C API, loaded at run time from an owner-only
-copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so ordinary builds, tests and CI never need it, and
+copy under the user's local application data folder (see voice.md, "Staging"). Nothing in the app links to it at build time, so ordinary builds and tests never need it, and
 voice stays optional. Loading it at run time doesn't change what shipping it obliges, which is
 what this page records.
+
+## Building the static Windows CPU kit
+
+This is a build check, not yet the app's runtime. No model, microphone, separate runtime
+install or published library bundle is involved. Mac keeps its signed libraries.
+
+Use Visual Studio 2026 (MSVC 14.5x). If the **x64 Native Tools** prompt picks a newer
+SDK, run `vcvars64.bat 10.0.26100.0` from `VC\Auxiliary\Build` in a fresh command prompt.
+Use a short checkout path, 10 GB free and CMake 4, Ninja and Python 3.12–3.15 on `PATH`.
+
+```text
+cargo xtask voice-engine build
+cargo xtask voice-engine verify
+```
+
+`build` checks a present kit or builds once under `target/voice-engine`. It verifies each
+source archive against [engine.lock](../../xtask/src/voice_engine/engine.lock) before extraction.
+For an offline build, put each archive in `sources/<sha256>` under that folder and set
+`CARGO_NET_OFFLINE=true`. `verify` never fetches. Both check every library and link the C
+entry points into a disposable DLL to check its imports. They don't load it. Delete `kit/`
+to rebuild; after a hard interruption remove `work/` only when no build is using it.
+
+The native build runs offline. ONNX Runtime's own tool reduces CPU kernels using
+[ops.config](../../xtask/src/voice_engine/ops.config), the union of the raw and optimized
+Parakeet and Supertonic graphs. The normal ONNX reader and optimizer stay enabled. The
+ORT dependency mirror gives unused URLs empty files so an unexpected dependency fails
+its upstream hash check instead of downloading. Sherpa uses local source overrides.
+Both use `/MT`; no native source edits are carried.
+
+Windows CI and the installer share a cache keyed by recipe and MSVC toolset version.
+Branches can reuse main's kit. Only main saves, with no fallback keys. The receipt checks
+the exact `VCToolsVersion`, recipe hashes and library bytes, not the cache writer's
+identity. Never supply a pull request's kit to a release. The kit isn't in Setup.
+
+For a security update, review the archive, its upstream pins and patches, change the lock,
+and build clean. Recheck the library inventory, credits and corresponding sources, then
+the actual worker's imports, output, speed, memory and startup before shipping. Revisit
+the operator list after model or optimizer changes. A static fix needs a new app build,
+not a runtime swap.
 
 ## The artifact
 
@@ -11,7 +50,7 @@ what this page records.
   [sherpa-onnx v2.0.1](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.1), SHA-256
   `c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183` as the release page
   lists it. It's the CPU build against the dynamic VC runtime (`/MD`).
-- **Shipped:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
+- **Development DLLs, not in Setup:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
   `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before it loads either one.
 - **ONNX Runtime's provenance:** the archive's `onnxruntime.dll` is ORT 1.28.2 built from
   Microsoft's source by csukuangfj/onnxruntime-libs, not Microsoft's own binary. sherpa-onnx
@@ -64,7 +103,7 @@ signed package (`platform/macos/speech_package.rs`). Mac speech input stays off.
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
-[Dev packaging check](mac-dev-bundle.md#dormant-speech-leaf-check) therefore keeps hardened
+[Dev packaging check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) therefore keeps hardened
 library validation on (Apple or the executable's team), then restricts non-Apple libraries
 to that team **and** the two final CodeDirectory hashes. These are code identities, not file
 digests. The control applies to the brain executable in every role. Apple system code,
@@ -86,7 +125,7 @@ The packager writes the protocol module's 88-byte `SignedLibraries` record to th
 slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
 on the speech wire. The codec alone doesn't authenticate files.
 
-The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
+The [signed package check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) requires arm64
 macOS 14 or later. The worker resolves its executable path before each signing check, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export
 checks. The helper layout stays fixed. Before checking the parent at admission, even for
@@ -200,13 +239,44 @@ must never be captured or routed anywhere.
 
 ## Licenses
 
+### Windows static CPU build
+
+The [runtime notice](../../assets/licenses/voice-native-runtime.txt) covers the sources
+in `xtask/src/voice_engine/engine.lock`. The archive URL in `voice-native-runtime` is
+only for the two development DLL pins checked by `cargo xtask notices`. The static build
+uses neither DLL. The two tables below describe the DLLs, **not** the static link.
+
+For the x64 Release build check, the link map for all 15 entry points showed code or
+data from 34 of the kit's 90 libraries:
+
+- all ten sherpa-onnx and dependency libraries, including `fst` and `fstfar`;
+- all ten ONNX Runtime libraries, `model_package`, `onnx`, `libprotobuf` and `cpuinfo`;
+- Abseil's `base`, `city`, `graphcycles_internal`, `hash`, `hashtablez_sampler`,
+  `malloc_internal`, `raw_hash_set`, `raw_logging_internal`, `synchronization` and
+  `throw_delegate`.
+
+The map also names the static Microsoft runtimes and `uuid`. It can't account for
+inlined headers. Build dependencies include both Eigen and nlohmann/json versions
+below, FlatBuffers, Boost mp11, WIL, GSL and SafeInt. RE2 headers were read by two
+objects absent from the map; there was no RE2 library or rune symbol in it. The
+dependency records didn't show `date/date.h`. The static recipe omits hclust-cpp
+and DLPack and disables protobuf's zlib support.
+
+`third-party.txt` keeps the complete ONNX Runtime notices and [ONNX NOTICE](https://github.com/onnx/onnx/blob/v1.22.0/NOTICE).
+Use the lock, not that wheel notice, for Abseil and protobuf versions. The runtime
+notice links to both Eigen source archives, ONNX Runtime's two patches in order
+and its MPL-2.0 `Barrier.h` and `EigenNonBlockingThreadPool.h`. It also records
+the sources and changes for Galik's string trimming, njuffa's math routines,
+Abseil's division reference and cppreference's `bit_cast`. Recheck these credits,
+source availability, the link map and header dependencies on the final worker.
+
 ### `sherpa-onnx-c-api.dll`
 
 | Component, version | License | How it's known | Allow list |
 |---|---|---|---|
 | sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
-| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | MIT yes; the Unicode data notice isn't the Unicode-3.0 text the list names, an open owner decision |
+| utf8proc 2.12.0 | MIT; `utf8proc_data.c` derives from [Unicode 18.0.0](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile) (Unicode-3.0) | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | keep both Unicode-3.0 and the 1991–2007 notice in utf8proc's license |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
@@ -224,8 +294,10 @@ None of the Apache-2.0 sources has a `NOTICE` file.
 
 Vendored code was checked by scanning every source file of those projects (sherpa-onnx's `csrc`
 and `c-api`, and each linked project's library sources) for license headers and "copied from"
-notes. Besides the two simple-sentencepiece headers above, the copied code is from Kaldi, k2,
-icefall and CATT, all Apache-2.0. Three non-Apache texts are present in the sources but not compiled into
+notes. Besides the two simple-sentencepiece headers above, credits include Kaldi, k2,
+icefall, CATT and Pynini (Apache-2.0), Supertone's Supertonic code, OpenAI Whisper
+and whisper.cpp (MIT), and [Galik's trim helpers](https://stackoverflow.com/a/25385766)
+(CC BY-SA 4.0). Three non-Apache texts are present in the sources but not compiled into
 this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
 (only in the websocket servers), and the BSD-licensed `AlignedBox::transform` template in Eigen's
 `Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
@@ -243,14 +315,14 @@ unchanged and Kumochi retains.
 | protobuf v21.12 | BSD-3-Clause | yes | yes |
 | ONNX v1.22.0 | Apache-2.0 | yes | yes |
 | abseil-cpp 20250814.0 | Apache-2.0 | yes | yes |
-| re2 2024-07-02 | BSD-3-Clause | seen | yes |
+| re2 2024-07-02 | BSD-3-Clause, Lucent's rune code and Unicode tables | seen | keep Lucent's notice and Unicode terms |
 | flatbuffers v23.5.26 | Apache-2.0 | yes | yes |
 | pytorch/cpuinfo `4628dc06` | BSD-2-Clause | seen | yes |
 | nlohmann/json v3.11.3 | MIT | seen: `json_abi_v3_11_3` | yes |
 | Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
 | HowardHinnant/date v3.0.1 | MIT | header-only | yes |
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
-| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
+| MurmurHash3 in the framework and CPU operator | public domain; the MIT statement in ORT's notice refers to the SMHasher test suite | seen | named exception for Appleby's dedication |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
@@ -275,19 +347,39 @@ establish that no other library is statically linked, and header-only components
 strings. These checks found no GPL or LGPL code, but they aren't a complete license closure for
 the two DLLs.
 
-**Owed before these DLLs ship** (slice 10's installer):
-- exact-build upstream dependency evidence for this release, or a matching SBOM: the tables
-  above come from the pinned build scripts and string searches, not from the builds' own records;
-- a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
-  `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
-- the owner's decisions on utf8proc's Unicode data notice and MurmurHash3's public-domain
-  dedication;
-- the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
+### The Mac's two dylibs
+
+A Mac build made with `--speech-libraries` carries `libsherpa-onnx-c-api.dylib` and
+`libonnxruntime.dylib` from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2`
+(see [the fixture](#offline-mac-arm64-abi-fixture) for its SHA-256), under the
+`protocol::voice::mac_arm64` pins. Their row in `assets/licenses/inventory.json` is
+`voice-native-runtime-mac`, with its own note and one text of its own. The sources are those of
+the two tables above at the same tags, so the Windows row's texts cover them. What differs:
+
+| Component, version | License | Why it differs on the Mac | Allow list |
+|---|---|---|---|
+| kaldifst 1.8.0's `basic-filebuf.h`, a modified copy of libc++'s `basic_filebuf` | MIT OR NCSA; taken under MIT | `kaldi-pipebuf.h` includes it only under `_LIBCPP_VERSION`, so the Windows DLL doesn't compile it | yes; its notice and credits are `kaldifst-libcxx-LICENSE.txt` |
+| ONNX Runtime 1.28.2, universal build | MIT | sherpa-onnx's `cmake/onnxruntime-osx-universal.cmake` takes `onnxruntime-osx-universal2-1.28.2.zip` (SHA-256 `b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191`) from csukuangfj/onnxruntime-libs, and `macos.yaml` thins each dylib to arm64 and signs it ad hoc | yes |
+| coremltools 7.1 (ORT's `cmake/deps.txt`) | BSD-3-Clause | that build passes `--use_coreml`, which compiles the Core ML provider with coremltools' model format and helpers | yes; in ORT's retained notice |
+| FP16 `0a92994d` (ORT's `cmake/deps.txt`) | MIT | may be included in the Core ML build; the dependency pin does not establish which compiled files include it | yes; the Mac notice carries the pinned MIT text |
+| Core ML, Foundation and the system's libc++ | Apple's, not redistributed | linked from macOS | n/a |
+
+**What was checked**, 2026-12-27, all from public sources at the pinned tags: the two cmake pins
+above, kaldi-decoder 0.3.0's kaldifst pin, the include guard in `kaldi-pipebuf.h`, the notice
+at the end of `basic-filebuf.h`, and coremltools' entry in ORT's `deps.txt` and notice.
+
+**What that doesn't prove:** nothing ties the published dylibs to those inputs. Neither dylib's
+imports or strings were read, and there's no per-file upstream hash, SBOM or link map.
+
+**Owed before a Mac build with these dylibs ships:** the exact-build evidence and the notice-bundle
+check. The FP16 text is included even though the pin alone does not prove inclusion. The
+existing utf8proc notice describes the data derived by processing Unicode data files, and the
+retained ORT notice carries MurmurHash3's public-domain statement.
 
 ## The GPU runtime
 
-The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
-CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
+The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. The brain
+downloads it with the part's weights (see voice.md, "The
 natives archive").
 
 - **Source:** `llama-b12774-bin-win-vulkan-x64.zip` from

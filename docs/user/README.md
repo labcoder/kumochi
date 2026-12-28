@@ -1,8 +1,8 @@
 # Using Kumochi
 
 Kumochi is a desktop assistant. Its character, Kumo, waits in a short line at the edge of your
-screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, your Claude plan
-through Claude Code, an Anthropic API key, or a model on your own computer.
+screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, through Claude
+Code, with an Anthropic API key, or with a model on your own computer.
 
 ## Install on Windows
 
@@ -34,7 +34,7 @@ you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sa
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
 light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
 the sample ends it. Leaving the page stops the sample. Voice
-models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
+models are installed or removed, and the voice language chosen, in [Settings](settings.md), not here. **Shortcut** explains
 screen sharing and lets you set or try the [shortcut](shortcut.md) where it’s supported.
 On **Ready**, **Take a short tour** shows three tips about the dock on the page; press it again
 to hide them. Choose **Finish** when you're done, with or without the tour. Kumo then leaves the
@@ -66,8 +66,9 @@ free some space and run Setup again.
 Open **Settings > Apps > Installed apps** in Windows, find Kumochi and choose **Uninstall**.
 
 - The connections saved on this computer always go: your keys, your sign-ins and Kumochi's Claude
-  Code sign-in folder. Your sessions with the providers don't end and your keys aren't revoked; do
-  that with each provider.
+  Code sign-in folder. A sign-in that some Claude Code versions keep in Windows Credential Manager
+  stays (see [Claude Code](accounts.md#claude-code)). Your sessions with the providers don't end
+  and your keys aren't revoked; do that with each provider.
 - Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them.
   To delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That
   can't be undone.
@@ -91,6 +92,8 @@ If something gets in the way:
 
 ## On a Mac
 
+Kumochi requires macOS 14 or later on Apple silicon.
+
 **There's no Mac download yet**, and a build you make yourself runs only when
 [signed for your Mac](../development/mac-dev-bundle.md). Where these pages differ on a Mac:
 
@@ -98,7 +101,37 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies, attaching images and Claude Code.
+- Holding to talk works only in a debug build for Apple silicon made with the
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check), once you allow
+  the microphone.
+- Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
+  on macOS 14 or later.
+- Not yet: screenshots, attaching images and Claude Code.
+
+### Remove Kumochi from a Mac
+
+Moving the app to the Trash alone leaves your connections and data on the Mac.
+If Kumochi opens at login, turn it off under **Login Items** in System Settings.
+Then choose one of these:
+
+- **Keep my chats and settings.** In **Settings → Connections**, choose **Disconnect** for each
+  account and key. Wait for each to finish and retry any failed cleanup. For a local model
+  server, choose **Remove** in **Settings → Models → On this computer**.
+  ChatGPT can keep an app registration without a sign-in. If the Keychain won't remove a
+  sign-in or key, Kumochi stops using it and tries again the next time it opens;
+  **Delete everything** checks that it's gone.
+- **Remove everything.** Stop any answer in progress. In **Settings → Privacy → Delete everything**,
+  choose **Delete…**, tick **Also remove downloaded voice models** and confirm. Wait for Welcome
+  to say “This profile’s local data was deleted.” Check for a notice about
+  [sign-ins left behind](accounts.md#if-delete-everything-leaves-connections-behind).
+  If deletion stops, choose **Try again** before removing the app.
+
+Quit Kumochi from its menu bar icon, then move **Kumochi.app** to the Trash in Finder.
+After Delete everything, `Kumochi` (a fresh profile), `Kumochi Host Anchor` (a random identifier)
+and lock files can remain in `~/Library/Application Support`, and macOS can keep the picture
+helper's `~/Library/Containers/ai.kumochi.picture` folder; Kumochi doesn't save sign-ins, chats
+or pictures in the anchor or the helper folder.
 
 ## The guide
 

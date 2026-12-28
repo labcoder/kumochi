@@ -4062,6 +4062,15 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             ..Default::default()
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
+        assert!(
+            ready_text(
+                &items,
+                "Open the dock to start a conversation. You can change these choices in Settings. \
+                 Kumo is an AI and can make mistakes."
+            )
+            .is_some(),
+            "Ready's help includes the AI notice before any interaction"
+        );
         assert_eq!(
             ready_text(&items, READY_TIPS),
             None,

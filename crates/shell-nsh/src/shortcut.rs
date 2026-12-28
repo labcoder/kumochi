@@ -631,8 +631,7 @@ impl Section {
             lines.push(strings.get(Text::ShortcutUnverified));
         }
         if let Some(candidate) = self.candidate.filter(|_| self.can_listen()) {
-            let unsaved = strings.get(Text::ShortcutUnsaved);
-            lines.push(format!("{unsaved} {}", strings.shortcut_name(candidate)));
+            lines.push(strings.unsaved_shortcut(candidate));
             if candidate != keys::DEFAULT {
                 lines.push(strings.get(Text::ShortcutSaveReplaces));
             }

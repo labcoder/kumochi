@@ -19,7 +19,7 @@ use crate::speech::worker::{self, Next};
 /// # Errors
 /// Refuses unsupported builds, a bad package, a changed role or an invalid stream.
 pub fn serve_speech_leaf(socket: OwnedFd) -> Result<(), FrameError> {
-    if crate::platform::speech_mode() != crate::platform::SpeechMode::Leaf {
+    if crate::platform::speech_mode() == crate::platform::SpeechMode::Off {
         return Err(io::Error::from(io::ErrorKind::Unsupported).into());
     }
     let seat = leaf::admit(LeafRole::Speech, socket);

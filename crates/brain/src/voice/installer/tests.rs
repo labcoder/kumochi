@@ -191,6 +191,27 @@ fn an_unsupported_platform_never_restarts_downloads() {
 }
 
 #[test]
+fn a_load_that_finds_a_changed_file_says_corrupt_and_keeps_the_part_installed() {
+    let mut installer = both_loading();
+    assert_eq!(
+        installer.reported(SpeechInput, report(1, LoadEvent::Corrupt)),
+        []
+    );
+    assert_eq!(
+        installer.view().speech_input,
+        failed(ErrorKey::VoiceCorrupt)
+    );
+    assert_eq!(
+        installer.reported(SpeechInput, report(1, LoadEvent::Loaded)),
+        []
+    );
+    assert_eq!(
+        installer.view().speech_input,
+        failed(ErrorKey::VoiceCorrupt)
+    );
+}
+
+#[test]
 fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
     for part in [SpeechInput, SpokenReplies] {
         let mut installer = fresh();
@@ -979,6 +1000,22 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
         assert_eq!(installer.view(), expected_view(PartState::Ready));
         assert!(installer.ready(part));
     }
+}
+
+#[test]
+fn the_graphics_card_voice_can_retry_after_a_missing_runtime_without_loading() {
+    let mut installer = fresh();
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(installer.install(gpu), [fetch(gpu, 5)]);
+    assert_eq!(
+        installer.fetched(gpu, 5, Err(DownloadError::RuntimeMissing)),
+        []
+    );
+    assert_eq!(
+        installer.view().gpu.unwrap().state,
+        failed_absent(ErrorKey::VoiceRuntimeMissing)
+    );
+    assert_eq!(installer.install(gpu), [fetch(gpu, 6)]);
 }
 
 #[test]

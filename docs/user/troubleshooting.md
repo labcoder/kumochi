@@ -9,6 +9,8 @@ from the tray menu and starting Kumochi again is a safe first step. A window cra
   stops trying; start Kumochi yourself.
 - If the background process stops, the window restarts it once. If it stops again within a minute,
   choose **Retry** on the dock's card or in the tray menu.
+- After a crash, Chat may say **Kumochi stopped unexpectedly.** once. **Report a problem** takes you to
+  [the button in About](#report-a-problem). You can also choose **Dismiss** or ignore it.
 - **No room in Credential Manager.** Windows limits saved credentials. Open Control Panel →
   Credential Manager → Windows Credentials, remove entries you no longer need, then choose **Retry**.
 - **Your history is open in another session or program.** Close it, then choose **Retry**.
@@ -39,10 +41,16 @@ models: check **Also remove downloaded voice models**.
 
 ## Report a problem
 
-Open an issue at [github.com/labcoder/kumochi/issues](https://github.com/labcoder/kumochi/issues).
-**Issues are public.** Don't include anything private: no chats, screenshots, keys or personal
-details.
+Choose **Settings → About → Report a problem**. It opens a draft to support@kumochi.ai in your mail
+app, with your Kumochi build, system version and the architecture Kumochi was built for. Say what
+happened and what you expected, then send it yourself. If no mail app opens, choose **Copy address**
+and **Copy details** and paste them into a new message.
 
-Say what you did, what happened and what you expected, and add **Settings → About → Version and
-build**. A crash record or log from **Settings → Privacy → Open folder**, then `logs`, can help. Read
-it before you attach it.
+Kumochi sends nothing, but your mail app may save or sync the draft before you send it. Nothing is
+attached. A crash record or log can help: choose **Open folder**, then `logs`, and read the file
+before you attach it.
+
+You can also open an issue at
+[github.com/labcoder/kumochi/issues](https://github.com/labcoder/kumochi/issues), with **Settings →
+About → Version and build**. **Issues are public.** Don't include anything private: no chats,
+screenshots, keys or personal details.

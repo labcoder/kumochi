@@ -15,6 +15,7 @@ use nsh_core::element::{
 use nsh_core::time::now;
 
 use crate::platform::shell::DockGeometry;
+use crate::platform::{Aids as _, Os};
 use crate::ui::kumo::Preset;
 
 /// Settling the bar's state light, in milliseconds.
@@ -344,6 +345,7 @@ pub(crate) struct Reveal {
     picture: Signal<Picture>,
     target: Memo<Target>,
     motion: Memo<Motion>,
+    pub(crate) preparing: Option<Signal<Option<u64>>>,
     pub(crate) panel_hover: Signal<Option<u64>>,
     pub(crate) bounds: Memo<Option<[f32; 5]>>,
 }
@@ -361,6 +363,7 @@ impl Reveal {
         let placement = computed(move || geometry.get().map(|g| (g.position, g.area, g.scale)));
         let previous = Cell::new(placement.get_untracked());
         let picture = signal(target.get_untracked().picture());
+        let preparing = Os::GROW_AFTER_ADMISSION.then(|| signal(None));
         let timing = Rc::new(RefCell::new(SurfaceTiming::new()));
         let epoch = now();
         effect(move || {
@@ -380,6 +383,12 @@ impl Reveal {
                 }
                 return;
             };
+            if target == Target::Panel
+                && motion == Motion::Full
+                && preparing.is_some_and(|pending| pending.get() == g.panel)
+            {
+                return;
+            }
             timing.borrow_mut().aim(
                 start,
                 target,
@@ -424,6 +433,7 @@ impl Reveal {
             picture,
             target,
             motion,
+            preparing,
             panel_hover: signal(None),
             bounds,
         }

@@ -7,8 +7,8 @@ mac-bundle` builds that bundle for the Dev edition by default. It's for developm
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. The Release app is Kumochi itself: launching it
 opens the real Kumochi data of the macOS login it runs in, and nothing points it at another folder.
-The task does not acquire certificates or profiles. The existing beta notarization path still
-requires its own notary credentials ([Notarization](#notarization)).
+The task does not acquire certificates or profiles. A beta also requires a working
+[notary profile](#notarization) before the build starts.
 Both carry the [shell](shell-nsh.md), which starts the brain nested in its own bundle. With
 `--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
@@ -51,7 +51,11 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 
 `AppleIds::admitted` in `constants.rs` is the one rule for which editions may run on the Mac: Dev
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
-Keychain items and the Input Monitoring grant tile all ask it.
+Keychain items and the Input Monitoring grant tile all ask it. `ProductIdentity::mac_speech` beside
+it is the one rule for which Mac builds may run the speech workers: an arm64 debug build of Dev,
+and a bundle only one made with [`--speech-libraries`](#speech-libraries-and-the-speech-leaf-check).
+The brain's start and the shell's Voice page both ask it, and each leaves out its own first-light
+and fixture builds.
 
 Kumochi's test switches stay out of Release. First light and the storage test hooks don't compile
 in a release build, and the `KUMOCHI_*` test variables and `--live-budget` do nothing or are
@@ -63,10 +67,12 @@ has run yet, so whether macOS keeps the two signed apps' Keychain groups apart, 
 behave side by side, is unproved. Both start with the same default shortcut, so one press should
 reach both until one of them is changed. The menu bar item's tooltip names its edition.
 
-## Dormant speech leaf check
+## Speech libraries and the speech leaf check
 
-In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
-feature or enabling speech. Omit it to stage no libraries. Like the fixture, the pair excludes
+In plain Dev, `--speech-libraries <dir>` stages the pinned pair and builds the shell and the brain
+with `kumochi-protocol/mac-speech-libraries`, which tells them the pair is there. Speech input and
+the voice for Spanish, French and Portuguese need it: a bundle made without it starts neither, and
+Settings says speech input isn't available in this build. Like the fixture, the pair excludes
 `--beta`, `--first-light` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
@@ -87,8 +93,10 @@ then signs the shell. It checks the signed constraint and both sealed file pins 
 usual bare launch. No download, speech request or library load is part of packaging.
 Only the combination of both speech options selects the brain's `speech-leaf-libraries`
 feature, which requires the pair. With `--speech-leaf-fixture`, omit
-`--speech-libraries` for the original empty control. Only the explicitly run signed
-package and model tests load the libraries, on the first valid `Unload` or `Load`.
+`--speech-libraries` for the original empty control. In a fixture build, only the explicitly run
+signed package and model tests load the libraries, on the first valid `Unload` or `Load`. An
+ordinary Dev bundle made with the pair loads them when speech input or the other languages' voice
+first loads.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 
@@ -213,9 +221,11 @@ flowchart LR
   SS --> V[verify signatures]
   V --> K[K-8 checks on the shell and brain]
   K --> L[launch the brain once: exit 69]
-  L --> N{--beta with the kumochi-notary profile?}
-  N -- yes --> NS[notarize, staple, validate]
-  N -- no --> D[done; a beta says notarization is dormant]
+  L --> N{--beta?}
+  N -- yes --> NS[notarize, staple and validate the app]
+  NS --> Z[make the update zip and disk image]
+  Z --> I[sign, verify, notarize, staple and validate the image]
+  N -- no --> D[Dev bundle ready]
 ```
 
 - **Inputs.** `--identity` is the 40-digit SHA-1 of a certificate whose private key is on this
@@ -251,8 +261,9 @@ flowchart LR
   keeps the signed executables and matching dSYMs in a new private sibling of
   `--out`, with `.symbols` added to its name. It also checks the signed programs
   and license documents for [local source paths](release.md#source-paths-in-shipped-files).
-  Keep the symbols on the release machine;
-  only the app goes to the notary. See [Private symbols](release.md#private-symbols).
+  Both programs must be arm64. Together with the documents they must total less
+  than 50,000,000 bytes, excluding speech libraries. Keep the symbols on the
+  release machine. See [Private symbols](release.md#private-symbols).
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
@@ -269,14 +280,17 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
-- **Version.** All `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
-  build's Unix time in seconds as `CFBundleVersion`. Copies of each edition share that edition's
+- **Version.** Every app, including each nested helper, declares `LSMinimumSystemVersion`
+  `14.0` in its `Info.plist`. This sets the launch requirement, not the Mach-O deployment target.
+  Every `CFBundleShortVersionString` has [Apple's three numeric parts](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring):
+  `1.0.0` for `1.0.0-beta.1`. About and updates keep the full version, including the beta number.
+  `CFBundleVersion` is the build's Unix time in seconds. Copies of each edition share that edition's
   identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
   newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
   a git count, because two builds of one commit must still differ.
 - **Signing.** After the [Dev-only picture helper](#picture-helper-container), the task signs the brain, then the shell, each with hardened runtime, no
-  timestamp (a beta being notarized gets Apple's secure timestamp), and exactly three entitlements: its App ID, its team, and two keychain groups (its
+  timestamp for Dev or Apple's secure timestamp for beta, and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
   team entitlement is the bare team. The shell, which will capture the microphone, also gets the
   hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
@@ -332,13 +346,13 @@ only entitlement is App Sandbox, never the brain's Keychain grants or sandbox in
 Neither packaging nor the shell launches it. Once launched, its `AppleIds::picture` names a separate, writable
 `~/Library/Containers/<identifier>` even if the worker writes no files itself.
 
-Removal (OSC-2037) must wait for exclusive use and remove only this edition's verified
-container, without following links, even if the person keeps chats. If macOS refuses
-access or a worker is still alive, report removal as incomplete.
+Neither Disconnect nor Delete everything removes the [container](../user/README.md#remove-kumochi-from-a-mac).
+The helper reads and writes pictures over pipes, not files. Any future cleanup must wait for
+exclusive use and remove only this edition's verified container, without following links.
 
 ## Notarization
 
-Only `--beta` notarizes, and only on a Mac whose login keychain holds notarytool's keychain
+`--beta` always notarizes. It requires notarytool's keychain
 profile `kumochi-notary` (the product's `constants::ProductIdentity::RELEASE` prefix and
 `-notary`: the credentials are the team's, not an edition's). The task never reads the notary
 credentials: nothing comes from a file, the environment or the command line, and the only thing
@@ -351,23 +365,19 @@ xcrun notarytool store-credentials kumochi-notary --apple-id <apple-id> --team-i
 
 ```mermaid
 flowchart LR
-  H[notarytool history with the profile] -->|exit 69, no keychain item| D[dormant: sign with no timestamp, say so at the end]
-  H -->|succeeds| T[sign with a secure timestamp]
-  H -->|anything else| F[fail before the build]
+  H[notarytool history with the profile] -->|succeeds| T[sign with a secure timestamp]
+  H -->|missing or unusable profile| F[fail before the build]
   T --> Z[ditto zip] --> S[notarytool submit --wait] --> A{Accepted?}
   A -- yes --> ST[stapler staple, stapler validate]
   A -- no --> R[fail, naming the submission id]
 ```
 
 - **Before the build** the task runs `xcrun notarytool history --keychain-profile kumochi-notary
-  --output-format json`. Without the profile, notarytool exits 69 and reports no keychain item
-  before it contacts Apple; the step is then dormant, the beta is signed offline exactly as
-  before, and the task succeeds with a closing line that says the bundle isn't notarized and names
-  the command that sets it up. Gatekeeper refuses that beta once it's downloaded to another Mac.
-  Any other failure, such as credentials Apple refuses or a locked keychain, fails the task before
-  the build, so a broken profile is never taken for a missing one. With the profile, this call
-  contacts Apple.
-- **Signing** a beta that will be notarized uses `--timestamp`, a call to Apple's timestamp
+  --output-format json`. If the profile is missing, the task stops and names the command to
+  create it. With the profile, this call contacts Apple. Any failure stops the task before
+  it creates the private output folder. If a later step fails, follow the
+  [disk image cleanup steps](mac-disk-image.md#after-a-failure) before discarding incomplete output.
+- **Signing** a beta uses `--timestamp`, a call to Apple's timestamp
   service, because notarization requires a secure timestamp. Dev bundles, `--first-light`
   included, keep `--timestamp=none` and every other codesign argument, so their designated
   requirement (the bundle identifier and the signing certificate chain) and the TCC grants and
@@ -380,3 +390,9 @@ flowchart LR
   submission id when notarytool gave one. The log can quote paths, so the task doesn't fetch it.
   Then `xcrun stapler staple` attaches the ticket and `xcrun stapler validate` checks it, so the
   app opens on another Mac without a network check.
+- **Downloads.** Only after stapling, `ditto -c -k --keepParent` creates a fresh update zip.
+  `ditto -x -k` restores one `Kumochi.app`, including its ticket, links and executable bits.
+  The same app goes into the [disk image](mac-disk-image.md#signing-and-notarizing-the-image).
+  The task renames `package.work` to `package` under `--out` only after the image's own ticket
+  validates. Use just `package/Kumochi-arm64.dmg` for installation and `package/Kumochi-arm64.zip`
+  for updates. Hash the zip as it is, without repacking. Nothing is published by the task.

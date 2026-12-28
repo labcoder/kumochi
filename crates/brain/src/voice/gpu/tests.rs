@@ -1054,8 +1054,18 @@ async fn a_working_voice_survives_an_isolated_slow_opening_but_not_two_in_a_row(
     let ready = resident(&rig, &commands);
     let mut pump = pump().await;
     for (seq, slow) in (0..).zip([false, true, false, true, true]) {
+        timeout(WAIT, async {
+            while ready.admission().pending_cancels != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("each opening starts clear of the previous Cancel");
         let run = RunId(seq + 1);
-        pump.set_opening(if slow { Duration::ZERO } else { WAIT });
+        pump.set_opening(if slow { OPENING } else { WAIT });
+        if slow {
+            tokio::time::pause();
+        }
         pump.speak(
             run,
             SegmentId(0),
@@ -1068,6 +1078,8 @@ async fn a_working_voice_survives_an_isolated_slow_opening_but_not_two_in_a_row(
         let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
         assert!(matches!(request, VoiceRequest::Speak { seq: actual, .. } if actual == seq));
         if slow {
+            tokio::time::advance(OPENING).await;
+            tokio::time::resume();
             let (cancel, _) = timeout(WAIT, rig.next()).await.expect("GPU Cancel");
             rig.reply(id, &done(seq, End::Cancelled)).await;
             rig.reply(cancel, &VoiceReply::Cancelled { found: true })

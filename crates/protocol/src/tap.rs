@@ -217,6 +217,7 @@ impl Tapped for ControlToShell {
             Self::MovedToLocal { .. } => "MovedToLocal",
             Self::LocalSlow { .. } => "LocalSlow",
             Self::Ollama(_) => "Ollama",
+            Self::Update(_) => "Update",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",

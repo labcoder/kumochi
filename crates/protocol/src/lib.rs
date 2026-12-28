@@ -11,6 +11,7 @@ pub mod platform;
 pub mod preview;
 mod secret;
 pub mod tap;
+pub mod update;
 pub mod voice;
 
 pub use secret::Secret;

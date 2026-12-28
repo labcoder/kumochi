@@ -41,6 +41,7 @@ mod supervise;
 mod tap;
 #[cfg(test)]
 mod test_support;
+mod update;
 pub use erase::uninstall::Scope;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]

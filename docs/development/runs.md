@@ -884,8 +884,8 @@ flowchart LR
   then each call's result in call order. `Input::RoundStored { run, round }` answers it, and only
   then does the next round's build go out through admission, so it reads what was just stored.
   Ordinary reply text enters the attempt's buffer on acceptance, even if live delivery waits
-  for a drawing receipt. An accepted receipt for the current attempt inserts unspoken narration
-  in that same buffer before the deferred suffix.
+  for a drawing receipt. An accepted receipt for the current attempt inserts the step's nonblank
+  `say` in that same buffer before the deferred suffix, whether or not it is spoken.
   One paragraph state on the run decides every break, in the order the shell receives the text:
   text after a closed text item or a narrated say, in this round or a later one, starts with one
   blank line unless it already starts with whitespace or the text before it ended on one, and a

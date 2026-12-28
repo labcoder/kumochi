@@ -378,7 +378,7 @@ fn row_view(
                     }
                 },
             )
-            .accessibility_label(format!("{name}, {label}"))
+            .accessibility_label(strings.row_action(&name, &label))
         })
         .collect();
     let multiple = buttons.len() > 1;

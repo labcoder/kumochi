@@ -117,12 +117,12 @@ fn the_jpeg_sealed_from_a_single_read_is_exactly_the_one_sent() {
     assert_eq!(images.shown(slot), []);
 }
 
-/// Mutation: images are offered whatever the system can cap.
+/// Mutation: images are offered even in a build with no picture worker.
 #[test]
 fn images_are_offered_only_where_the_sealing_worker_can_be_capped() {
     assert_eq!(
         Attachments::default().offered(),
-        crate::platform::CAPS_WORKERS
+        crate::platform::picture_workers()
     );
 }
 

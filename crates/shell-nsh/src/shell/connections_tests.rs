@@ -299,7 +299,12 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
     ));
     assert!(text.contains(&"Submit"));
     assert!(!text.contains(&"Paste"));
-    for row in ["ChatGPT plan", "Claude plan", "Anthropic API key", "GitHub"] {
+    for row in [
+        "ChatGPT plan",
+        "Via Claude Code",
+        "Anthropic API key",
+        "GitHub",
+    ] {
         assert!(text.contains(&row), "missing {row}");
     }
     app.press(named(&first, AccessibilityRole::Tab, "Appearance"));
@@ -1655,7 +1660,7 @@ fn welcome_shows_no_github_row() {
     core.run_component_tasks();
     let items = core.commit().map_or_default(|batch| batch.items);
     let text = words(&items);
-    for row in ["ChatGPT plan", "Claude plan", "Anthropic API key"] {
+    for row in ["ChatGPT plan", "Via Claude Code", "Anthropic API key"] {
         assert!(text.contains(&row), "missing {row}");
     }
     assert!(!text.contains(&"GitHub"));

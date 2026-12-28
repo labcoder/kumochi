@@ -384,14 +384,13 @@ pub struct Attachments {
 }
 
 impl Attachments {
-    /// Whether an image can be attached at all: the release's switch, where a sealing worker's
-    /// memory can be capped.
+    /// Whether this build offers attachments and admits a picture worker.
     pub fn offered(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(on) = self.on {
             return on;
         }
-        ATTACH_IMAGES && crate::platform::CAPS_WORKERS
+        ATTACH_IMAGES && crate::platform::picture_workers()
     }
 
     /// Switched on whatever the release and the system say.

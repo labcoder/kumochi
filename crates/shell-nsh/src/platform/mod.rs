@@ -25,7 +25,7 @@ mod calendar;
 #[path = "../capture.rs"]
 pub(crate) mod capture;
 #[cfg(windows)]
-use calendar::local_date;
+use calendar::{local_date, local_time};
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
@@ -33,10 +33,17 @@ pub(crate) mod clipboard;
 #[cfg(not(windows))]
 const UNSUPPORTED: u8 = 69;
 
+/// The civil date and time of day here at `utc`.
+#[cfg(not(windows))]
+fn local_time(utc: time::UtcDateTime) -> Option<time::PrimitiveDateTime> {
+    let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
+    let local = utc.checked_to_offset(offset)?;
+    Some(time::PrimitiveDateTime::new(local.date(), local.time()))
+}
+
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
-    let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
-    Some(utc.checked_to_offset(offset)?.date())
+    local_time(utc).map(time::PrimitiveDateTime::date)
 }
 
 #[path = "../attach_view.rs"]
@@ -549,6 +556,8 @@ pub(crate) trait Scheme {
 /// What the system lends a person beyond the windows: a screen reader's announcements, the
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    const GROW_AFTER_ADMISSION: bool = false;
+
     const MICROPHONES: bool = false;
 
     /// The blocked microphone's button, named for the settings it opens.

@@ -77,8 +77,8 @@ flowchart LR
   its ask has got (`Preview`: asking, ready or unavailable), which the row shows as
   Show drawing, Getting the drawing…, Hide drawing or Couldn't show that drawing.
 - **Same order, live and stored.** The brain holds a call's place in the unstored reply from
-  its `CallStarted` and writes its `ToolCall` event there when it ends, so text heard after a
-  call's start (a draw's unspoken `say`) stays after its row. A call still open when the
+  its `CallStarted` and writes its `ToolCall` event there when it ends, so reply text after a
+  call's start (including a drawing's `say`) stays after its row. A call still open when the
   reply is written keeps its place at the start of what follows. The store writes a drawing's
   steps as they commit, ahead of the round's text and calls, so whenever a row gains a draw
   call, the nearest row of steps alone of the same run before it (past text and other calls,

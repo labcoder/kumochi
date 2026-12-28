@@ -335,6 +335,17 @@ pub(crate) fn free_card_memory() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) use windows::free_card_memory;
 
+/// Turns off the packed copies of Phonon's weights that xn-gemm keeps, up to 256 MiB. It never
+/// clears them, and unloading the voice gives back at most 38 MiB, so they'd stay until quit.
+/// shortcut: Windows keeps them only because it hasn't been measured there; once it has and they
+/// can go, drop this condition.
+#[cfg(target_os = "macos")]
+pub(crate) fn skip_packed_weights() {
+    xn_gemm::packed_cache::set_budget_mb(0);
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn skip_packed_weights() {}
+
 pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -563,6 +574,8 @@ pub(crate) use protected::{
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use unix::process::helpers_tests::{pids as worker_pids, speaking_workers};
 #[cfg(windows)]
 use windows::launch_containment;
 
@@ -686,7 +699,7 @@ pub(crate) use windows::{profile_dir, user_folders};
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
 
-const MAC_SPEECH: SpeechMode = SpeechMode::Off;
+const MAC_SPEECH: SpeechMode = SpeechMode::Leaf;
 
 /// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
@@ -736,13 +749,15 @@ pub(crate) fn display_at(
     None
 }
 
-/// The user's own folders, which only Claude Code's sign-in gets, so the browser it opens uses the
-/// user's real profile.
+/// The folders only Claude Code's sign-in gets, so the browser it opens uses the user's real
+/// profile and doesn't start in a folder of Kumochi's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserFolders {
     pub(crate) profile: std::path::PathBuf,
     pub(crate) appdata: std::path::PathBuf,
     pub(crate) local_appdata: std::path::PathBuf,
+    /// The working folder: the system's, where no one leaves project settings to be read.
+    pub(crate) work: std::path::PathBuf,
 }
 
 /// Without a native resolver, no folder is guessed from the environment.

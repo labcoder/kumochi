@@ -34,23 +34,31 @@ pub(crate) fn config(root: &Path) -> Result<String> {
     ))
 }
 
-pub(crate) fn check(shell: &Path, brain: &Path, documents: &Path) -> Result<()> {
-    check_file(shell)?;
-    check_file(brain)?;
+pub(crate) fn check(shell: &Path, brain: &Path, documents: &Path) -> Result<u64> {
+    let mut installed = check_file(shell)? + check_file(brain)?;
     for (_, name) in DOCUMENTS {
-        check_file(&documents.join(name))?;
+        installed += check_file(&documents.join(name))?;
     }
-    Ok(())
+    checked_core_bytes(installed)
 }
 
-pub(crate) fn check_file(file: &Path) -> Result<()> {
+fn checked_core_bytes(bytes: u64) -> Result<u64> {
+    const LIMIT: u64 = 50_000_000;
+    ensure!(
+        bytes < LIMIT,
+        "installed core is {bytes} bytes; it must be under {LIMIT} bytes"
+    );
+    Ok(bytes)
+}
+
+pub(crate) fn check_file(file: &Path) -> Result<u64> {
     let home = home()?;
     let home = home.to_str().context("home path is not UTF-8")?;
     let name = file.file_name().context("missing shipped file name")?;
     let data = std::fs::read(file).with_context(|| format!("checking {}", name.display()))?;
     let count = occurrences(&data, home);
     ensure!(count == 0, "{}: home path matches: {count}", name.display());
-    Ok(())
+    Ok(u64::try_from(data.len())?)
 }
 
 fn occurrences(data: &[u8], home: &str) -> usize {
@@ -74,6 +82,15 @@ fn occurrences(data: &[u8], home: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_core_must_be_under_50_million_bytes() {
+        assert_eq!(super::checked_core_bytes(49_999_999).unwrap(), 49_999_999);
+        for bytes in [50_000_000, 50_000_001] {
+            let error = super::checked_core_bytes(bytes).unwrap_err();
+            assert!(error.to_string().contains(&bytes.to_string()));
+        }
+    }
 
     #[test]
     fn only_complete_home_paths_count_in_narrow_and_wide_data() {
@@ -102,7 +119,10 @@ mod tests {
         for (_, name) in DOCUMENTS {
             std::fs::write(root.join(name), b"notice").unwrap();
         }
-        check(&exe, &exe, root.path()).unwrap();
+        assert_eq!(
+            check(&exe, &exe, root.path()).unwrap(),
+            14 + 6 * u64::try_from(DOCUMENTS.len()).unwrap()
+        );
         let doc = DOCUMENTS[0].1;
         let path = home().unwrap().join("private-marker");
         std::fs::write(root.join(doc), path.as_os_str().as_encoded_bytes()).unwrap();

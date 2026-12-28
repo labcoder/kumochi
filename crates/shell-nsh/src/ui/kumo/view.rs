@@ -609,19 +609,23 @@ pub(super) fn cloud(
 fn shading(reveal: Reveal) -> (Signal<f32>, Signal<Option<Instant>>) {
     let opacity = signal(0.0);
     let landed = signal(None);
-    let first = Cell::new(true);
+    let previous = Cell::new(None);
     effect(move || {
         let amount = opacity.get_untracked();
         if amount >= 1.0 {
             return;
         }
+        let bounds = reveal.bounds.get();
+        let last = previous.replace(bounds);
         if amount > 0.0 {
+            if bounds == last {
+                return;
+            }
             opacity.set(0.0);
         }
-        let mounted = first.replace(false);
         landed.set(None);
         if reveal.card_at_rest() {
-            if mounted || reveal.reduced() {
+            if last.is_none() || reveal.reduced() {
                 landed.set(Some(now()));
             } else {
                 spawn(async move {
