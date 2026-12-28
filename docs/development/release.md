@@ -25,6 +25,17 @@ Setup is **unsigned**. The task does not install, launch, tag or publish anythin
 It does not replace the disposable Windows installer check, a [linked-file notice
 audit](#source-package-notices), or a clean-machine check of Windows warnings and blocks.
 
+## Unsigned Windows build on GitHub
+
+The repository owner can select **Actions → Release → Run workflow** on `main`.
+It runs the rehearsal above and the existing Windows installer check on the same Setup.
+After all checks pass, it verifies the checksum again and uploads only `package/Kumochi-Setup.exe`
+and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
+can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
+
+The workflow has read-only repository access, uses no signing secrets and makes no release
+or tag. Running **Windows installer (manual)** directly still uploads only its test pictures.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
