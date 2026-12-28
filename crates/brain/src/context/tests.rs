@@ -3206,6 +3206,40 @@ fn grouping_runs_stops_once_its_read_is_cancelled_or_out_of_time() {
     }
 }
 
+#[test]
+fn skipped_mark_guidance_only_reaches_the_turn_that_has_the_picture() {
+    let conn = Connection::open_in_memory().expect("memory");
+    let snapshot = Snapshot::begin(&conn).expect("snapshot");
+    let changed = crate::drawing::tests::screen::CHANGED;
+    let tail = "; the marks' positions are not kept after this turn";
+    let result = |id, text: &str| Body::Result {
+        call: call(id),
+        output: format!("drawn: [a]; stopped: {text}{tail}"),
+    };
+    let item = |id, run, body| Item {
+        id: EventId(id),
+        run: RunId(run),
+        body,
+    };
+    let items = vec![
+        item(1, 1, Body::User("mark".into())),
+        item(2, 1, result("first", changed)),
+        item(3, 1, result("other", "surface: drawing.ScreenOff")),
+        item(4, 2, Body::User("again".into())),
+        item(5, 2, result("second", changed)),
+    ];
+    let runs = super::build::runs(&snapshot, items, RunId(2)).expect("runs");
+    assert_eq!(runs[1][1].body, result("second", changed));
+    assert_eq!(
+        runs[0][1].body,
+        result("first", "surface: drawing.ScreenChanged")
+    );
+    assert_eq!(
+        runs[0][2].body,
+        result("other", "surface: drawing.ScreenOff")
+    );
+}
+
 /// A call still open when its run ends is a bad cut, even when a later run answers it.
 #[test]
 fn a_call_answered_only_in_a_later_run_is_a_bad_cut() {

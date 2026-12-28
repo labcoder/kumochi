@@ -238,7 +238,7 @@ pub(super) fn runs(
     let mut seen = BTreeSet::new();
     let mut open: Option<CallId> = None;
     let mut previous = None;
-    for (at, item) in items.into_iter().enumerate() {
+    for (at, mut item) in items.into_iter().enumerate() {
         if at % CHECK_EVERY == 0 {
             snapshot.check()?;
         }
@@ -251,7 +251,10 @@ pub(super) fn runs(
             }
             runs.push(Vec::new());
         }
-        match &item.body {
+        match &mut item.body {
+            Body::Result { output, .. } if item.run != current => {
+                crate::drawing::CallEnd::omit_live_screen_note(output);
+            }
             Body::Call { call, .. } if open.is_none() => open = Some(call.clone()),
             Body::History { call, .. } if open.as_ref() == Some(call) => open = None,
             Body::Call { .. } | Body::History { .. } => return Err(BuildError::InvalidCut),
