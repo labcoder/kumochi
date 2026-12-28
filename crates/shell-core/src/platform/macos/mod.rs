@@ -137,6 +137,26 @@ pub(crate) fn picture_path(exe: &std::path::Path) -> std::io::Result<std::path::
         .ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
+/// Runs the brain nested in this shell's app with `args`, apart from any link, and waits at
+/// most `within` for its exit code: none once it was ended at that limit. For the brain's
+/// one-shot modes, which end by themselves; it blocks, so only a start or a quit's end asks.
+///
+/// # Errors
+/// Fails when the brain can't be found, started or waited for.
+#[expect(clippy::disallowed_methods, reason = "a std start, under the lock")]
+pub fn run_brain(args: &[&str], within: std::time::Duration) -> std::io::Result<Option<i32>> {
+    use std::process::{Command, Stdio};
+
+    let mut brain = Command::new(brain_helper(&std::env::current_exe()?)?);
+    brain.args(args).stdin(Stdio::null());
+    brain.stdout(Stdio::null()).stderr(Stdio::null());
+    let child = {
+        let _spawning = kumochi_process::spawn_lock();
+        brain.spawn()?
+    };
+    kumochi_process::ended_within(child, within)
+}
+
 /// The `Contents` directory of an absolute `<name>.app/Contents/MacOS/<executable>` path.
 pub fn bundle_contents(exe: &std::path::Path) -> Option<&std::path::Path> {
     use std::ffi::OsStr;

@@ -207,7 +207,8 @@ impl Updates {
     }
 
     /// Starts fetching `file`, the newer version the answer `signed` offered this computer,
-    /// unless it's on its way already or what came for it wasn't what the answer named.
+    /// unless it's on its way already, what came for it wasn't what the answer named, or this
+    /// copy can't be replaced where it is.
     fn fetch(&mut self, file: &File, signed: Vec<u8>) {
         let Some(source) = self.source.clone() else {
             return;
@@ -217,6 +218,10 @@ impl Updates {
             return;
         }
         if self.file == UpdateDownload::Refused {
+            return;
+        }
+        if !(source.place)() {
+            self.file = UpdateDownload::NoPlace;
             return;
         }
         let (progress, shown) = watch::channel(Progress {

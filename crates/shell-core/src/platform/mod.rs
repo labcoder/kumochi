@@ -155,6 +155,10 @@ pub(crate) fn read_picked<T>(
     read(&file, len)
 }
 
+/// Whether an installer at work keeps everyone else from opening the install's lock, as
+/// Windows' Setup does. Elsewhere the lock opens, and only a try to lock it tells.
+pub(crate) const INSTALL_LOCK_OPENS_ALONE: bool = cfg!(windows);
+
 /// Whether this system can take a screenshot for a typed message, as the brain's
 /// `DISPLAY_CAPTURE` says of its worker. Known before the brain connects, so where it can't, the
 /// screen button never shows and then goes.

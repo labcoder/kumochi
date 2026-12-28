@@ -267,6 +267,13 @@ fn main() -> ExitCode {
         Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
         // A Mac's screen worker is a leaf: it earns its seat before it serves.
         Route::Screen if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::screen_leaf()),
+        // One-shots that serve no shell, so they run where a brain serves only its parent too.
+        Route::InstallUpdate(asked) if kumochi_brain::install_update(asked) => {
+            ExitCode::from(constants::UPDATE_INSTALLING)
+        }
+        Route::InstallUpdate(_) => ExitCode::SUCCESS,
+        Route::Check if kumochi_brain::check() => ExitCode::from(constants::CHECK_OK),
+        Route::Check => ExitCode::FAILURE,
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -307,12 +314,6 @@ fn main() -> ExitCode {
         Route::Uninstall(scope) => {
             std::process::exit(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE.into()))
         }
-        Route::InstallUpdate(asked) if kumochi_brain::install_update(asked) => {
-            ExitCode::from(constants::UPDATE_INSTALLING)
-        }
-        Route::InstallUpdate(_) => ExitCode::SUCCESS,
-        Route::Check if kumochi_brain::check() => ExitCode::from(constants::CHECK_OK),
-        Route::Check => ExitCode::FAILURE,
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

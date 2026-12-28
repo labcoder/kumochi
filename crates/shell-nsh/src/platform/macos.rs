@@ -18,14 +18,16 @@ use kumochi_protocol::constants::{self, AppleIds, ParentBoundStart, ProductIdent
 use kumochi_protocol::message::{
     ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug, Narration,
 };
+use kumochi_protocol::update::Install;
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::{FirstTouchError, InstanceLock};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
-use kumochi_shell_core::platform::macos::{Admitted, support_dir};
+use kumochi_shell_core::platform::macos::{Admitted, run_brain, support_dir};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::settings::VoiceModels;
+use kumochi_shell_core::startup;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
@@ -157,7 +159,11 @@ impl Host for Mac {
     type Held = Hold;
 
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Hold), ExitCode> {
-        admit(ProductIdentity::ACTIVE, launch).map(|launch| (launch, Hold))
+        let launch = admit(ProductIdentity::ACTIVE, launch)?;
+        if launch.install.is_some_and(installing) {
+            return Err(ExitCode::SUCCESS);
+        }
+        Ok((launch, Hold))
     }
 
     /// The owned link, whose first touch takes the lock and starts the log, and whose later
@@ -205,6 +211,13 @@ impl Host for Mac {
     /// Empties the slot: the log closes, then the lock is released.
     fn release() {
         slot().end();
+    }
+
+    /// However the install ends, the app opens again: updated, or as it was.
+    fn install_now(began: impl FnOnce()) -> bool {
+        began();
+        let _ended = run_brain(Install::Pressed.args(), constants::UPDATE_INSTALL_WAIT);
+        true
     }
 
     fn restart() {
@@ -424,6 +437,35 @@ fn admit(
         return Err(ExitCode::from(super::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)
+}
+
+/// The first act of a start, before any brain runs: whether this start ends here. A copy that
+/// updates itself hands a newer version it holds to the brain's one-shot, which puts it in this
+/// app's place; the new app then opens once this process has ended. A start also ends while
+/// another start's install is at work, and that one opens the app.
+fn installing(asked: Install) -> bool {
+    let Ok(support) = support_dir() else {
+        return false;
+    };
+    let installed = std::cell::Cell::new(false);
+    let install = constants::UPDATE_SOURCE.map(|_| {
+        || {
+            let code = run_brain(asked.args(), constants::UPDATE_INSTALL_WAIT);
+            let installing = Some(constants::UPDATE_INSTALLING.into());
+            installed.set(code.as_ref().is_ok_and(|code| *code == installing));
+            code
+        }
+    });
+    let data = support.join(ProductIdentity::ACTIVE.data_dir);
+    if !startup::installing(&data, constants::UPDATE_ARCHIVE, install) {
+        return false;
+    }
+    if installed.get()
+        && let Err(error) = nsh_core::restart::spawn_after_exit()
+    {
+        let _unwritten = writeln!(std::io::stderr(), "the updated app wasn't opened: {error}");
+    }
+    true
 }
 
 /// The model a brain started serving `mode` needs chosen: the replay's, at low effort on `ChatGpt`,

@@ -159,7 +159,7 @@ pub fn run_brain(args: &[&str], within: std::time::Duration) -> io::Result<Optio
     let brain = crate::platform::brain_path(&std::env::current_exe()?)?;
     let mut command = command(&brain);
     command.args(args).creation_flags(DETACHED_PROCESS.0);
-    crate::startup::ended_within(spawn_locked(&mut command)?, within)
+    kumochi_process::ended_within(spawn_locked(&mut command)?, within)
 }
 
 /// What [`launch_detached`] starts, before its creation flags: this shell's environment, unchanged.
