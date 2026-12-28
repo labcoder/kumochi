@@ -3953,6 +3953,13 @@ while waiting for the bar's mask. Fullscreen still requests a hidden picture. Th
 from the peek (from the pill on a direct open), while Kumo moves to the header. The same 150 ms
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
+
+On the Mac, AppKit mounts the panel and makes it key on the main thread. Full motion holds the
+last picture until the frame after that opening's controls are admitted, so setup doesn't spend
+the growth curve. This delays neither focus nor typing. A close, loss of placement or reduced
+motion doesn't wait for admission, and a late answer can't release another opening. Windows
+starts growth at placement as before.
+
 The field installs the shape of the placement the dock confirms when that step runs, and takes the
 foreground only while that placement is still current. One owner per opening (`panel/fit.rs`)
 keeps the newest confirmed placement, the one whose region is installed, and the single shaping
