@@ -335,6 +335,20 @@ impl MacKeys {
         self.tap.deadline.get()
     }
 
+    /// One keyboard event as the tap hands it over: `keycode`'s modifier change leaving `flags`,
+    /// or with no keycode the deadline, whose fresh read gives `flags`. Returns the next deadline.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hear_for_test(&self, keycode: Option<u16>, flags: u64, at: Instant) -> Option<Instant> {
+        let raw = keycode.map_or(Raw::Deadline, |keycode| Raw::FlagsChanged {
+            keycode,
+            flags: Flags(flags),
+            posted: false,
+        });
+        let stamp = keycode.map(|_| 2);
+        (self.tap).dispatch(raw, stamp, at, || false, || Flags(flags));
+        self.tap.deadline.get()
+    }
+
     fn make(
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,

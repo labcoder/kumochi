@@ -715,10 +715,10 @@ UI thread. Missing documents aren't offered, so a loose build with no packaged d
 such list; a failed open says so until the next press or visit. What's new and the update
 row wait for updates.
 
-`constants::REPORTS_ENABLED` keeps Report a problem and its fallback off until the mailbox
-is live. When enabled, About gives `open_url` a `mailto:` link to `constants::SUPPORT_ADDRESS`
-only on a press. The subject and body are percent-encoded separately. Copy details uses
-the same plain text: two questions, `BUILD_ID`, OS name and version, and architecture.
+`constants::REPORTS_ENABLED` turns Report a problem and its fallback on, in every build.
+About gives `open_url` a `mailto:` link to `constants::SUPPORT_ADDRESS` only on a press.
+The subject and body are percent-encoded separately. Copy details uses the same plain
+text: two questions, `BUILD_ID`, OS name and version, and architecture.
 Both copy actions stay available even after a successful open: the mail app might have no
 account. Open folder uses Privacy's existing press and failure state. The draft reads no
 record, names no file and has no attachment. The mail app may sync the draft before Send.
@@ -906,7 +906,7 @@ open menu still just dismisses it. On Windows, the Menu key or Shift+F10 opens t
 focused link's own menu at the bottom-start of its text range. Ordinary prose and links
 without a menu keep the text view's menu.
 
-A link's context menu also offers Load preview: only that click starts a request for that link,
+In a settled Chat message, a link's menu also offers Load preview: only that click starts a request,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
 child of the row, shows the host the page was finally read from (after redirects) with its title
 and description under the text, or Loading preview… while it waits and Preview unavailable when
@@ -1116,6 +1116,12 @@ Solid costs nothing measurable. Not measured: presents and missed refreshes (Pre
 rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
+
+Only the Windows graphics card voice can report `VoiceRuntimeMissing`. Its error line links
+the package name to Microsoft's x64 Visual C++ Redistributable guide. A press opens the guide
+in the browser; the app doesn't download or run the installer. **Retry setup** checks again.
+The link shares Chat's keyboard focus and **Open link** and **Copy link** actions. If the
+browser can't open the guide, the failure appears in a polite live region as in About.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
@@ -1969,6 +1975,10 @@ A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi*
 asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
 The native editor uses the theme's body font, line height, and text and hint colours. Equal
 padding above and below the line keeps the editor centred in its minimum 44-point hit area.
+Chat and an open task share a static AI notice below the composer, regardless of the model.
+It isn't part of the transcript or a live announcement. It leaves the room to the draft and
+conversation in a short host and gives way to offline and recovery guidance. The room that
+sizes the transcript and draft is measured above the caption.
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
@@ -3717,7 +3727,7 @@ shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc 
 
 ### Connections
 
-The Settings hosts and Welcome read four rows (ChatGPT plan, Claude plan, Claude API key and
+The Settings hosts and Welcome read four rows (ChatGPT plan, Via Claude Code, Anthropic API key and
 GitHub) from the portable `Connections` section; Welcome draws only the first three. The shell
 pump supplies ordered account updates and opens a visit while a host shows Connections. A saved
 but unlisted GitHub account gets one repository listing request while a Settings host shows the
@@ -3807,7 +3817,7 @@ its row says that Retry is in Settings → Connections.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
-notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each
+notice review, nothing sent), then **Sign in…**, and **Cancel** while signing in. Each
 is an `ActionKind::SignIn` or `CancelSignIn` whose label the view chose. `Connections::rows`
 draws a control only where the account owner allows its op; at press time
 `Connections::sign_in` picks the op from the view alone and dispatches through
@@ -4527,8 +4537,9 @@ applies each call's steps at once.
   lost input, but the peek shows `HoldCancelled` for the same linger, even if the microphone's
   cancellation receipt arrived before the key event. Other cancellations
   and holds refused because hold-to-talk is off show nothing more.
-- **A spoken reply.** The card writes the sentence Kumo is saying in the state's place, on the timing
-  Chat uses: `Pacing::sentence` places the segment the speaker last started in the reply, also once a
+- **A spoken reply to a hold.** The card writes the sentence Kumo is saying, including a drawing's
+  line, in the state's place, on the timing Chat uses. A typed reply doesn't take the hold's place.
+  `Pacing::sentence` places the segment the speaker last started in the reply, also once a
   late voice has opened the run, so Chat shows everything and the card still waits for the voice.
   The card only reads the speaker's level. Chat's settle alone feeds it to `Pacing`.
   `Writing::say` writes the sentence from its start at 15 letters a second, an estimate of the
@@ -4537,10 +4548,10 @@ applies each call's steps at once.
   letters wait, and for none between sentences or with the peek hidden. The state, "Speaking · Esc
   to stop", stands under the words, and a screen reader finds it there and isn't told the reply.
   Where the card has no room for both, as with large text on a small desktop, the state has it
-  alone until the voice has finished, also in a pause, when it says what Kumo is doing then. So it
-  does during a drawing's spoken lines, which aren't in the reply. The words go with the sound, and
-  also once the brain withdraws the reply's speech (`ReplySpeech { spoken: false }`), since what
-  still plays may be cut short. Once all of the reply was `heard`, the last words stay through the
+  alone until the voice has finished, also in a pause, when it says what Kumo is doing then.
+  The words go with the sound, and also once the brain withdraws the reply's speech
+  (`ReplySpeech { spoken: false }`), since what still plays may be cut short. Once all of the reply
+  was `heard`, the last words stay through the
   linger, over "Click for the rest in Chat" where that applies.
 - **An unspoken reply.** The card writes out the words after the run's last tool work, without
   their Markdown, and shows the newest two lines, or one where large text leaves room for no

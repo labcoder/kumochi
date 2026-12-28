@@ -5,6 +5,37 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Rehearse a Windows release
+
+1. Use a clean checkout with the [Windows installer prerequisites](#windows-installer).
+   Fetch the release tags and main first (`git fetch origin --tags main`). The task checks
+   local Git data, not GitHub. `HEAD` must be on `origin/main`; the workspace version must
+   be higher than every `v<version>` tag by SemVer precedence, including betas.
+2. Run `cargo xtask release --dry-run target/rehearsal` with a new directory under `target`
+   or outside the checkout. Its parent must exist. Avoid `=` in the path: it separates
+   fields in the update task. An untracked output in the source tree fails the final
+   clean-tree check. On failure discard the incomplete output and retry with a new name.
+3. The task checks notice freshness, runs `package-windows` once into `package`, then
+   makes and checks `rehearsal.answer` against that exact Setup. From the output directory
+   run `sha256sum -c SHA256SUMS` in Git Bash. Only Setup and the checksum list are for a
+   tester. Keep `package.symbols` private. The [Gate answer](updates.md) has a public test
+   key and unusable addresses; it is never an update for an installed release.
+
+Setup is **unsigned**. The task does not install, launch, tag or publish anything.
+It does not replace the disposable Windows installer check, a [linked-file notice
+audit](#source-package-notices), or a clean-machine check of Windows warnings and blocks.
+
+## Unsigned Windows build on GitHub
+
+The repository owner can select **Actions → Release → Run workflow** on `main`.
+It runs the rehearsal above and the existing Windows installer check on the same Setup.
+After all checks pass, it verifies the checksum again and uploads only `package/Kumochi-Setup.exe`
+and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
+can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
+
+The workflow has read-only repository access, uses no signing secrets and makes no release
+or tag. Running **Windows installer (manual)** directly still uploads only its test pictures.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
@@ -321,5 +352,8 @@ The full retained ONNX Runtime notice includes optional components; carrying tha
 does not establish their presence or an exact-build SBOM. The additional prerequisites
 in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.
 
-Output keeps handwritten source notices first, asset notices second and grouped crate
-license texts last. CI checks freshness; this is the notice file for packaging and About.
+Output keeps handwritten source notices first, followed by asset notices, an entry for
+Rust's statically linked standard library and compiler builtins, and grouped Cargo crate
+license texts. The toolchain entry is outside Cargo metadata; when changing the pinned
+toolchain, retain its runtime texts in `assets/licenses/rust-runtime-<version>.txt`.
+CI checks freshness; this is the notice file for packaging and About.

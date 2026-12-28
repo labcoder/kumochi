@@ -18,7 +18,7 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::{before_buttons, body, muted_on_card, note},
+    text::{before_buttons, body, caption, muted_on_card, note},
     theme::{Size, Tone, length, text_input},
 };
 use crate::words::catalog;
@@ -970,6 +970,32 @@ impl Room {
             )
             .children(conversation.into_elements())
     }
+
+    fn body(
+        self,
+        page: impl IntoElement,
+        footer: impl IntoElement,
+        caption: impl IntoElement,
+    ) -> View {
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                        if frame.size.height > px(0.0) {
+                            self.height.set(Some(frame.size.height));
+                        }
+                    })
+                    .child(page)
+                    .child(footer),
+            )
+            .child(caption)
+    }
 }
 
 /// A column that says how tall it is.
@@ -1175,8 +1201,7 @@ pub(crate) fn field(
     };
     let boxed = *state;
     let composer_min = computed(move || boxed.composer_min());
-    let shares_footer = computed(move || room.shares_footer());
-    let footer = FooterScroll::new(field, state, shares_footer, room);
+    let footer = FooterScroll::new(field, state, room.shares_footer, room);
     // What is said over the box is read from its start. A reminder reveals itself, and so does a
     // focused button of the card.
     rest_at_end(
@@ -1201,8 +1226,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
-    let unlink = compose.clone();
-    editor.connect(compose);
+    editor.connect(compose.clone());
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
         if admitted.get() {
@@ -1212,50 +1236,78 @@ pub(crate) fn field(
     });
     let keyed = relinked(address, admitted, composer, editor);
     cleanup(move || editor.unmount());
-    view().size_full().flex_col().child(offline).child(
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .flex_col()
-            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
-                if frame.size.height > px(0.0) {
-                    room.height.set(Some(frame.size.height));
-                }
-            })
-            .child(room.page((address, composer_min), heading, conversation))
-            .child(
-                scroll()
-                    .element_ref(&footer.element)
-                    .keep_content_mounted()
-                    .min_h(px(0.0))
-                    .flex_shrink(1.0)
-                    .children(recovery.into_elements())
-                    .child(
-                        measured(room.rows[0])
-                            .flex_shrink_0()
-                            .child(question(state, field, inset))
-                            .child(held_row(state, inset)),
-                    )
-                    .child(refusal)
-                    .child(
-                        measured(room.rows[1])
-                            .flex_shrink_0()
-                            .child(linked_row(state, field, inset, unlink)),
-                    )
-                    .child(
-                        composer_plate(field, state, inset, keyed, footer.focused, events)
-                            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
-                                room.plate.set(frame.size.height);
-                            })
-                            .style_with(move |s| match room.draft_max() {
-                                Some(draft) => s.flex_shrink(0.0).max_h(composer_min.get() + draft),
-                                None => s.flex_shrink(1.0),
-                            })
-                            .mt(px(RING_REACH)),
-                    )
-                    .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
-            ),
-    )
+    let (spacer, notice) = composer_foot(inset, room, composer);
+    let below = scroll()
+        .element_ref(&footer.element)
+        .keep_content_mounted()
+        .min_h(px(0.0))
+        .flex_shrink(1.0)
+        .children(recovery.into_elements())
+        .child(
+            measured(room.rows[0])
+                .flex_shrink_0()
+                .child(question(state, field, inset))
+                .child(held_row(state, inset)),
+        )
+        .child(refusal)
+        .child(
+            measured(room.rows[1])
+                .flex_shrink_0()
+                .child(linked_row(state, field, inset, compose)),
+        )
+        .child(
+            composer_plate(field, state, inset, keyed, footer.focused, events)
+                .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                    room.plate.set(frame.size.height);
+                })
+                .style_with(move |s| match room.draft_max() {
+                    Some(draft) => s.flex_shrink(0.0).max_h(composer_min.get() + draft),
+                    None => s.flex_shrink(1.0),
+                })
+                .mt(px(RING_REACH)),
+        )
+        .child(spacer);
+    view()
+        .size_full()
+        .flex_col()
+        .child(offline)
+        .child(room.body(
+            room.page((address, composer_min), heading, conversation),
+            below,
+            notice,
+        ))
+}
+
+fn composer_foot(
+    inset: impl Fn() -> Points + Copy + 'static,
+    room: Room,
+    composer: Signal<Composer>,
+) -> (View, impl IntoElement) {
+    let height = host_height();
+    let short = short_for_text();
+    let showing = computed(move || {
+        height.get().is_some()
+            && !short.get()
+            && !room.carded.get()
+            && !room.refused.get()
+            && composer.with(|c| c.online && c.held.is_none())
+    });
+    let gap = px(6.0);
+    let spacer = view()
+        .h(move || if showing.get() { gap } else { inset() })
+        .min_h(move || if showing.get() { gap } else { px(RING_REACH) })
+        .flex_shrink(1.0);
+    let notice = when(
+        move || showing.get(),
+        move || {
+            caption(catalog().get(Text::ChatAiNotice))
+                .px(inset)
+                .pb(|| px(10.0))
+                .text_center()
+                .flex_shrink_0()
+        },
+    );
+    (spacer, notice)
 }
 
 /// The old field hears keys until it is made again, and a native field drops its listeners at
@@ -2635,6 +2687,65 @@ pub(super) mod tests {
             })
             .collect();
         (core, input, said)
+    }
+
+    #[test]
+    fn the_ai_notice_fits_below_the_composer_and_gives_way_in_a_short_window() {
+        use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
+        use nsh_core::geometry::Bounds;
+
+        for (width, height, scale, online, held, visible) in [
+            (520.0, 600.0, 1.0, true, None, true),
+            (320.0, 920.0, 1.5, true, None, true),
+            (320.0, 420.0, 1.5, true, None, false),
+            (520.0, 600.0, 1.0, false, None, false),
+            (520.0, 600.0, 1.0, true, Some(Why::NotSent), false),
+        ] {
+            let viewport = Extent::new(px(width), px(height));
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), viewport);
+            let placement = WindowPlacement::new(WindowMode::Normal, bounds);
+            let mut core = Core::new(TextEngine::default(), viewport);
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.set_font_scale(scale);
+            core.set_environment(Environment {
+                window: viewport,
+                window_state: Some(WindowState::new(bounds, placement)),
+                font_scale: scale,
+                ..Environment::default()
+            });
+            SHOWN.set(compose::Composer {
+                online,
+                held,
+                ..compose::Composer::default()
+            });
+            core.mount_root(&Root::new::<Sending>(|| ()));
+            let items = core.commit().expect("the shared box mounted").items;
+            let editor = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Input { id, .. } => core.measure(*id),
+                    _ => None,
+                })
+                .expect("the editor stays mounted");
+            let notice = items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. }
+                    if text.text == "Kumo is an AI and can make mistakes." =>
+                {
+                    core.measure(*id)
+                }
+                _ => None,
+            });
+            assert_eq!(
+                notice.is_some(),
+                visible,
+                "{width}×{height} at {scale}×, online={online}, held={held:?}"
+            );
+            assert!(editor.frame.size.height > px(0.0));
+            if let Some(notice) = notice {
+                assert!(notice.page.y >= editor.page.y + editor.frame.size.height);
+                assert!(notice.page.y + notice.frame.size.height <= viewport.height);
+            }
+        }
     }
 
     /// The talk keys an empty box shows are a newly saved shortcut's at once, and leave once the

@@ -1,6 +1,6 @@
-//! `cargo xtask live claude-question`: three Claude Code questions on the dev brain's own Claude
+//! `cargo xtask live claude-question`: two Claude Code questions on the dev brain's own Claude
 //! Code sign-in, with no `ChatGPT` or Anthropic key model request possible. In order: discovery
-//! alone; a one-line question on a new thread; the title job that question's `Done` starts; and a
+//! alone; a one-line question on a new thread; its first-message title; and a
 //! long question stopped after its first text. Only counts, lengths, durations, yes or no, the
 //! brain's state words and the version found are printed: never a prompt, an answer, a title or a
 //! frame.
@@ -23,8 +23,8 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{CLAUDE_CODE_DIR, DATA_DIR, ENGINE_DIR};
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionKind, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
-    Deleted, Effort, ErrorKey, MAX_TITLE_CHARS, ModelChoice, ModelSlug, PageOf, Phase, RunId,
-    RunOrigin, ScreenChoice, SettingsOp, SettingsView, ThreadId, UserError,
+    Deleted, Effort, ErrorKey, ModelChoice, ModelSlug, PageOf, Phase, RunId, RunOrigin,
+    ScreenChoice, SettingsOp, SettingsView, ThreadId, UserError,
 };
 
 use super::claude_signin::{FIND, state};
@@ -35,16 +35,13 @@ use crate::slice2::client::{Client, Frame, Seen};
 
 /// The most Claude Code questions one run may ask. The owner's cap counts across runs and the
 /// owner keeps that count; this is one run's share.
-const CAP: u32 = 3;
-/// How long the copied harness may run: discovery, three questions at their bounds below, and
+const CAP: u32 = 2;
+/// How long the copied harness may run: discovery, two questions at their bounds below, and
 /// the cleanup [guess].
 pub(super) const RUN_LIMIT: Duration = Duration::from_mins(12);
 /// How long a question may take from its turn to its end: the brain's 120 s from the bind, plus
 /// the launch [guess].
 const QUESTION: Duration = Duration::from_secs(150);
-/// How long the title may take from the question's end: the job's read, a launch and a question
-/// [guess].
-const TITLE: Duration = Duration::from_secs(150);
 /// How long a stopped run may take to end: the lane's teardown waits a few one-second graces
 /// [guess].
 const STOPPING: Duration = Duration::from_secs(30);
@@ -84,9 +81,9 @@ enum Step {
     Default,
     /// Request 1: a one-line question on a new thread.
     Question,
-    /// The title job request 1's `Done` starts.
+    /// The thread still has its first-message title.
     Title,
-    /// Request 3: a long question, stopped after its first text.
+    /// Request 2: a long question, stopped after its first text.
     Stop,
     /// The thread deleted, the default put back, and the folder listed again.
     Cleanup,
@@ -107,8 +104,8 @@ impl Step {
     /// The Claude Code questions the step asks.
     const fn questions(self) -> u32 {
         match self {
-            Self::Question | Self::Title | Self::Stop => 1,
-            Self::Start | Self::Discover | Self::Default | Self::Cleanup => 0,
+            Self::Question | Self::Stop => 1,
+            Self::Start | Self::Discover | Self::Default | Self::Title | Self::Cleanup => 0,
         }
     }
 
@@ -158,8 +155,7 @@ pub(super) fn preflight(running: &[platform::Entry], me: u32) -> Result<u32> {
 
 /// The line the outer xtask prints for the copied harness's exit code, and whether the run
 /// passed. A failed step counts every question up to and including its own, since its question
-/// may have gone out before it failed. A failed question also counts the title: the brain starts
-/// the title job in the step that reports `Done`, and the question can fail after that.
+/// may have gone out before it failed.
 fn verdict(code: Option<i32>) -> (String, bool) {
     let all = PLAN.iter().map(|step| step.questions()).sum::<u32>();
     let Some(code) = code else {
@@ -172,21 +168,11 @@ fn verdict(code: Option<i32>) -> (String, bool) {
         return (format!("claude question: done (questions: {all})"), true);
     }
     let line = match PLAN.iter().position(|step| i32::from(step.code()) == code) {
-        Some(at) => {
-            let last = if PLAN[at] == Step::Question {
-                at + 1
-            } else {
-                at
-            };
-            format!(
-                "claude question: stopped at {}, exit {code} (questions: at most {})",
-                PLAN[at].words(),
-                PLAN[..=last]
-                    .iter()
-                    .map(|step| step.questions())
-                    .sum::<u32>()
-            )
-        }
+        Some(at) => format!(
+            "claude question: stopped at {}, exit {code} (questions: at most {})",
+            PLAN[at].words(),
+            PLAN[..=at].iter().map(|step| step.questions()).sum::<u32>()
+        ),
         None => format!("claude question: exit {code} (questions: at most {all})"),
     };
     (line, false)
@@ -273,7 +259,6 @@ fn run(out: &mut impl Write) -> Result<(), Stopped> {
         &mut Session {
             client: &mut client,
             claude: None,
-            titled: false,
             turns: 0,
             pages: 0,
         },
@@ -303,8 +288,6 @@ struct Session<'a> {
     client: &'a mut Client,
     /// Claude Code's latest view, printed when a step fails.
     claude: Option<ClaudeCodeView>,
-    /// A `ThreadsChanged` arrived: the brain committed a title.
-    titled: bool,
     /// `TextSubmit`s sent on this connection.
     turns: u32,
     /// Page requests sent on this connection.
@@ -319,13 +302,12 @@ impl Session<'_> {
         limit: Duration,
         mut pick: impl FnMut(&Frame) -> Option<T>,
     ) -> Result<Option<T>> {
-        let (claude, titled) = (&mut self.claude, &mut self.titled);
+        let claude = &mut self.claude;
         let picked = self.client.until(limit, |seen| {
             match &seen.frame {
                 Frame::Control(ControlToShell::Connections(view)) => {
                     *claude = Some(view.claude_code);
                 }
-                Frame::Control(ControlToShell::ThreadsChanged) => *titled = true,
                 Frame::Closed => return Some(None),
                 _ => {}
             }
@@ -408,7 +390,7 @@ fn drive(
     }
 }
 
-/// Requests 1 to 3, in order; the first that fails stops the rest. `thread` is the run's thread
+/// Requests 1 and 2, in order; the first step that fails stops the rest. `thread` is the run's thread
 /// once the brain names it, so the cleanup deletes it however the run ends.
 fn proofs(
     session: &mut Session<'_>,
@@ -534,7 +516,6 @@ fn question(
     let start = Instant::now();
     let (run, made, mut answer) = submit(session, None, SHORT)?;
     *thread = Some(made);
-    session.titled = false;
     collect(session, run, &mut answer, QUESTION, Until::End)?;
     writeln!(
         out,
@@ -565,16 +546,8 @@ fn question(
     Ok(made)
 }
 
-/// The title job request 1's `Done` started. It passes when the brain commits a title, which it
-/// does only for an answer within the job's output cap that `clean_title` turned into a line.
+/// Reads the title after the first question's `Done` without spending another request.
 fn title(session: &mut Session<'_>, out: &mut impl Write, thread: ThreadId) -> Result<()> {
-    let start = Instant::now();
-    if !session.titled {
-        session.next(TITLE, |frame| {
-            matches!(frame, Frame::Control(ControlToShell::ThreadsChanged)).then_some(())
-        })?;
-    }
-    ensure!(session.titled, "no title in {TITLE:?}");
     session.pages += 1;
     let request = session.pages;
     session.data(
@@ -587,7 +560,7 @@ fn title(session: &mut Session<'_>, out: &mut impl Write, thread: ThreadId) -> R
         },
         "the thread list request",
     )?;
-    let chars = session.expect(VIEW, "thread list", |frame| match frame {
+    let keeps_first_words = session.expect(VIEW, "thread list", |frame| match frame {
         Frame::Data(
             DataToShell::ThreadList {
                 request: of,
@@ -599,29 +572,20 @@ fn title(session: &mut Session<'_>, out: &mut impl Write, thread: ThreadId) -> R
             threads
                 .iter()
                 .find(|row| row.id == thread)
-                .map(|row| row.title.chars().count()),
+                .map(|row| row.title.as_str() == SHORT),
         ),
         Frame::Data(DataToShell::PageFailed { request: of }, _) if *of == request => Some(None),
         _ => None,
     })?;
-    let chars = chars.context("the thread list's first page doesn't hold the run's thread")?;
-    writeln!(
-        out,
-        "title: set, {chars} characters, {} ms",
-        start.elapsed().as_millis()
-    )?;
     ensure!(
-        (1..=MAX_TITLE_CHARS).contains(&chars),
-        "the title has {chars} characters"
+        keeps_first_words.context("the thread list's first page doesn't hold the run's thread")?,
+        "the task no longer has its first-message title"
     );
-    writeln!(
-        out,
-        "title within the job's output cap and through clean_title: yes"
-    )?;
+    writeln!(out, "title: first message")?;
     Ok(())
 }
 
-/// Request 3: a long question on the same thread, stopped after its first text. It passes when
+/// Request 2: a long question on the same thread, stopped after its first text. It passes when
 /// the run ends `Interrupted` and, within [`SETTLE`], no `claude.exe` runs under the brain and
 /// no launch folder is left under `engine\`.
 fn stop(
@@ -1126,19 +1090,19 @@ mod tests {
 
     #[test]
     fn the_plan_asks_its_cap_and_a_plan_over_it_is_refused_before_anything_starts() {
-        assert_eq!(budget(&PLAN).expect("within the cap"), 3);
-        assert_eq!(CAP, 3);
+        assert_eq!(budget(&PLAN).expect("within the cap"), 2);
+        assert_eq!(CAP, 2);
         let asking: Vec<Step> = PLAN
             .into_iter()
             .filter(|step| step.questions() > 0)
             .collect();
-        assert_eq!(asking, [Step::Question, Step::Title, Step::Stop]);
+        assert_eq!(asking, [Step::Question, Step::Stop]);
         let mut over = PLAN.to_vec();
         over.insert(4, Step::Question);
-        let error = budget(&over).expect_err("four questions");
+        let error = budget(&over).expect_err("three questions");
         assert_eq!(
             format!("{error:#}"),
-            "the run would ask Claude Code 4 questions, more than its 3; nothing was started"
+            "the run would ask Claude Code 3 questions, more than its 2; nothing was started"
         );
         assert_eq!(budget(&[]).expect("nothing asked"), 0);
     }
@@ -1148,16 +1112,16 @@ mod tests {
         let line = |code| verdict(code).0;
         assert_eq!(
             verdict(Some(0)),
-            ("claude question: done (questions: 3)".to_owned(), true)
+            ("claude question: done (questions: 2)".to_owned(), true)
         );
         for (code, step, most) in [
             (10, "starting", 0),
             (11, "finding claude code", 0),
             (12, "setting the default", 0),
-            (13, "the question", 2),
-            (14, "the title", 2),
-            (15, "the stop", 3),
-            (16, "cleaning up", 3),
+            (13, "the question", 1),
+            (14, "the title", 1),
+            (15, "the stop", 2),
+            (16, "cleaning up", 2),
         ] {
             assert_eq!(
                 verdict(Some(code)),
@@ -1172,15 +1136,15 @@ mod tests {
         }
         assert_eq!(
             line(Some(1)),
-            "claude question: exit 1 (questions: at most 3)"
+            "claude question: exit 1 (questions: at most 2)"
         );
         assert_eq!(
             line(Some(101)),
-            "claude question: exit 101 (questions: at most 3)"
+            "claude question: exit 101 (questions: at most 2)"
         );
         assert_eq!(
             line(None),
-            "claude question: no exit code (questions: at most 3)"
+            "claude question: no exit code (questions: at most 2)"
         );
         let codes: Vec<u8> = PLAN.into_iter().map(Step::code).collect();
         assert!(
@@ -1205,14 +1169,14 @@ mod tests {
         .expect_err("timed out");
         assert_eq!(
             String::from_utf8(out).expect("utf-8"),
-            "claude question: no exit code (questions: at most 3)\n"
+            "claude question: no exit code (questions: at most 2)\n"
         );
         assert_eq!(format!("{error:#}"), "the live run didn't finish in 720s");
         let mut out = Vec::new();
         report(Ok(Some(0)), &live, &mut out).expect("passed");
         assert_eq!(
             String::from_utf8(out).expect("utf-8"),
-            "claude question: done (questions: 3)\n"
+            "claude question: done (questions: 2)\n"
         );
     }
 
@@ -1238,7 +1202,7 @@ mod tests {
                 || received.contains("no exit code"),
                 |code| has_code(received, code),
             );
-            assert!(names_exit && received.contains("at most 3"), "{received}");
+            assert!(names_exit && received.contains("at most 2"), "{received}");
             assert_eq!(
                 warning,
                 "default: may still be claude code's haiku at low; the next run from this \

@@ -32,7 +32,14 @@ other apps.
 - **When it starts,** it can check your connected accounts, load their model lists and finish signing
   out earlier sessions. On Windows it also runs an installed Claude Code to check its version and
   sign-in, unless you [turn that off](accounts.md#turning-off-claude-code).
-- **Sitting idle,** once it has started and finished what you asked for, Kumochi sends nothing.
+- **Sitting idle,** once it has started and finished what you asked for, Kumochi sends nothing
+  but the update check below.
+- **Update checks:** a version of Kumochi that updates itself asks Kumochi's update address once
+  a day whether there is a newer version, and downloads it. The request is the same from every
+  copy: it names no version, system, account or install, and nothing about you is sent. Like any
+  website, the host sees your computer's internet address and the time. **Settings → About →
+  Update automatically** switches both off. The versions out today don't update themselves and
+  make no such check.
 - **Downloads you ask for:** voice models come from Hugging Face and its download servers, and the
   graphics card voice's libraries from GitHub's release servers. When you press **Download** for a
   [local model](local-chat.md), Ollama gets it from the internet.

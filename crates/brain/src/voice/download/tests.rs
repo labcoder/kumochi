@@ -23,13 +23,14 @@ const MODEL: ModelFile = ModelFile {
     sha256: "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721",
 };
 
-struct Reply {
-    wire: Vec<u8>,
-    hold: bool,
+/// One connection's answer: `wire` as it is, then, with `hold`, the connection kept open.
+pub(crate) struct Reply {
+    pub(crate) wire: Vec<u8>,
+    pub(crate) hold: bool,
 }
 
 impl Reply {
-    fn raw(wire: &str) -> Self {
+    pub(crate) fn raw(wire: &str) -> Self {
         Self {
             wire: wire.as_bytes().to_vec(),
             hold: false,
@@ -40,7 +41,7 @@ impl Reply {
         Self::raw("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef")
     }
 
-    fn redirect(location: &str) -> Self {
+    pub(crate) fn redirect(location: &str) -> Self {
         Self::raw(&format!(
             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ))
@@ -54,18 +55,24 @@ impl Reply {
     }
 }
 
-struct Server {
-    base: Url,
-    root: Vec<u8>,
-    requests: async_mpsc::UnboundedReceiver<String>,
-    accepted: Arc<AtomicUsize>,
+/// An HTTPS server on `127.0.0.1:0` that answers one connection with each reply, in order.
+pub(crate) struct Server {
+    pub(crate) base: Url,
+    pub(crate) root: Vec<u8>,
+    pub(crate) requests: async_mpsc::UnboundedReceiver<String>,
+    pub(crate) accepted: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     release: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Server {
-    fn start(replies: Vec<Reply>) -> Self {
+    pub(crate) fn start(replies: Vec<Reply>) -> Self {
+        Self::start_with(|_| replies)
+    }
+
+    /// As [`Server::start`], with replies that name the server's own address.
+    pub(crate) fn start_with(replies: impl FnOnce(&Url) -> Vec<Reply>) -> Self {
         let key = KeyPair::generate().expect("valid voice fixture");
         let cert = CertificateParams::new(vec!["127.0.0.1".into()])
             .expect("valid voice fixture")
@@ -89,6 +96,7 @@ impl Server {
             listener.local_addr().expect("valid voice fixture")
         ))
         .expect("valid voice fixture");
+        let replies = replies(&base);
         listener.set_nonblocking(true).expect("valid voice fixture");
         let stop = Arc::new(AtomicBool::new(false));
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -1652,7 +1660,9 @@ async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch(VoicePart::SpeechInput, &progress, &receiver);
+    let future = downloader.fetch(VoicePart::SpeechInput, &progress, &receiver, || {
+        panic!("speech input needs no graphics card runtime")
+    });
     assert_eq!(
         send_future(future).await,
         Err(DownloadError::Cancelled),
@@ -1664,6 +1674,48 @@ async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
         "partial untouched"
     );
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0, "no request");
+}
+
+#[tokio::test]
+async fn only_the_graphics_card_voice_checks_the_runtime_before_touching_models() {
+    let server = Server::start(vec![]);
+    let (_scratch, mut downloader) = server.downloader();
+    downloader.space = Some(0);
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(
+        downloader
+            .fetch(gpu, &progress, &cancel, || Ok(false))
+            .await,
+        Err(DownloadError::RuntimeMissing)
+    );
+    assert_eq!(
+        downloader
+            .fetch(gpu, &progress, &cancel, || Err(
+                io::ErrorKind::PermissionDenied.into()
+            ))
+            .await,
+        Err(DownloadError::Io)
+    );
+    assert!(!downloader.models.exists());
+    for part in VoicePart::ALL {
+        let result = downloader
+            .fetch(part, &progress, &cancel, || {
+                assert_eq!(part, gpu);
+                Ok(true)
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(DownloadError::NoSpace { .. } | DownloadError::UnsupportedPlatform)
+        ));
+    }
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]

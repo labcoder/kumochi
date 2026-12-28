@@ -194,13 +194,18 @@ impl Settings {
             && self.voice_part_state(self.spoken_part()) == Some(PartState::Ready)
     }
 
-    /// The part whose voice speaks the saved language.
+    /// The part whose voice speaks answers: the saved language's, or English while the brain doesn't
+    /// offer that one.
     pub(super) fn spoken_part(&self) -> VoicePart {
-        VoicePart::speaking(
+        let saved = VoicePart::speaking(
             self.view
                 .as_ref()
                 .map_or_default(|view| view.spoken_language),
-        )
+        );
+        match self.voice_part_state(saved) {
+            Some(_) => saved,
+            None => SpokenReplies,
+        }
     }
 
     /// The graphics card's voice as the brain last reported it.

@@ -81,7 +81,7 @@ pub(crate) struct Host {
     pub(crate) base: PathBuf,
     /// Whether this brain holds the vault's session lock.
     pub(crate) vault_held: Arc<AtomicBool>,
-    /// Every call's job nests in this one.
+    /// Every call's job nests in this one, except a sign-in's.
     pub(crate) brain_job: Arc<Job>,
     /// How `auth login` starts: the brain's opens a console the user answers.
     pub(crate) console: Stdio,
@@ -383,6 +383,7 @@ impl Worker {
         current(self)?;
         let piped = |cap| Call {
             generation,
+            run: Run::new,
             stdio: Stdio::Piped,
             cap,
             deadline: DEADLINE,
@@ -431,6 +432,7 @@ impl Worker {
                 let folders = self.preflight()?;
                 let login = Call {
                     generation,
+                    run: Run::sign_in,
                     stdio: self.host.console,
                     cap: 0,
                     deadline: LOGIN_DEADLINE,
@@ -574,7 +576,11 @@ impl Worker {
         how: Call<'_>,
     ) -> Result<Option<CallOutput>, Failure> {
         let data = program.prepare(folders, entry)?;
-        self.run_call(&program.exe, &folders.work, &data, how)
+        let work = match *entry {
+            EntryPoint::Login { user } => &user.work,
+            _ => &folders.work,
+        };
+        self.run_call(&program.exe, work, &data, how)
     }
 
     fn run_call(
@@ -585,7 +591,7 @@ impl Worker {
         how: Call<'_>,
     ) -> Result<Option<CallOutput>, Failure> {
         let mut run =
-            Run::new(self.guard.clone().ok_or(Failure::Busy)?).map_err(|_| Failure::Spawn)?;
+            (how.run)(self.guard.clone().ok_or(Failure::Busy)?).map_err(|_| Failure::Spawn)?;
         let deadline = Instant::now() + how.deadline;
         let deadline = how
             .recheck
@@ -655,6 +661,8 @@ type CallOutput = (u32, Vec<u8>);
 struct Call<'a> {
     /// The generation it runs for; a newer one ends it.
     generation: u64,
+    /// What holds its processes.
+    run: fn(Arc<claude::Lock>) -> io::Result<Run>,
     stdio: Stdio,
     /// stdout's cap.
     cap: usize,

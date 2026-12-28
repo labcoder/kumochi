@@ -192,8 +192,12 @@ fn a_build_that_read_a_thread_deleted_since_it_began_waits_for_the_delete_and_bu
         core.handle(delete(B)).expect("accepted"),
         vec![Effect::Store(StoreOp::Delete { thread: B })]
     );
+    let Input::ContextBuilt(mut built) = kumo_built(1, &[MAIN, B]) else {
+        unreachable!()
+    };
+    built.result.as_mut().unwrap().left_out = true;
     assert_eq!(
-        core.handle(kumo_built(1, &[MAIN, B])).expect("current"),
+        core.handle(Input::ContextBuilt(built)).expect("current"),
         Vec::new(),
         "B's text is dropped, and nothing builds while its delete is pending"
     );

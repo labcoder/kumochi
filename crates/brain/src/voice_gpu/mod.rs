@@ -82,6 +82,7 @@ pub fn fetch_check() -> u8 {
         Err(DownloadError::Io) => 37,
         Err(DownloadError::Cancelled) => 38,
         Err(DownloadError::ModelPath) => 39,
+        Err(DownloadError::RuntimeMissing) => 40,
     }
 }
 

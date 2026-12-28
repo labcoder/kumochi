@@ -834,7 +834,7 @@ fn entitlements(prefix: &str, team: &str, id: &str, group: &str, microphone: Mic
 
 /// `CFBundleVersion` for a bundle built now: the Unix time in seconds, so `LaunchServices`, which
 /// resolves a bundle identifier to its highest-versioned copy, picks the newest build over stale
-/// ones that share the Dev identifier. The marketing version stays the crate's.
+/// ones that share the Dev identifier.
 fn build_version() -> Result<u64> {
     Ok(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -848,7 +848,11 @@ fn app_info(id: &str, exe: &str, version: u64) -> Value {
         "CFBundleExecutable": exe,
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": version.to_string(),
-        "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
+        "CFBundleShortVersionString": concat!(
+            env!("CARGO_PKG_VERSION_MAJOR"), ".",
+            env!("CARGO_PKG_VERSION_MINOR"), ".",
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ),
     })
 }
 

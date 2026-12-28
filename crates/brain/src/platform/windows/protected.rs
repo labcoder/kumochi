@@ -14,7 +14,7 @@ use kumochi_storage::user_sid;
 #[cfg(test)]
 pub(crate) use kumochi_storage::{DaclEntry, dacl_entries, dacl_sddl, set_dacl};
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
+    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, FOLDERID_Windows,
 };
 
 use crate::platform::UserFolders;
@@ -31,13 +31,14 @@ pub(crate) fn profile_dir() -> io::Result<PathBuf> {
     known_folder(FOLDERID_Profile)
 }
 
-/// The user's own profile, roaming and local application data folders as the shell knows them,
-/// never as the brain's environment says.
+/// The user's own profile, roaming and local application data folders and the Windows folder, as
+/// the shell knows them, never as the brain's environment says.
 pub(crate) fn user_folders() -> io::Result<UserFolders> {
     Ok(UserFolders {
         profile: profile_dir()?,
         appdata: known_folder(FOLDERID_RoamingAppData)?,
         local_appdata: known_folder(FOLDERID_LocalAppData)?,
+        work: known_folder(FOLDERID_Windows)?,
     })
 }
 

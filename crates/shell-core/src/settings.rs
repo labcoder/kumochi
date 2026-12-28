@@ -6,7 +6,8 @@ use std::fmt;
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
     MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, ModelSlug, NameError, OnboardingStep,
-    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UserError, UserName, VoiceView,
+    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UpdateView, UserError, UserName,
+    VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -177,6 +178,8 @@ enum Slot {
     LocalServer,
     /// A check of that server or a read of its list, which saves nothing.
     LocalRead,
+    /// The update switch, or a pressed check for a newer version.
+    Update,
 }
 
 impl Slot {
@@ -200,7 +203,8 @@ impl Slot {
             | (Self::Onboarding, Self::Onboarding)
             | (Self::OnboardingStep, Self::OnboardingStep)
             | (Self::Help, Self::Help)
-            | (Self::LocalServer, Self::LocalServer) => true,
+            | (Self::LocalServer, Self::LocalServer)
+            | (Self::Update, Self::Update) => true,
             _ => false,
         }
     }
@@ -226,7 +230,8 @@ impl Slot {
             | Self::OnboardingStep
             | Self::Help
             | Self::LocalServer
-            | Self::LocalRead => None,
+            | Self::LocalRead
+            | Self::Update => None,
         }
     }
 }
@@ -268,6 +273,8 @@ pub struct Settings {
     pub native_taskbar_notice: Option<Text>,
     view: Option<SettingsView>,
     view_generation: Option<u64>,
+    /// Where this copy stands with updates; none unless its brain says it updates itself.
+    update: Option<UpdateView>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
     /// Why the last save of the microphone, the frame rate cap and each appearance setting was
@@ -500,6 +507,15 @@ impl Settings {
 
     pub fn view(&self) -> Option<&SettingsView> {
         self.view.as_ref()
+    }
+
+    /// Where this copy stands with updates, when it updates itself.
+    pub fn update(&self) -> Option<&UpdateView> {
+        self.update.as_ref()
+    }
+
+    pub fn set_update(&mut self, view: UpdateView) {
+        self.update = Some(view);
     }
 
     /// The link generation that supplied the current settings view.
@@ -868,7 +884,8 @@ impl Settings {
                 | Slot::OnboardingStep
                 | Slot::Help
                 | Slot::LocalServer
-                | Slot::LocalRead => None,
+                | Slot::LocalRead
+                | Slot::Update => None,
             });
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
@@ -1239,6 +1256,7 @@ impl Settings {
         }
         self.view = None;
         self.view_generation = None;
+        self.update = None;
         self.taskbar_refusal = None;
         self.shortcut.disconnected();
         self.voice = None;

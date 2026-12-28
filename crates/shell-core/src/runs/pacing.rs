@@ -190,7 +190,7 @@ impl Pacing {
     }
 
     /// Where the sentence of `segment` stands in the delivered reply, also once a late voice opened
-    /// the run. None once speech stopped, and for what isn't in the reply, as a drawing's line.
+    /// the run. None once speech stopped, or if the segment has no text range.
     #[must_use]
     pub fn sentence(&self, segment: SegmentId) -> Option<Range<usize>> {
         if self.lost {

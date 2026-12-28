@@ -2223,6 +2223,37 @@ fn mac_voice_offers_replies_before_speech_input() {
     assert_eq!(install.action, VoiceAction::Install);
 }
 
+/// The brain's switch alone would leave these rows hidden.
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_shows_the_languages_once_the_brain_offers_their_voice() {
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    for multilingual in [None, Some(PartState::NotInstalled)] {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::NotInstalled,
+                multilingual,
+                gpu: None,
+            },
+        });
+        let section = shell.prefs.voice_section(shell.voice_host());
+        let shown = section.languages.map(|languages| {
+            let install = languages.model.setup.expect("the voice can be installed");
+            (languages.language.choice, install.action)
+        });
+        let expected = (Some(SpokenLanguage::English), VoiceAction::Install);
+        assert_eq!(shown, multilingual.map(|_| expected));
+    }
+}
+
 #[test]
 #[cfg(windows)]
 fn windows_voice_offers_both_models_and_refreshes_the_microphone() {

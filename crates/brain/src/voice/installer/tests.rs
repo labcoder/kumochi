@@ -1003,6 +1003,22 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
 }
 
 #[test]
+fn the_graphics_card_voice_can_retry_after_a_missing_runtime_without_loading() {
+    let mut installer = fresh();
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(installer.install(gpu), [fetch(gpu, 5)]);
+    assert_eq!(
+        installer.fetched(gpu, 5, Err(DownloadError::RuntimeMissing)),
+        []
+    );
+    assert_eq!(
+        installer.view().gpu.unwrap().state,
+        failed_absent(ErrorKey::VoiceRuntimeMissing)
+    );
+    assert_eq!(installer.install(gpu), [fetch(gpu, 6)]);
+}
+
+#[test]
 fn a_failed_fetch_shows_its_key_and_loads_nothing() {
     for (error, key) in [
         (DownloadError::NoSpace { needed: 1 }, ErrorKey::VoiceNoSpace),

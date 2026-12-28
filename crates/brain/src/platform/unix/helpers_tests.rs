@@ -353,9 +353,23 @@ fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
 
 const SPEAKS_ONCE: &str = "/bin/cat loaded\nTAKE_SPEAK\n/bin/cat spoken\nexec /bin/sleep 30\n";
 
-/// The helpers' job, whose workers each take a voice's load and speak once, and their image.
+/// The helpers' job, whose workers each take a voice's load and speak once, and their image, laid out
+/// as in an app that carries the speech libraries, so the voice is offered.
 pub(crate) fn speaking_workers(label: &str) -> (Scratch, Arc<Job>, PathBuf) {
-    let (scratch, path, image) = voice_leaf(label, SPEAKS_ONCE);
+    use kumochi_protocol::voice::mac_arm64::{ORT, SHERPA};
+
+    let (scratch, path, leaf) = voice_leaf(label, SPEAKS_ONCE);
+    let [bin, frameworks] = ["MacOS", "Frameworks"].map(|name| scratch.dir().join(name));
+    for folder in [&bin, &frameworks] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    for name in ["leaf", "loaded", "spoken"] {
+        std::fs::rename(leaf.with_file_name(name), bin.join(name)).unwrap();
+    }
+    for file in [ORT, SHERPA] {
+        std::fs::write(frameworks.join(file.name), "").unwrap();
+    }
+    let image = bin.join("leaf");
     let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
     (scratch, Arc::new(job), image)
 }

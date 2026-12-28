@@ -45,4 +45,5 @@ Settings.
 ## About
 
 The version and a **Copy** button for **Version and build**, links to **Help** and **Source code**,
-and, in an installed copy, **Licenses and notices**.
+[**Report a problem**](troubleshooting.md#report-a-problem), and, in an installed copy, **Licenses
+and notices**.

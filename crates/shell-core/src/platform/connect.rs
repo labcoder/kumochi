@@ -483,6 +483,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::LocalServer(_)
             | ControlToShell::LocalModels { .. }
             | ControlToShell::Ollama(_)
+            | ControlToShell::Update(_)
             | ControlToShell::MovedToLocal { .. }
             | ControlToShell::LocalSlow { .. }
             | ControlToShell::FixtureEngineActive

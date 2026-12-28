@@ -6,14 +6,21 @@ sleeping** adds the sleeping ones. **Search** matches a phrase in stored message
 the groups sit side by side.
 
 - **New task** starts one, named from its first message. Kumochi may later ask the task's model for
-  a shorter title; **Rename** sets your own, which is never replaced.
+  a shorter title; **Rename** sets your own, which is never replaced. With Claude Code, a task
+  keeps its first-message title unless you rename it or later use a model on another connection
+  that can title it.
 - Open a task and what you type and say goes to it, until you choose **All tasks** or another tab.
   Under **Needs you**, you can reply without opening it. **Next** goes to the next one that needs you.
 - Each keeps its own unsent words.
 - A task starts on the **Chat** model in Settings → Models. Once started, the model chip changes
   only that task.
-- When a task gets long, Kumochi asks its model to summarize the oldest messages. On Claude Code
-  that, like naming a task, is one more question on your plan.
+- When a long chat or task fills its history window on ChatGPT or an Anthropic API key,
+  Kumochi asks the model after an answer to summarize older messages; with an API key, you pay
+  for that request.
+  When you use Claude Code, Kumochi doesn’t ask it to summarize older messages in the background.
+  A long chat or task may stop sending older messages to the model, but they stay in your history.
+  If a saved summary needs to be shortened to fit, that can take an extra question while Kumochi
+  answers.
 
 ## One works at a time
 

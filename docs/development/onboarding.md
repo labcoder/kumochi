@@ -121,6 +121,9 @@ this window didn't ask for (another page, or no press) still closes quietly with
 
 ### The short tour
 
+Ready's existing help ends with the same AI notice as the typed composer, so a person who
+uses only voice can see it during Welcome without opening Chat.
+
 **Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
 `tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
 way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard
@@ -246,7 +249,7 @@ flowchart TD
   typing, and Finish queues it landing on the peek. Either goes once until it's answered or
   refused. The step records nothing: only the finish ends it. Enter does nothing there.
 - **A dismissal cancels this window's sign-ins.** A mark opens only on an op the window actually
-  queued (Sign in or Enable for `ChatGPT`, Connect Claude Code). Until the brain shows the wait,
+  queued (Sign in or Enable for `ChatGPT`, Sign in… via Claude Code). Until the brain shows the wait,
   no view on the asking connection settles it, refused or complete: a Claude Code frame may carry
   only the Anthropic half, sent before the brain read Connect, and a deferred Sign in again is
   answered by the unchanged complete account. It settles once the wait it showed ends, on a newer

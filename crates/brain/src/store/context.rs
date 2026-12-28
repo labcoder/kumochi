@@ -132,8 +132,6 @@ pub(crate) struct Uncovered {
     pub(crate) run: RunId,
     pub(crate) first: EventId,
     pub(crate) last: EventId,
-    /// The byte length of its events' text and bodies.
-    pub(crate) bytes: u64,
 }
 
 /// A read transaction, taken when it begins. It never writes.
@@ -219,6 +217,7 @@ impl Snapshot<'_> {
     ///
     /// # Errors
     /// Fails when SQLite fails or a stored row is malformed or over its bound.
+    #[cfg(test)]
     pub(crate) fn conversation(
         &self,
         thread: ThreadId,
@@ -230,10 +229,10 @@ impl Snapshot<'_> {
             .map(|(items, _)| items)
     }
 
-    /// [`Snapshot::conversation`], and whether it stopped at `budget` with older runs unread.
+    /// Eligible whole runs after `after`, and whether the read stopped at `budget` with older runs unread.
     ///
     /// # Errors
-    /// As [`Snapshot::conversation`].
+    /// Fails when SQLite fails or a stored row is malformed or over its bound.
     pub(crate) fn newest(
         &self,
         thread: ThreadId,
@@ -401,7 +400,7 @@ impl Snapshot<'_> {
         Ok(found)
     }
 
-    /// The thread's ended cloud runs with events after `after`, oldest first, each with its size.
+    /// The thread's ended cloud runs with events after `after`, oldest first.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -413,12 +412,12 @@ impl Snapshot<'_> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let after = after.map_or(Ok(0), |id| sql_id(id.0, StoreError::Read))?;
         let mut statement = self.0.prepare(
-            "SELECT events.run, min(events.id), max(events.id),
-                    sum(length(CAST(coalesce(events.text, '') AS BLOB))
-                        + length(CAST(coalesce(events.body, '') AS BLOB)))
+            "SELECT events.run, min(events.id), max(events.id)
              FROM events JOIN runs ON runs.id = events.run
              WHERE events.thread = ?1 AND events.id > ?2 AND runs.state <> 'active'
              AND runs.cloud = 1
+             AND events.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
+                                    WHERE r.thread = ?1 AND o.run IS NOT NULL)
              GROUP BY events.run ORDER BY min(events.id)",
         )?;
         let rows = statement.query_map(params![thread, after], |row| {
@@ -426,7 +425,6 @@ impl Snapshot<'_> {
                 run: RunId(row_id(row.get(0)?)),
                 first: EventId(row_id(row.get(1)?)),
                 last: EventId(row_id(row.get(2)?)),
-                bytes: row.get::<_, i64>(3)?.try_into().unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

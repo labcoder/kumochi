@@ -36,7 +36,7 @@ const fn limit(key: &'static str, default: u64, min: u64, max: u64) -> Limit {
 
 /// Every group by its name under `[tuning]`, for the docs check.
 #[cfg(test)]
-pub(crate) const GROUPS: [(&str, &[Limit]); 8] = [
+pub(crate) const GROUPS: [(&str, &[Limit]); 9] = [
     ("github", &GITHUB),
     ("model", &MODEL),
     ("runs", &RUNS),
@@ -45,6 +45,7 @@ pub(crate) const GROUPS: [(&str, &[Limit]); 8] = [
     ("drawing", &DRAWING),
     ("context", &CONTEXT),
     ("hold", &HOLD),
+    ("update", &UPDATE),
 ];
 
 /// `[tuning.github]`. These bound requests to the user's account, so every build keeps them in
@@ -160,6 +161,46 @@ const HOLD: [Limit; 2] = [
         HOLD_DRAIN_TIMEOUT_MS,
     ),
 ];
+
+/// `[tuning.update]`. A copy asks one host about itself, so the waits only lengthen and the
+/// time an answer may take only shortens.
+const UPDATE: [Limit; 3] = [
+    limit("first_check_s", 300, 300, 3600),
+    limit("check_every_s", 86_400, 86_400, 604_800),
+    limit("answer_s", 30, 5, 30),
+];
+
+/// When a copy that updates itself asks for a newer version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateTuning {
+    /// From the brain's start to its first check, at the earliest.
+    pub(crate) first_check: Duration,
+    /// From one check to the next.
+    pub(crate) check_every: Duration,
+    /// One whole check, from connecting to the answer's last byte.
+    pub(crate) answer: Duration,
+}
+
+impl Default for UpdateTuning {
+    fn default() -> Self {
+        Self::from_values(defaults(&UPDATE))
+    }
+}
+
+impl UpdateTuning {
+    /// `[tuning.update]` from the settings table, or the defaults.
+    pub(crate) fn from_table(table: &Table) -> Self {
+        Self::from_values(read(table, "update", &UPDATE, |_| true))
+    }
+
+    fn from_values([first_check_s, check_every_s, answer_s]: [u64; 3]) -> Self {
+        Self {
+            first_check: Duration::from_secs(first_check_s),
+            check_every: Duration::from_secs(check_every_s),
+            answer: Duration::from_secs(answer_s),
+        }
+    }
+}
 
 pub(super) fn shell_tuning(table: &Table) -> ShellTuning {
     let [start, drain] = read(table, "hold", &HOLD, |_| true);

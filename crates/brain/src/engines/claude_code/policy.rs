@@ -69,7 +69,7 @@ pub(crate) struct OwnedFolders {
     pub(crate) appdata: PathBuf,
     pub(crate) local_appdata: PathBuf,
     pub(crate) tmp: PathBuf,
-    /// Every entry point's working folder.
+    /// Every entry point's working folder but a sign-in's.
     pub(crate) work: PathBuf,
 }
 
@@ -187,9 +187,19 @@ pub(crate) fn launch_data(
         }
     };
     // The browser sign-in opens inherits these, so it must find the user's real profile there.
-    let (profile, appdata, local_appdata) = match *entry {
-        EntryPoint::Login { user } => (&user.profile, &user.appdata, &user.local_appdata),
-        _ => (&folders.profile, &folders.appdata, &folders.local_appdata),
+    let (profile, appdata, local_appdata, temp) = match *entry {
+        EntryPoint::Login { user } => (
+            &user.profile,
+            &user.appdata,
+            &user.local_appdata,
+            &user.local_appdata.join("Temp"),
+        ),
+        _ => (
+            &folders.profile,
+            &folders.appdata,
+            &folders.local_appdata,
+            &folders.tmp,
+        ),
     };
     let anthropic = folders.appdata.join(ANTHROPIC_DIR);
     let owned = [
@@ -199,8 +209,8 @@ pub(crate) fn launch_data(
         ("HOME", &folders.profile),
         ("APPDATA", appdata),
         ("LOCALAPPDATA", local_appdata),
-        ("TEMP", &folders.tmp),
-        ("TMP", &folders.tmp),
+        ("TEMP", temp),
+        ("TMP", temp),
         ("CLAUDE_CODE_TMPDIR", &folders.tmp),
     ];
     let env = owned
