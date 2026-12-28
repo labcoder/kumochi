@@ -11,7 +11,7 @@ what this page records.
   [sherpa-onnx v2.0.1](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.1), SHA-256
   `c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183` as the release page
   lists it. It's the CPU build against the dynamic VC runtime (`/MD`).
-- **Shipped:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
+- **Development DLLs, not in Setup:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
   `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before it loads either one.
 - **ONNX Runtime's provenance:** the archive's `onnxruntime.dll` is ORT 1.28.2 built from
   Microsoft's source by csukuangfj/onnxruntime-libs, not Microsoft's own binary. sherpa-onnx
@@ -200,13 +200,44 @@ must never be captured or routed anywhere.
 
 ## Licenses
 
+### Windows static CPU build
+
+The [runtime notice](../../assets/licenses/voice-native-runtime.txt) covers the sources
+in `xtask/src/voice_engine/engine.lock`. The archive URL in `voice-native-runtime` is
+only for the two development DLL pins checked by `cargo xtask notices`. The static build
+uses neither DLL. The two tables below describe the DLLs, **not** the static link.
+
+For the x64 Release build check, the link map for all 15 entry points showed code or
+data from 34 of the kit's 90 libraries:
+
+- all ten sherpa-onnx and dependency libraries, including `fst` and `fstfar`;
+- all ten ONNX Runtime libraries, `model_package`, `onnx`, `libprotobuf` and `cpuinfo`;
+- Abseil's `base`, `city`, `graphcycles_internal`, `hash`, `hashtablez_sampler`,
+  `malloc_internal`, `raw_hash_set`, `raw_logging_internal`, `synchronization` and
+  `throw_delegate`.
+
+The map also names the static Microsoft runtimes and `uuid`. It can't account for
+inlined headers. Build dependencies include both Eigen and nlohmann/json versions
+below, FlatBuffers, Boost mp11, WIL, GSL and SafeInt. RE2 headers were read by two
+objects absent from the map; there was no RE2 library or rune symbol in it. The
+dependency records didn't show `date/date.h`. The static recipe omits hclust-cpp
+and DLPack and disables protobuf's zlib support.
+
+`third-party.txt` keeps the complete ONNX Runtime notices and [ONNX NOTICE](https://github.com/onnx/onnx/blob/v1.22.0/NOTICE).
+Use the lock, not that wheel notice, for Abseil and protobuf versions. The runtime
+notice links to both Eigen source archives, ONNX Runtime's two patches in order
+and its MPL-2.0 `Barrier.h` and `EigenNonBlockingThreadPool.h`. It also records
+the sources and changes for Galik's string trimming, njuffa's math routines,
+Abseil's division reference and cppreference's `bit_cast`. Recheck these credits,
+source availability, the link map and header dependencies on the final worker.
+
 ### `sherpa-onnx-c-api.dll`
 
 | Component, version | License | How it's known | Allow list |
 |---|---|---|---|
 | sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
-| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | yes; keep the exact Unicode notice, including the description of the derived data |
+| utf8proc 2.12.0 | MIT; `utf8proc_data.c` derives from [Unicode 18.0.0](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile) (Unicode-3.0) | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | keep both Unicode-3.0 and the 1991–2007 notice in utf8proc's license |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
@@ -224,8 +255,10 @@ None of the Apache-2.0 sources has a `NOTICE` file.
 
 Vendored code was checked by scanning every source file of those projects (sherpa-onnx's `csrc`
 and `c-api`, and each linked project's library sources) for license headers and "copied from"
-notes. Besides the two simple-sentencepiece headers above, the copied code is from Kaldi, k2,
-icefall and CATT, all Apache-2.0. Three non-Apache texts are present in the sources but not compiled into
+notes. Besides the two simple-sentencepiece headers above, credits include Kaldi, k2,
+icefall, CATT and Pynini (Apache-2.0), Supertone's Supertonic code, OpenAI Whisper
+and whisper.cpp (MIT), and [Galik's trim helpers](https://stackoverflow.com/a/25385766)
+(CC BY-SA 4.0). Three non-Apache texts are present in the sources but not compiled into
 this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
 (only in the websocket servers), and the BSD-licensed `AlignedBox::transform` template in Eigen's
 `Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
@@ -243,14 +276,14 @@ unchanged and Kumochi retains.
 | protobuf v21.12 | BSD-3-Clause | yes | yes |
 | ONNX v1.22.0 | Apache-2.0 | yes | yes |
 | abseil-cpp 20250814.0 | Apache-2.0 | yes | yes |
-| re2 2024-07-02 | BSD-3-Clause | seen | yes |
+| re2 2024-07-02 | BSD-3-Clause, Lucent's rune code and Unicode tables | seen | keep Lucent's notice and Unicode terms |
 | flatbuffers v23.5.26 | Apache-2.0 | yes | yes |
 | pytorch/cpuinfo `4628dc06` | BSD-2-Clause | seen | yes |
 | nlohmann/json v3.11.3 | MIT | seen: `json_abi_v3_11_3` | yes |
 | Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
 | HowardHinnant/date v3.0.1 | MIT | header-only | yes |
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
-| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain; the MIT statement in ORT's notice refers to the SMHasher test suite | seen | keep the dedication in ORT's notice; no exception needed |
+| MurmurHash3 in the framework and CPU operator | public domain; the MIT statement in ORT's notice refers to the SMHasher test suite | seen | named exception for Appleby's dedication |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
@@ -274,13 +307,6 @@ in `xtask/src/notices/licenses.rs` and this page do.
 establish that no other library is statically linked, and header-only components leave few
 strings. These checks found no GPL or LGPL code, but they aren't a complete license closure for
 the two DLLs.
-
-**Owed before these DLLs ship** (slice 10's installer):
-- exact-build upstream dependency evidence for this release, or a matching SBOM: the tables
-  above come from the pinned build scripts and string searches, not from the builds' own records;
-- a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
-  `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
-- the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
 ### The Mac's two dylibs
 
@@ -313,8 +339,8 @@ retained ORT notice carries MurmurHash3's public-domain statement.
 
 ## The GPU runtime
 
-The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
-CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
+The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. The brain
+downloads it with the part's weights (see voice.md, "The
 natives archive").
 
 - **Source:** `llama-b12774-bin-win-vulkan-x64.zip` from

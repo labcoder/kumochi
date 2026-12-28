@@ -1,5 +1,5 @@
-nlohmann/json, as its license documentation credits it: 3.12.0 in sherpa-onnx-c-api.dll
-(Copyright (c) 2013-2025 Niels Lohmann) and 3.11.3 in onnxruntime.dll, whose own
+nlohmann/json, as its license documentation credits it: 3.12.0 in sherpa-onnx
+(Copyright (c) 2013-2025 Niels Lohmann) and 3.11.3 in ONNX Runtime, whose own
 LICENSE.MIT reads Copyright (c) 2013-2022 Niels Lohmann; ONNX Runtime's retained notice
 keeps its own wording. Both versions contain:
 
