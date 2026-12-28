@@ -300,7 +300,8 @@ fn failure(image: &ImageShown) -> Option<String> {
     };
     let kept = |(_, chip): &(AttachId, Chip)| !matches!(chip, Chip::Blocked { .. });
     Some(if image.chips.iter().any(kept) {
-        format!("{line} {}", catalog().get(Text::AttachOthersKept))
+        let strings = catalog();
+        strings.notice_pair(&line, &strings.get(Text::AttachOthersKept))
     } else {
         line
     })

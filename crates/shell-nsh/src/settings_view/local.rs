@@ -558,7 +558,7 @@ fn download(
         };
         let button = action_button(verb, Kind::Secondary, move || waiting() && !held.get())
             .element_ref(&button)
-            .accessibility_label(move || Some(format!("{label}, {}", verb()).into()))
+            .accessibility_label(move || Some(catalog().row_action(&label, &verb()).into()))
             .accessibility_description(move || SharedString::from(row.with(|m| m.notes.join(" "))))
             .on_press(move || {
                 if waiting() {

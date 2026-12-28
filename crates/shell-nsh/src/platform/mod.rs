@@ -556,6 +556,8 @@ pub(crate) trait Scheme {
 /// What the system lends a person beyond the windows: a screen reader's announcements, the
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    const GROW_AFTER_ADMISSION: bool = false;
+
     const MICROPHONES: bool = false;
 
     /// The blocked microphone's button, named for the settings it opens.

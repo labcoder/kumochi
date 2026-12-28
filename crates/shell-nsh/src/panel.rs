@@ -400,7 +400,10 @@ impl Panel {
         self.closing.set(None);
         self.fit.take();
         self.admission.set(Admission::Placing);
-        if let Some((_, shown)) = self.presentation {
+        if let Some((reveal, shown)) = self.presentation {
+            if let Some(pending) = reveal.preparing {
+                pending.set(Some(opening));
+            }
             shown.set(None);
         }
         self.reset_composer();
@@ -542,6 +545,15 @@ impl Panel {
                     let field = focus.early().is_none().then(|| self.field.get()).flatten();
                     header.navigate(field, self.view, |n| n.land(landing));
                 }
+            }
+            if let Some((reveal, _)) = self.presentation
+                && let Some(pending) = reveal.preparing
+            {
+                drop(nsh_core::element::request_animation_frame(move |_| {
+                    if pending.get_untracked() == Some(opening) {
+                        pending.set(None);
+                    }
+                }));
             }
         } else {
             self.refuse_arrival(opening);
@@ -1047,7 +1059,7 @@ impl Panel {
 #[path = "panel/tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(super) use tests::ring_fault;
+pub(super) use tests::{assert_panel_growth, ring_fault};
 
 #[cfg(test)]
 #[path = "panel/large_text_tests.rs"]

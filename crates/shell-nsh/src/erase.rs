@@ -697,10 +697,9 @@ pub(super) fn delete_button(
         disabled,
         open,
     )
-    .accessibility_label(format!(
-        "{}, {}",
-        strings.get(Text::EraseTitle),
-        strings.get(Text::EraseOpen)
+    .accessibility_label(strings.row_action(
+        &strings.get(Text::EraseTitle),
+        &strings.get(Text::EraseOpen),
     ))
     .into_element()
 }

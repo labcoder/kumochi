@@ -90,7 +90,7 @@ pinned release archive (see [The natives archive](#the-natives-archive)).
 ```mermaid
 flowchart LR
   M["kumochi_protocol::voice"] --> D["brain: download and verify"]
-  M --> L["brain: check DLL hashes before loading"]
+  M --> L["workers: check model and GPU library hashes before loading"]
   M --> X["cargo xtask voice-assets link"]
 ```
 
@@ -281,7 +281,7 @@ Phonon speaks only English. `VoicePart::speaking` is the one place that says whi
 speaks a language, and a run speaks only while that part is ready. The person chooses the language in
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
-Supertonic 3, which Settings offers on Windows x64 and in an arm64 debug Dev build on the Mac.
+Supertonic 3.
 
 The brain offers that voice only with the linked Windows engine or, on an admitted Mac,
 both libraries in the brain helper's `Contents/Frameworks`. The Mac checks for the files
@@ -1346,9 +1346,13 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Replies`, which
-starts only Supertonic's owner; `SpeechMode::Leaf` would start speech input as well. Either admits only
-arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
+On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Leaf`, which
+starts speech input and Supertonic's owner; `SpeechMode::Replies` would start only the second. Either
+admits only arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures, and a
+bundle only when `mac-bundle --speech-libraries` put the libraries in it. The
+build part of that is one rule, `ProductIdentity::mac_speech` in `constants.rs`: the brain starts the
+workers by it and the Mac shell's `VOICE_MODELS` offers speech input by it, so any other build
+still says it has none. Only a
 normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends an empty model path
@@ -1370,7 +1374,7 @@ drains work and drops the model and its files before replying.
 voice. Neither mode enables Hold to talk.
 
 The separate opt-in
-[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+[Dev fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
 can instead start with `Load`. The model path must be empty on every load: the worker
 chooses its sealed libraries and derives the disposable profile from the inherited lock
@@ -1411,11 +1415,11 @@ flowchart LR
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
   interrupted: a caller that gives up leaves the worker to finish the text it began.
-  Windows x64 and an admitted Mac build start
+  A linked Windows build and an admitted Mac build start
   [Supertonic's owner](#spanish-french-and-brazilian-portuguese).
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
-  calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
+  calls before destroying it on Load, Unload, EOF or framing error. The
   recognizer is Sync, not Send; Sherpa is neither shared nor moved. This assertion is restricted
   to the pinned sherpa2.0.1/af2d8d81, ORT1.28.2/33ca9628 CPU Parakeet NeMo greedy configuration
   without hotwords/ITN/homophone rules. Upstream's shared DecodeStreams contract and its per-call

@@ -236,6 +236,8 @@ none can undo a lost release. A cancelled hold sends nothing. Only a lost releas
 “Speech input cancelled.” Esc, another key and a reset still cancel quietly.
 On the Mac, a saved chord's release can also show that another release was lost: the event's
 flags no longer include a modifier still recorded as down. A release still queued doesn't count.
+A saved chord's key that goes down again while it was last told down lost its release too, since
+an autorepeat never reaches the chord, and ends the gesture quietly.
 
 When a check cancels either chord, Windows forgets only that chord's keys seen up, so the
 next try needn't release them again. A failed proof or a newer raw key event leaves the saved

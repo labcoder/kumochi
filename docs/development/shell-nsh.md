@@ -518,9 +518,17 @@ compile on every system, though only Windows runs them yet, and their headless t
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
-**English text.** `words::catalog` parses the English catalog once per thread and hands out a
-shared `Rc<Strings>`; every view, row and helper formats through it instead of building a catalog
-at its call site. It is immutable once built, so sharing it takes no lock and no mutable global.
+**App text.** English is the only shipped language. At the first root mount, `words` takes
+NativeShell's ordered system UI language subtags. Shell-core picks the first shipped match,
+or English. The choice lasts until the next full start, independent of Voice and chat.
+`words::catalog` builds one immutable `Rc<Strings>` per thread, not per view. The two calendar
+labels (chat days and About's last update check) share `words::date_label`.
+
+`strings/catalog.rs` rejects an invalid Fluent resource as a whole. A missing or broken message
+is formatted again from English with the original arguments and English tray and store names.
+Only the ID is logged. `strings/comparison.rs` tests translations without fallback: match IDs,
+terms, placeables and select branches, allowing reordered words and explicitly unchanged names.
+Until another language ships, synthetic catalogs exercise the comparison and fallback.
 
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
@@ -3953,6 +3961,13 @@ while waiting for the bar's mask. Fullscreen still requests a hidden picture. Th
 from the peek (from the pill on a direct open), while Kumo moves to the header. The same 150 ms
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
+
+On the Mac, AppKit mounts the panel and makes it key on the main thread. Full motion holds the
+last picture until the frame after that opening's controls are admitted, so setup doesn't spend
+the growth curve. This delays neither focus nor typing. A close, loss of placement or reduced
+motion doesn't wait for admission, and a late answer can't release another opening. Windows
+starts growth at placement as before.
+
 The field installs the shape of the placement the dock confirms when that step runs, and takes the
 foreground only while that placement is still current. One owner per opening (`panel/fit.rs`)
 keeps the newest confirmed placement, the one whose region is installed, and the single shaping
@@ -4448,7 +4463,9 @@ applies each call's steps at once.
   hold alone.
 - **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
   (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
-  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  can change it. A host with no speech input, which on the Mac is every build
+  `ProductIdentity::mac_speech` turns down and every first-light build (so all but an arm64 debug
+  Dev one outside first light, bundled with the speech libraries), refuses
   every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
   this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the

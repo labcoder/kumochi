@@ -35,7 +35,7 @@ impl Kind for Speech {
 /// native work.
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
-    /// Staging, loading and the warm-up.
+    /// Checking the model files, loading and the warm-up.
     pub load: Duration,
     /// A decode's fixed part.
     pub decode: Duration,

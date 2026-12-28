@@ -216,6 +216,26 @@ fn the_mac_admits_dev_and_release_as_themselves_and_never_gate() {
     assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
 }
 
+/// The Mac's speech workers belong only in an arm64 debug build of Dev, so a Release or Gate
+/// build neither starts them nor offers speech input. Nor does a bundle made without the speech
+/// libraries, whose install would download a model nothing in it can load. When Release hears,
+/// `mac-bundle --beta` must require `--speech-libraries`.
+#[test]
+fn only_an_arm64_debug_dev_build_runs_mac_speech() {
+    let bundle = cfg!(any(
+        feature = "mac-bundle-dev",
+        feature = "mac-bundle-release"
+    ));
+    let built = cfg!(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        debug_assertions
+    )) && (!bundle || cfg!(feature = "mac-speech-libraries"));
+    assert_eq!(ProductIdentity::DEV.mac_speech(), built);
+    assert!(!ProductIdentity::RELEASE.mac_speech());
+    assert!(!ProductIdentity::GATE.mac_speech());
+}
+
 #[test]
 fn each_edition_has_its_own_voice_container() {
     assert_eq!(

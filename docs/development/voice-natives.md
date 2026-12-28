@@ -52,11 +52,12 @@ version `2.0.1` and `96255a1b`, the stamp in the pinned source's `csrc/version.c
 the published dylib's stamp. Neither worker accepts a library path. Only the optional
 [graphics card voice](#the-gpu-runtime) still needs Windows DLLs beside its weights.
 On the Mac, the worker and its headless Dev fixture check the same signed package
-(`platform/macos/speech_package.rs`). Mac speech input stays off.
+(`platform/macos/speech_package.rs`). Only an eligible [Mac Dev build](voice.md#the-speech-worker)
+starts the input worker.
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
-[Dev packaging check](mac-dev-bundle.md#dormant-speech-leaf-check) therefore keeps hardened
+[Dev packaging check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) therefore keeps hardened
 library validation on (Apple or the executable's team), then restricts non-Apple libraries
 to that team **and** the two final CodeDirectory hashes. These are code identities, not file
 digests. The control applies to the brain executable in every role. Apple system code,
@@ -78,7 +79,7 @@ The packager writes the protocol module's 88-byte `SignedLibraries` record to th
 slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
 on the speech wire. The codec alone doesn't authenticate files.
 
-The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
+The [signed package check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) requires arm64
 macOS 14 or later. The worker resolves its executable path before each signing check, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export
 checks. The helper layout stays fixed. Before checking the parent at admission, even for

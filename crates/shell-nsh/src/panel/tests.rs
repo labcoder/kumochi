@@ -1040,6 +1040,158 @@ fn mount_at<C: Component<Props = ()>>(
     (core, items)
 }
 
+struct GrowingPanel;
+
+thread_local! {
+    static ARRIVAL: Cell<Option<Sender<TypingEvent>>> = const { Cell::new(None) };
+    static PEEK: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+}
+
+impl Component for GrowingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use kumochi_shell_core::presence::geometry::peek::Visibility;
+
+        let rest = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1600, 900],
+            1.0,
+            Some(Visibility::Rest),
+        )
+        .expect("dock");
+        let peek = DockGeometry {
+            visibility: Some(Visibility::Open),
+            ..rest
+        };
+        let geometry = signal(Some(peek));
+        let reveal = Reveal::new(geometry, None);
+        effect(move || {
+            PEEK.set((reveal.visible(), reveal.words()));
+            PANEL_REST.set(reveal.panel_at_rest());
+        });
+        let panel = Panel::make(
+            async_channel::unbounded().0,
+            Owner::current(),
+            Some(reveal),
+            None,
+            None,
+            ViewState::new(),
+        );
+        let (send, steps) = async_channel::unbounded();
+        ARRIVAL.set(Some(send));
+        panel.window_life.set(Some(0));
+        let content = panel.content(0);
+        spawn(async move {
+            let mut _stopped;
+            while let Ok(step) = steps.recv().await {
+                match step {
+                    TypingEvent::Shown(id) => {
+                        (_, _stopped) = panel.begin(id, Instant::now());
+                        geometry.set(Some(DockGeometry {
+                            panel: Some(id),
+                            visibility: None,
+                            ..rest
+                        }));
+                    }
+                    TypingEvent::Hidden(opening) => {
+                        assert!(
+                            panel
+                                .end_opening(&TypingAsk::Hide {
+                                    opening,
+                                    restore: false
+                                })
+                                .is_some()
+                        );
+                        geometry.set(Some(rest));
+                    }
+                    TypingEvent::Activated(id) => panel.finish(id, step, Instant::now()),
+                    _ => unreachable!(),
+                }
+            }
+        });
+        content
+    }
+}
+
+pub(in crate::platform) fn assert_panel_growth(os: Os) {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (mut core, items) = mount_on::<GrowingPanel>(os);
+    let chat = tab_node(&items, "Chat");
+    let send = ARRIVAL.take().expect("mounted");
+    let frame = |core: &mut Core<TextEngine>| {
+        clock.advance_to(clock.now() + Duration::from_millis(16));
+        next_frame(core)
+    };
+    for opening in [1, 2] {
+        send.try_send(TypingEvent::Shown(opening)).expect("place");
+        turn(&mut core);
+        frame(&mut core);
+        frame(&mut core);
+        if os == Os::Windows {
+            assert!(PEEK.get().1 < 1.0, "placement starts growth");
+            return;
+        }
+        if opening == 1 {
+            assert_eq!(PEEK.get(), (1.0, 1.0), "no growth during native setup");
+            send.try_send(TypingEvent::Hidden(1)).expect("cancel");
+            turn(&mut core);
+            send.try_send(TypingEvent::Activated(1))
+                .expect("late reply");
+            turn(&mut core);
+            for _ in 0..12 {
+                frame(&mut core);
+            }
+            assert_eq!(PEEK.get(), (0.0, 0.0));
+        }
+    }
+    assert_eq!(
+        PEEK.get(),
+        (0.0, 0.0),
+        "the second opening starts at the bar"
+    );
+    send.try_send(TypingEvent::Activated(2)).expect("admit");
+    let admission = turn(&mut core);
+    assert!(
+        admission.iter().any(|item| matches!(item,
+            MountItem::ViewProps { id, props } if *id == chat && props.focus_stop(true)
+        )),
+        "the admission commit enables the Chat tab"
+    );
+    assert_eq!(PEEK.get(), (0.0, 0.0), "no growth in the admission commit");
+    frame(&mut core);
+    assert_eq!(PEEK.get(), (0.0, 0.0), "admission consumed no motion");
+    frame(&mut core);
+    let travel = PEEK.get().0;
+    assert!(travel > 0.0 && travel < 1.0, "growth is underway");
+    for _ in 0..12 {
+        frame(&mut core);
+    }
+    assert!(PANEL_REST.get(), "the admitted opening finishes");
+}
+
+#[test]
+fn reducing_motion_during_arrival_finishes_the_picture_without_admission() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (mut core, _) = mount_on::<GrowingPanel>(Os::MacOs);
+    let send = ARRIVAL.take().expect("mounted");
+    send.try_send(TypingEvent::Shown(1)).expect("place");
+    turn(&mut core);
+    core.set_environment(Environment {
+        reduce_motion: true,
+        ..shown_at(Os::MacOs, size(px(520.0), px(600.0)), 1.0)
+    });
+    turn(&mut core);
+    for _ in 0..12 {
+        clock.advance_to(clock.now() + Duration::from_millis(16));
+        next_frame(&mut core);
+    }
+    assert!(PANEL_REST.get());
+}
+
 struct PanelWindow;
 
 thread_local! {

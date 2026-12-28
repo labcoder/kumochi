@@ -30,10 +30,10 @@ The first spoken replies install turns on **Speak answers aloud**, unless you've
 **Play**, under **Kumo's voice**, lets you hear him. If the page says to restart Kumochi to hear
 answers, restart it.
 
-**Microphone** picks which one Kumo hears; **System default** follows Windows. If the one you chose
-isn't connected, he uses the default. If Windows blocks the microphone, the page links to its
-settings. **Free memory when idle** keeps speech input loaded, or unloads it after 15 minutes or an
-hour.
+**Microphone** picks which one Kumo hears; **System default** follows your system. If the one you
+chose isn't connected, he uses the default. If Windows blocks the microphone, the page links to its
+settings. On a Mac, allow the microphone in **Settings → Privacy**. **Free memory when idle** keeps
+speech input loaded, or unloads it after 15 minutes or an hour.
 
 ## Holding to talk
 

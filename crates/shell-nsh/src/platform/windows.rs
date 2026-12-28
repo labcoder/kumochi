@@ -231,6 +231,11 @@ mod tests {
     use super::*;
     use crate::platform::Host as _;
 
+    #[test]
+    fn the_panel_grows_from_placement_without_waiting_for_admission() {
+        crate::platform::panel::assert_panel_growth(nsh_core::platform::Os::Windows);
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn a_launch_that_draws_conducts_two_narrated_steps() {
