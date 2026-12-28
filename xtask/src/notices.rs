@@ -252,6 +252,66 @@ mod tests {
     }
 
     #[test]
+    fn speech_credits_keep_the_full_notices_and_limit_exceptions_to_named_assets() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let policy = Policy::read(root).unwrap();
+        let output = assets(root, &policy).unwrap();
+        let (_, speech) = output
+            .split_once("\n## voice-native-runtime\n\nLicense: ")
+            .unwrap();
+        let (license, speech) = speech.split_once('\n').unwrap();
+        let speech = speech.split("\n\nLicense: ").next().unwrap();
+        for id in [
+            "Unicode-3.0",
+            "LicenseRef-utf8proc-Unicode-1991-2007",
+            "LicenseRef-MurmurHash3-Public-Domain",
+            "LicenseRef-RE2-Lucent",
+            "CC-BY-3.0",
+            "Apache-2.0 WITH LLVM-exception",
+            "HPND",
+            "Unlicense",
+            "CC-BY-SA-3.0",
+            "CC-BY-SA-4.0",
+        ] {
+            assert!(license.split(" AND ").any(|term| term == id), "{id}");
+            if id != "Unicode-3.0" {
+                for other in ["voice-native-runtime-mac", "parakeet", "other"] {
+                    assert!(policy.asset(other, id).is_err(), "{other}: {id}");
+                }
+                assert_eq!(
+                    policy.asset("llama-cpp-vulkan", id).is_ok(),
+                    id == "Apache-2.0 WITH LLVM-exception",
+                    "{id}"
+                );
+            }
+        }
+        for file in [
+            "voice-native-runtime.txt",
+            "utf8proc-LICENSE.txt",
+            "Unicode-3.0.txt",
+            "re2-Lucent.txt",
+            "supertonic-code-LICENSE.txt",
+            "whisper-LICENSE.txt",
+            "llama-cpp-LICENSE.txt",
+            "wil-libcxx.txt",
+            "gsl-lite-LICENSE.txt",
+            "MS-STL-LICENSE.txt",
+            "ort-float16.txt",
+            "CC-BY-3.0.txt",
+            "CC-BY-SA-3.0.txt",
+            "CC-BY-SA-4.0.txt",
+            "onnxruntime-ThirdPartyNotices.txt",
+            "onnx-NOTICE.txt",
+        ] {
+            let text = fs::read_to_string(root.join("assets/licenses").join(file)).unwrap();
+            assert!(
+                speech.contains(text.replace("\r\n", "\n").trim_end()),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
     fn gradium_model_blocks_carry_the_publishers_attribution_not_gpuis() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();

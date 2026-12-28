@@ -1,26 +1,205 @@
 sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
-Only sherpa-onnx-c-api.dll and onnxruntime.dll from the pinned sherpa-onnx archive ship.
-That archive's onnxruntime.dll is ONNX Runtime 1.28.2 built from Microsoft's source
-(microsoft/onnxruntime v1.28.2, commit 33ca9628233dc8f002435e868d4c2e9f82766ca1) by
-csukuangfj/onnxruntime-libs, byte-identical to onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2
-(SHA-256 cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58); it is not
-Microsoft's own binary. The license texts of sherpa-onnx's bundled utf8proc (with its
-Unicode data notice), hclust-cpp, nlohmann/json (with the credits its documentation
-adds), KISS FFT, and simple-sentencepiece's vendored Darts-clone (BSD-2-Clause) and
-ThreadPool (Zlib) follow, then ONNX Runtime's license and its full retained notice,
-which also covers optional components not compiled into this CPU build. Neither is an
-exact-build SBOM; docs/development/voice-natives.md lists what the builds compile in.
-MPL-2.0 applies to Eigen, compiled into both DLLs. sherpa-onnx-c-api.dll takes Eigen
-5.0.1 unmodified from
+The Source archive above is for the two Windows development DLLs only. Kumochi
+builds its static Windows CPU libraries from source, not from that archive.
+See xtask/src/voice_engine/engine.lock in the corresponding Kumochi source for
+the archive URLs and SHA-256 hashes, and ops.config for the CPU operator list.
+https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.1
+https://github.com/microsoft/onnxruntime/tree/v1.28.2
+
+The following texts also cover shared sources in the Mac build. They include
+ONNX Runtime's full ThirdPartyNotices.txt and ONNX v1.22.0's NOTICE. The latter
+describes Python wheels, not this build. Neither is a list of linked objects.
+
+Windows CPU build inputs
+
+sherpa-onnx uses kaldi-native-fbank 1.22.4, KISS FFT febd4cae, kaldi-decoder
+0.3.0, kaldifst 1.8.0, OpenFst 1.8.5-2026-07-09, simple-sentencepiece 0.7,
+utf8proc 2.12.0, nlohmann/json 3.12.0 and Eigen 5.0.1. simple-sentencepiece
+includes Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
+
+ONNX Runtime uses ONNX 1.22.0, protobuf 21.12 (BSD-3-Clause), cpuinfo 4628dc06,
+Abseil 20250814.0, Eigen 1d8b82b0, FlatBuffers 23.5.26, nlohmann/json 3.11.3,
+Boost mp11 1.82.0 (BSL-1.0), Microsoft GSL 4.2.1, WIL 1.0.250325.1 and SafeInt
+3.0.28. This includes header-only code. The recipe also pins RE2 2024-07-02
+and Howard Hinnant's date 3.0.1; their credits do not imply they were linked.
+
+Abseil: Copyright 2017-2025 The Abseil Authors. Its AUTHORS lists Google Inc.
+The abseil-cpp section of ONNX Runtime's notice contains the full Apache License
+2.0. The Abseil and protobuf versions in ONNX's wheel NOTICE do not apply here.
+https://github.com/abseil/abseil-cpp/tree/20250814.0
+
+Source credits and changes
+
+Unicode-3.0 and LicenseRef-utf8proc-Unicode-1991-2007: sherpa-onnx's utf8proc
+v2.12.0 processed and changed Unicode 18.0.0 data into tables in utf8proc_data.c.
+The data is under Unicode License v3. We also retain the older 1991-2007 notice
+that utf8proc prints. ONNX Runtime's RE2 generates tables from Unicode 15.1.0.
+https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile
+https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license
+https://www.unicode.org/license.txt
+https://github.com/google/re2/blob/2024-07-02/re2/unicode.py
+
+LicenseRef-RE2-Lucent: RE2's rune.cc and utf.h use Rob Pike and Ken Thompson's
+code, converted to C++ in namespace re2. Keep Lucent's entire notice below and
+both Unicode notices with every copy and in the supporting documentation.
+https://github.com/google/re2/blob/2024-07-02/util/rune.cc#L1-L13
+https://github.com/google/re2/blob/2024-07-02/util/utf.h#L1-L15
+
+The Supertonic implementation, model and Unicode processor in sherpa-onnx are
+based on Supertone's MIT-licensed code, not the separate grant for model weights.
+https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/sherpa-onnx/csrc/offline-tts-supertonic-impl.cc#L1-L7
+https://github.com/Supertone-Inc/supertonic/blob/main/LICENSE
+The Whisper alignment code credits OpenAI Whisper and whisper.cpp. The latter
+also supplied the FFT in kaldi-native-fbank's whisper-feature.cc. Their MIT
+texts follow (whisper.cpp uses the same ggml authors' text as llama.cpp).
+https://github.com/openai/whisper/blob/main/LICENSE
+https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE
+For hclust-cpp's fastcluster.cpp, also Copyright: Christoph Dalitz, 2020.
+The static Windows build excludes hclust-cpp; the shared notices retain it.
+
+LicenseRef-MurmurHash3-Public-Domain: ONNX Runtime's MurmurHash3 was written by
+Austin Appleby, who placed it in the public domain and disclaimed copyright.
+The MIT label in the retained notice refers to SMHasher. Both the framework
+and the CPU operator carry the dedication. The latter also uses scikit-learn
+code (BSD-3-Clause, full notice below). Modifications Copyright (c) Microsoft.
+Abseil's absl/hash/internal/city.cc credits Murmur3 for hash code and constants.
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/framework/murmurhash3.cc#L6-L9
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8
+
+Semantic Versioning 2.0.0, originally authored by Tom Preston-Werner, CC BY 3.0.
+ONNX Runtime copied the version-number regular expression unchanged. This
+attribution covers only that expression. No additional terms or technological
+restrictions are imposed on its use under that license.
+https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/semver.md#L357-L373
+https://creativecommons.org/licenses/by/3.0/
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/semver.cc#L15-L18
+
+Stack Overflow and cppreference credits
+
+Galik, answer to "How can I trim a std::string?" (2019 revision, CC BY-SA 4.0;
+the 2016 revision has the same code under CC BY-SA 3.0).
+sherpa-onnx renamed the three functions TrimRight, TrimLeft and Trim and
+changed them to take string pointers instead of references.
+https://stackoverflow.com/a/25385766
+https://stackoverflow.com/posts/25385766/timeline
+https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/sherpa-onnx/csrc/symbol-table.cc#L35-L53
+
+njuffa, answer to "Efficient faithfully-rounded implementation of error
+function erff()" (revision 3, February 2016, CC BY-SA 3.0).
+ONNX Runtime's MLAS uses the method and polynomial coefficients in versions
+for different instruction sets. Its vector exponential routine also started
+from those polynomials and uses further refinements.
+https://stackoverflow.com/a/35148199
+https://stackoverflow.com/posts/35148199/timeline
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/mlas/lib/erf.cpp#L15-L20
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/mlas/lib/compute.cpp#L95-L112
+
+njuffa, answer to "Payne Hanek algorithm implementation in C" (2015 revisions
+CC BY-SA 3.0; 2019 revision CC BY-SA 4.0). Eigen's trig_reduce_huge says it
+was "inspired by" the answer. It bypasses frexp, aligns loads of the bits of
+2/pi and avoids a branch when rounding. Eigen does not name a revision.
+https://stackoverflow.com/a/30465751
+https://stackoverflow.com/posts/30465751/timeline
+https://gitlab.com/libeigen/eigen/-/blob/5.0.1/Eigen/src/Core/arch/Default/GenericPacketMathFunctions.h#L768-822
+https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/Eigen/src/Core/arch/Default/GenericPacketMathFunctions.h#L632-L686
+
+Abseil's int128.cc cites a Stack Overflow discussion for its adaptation of
+shift-subtract division to uint128 quotient and remainder. It names no
+particular answer or author.
+https://stackoverflow.com/questions/5386377/division-without-using
+https://github.com/abseil/abseil-cpp/blob/20250814.0/absl/numeric/int128.cc#L50-L89
+
+The cppreference contributors, std::bit_cast, "Possible implementation"
+(CC BY-SA 3.0).
+ONNX Runtime's math_cpu.cc cites this example, changes the names and moves
+the construction check into the template constraints. tree_ensemble_common.h
+contains the same text as the example apart from static and spacing. The
+static Windows build disables the tree ensemble operators.
+https://en.cppreference.com/w/cpp/numeric/bit_cast
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/util/math_cpu.cc#L1005-L1027
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/providers/cpu/ml/tree_ensemble_common.h#L128-L145
+
+Whether share-alike applies to pieces this small is unsettled. For any covered
+adaptations, the corresponding terms apply without additional restrictions:
+https://creativecommons.org/licenses/by-sa/3.0/
+https://creativecommons.org/licenses/by-sa/4.0/
+
+ONNX Runtime credits Pillow for the clipping table in upsamplebase.h; it
+generates entries with a loop. See the PIL/Pillow HPND notice below. No claim
+that this build contains a copy of Pillow's data or code.
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/providers/cpu/tensor/upsamplebase.h#L739-L745
+https://github.com/python-pillow/Pillow/blob/66add095a50d76c35c7f58643461f2edf78a3f05/src/libImaging/Resample.c#L94
+
+Capture::ProcessPrintf is from g3log's LogCapture::capturef (Unlicense,
+public-domain dedication in the G3log notice below). Modifications Copyright
+(c) Microsoft.
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/logging/capture.cc#L20-L25
+
+The HowardHinnant/date notice below gives the MIT terms without the per-file credits.
+For ONNX Runtime's fallback date header, https://github.com/HowardHinnant/date/blob/v3.0.1/include/date/date.h:
+Copyright (c) 2015, 2016, 2017 Howard Hinnant
+Copyright (c) 2016 Adrian Colomitchi
+Copyright (c) 2017 Florian Dang
+Copyright (c) 2017 Paul Thompson
+Copyright (c) 2018, 2019 Tomasz Kamiński
+Copyright (c) 2019 Jiangang Zhuang
+
+MPL-2.0 source availability
+
+sherpa-onnx uses Eigen 5.0.1 unmodified from
 https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz (SHA-256
-e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec). onnxruntime.dll
-takes it from
-https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33
-with ONNX Runtime v1.28.2's cmake/patches/eigen/s390x-build.patch and
-s390x-build-werror.patch applied. Boost's header-only mp11 (BSL-1.0) is compiled into
-onnxruntime.dll. Neither admits GPL-family code.
-The Apache-2.0 parts of sherpa-onnx-c-api.dll (sherpa-onnx, kaldi-native-fbank 1.22.4,
-kaldi-decoder 0.3.0, kaldifst 1.8.0, OpenFst 1.8.5 from csukuangfj/openfst
-v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7's own code) share
-the Apache License text in sherpa-LICENSE.txt; none of their pinned sources has a
-NOTICE file.
+e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec).
+ONNX Runtime uses Eigen from
+https://codeload.github.com/eigen-mirror/eigen/zip/1d8b82b0740839c0de7f1242a3585e3390ff5f33
+(SHA-256 6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0)
+with these two upstream patches applied in order:
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/patches/eigen/s390x-build.patch
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/patches/eigen/s390x-build-werror.patch
+Source Code Form for ONNX Runtime's own Eigen-derived MPL-2.0 headers:
+Copyright (C) 2016 Dmitry Vyukov. Thread pool modifications Copyright (c) Microsoft.
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/include/onnxruntime/core/platform/Barrier.h
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/include/onnxruntime/core/platform/EigenNonBlockingThreadPool.h
+The separate Fabian Giesen notice covers float conversions in Eigen's Half.h
+and ONNX Runtime's onnxruntime_float16.h.
+
+Additional source credits (including headers, not necessarily linked code):
+- MIT: WIL's wistd headers use libc++; we retain the MIT grant from
+  https://github.com/microsoft/wil/blob/v1.0.250325.1/ThirdPartyNotices.txt
+  ONNX Runtime's narrow.h adapts Microsoft GSL, span_utils.h adapts gsl-lite,
+  and Windows env.cc adapts dlfcn-win32.
+  https://github.com/gsl-lite/gsl-lite/blob/4720a2980a30da085b4ddb4a0ea2a71af7351a48/LICENSE
+- Apache-2.0 WITH LLVM-exception: Windows env.cc adapts Microsoft STL's
+  filesystem::canonical. ONNX Runtime's inlined_containers_fwd.h adapts
+  LLVM SmallVector's calculation of inline capacity. Microsoft GSL's pointers
+  header credits cppfront (Copyright 2022-2024 Herb Sutter).
+  https://github.com/microsoft/STL/blob/ed3cbf36416a385828e7a5987ca52cb42882d84b/stl/inc/filesystem#L2986
+  https://github.com/llvm/llvm-project/blob/a85b37d0ca819776c6034c2dbda2b21e54e3393a/llvm/include/llvm/ADT/SmallVector.h#L1128-L1179
+  https://github.com/hsutter/cppfront/blob/main/LICENSE
+- ONNX Runtime's MLAS and optimizer sources (MIT):
+  Copyright (c) Intel Corporation. All rights reserved.
+  Copyright (c) 2020 Intel Corporation. All rights reserved.
+  Copyright (c) 2019, 2022, Oracle and/or its affiliates. All rights reserved.
+  Copyright 2024 Arm Limited and/or its affiliates <open-source-office@arm.com>
+  qlutgemm.cpp credits Microsoft's T-MAC matrix multiplication routine.
+- Caffe2 and TensorFlow sources (Apache-2.0) in ONNX Runtime's common,
+  platform, framework and CPU code, with Microsoft modifications:
+  Copyright (c) 2016-present, Facebook, Inc.
+  Copyright 2015, 2016, 2017 The TensorFlow Authors. All Rights Reserved.
+  conv_transpose_attributes.h also credits Copyright (c) 2023 NVIDIA Corporation.
+  math_cpu.cc credits Torch's modified THNN_(unfolded_acc); see the retained
+  PyTorch / Caffe2 notice. The MLAS depthwise convolution code credits Facebook
+  and Google (see XNNPACK's BSD notice, not the XNNPACK execution provider).
+- Abseil's seed_material.cc cites Melissa E. O'Neill's seed mixing algorithm
+  (MIT, Copyright (c) 2015-2022 Melissa E. O'Neill).
+  https://gist.github.com/imneme/540829265469e673d045
+  Its time-zone header says tzfile.h is in the public domain, as clarified
+  1996-06-05 by Arthur David Olson.
+- nlohmann/json's helper headers credit the Abseil Authors (2018, Apache-2.0),
+  range-v3 (BSL-1.0) and Xiang Fan for is_complete_type.
+
+sherpa-onnx, kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst (Copyright
+2005-2026 Google LLC) and simple-sentencepiece's own code share the Apache
+License text in sherpa-LICENSE.txt; none of those pinned sources has a NOTICE
+file. Their source credits include Kaldi, k2, icefall, CATT and Pynini. In
+kaldifst, authors (or their employers where noted) own their contributions;
+see the project's version history.

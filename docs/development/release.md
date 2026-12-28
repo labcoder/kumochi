@@ -128,8 +128,8 @@ as `kumochi.exe`, the name the brain admits.
 
 The shell and brain link the C runtime statically on x64 MSVC, including Gate builds.
 Starting Kumochi needs no separate Visual C++ install. A security fix to the linked runtime
-requires rebuilding and updating Kumochi. The optional [voice DLLs](voice-natives.md)
-still need the system's Visual C++ Redistributable.
+requires rebuilding and updating Kumochi. The optional [GPU voice DLLs](voice-natives.md#the-gpu-runtime)
+still need the system's Visual C++ Redistributable. The static CPU speech libraries don't.
 
 The NativeShell shell embeds its text, theme and shader sources. Both of its Direct3D 12 renderers, NativeShell's
 shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
@@ -264,8 +264,8 @@ fails if Setup's compressor changes without a new license review. NSIS's LZMA co
 CPL-1.0, which Kumochi doesn't ship.
 System calls Windows to claim the new directory atomically, compare the installed
 path exactly before replacing or deleting files, replace each one, and lay out and draw the pages. The compiler itself does not ship. This is not an invitation
-package: the [voice DLL license and native checks](voice-natives.md) must be closed
-before those DLLs can be added, and model weights are never bundled. Profile
+package: check the [speech library credits](voice-natives.md#licenses) against the
+final worker link before distribution. Model weights are never bundled. Profile
 provisioning, signing and updates are separate work.
 
 ## Source-package notices
@@ -344,13 +344,16 @@ cannot silently reuse one version's text for a new version.
 Every current voice-manifest file must be covered exactly once with its hash and source, and so must the Mac's two pinned speech libraries (`voice-native-runtime-mac`), which only a build made with them carries. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts, emoji data or syntax sets.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
-Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. The native
-runtime's Eigen MPL-2.0 exception, the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices)
-and the named `nsis` exception for NSIS's bzip2 module (Setup's compressor only) do not broaden crate policy.
+Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant.
+Only `voice-native-runtime` adds utf8proc's old Unicode notice alongside Unicode-3.0,
+MurmurHash3's public-domain dedication, Lucent's RE2 notice, SemVer's pattern (CC BY 3.0),
+g3log (Unlicense), Pillow (HPND) and Stack Overflow and cppreference credits (CC BY-SA
+3.0 and 4.0). Attribution doesn't settle the scope of share-alike. These asset decisions,
+Eigen's MPL-2.0, BSL-1.0 and Apache-2.0 WITH LLVM-exception for named native assets, and
+`nsis` for Setup's bzip2 compressor do not broaden crate policy.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
-does not establish their presence or an exact-build SBOM. The additional prerequisites
-in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.
+does not establish their presence or an exact-build SBOM.
 
 Output keeps handwritten source notices first, followed by asset notices, an entry for
 Rust's statically linked standard library and compiler builtins, and grouped Cargo crate
