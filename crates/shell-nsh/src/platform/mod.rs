@@ -257,6 +257,13 @@ pub(crate) trait Host {
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
 
+    /// Restart to update, once the quit has released, off the engine thread: a shell that
+    /// installs a newer version itself does so now that its brain has gone, and says whether
+    /// the app opens again. Elsewhere the brain's last act starts the shell that installs.
+    fn install_now() -> bool {
+        false
+    }
+
     /// Hands off an erase after the backend releases its process resources.
     fn restart() {
         std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));

@@ -676,10 +676,17 @@ pub(crate) fn install_update(asked: kumochi_protocol::update::Install) -> bool {
     if SCOPED_GATE || crate::update::Source::compiled().is_none() {
         return false;
     }
-    let Ok(store) = store::default_path() else {
-        return false;
-    };
-    let Ok(profile) = super::profile_lock(&store.with_file_name(SESSION_LOCK)) else {
+    // The profile's lock is custody's where a brain serves only its parent, as on the Mac, and
+    // the lock file beside the store elsewhere.
+    let profile =
+        if platform::admits_parent_bound(kumochi_protocol::constants::ProductIdentity::ACTIVE) {
+            let custody = custody::SessionCustody::bootstrap(StartMode::Normal);
+            custody.ok().and_then(|custody| custody.lend())
+        } else {
+            let lock = store::default_path().map(|store| store.with_file_name(SESSION_LOCK));
+            lock.ok().and_then(|lock| super::profile_lock(&lock).ok())
+        };
+    let Some(profile) = profile else {
         return false;
     };
     // Only `[update]` and the switch are read, so the thread the settings view names is none.

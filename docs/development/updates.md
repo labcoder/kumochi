@@ -3,16 +3,17 @@
 Kumochi will learn of a newer version from one signed file, the **update answer**, and install it
 only when the person restarts or at the next start. This page grows with each part. So far it has
 the answer's format, the rule for reading one, the daily check with its switch, the download of
-the version an answer offers, the install on Windows, and the task that makes and checks one.
-The Mac installs nothing yet. No address is compiled in and Kumochi has no update keys, so no
-copy asks anyone, no answer is Kumochi's, and no start looks for a download.
+the version an answer offers, the install on Windows and on the Mac, and the task that makes
+and checks one. No address is compiled in and Kumochi has no update keys, so no copy asks
+anyone, no answer is Kumochi's, and no start looks for a download.
 
 The code is `crates/protocol/src/update.rs` (the format and the rule),
 `crates/brain/src/update.rs` (the request and the download, which uses the voice models'
 downloader in `crates/brain/src/voice/download.rs`, and the check at the moment of use),
 `crates/brain/src/runtime/update.rs` (when to ask, when to fetch and what the shell is told),
 `crates/shell-core/src/startup.rs` (the shell's first act), `xtask/windows/installer.nsi`
-(Setup's update mode) and `xtask/src/update_answer.rs` (the task).
+(Setup's update mode), `crates/brain/src/platform/macos/update.rs` (the Mac's install) and
+`xtask/src/update_answer.rs` (the task).
 
 ## The answer
 
@@ -188,6 +189,7 @@ the switch off.
 | Whole, with the answer's size and SHA-256 | `Ready` | The file | No need |
 | Another size or SHA-256, or over the limit | `Refused` | Nothing: what arrived is deleted | Not while the answers offer that file and the brain runs |
 | No room on the disk | `NoSpace` | Nothing was asked for | With the next answer that offers it |
+| A Mac's app that can't be replaced where it is ([On the Mac](#on-the-mac)) | `NoPlace` | Nothing was asked for | With the next answer that offers it |
 | Anything else: the connection, the host's refusal, an address off the list | `Cut` | What arrived | With the next answer that offers it |
 
 - **The next answer that offers it** is the next daily check, a pressed check, or the first
@@ -220,7 +222,8 @@ the switch off.
 
 Both programs are replaced together, and only as the first act of a start or after the person
 chose **Restart to update**, once the normal Quit has finished. Never while either runs, and
-never by itself. This part is Windows'; the Mac's swap comes next and uses the same one-shot.
+never by itself. Windows, where Setup does it, comes first; the Mac has no installer, and
+[its brain's one-shot does it](#on-the-mac).
 
 ```mermaid
 sequenceDiagram
@@ -314,7 +317,62 @@ sequenceDiagram
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
   the second, when Restart to update is no longer offered.
-- **Not built yet:** going back to `Kumochi.previous`, and all of it on the Mac.
+- **Not built yet:** going back to the copy that was kept, on either system.
+
+### On the Mac
+
+The same first act, the same one-shot with the same checks, tries and 30 s, and the same
+`updates/install.lock`. Only the last step differs: no installer runs, the one-shot puts the
+new app in the old one's place itself, and the shell that asked opens it.
+
+```mermaid
+sequenceDiagram
+  participant S as shell (Kumochi.app)
+  participant B as brain one-shot (the app's own, --install-update)
+  S->>S: no brain yet: is a whole download in updates/?
+  S->>B: run it and wait for its exit code
+  B->>B: the profile's custody, no erase owed, the switch, the signed offer, tries left
+  B->>B: open app.zip, read its size and SHA-256 from that handle, count the try
+  B->>B: empty .Kumochi.update beside the app, unpack into it from the open handle
+  B->>B: the copy is sealed by this brain's team, and its brain answers --check with 82
+  B->>B: exchange the copy and Kumochi.app in one step
+  B->>B: keep the old app as .Kumochi.previous/app
+  B-->>S: exit 81
+  S-->>S: open the app again once this process has ended, and exit
+```
+
+- **Beside the app, hidden, never `.app`.** The copy is unpacked into `.Kumochi.update` in
+  the app's own folder, so the exchange stays on one disk, and the old app is kept in
+  `.Kumochi.previous`. In both the app is named `app`: under an `.app` name in a folder that
+  shows, macOS would find a second Kumochi and could open the old one. Each install first
+  removes what an earlier one left in `.Kumochi.update`, so a one-shot that was ended while
+  it unpacked leaves only that folder, which nothing else reads.
+- **Unpacked from the handle that was hashed.** `ditto` reads the open file as its input
+  (`/dev/fd/0`), never a path, so what is unpacked is what had the offer's size and SHA-256.
+  The archive must hold one folder and nothing beside it.
+- **What may take the app's place.** The unpacked app must be sealed, nested code and every
+  architecture included, by the team and the kind of certificate that signed the running
+  brain, under the shell's identifier (`AppleSigner::sealed_as_own`, asked without the
+  network). Then its brain must answer `--check` with 82, as on Windows. The new shell isn't
+  started for a check: the seal covers it. Unpacking and the check each get a third of the
+  30 s.
+- **One step.** `renameatx_np` with `RENAME_SWAP` exchanges the two folders, so the app's
+  place holds a whole app at every moment and nothing is ever written into a signed app. Until
+  that step the installed app is untouched, and a try that fails removes what it unpacked.
+- **Where that can't work, nothing is fetched.** The exchange needs APFS and a folder this
+  account can write. Before a download the brain tries exactly that with two empty folders
+  beside the app (`can_install`). An app on another kind of disk, in a folder it can't write,
+  or in the read-only place macOS runs a downloaded copy from until it is moved, gets
+  `NoPlace`, and About says: "Kumochi can't update itself from this folder. Move it to your
+  Applications folder and open it again, or get the latest version below.", with the link to
+  the download page under it.
+- **Opening again is the shell's.** After 81 the shell asks for the app to be opened once this
+  process has ended, with no argument, and exits. The brain starts nothing on the Mac.
+- **Restart to update** quits as on Windows. Once the Quit has finished and the brain has
+  gone, the shell itself runs the one-shot with `now`, and then opens the app again whether
+  it was replaced or not.
+- **Another account's Kumochi** that runs from the same app while it is replaced keeps
+  running the old one, and must quit and open again to use the new one.
 
 ## What a release owes the copies before it
 

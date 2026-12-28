@@ -13,6 +13,8 @@ use super::Mode;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
+pub use super::macos::update::run_installer;
+#[cfg(target_os = "macos")]
 pub use super::unix::process::{Helper, Job};
 #[cfg(windows)]
 pub(crate) use super::windows::spawn_if;
@@ -20,10 +22,10 @@ pub(crate) use super::windows::spawn_if;
 pub use super::windows::{
     Container, Helper, Job, launch_detached, run_installer, spawn, system_env,
 };
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use unsupported::run_installer;
 #[cfg(not(windows))]
-pub use unsupported::{
-    Container, launch_detached, quiet_failures, run_installer, spawn, system_env,
-};
+pub use unsupported::{Container, launch_detached, quiet_failures, spawn, system_env};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Helper, Job};
 

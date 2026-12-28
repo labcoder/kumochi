@@ -450,6 +450,13 @@ pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
 } else {
     kumochi_protocol::constants::UPDATE_ARCHIVE
 };
+/// Whether this copy can update itself where it is. Only the Mac's app can be somewhere it can't.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn can_install() -> bool {
+    true
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::update::can_install;
 /// Opens `path`, made if it's missing, for this process and whatever inherits the handle: no one
 /// else can open it on Windows or lock it elsewhere until the last of them has ended.
 pub(crate) fn open_alone(path: &std::path::Path) -> std::io::Result<std::fs::File> {

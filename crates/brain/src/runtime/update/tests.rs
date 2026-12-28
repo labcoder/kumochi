@@ -782,6 +782,39 @@ async fn a_download_that_failed_says_how_and_a_wrong_file_is_not_fetched_again()
     }
 }
 
+/// A copy that can't be replaced where it is, as a Mac's app in a folder it can't write, asks
+/// for no file: the check's answer alone says so. Without the question it would fetch a
+/// version it then fails to install twice.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn a_copy_that_cannot_be_replaced_where_it_is_fetches_nothing() {
+    let server = offering("abcdef", vec![]);
+    let scratch = Scratch::trusted("update-unplaced");
+    let source = Source {
+        place: || false,
+        ..source(&server)
+    };
+    let mut brain = updating(&scratch, source, Duration::ZERO);
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    assert_eq!(
+        pressed(&mut brain, &mut link, &mut frames).await,
+        with(
+            view(Some(NOW), Some("9.0.0"), UpdateCheck::Idle),
+            UpdateDownload::NoPlace
+        )
+    );
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1, "the answer only");
+    brain.close().await;
+}
+
 /// Turning the switch off midway ends the download at once and keeps what arrived; turning it
 /// on again puts the next check `first_check` away, not a day, so the download goes on. Quit
 /// and a lost shell end a download as shutdown begins and keep what arrived. Without the stop
@@ -1126,6 +1159,7 @@ async fn a_day_that_passed_asleep_is_due_within_a_nap() {
         hosts: &["127.0.0.1"],
         root: Vec::new(),
         space: None,
+        place: || true,
     };
     let tuning = UpdateTuning {
         check_every: DAY,

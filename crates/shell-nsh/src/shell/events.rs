@@ -52,6 +52,9 @@ pub(crate) enum Act {
     Reconnecting,
     /// The link won't come back, or never started: quit.
     Quit,
+    /// Restart to update was told to the brain: quit as [`Act::Quit`] does. A shell that installs
+    /// by itself then does, once its brain has gone, and opens again.
+    Update,
     /// A scoped tray Quit on this connected generation.
     TrayQuit(u64),
     /// An erase this shell asked for may be recorded: end for the fresh shell the brain starts,

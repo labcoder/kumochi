@@ -131,28 +131,6 @@ pub fn installing(
     }
 }
 
-/// Waits at most `within` for `child` to end and gives its exit code. One still running then is
-/// ended first and gives none, so nothing it would have done comes later.
-///
-/// # Errors
-/// Fails when the child can't be asked, ended or waited for.
-pub fn ended_within(
-    mut child: std::process::Child,
-    within: Duration,
-) -> std::io::Result<Option<i32>> {
-    let by = std::time::Instant::now() + within;
-    loop {
-        if let Some(ended) = child.try_wait()? {
-            return Ok(ended.code());
-        }
-        if std::time::Instant::now() >= by {
-            child.kill()?;
-            return child.wait().map(|_| None);
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 /// The deadline `--quit-after-ms=<value>` names: 1 to 120000 milliseconds.
 #[must_use]
 pub fn quit_after_ms(value: &str) -> Option<Duration> {
@@ -459,37 +437,6 @@ mod tests {
         assert!(super::installing(&data, "Setup.exe", none), "in every copy");
         drop(setup);
         assert!(!installing(None), "Setup ended");
-    }
-
-    /// The child a test starts to wait on: this test binary, running this test alone. Told to
-    /// by `KUMOCHI_TEST_WAITS`, it goes on long past any limit that test sets.
-    #[test]
-    fn a_child_that_waits() {
-        if std::env::var_os("KUMOCHI_TEST_WAITS").is_some() {
-            std::thread::sleep(Duration::from_secs(120));
-        }
-    }
-
-    /// A one-shot that ends gives its exit code, and one that doesn't is ended at the limit
-    /// and gives none. Without the limit a brain that hangs would keep Kumochi from opening.
-    #[test]
-    fn a_child_is_waited_for_until_it_ends_or_its_limit_passes() {
-        let child = |waits: bool| {
-            let mut child = std::process::Command::new(std::env::current_exe().expect("this"));
-            child.args(["--exact", "startup::tests::a_child_that_waits"]);
-            child.stdout(std::process::Stdio::null());
-            if waits {
-                child.env("KUMOCHI_TEST_WAITS", "1");
-            }
-            #[expect(clippy::disallowed_methods, reason = "a child that only waits")]
-            child.spawn().expect("started")
-        };
-        let ended = ended_within(child(false), Duration::from_secs(60));
-        assert_eq!(ended.expect("waited"), Some(0), "it ended by itself");
-        let started = std::time::Instant::now();
-        let ended = ended_within(child(true), Duration::from_millis(300));
-        assert_eq!(ended.expect("waited"), None, "it went on past the limit");
-        assert!(started.elapsed() < Duration::from_secs(60), "the limit");
     }
 
     #[test]

@@ -93,6 +93,9 @@ pub(crate) struct Source {
     /// Tests say how much room the disk has.
     #[cfg(test)]
     pub(crate) space: Option<u64>,
+    /// Whether this copy can update itself where it is, asked before a newer version is
+    /// fetched: a Mac's app in a folder it can't replace itself in would fetch one in vain.
+    pub(crate) place: fn() -> bool,
 }
 
 /// Why a check brought no answer. None carries anything the server sent.
@@ -125,6 +128,7 @@ impl Source {
             root: Vec::new(),
             #[cfg(test)]
             space: None,
+            place: platform::can_install,
         })
     }
 

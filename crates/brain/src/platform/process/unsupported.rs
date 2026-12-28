@@ -177,10 +177,11 @@ pub fn launch_detached(_: &Path, _: &[&str], _: &[(&str, &str)]) -> io::Result<C
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Starts the installer of a newer version. Only Windows has one.
+/// Installs a newer version. Windows starts its installer and the Mac's brain installs itself.
 ///
 /// # Errors
 /// Returns `Unsupported` without creating a process.
+#[cfg(not(target_os = "macos"))]
 pub fn run_installer(_: &Path, _: &std::fs::File, _: std::fs::File) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }

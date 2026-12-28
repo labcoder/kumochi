@@ -94,6 +94,7 @@ pub(crate) fn source(server: &Server) -> Source {
         hosts: &["127.0.0.1"],
         root: server.root.clone(),
         space: Some(u64::MAX),
+        place: || true,
     }
 }
 
