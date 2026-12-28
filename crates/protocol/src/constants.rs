@@ -794,15 +794,14 @@ pub const OLDEST_OLLAMA: &str = "0.18.0";
 /// together (OSC-1105).
 pub const TYPED_SCREEN: bool = true;
 
-/// Whether a typed send may carry an image the user attached. The shell offers one only where it
-/// can also cap the sealing worker's memory, Windows today. Off, it offers no picture button and
+/// Whether a typed send may carry an image the user attached. The shell offers one only where
+/// it supports a contained sealing worker. Off, it offers no picture button and
 /// the brain refuses every attached turn in order, holding none of its upload; both sides flip
 /// together (OSC-857).
 pub const ATTACH_IMAGES: bool = true;
 
 /// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
-/// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
-/// diagrams stay code there either way.
+/// stays its code block and no drawing worker starts. A worker that can't start leaves code too.
 pub const DIAGRAM_PICTURES: bool = true;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is

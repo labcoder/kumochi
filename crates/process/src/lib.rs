@@ -1,5 +1,5 @@
 //! Every start that can inherit handles takes [`spawn_lock`]. On Mac, `SigningInfo` reads
-//! signing fields and checks a live Dev child. On Windows, a `Job` ends its processes
+//! signing fields and checks a live signed child. On Windows, a `Job` ends its processes
 //! with its last handle, a `Container` runs a child with no capabilities, and a `DumpExclusion`
 //! keeps a buffer out of crash dumps. [`ExcludedBytes`] wipes it before the exclusion ends.
 

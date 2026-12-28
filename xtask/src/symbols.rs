@@ -1,4 +1,4 @@
-//! Local sibling of the release output. Only a complete, matched pair gets an index.
+//! Local sibling of the release output. Only a complete, matched set gets an index.
 
 use std::fmt::Write as _;
 use std::fs;

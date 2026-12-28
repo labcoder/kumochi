@@ -2688,9 +2688,8 @@ the focused link, or makes it or a focused view no stop, clears that focus and r
 #### Diagram pictures
 
 While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
-alike, show as pictures on Windows; everything else stays code. The
-[Mac picture helper](processes.md#the-dormant-mac-picture-helper) is off, so every diagram
-stays code there. They count as written, across all the
+alike, can show as pictures on Windows and [Mac](processes.md#the-mac-picture-helper).
+If the worker is missing or refused, the diagram stays code. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -5399,8 +5398,7 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
-each engine starts. The shell asks only for attached images ("The box's images"); attaching is
-still off on Mac.
+each engine starts. The shell asks only for attached images ("The box's images").
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running

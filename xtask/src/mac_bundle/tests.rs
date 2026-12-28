@@ -463,21 +463,20 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
                 mode,
             )
         };
-        let mut expected = vec![
+        let expected = vec![
             (SHELL_EXE.to_owned(), PathBuf::from("/t/kumochi-nsh")),
             (BRAIN_EXE.to_owned(), PathBuf::from("/t/kumochid")),
+            (PICTURE_EXE.to_owned(), PathBuf::from("/t/kumochi-picture")),
         ];
-        if mode == Mode::Dev {
-            expected.push((PICTURE_EXE.to_owned(), PathBuf::from("/t/kumochi-picture")));
-        }
+        let shell = artifact(SHELL_PACKAGE, NSH_BIN, Some(debug));
+        let brain = artifact(BRAIN_PACKAGE, BRAIN_EXE, Some(debug));
+        assert!(artifacts(format!("{shell}\n{brain}").as_bytes(), &members, mode).is_err());
         assert_eq!(
             picked(Some(debug), Some(debug), Some(debug)).expect("matching edition"),
             expected
         );
         for wrong in [None, Some(!debug)] {
-            if mode == Mode::Dev {
-                assert!(picked(Some(debug), Some(debug), wrong).is_err());
-            }
+            assert!(picked(Some(debug), Some(debug), wrong).is_err());
             assert_eq!(
                 picked(Some(debug), wrong, Some(debug))
                     .expect_err("refuse the helper")
@@ -965,7 +964,7 @@ fn the_bundle_builds_the_shell_and_the_brain_and_first_light_adds_both_features(
         "kumochi-brain/picture-helper",
     ];
     assert_eq!(build_args(None, Mode::Dev), dev);
-    let mut release = dev[..11].to_vec();
+    let mut release = dev.to_vec();
     release[3] = "release";
     release[10] = "kumochi-protocol/mac-bundle-release";
     assert_eq!(build_args(None, Mode::Beta), release);
@@ -1722,8 +1721,10 @@ fn the_nested_dev_picture_app_has_only_the_sandbox() {
     let out = crate::scratch::dir("mac-picture-bundle");
     let shell = out.join("Shell.app");
     let built = [(PICTURE_EXE.to_owned(), std::env::current_exe().unwrap())];
-    stage_picture(&shell, &built, BUILD, &out, "-").unwrap();
-    let app = shell.join("Contents/Helpers/kumochi-picture.app");
+    let id = AppleIds::DEV.picture;
+    let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
+    assert_eq!(app, shell.join("Contents/Helpers/kumochi-picture.app"));
+    sign(&app, &grants, "-", Mode::Dev, None).unwrap();
     let contents = app.join("Contents");
     assert!(contents.join("MacOS/kumochi-picture").is_file());
     assert!(!contents.join("embedded.provisionprofile").exists());
@@ -1735,8 +1736,67 @@ fn the_nested_dev_picture_app_has_only_the_sandbox() {
     assert_eq!(info["LSBackgroundOnly"], true);
     assert!(info.get("NSMicrophoneUsageDescription").is_none());
     let (signed, display) = signature(&app).unwrap();
+    check_identifier(&display, id).unwrap();
+    check_runtime(&display).unwrap();
     assert!(hardened(&display));
     assert_eq!(signed, json!({"com.apple.security.app-sandbox": true}));
+    assert!(verify_signer(&app, Mode::Dev, TEAM, id, SHA1).is_err());
+}
+
+#[test]
+fn a_beta_needs_the_release_picture_app_even_without_a_picture_request() {
+    let out = crate::scratch::dir("mac-picture-beta");
+    let shell = out.join("Shell.app");
+    let id = AppleIds::RELEASE.picture;
+    assert!(stage_picture(&shell, &[], BUILD, &out, id).is_err());
+    let built = [(PICTURE_EXE.to_owned(), std::env::current_exe().unwrap())];
+    let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
+    let info = to_json(&std::fs::read(app.join("Contents/Info.plist")).unwrap()).unwrap();
+    assert_eq!(info["CFBundleIdentifier"], id);
+    assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
+    assert_eq!(info["LSBackgroundOnly"], true);
+    assert!(!app.join("Contents/embedded.provisionprofile").exists());
+    assert_eq!(
+        to_json(&std::fs::read(grants).unwrap()).unwrap(),
+        json!({"com.apple.security.app-sandbox": true})
+    );
+    assert!(verify_signer(&app, Mode::Beta, TEAM, id, SHA1).is_err());
+}
+
+#[test]
+fn the_signed_picture_must_pass_the_live_editions_id_runtime_and_grants() {
+    let sandbox = json!({"com.apple.security.app-sandbox": true});
+    for (mode, signer, other) in [
+        (Mode::Dev, AppleSigner::Development, AppleIds::RELEASE),
+        (
+            Mode::Beta,
+            AppleSigner::DeveloperIdApplication,
+            AppleIds::DEV,
+        ),
+    ] {
+        assert_eq!(mode.signer(), signer);
+        let id = mode.edition().1.picture;
+        let display = SIGNED_DISPLAY.replace(BRAIN, id);
+        let audit = |signed: &Value, text: &str| audit_picture(signed, text.as_bytes(), id);
+        audit(&sandbox, &display).unwrap();
+        for wrong in [
+            display.replace(id, other.picture),
+            display.replace(id, BRAIN),
+            display.replace("0x10000", "0x0"),
+            display.replace("0x10000", "0x10002"),
+            display.replace("thin", "universal"),
+            display.replace("Hash choices=sha256", "Hash choices=sha1,sha256"),
+        ] {
+            assert!(audit(&sandbox, &wrong).is_err());
+        }
+        for wrong in [
+            json!({}),
+            json!({"com.apple.security.app-sandbox": false}),
+            json!({"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}),
+        ] {
+            assert!(audit(&wrong, &display).is_err());
+        }
+    }
 }
 
 #[test]

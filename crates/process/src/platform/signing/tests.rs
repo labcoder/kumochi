@@ -33,12 +33,31 @@ fn only_an_explicit_sandbox_without_inheritance_or_other_grants_is_admitted() {
 fn only_a_team_and_one_identifier_can_enter_the_live_requirement() {
     use security_framework::os::macos::code_signing::SecRequirement;
 
-    let requirement = development_requirement("DEVTEAM001", "com.example.helper").unwrap();
-    assert!(requirement.parse::<SecRequirement>().is_ok());
-    assert!(development_requirement("OTHER", "com.example.helper").is_none());
-    assert!(development_requirement("badteam123", "com.example.helper").is_none());
-    assert!(development_requirement("DEVTEAM001", "my\" or true").is_none());
-    assert!(development_requirement("DEVTEAM001", "").is_none());
+    for (signer, issuer, leaf) in [
+        (AppleSigner::Development, "2.1", "1.12"),
+        (AppleSigner::DeveloperIdApplication, "2.6", "1.13"),
+    ] {
+        let requirement = signer
+            .requirement("DEVTEAM001", "com.example.helper")
+            .unwrap();
+        assert!(requirement.parse::<SecRequirement>().is_ok());
+        assert_eq!(
+            requirement,
+            format!(
+                "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.{issuer}] exists \
+                 and certificate leaf[field.1.2.840.113635.100.6.{leaf}] exists \
+                 and certificate leaf[subject.OU] = \"DEVTEAM001\" and identifier \"com.example.helper\""
+            )
+        );
+        assert!(signer.requirement("OTHER", "com.example.helper").is_none());
+        assert!(
+            signer
+                .requirement("badteam123", "com.example.helper")
+                .is_none()
+        );
+        assert!(signer.requirement("DEVTEAM001", "my\" or true").is_none());
+        assert!(signer.requirement("DEVTEAM001", "").is_none());
+    }
 }
 
 #[test]

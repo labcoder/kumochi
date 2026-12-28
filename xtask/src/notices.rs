@@ -22,6 +22,7 @@ pub(crate) const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 pub(crate) const BRAIN_PACKAGE: &str = "kumochi-brain";
 pub(crate) const SHIPPED_PACKAGES: [&str; 2] = [SHELL_PACKAGE, BRAIN_PACKAGE];
 pub(crate) const MAC_BETA_FEATURE: &str = "kumochi-protocol/mac-bundle-release";
+pub(crate) const MAC_PICTURE_FEATURE: &str = "kumochi-brain/picture-helper";
 pub(crate) const WINDOWS_SPEECH: &str = "kumochi-brain/windows-speech";
 const SPEECH_SOURCES: &str = "https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock";
 

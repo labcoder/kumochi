@@ -5,11 +5,12 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
-use super::{MAC_BETA_FEATURE, SHIPPED_PACKAGES, WINDOWS_SPEECH};
+use super::{MAC_BETA_FEATURE, MAC_PICTURE_FEATURE, SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use crate::check_core::{MAC, WINDOWS};
 
 pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
-    let targets = [(WINDOWS, WINDOWS_SPEECH), (MAC, MAC_BETA_FEATURE)];
+    let beta = format!("{MAC_BETA_FEATURE},{MAC_PICTURE_FEATURE}");
+    let targets = [(WINDOWS, WINDOWS_SPEECH), (MAC, beta.as_str())];
     let [windows, mac] = targets.map(|(target, feature)| metadata(root, target, feature));
     let (windows, mac) = (windows?, mac?);
     let mut union: BTreeMap<_, Value> = BTreeMap::new();
