@@ -1,13 +1,45 @@
 name: Release
 run-name: Unsigned Windows build
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [Unsigned]
+        default: Unsigned
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the request
+        env:
+          ACTION: ${{ inputs.action }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REPOSITORY_ID" != 1437879604 || "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_ACTOR_ID" != "$OWNER_ID" ||
+                "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" ]]; then
+            echo '::error::Only the repository owner can run Release from main.'
+            exit 1
+          fi
+          if [[ "$ACTION" != Unsigned ]]; then
+            echo '::error::Choose Unsigned. No other release action is enabled.'
+            exit 1
+          fi
   unsigned:
+    needs: request
+    if: inputs.action == 'Unsigned'
     uses: ./.github/workflows/windows-installer.yml
     with:
-      unsigned: true
+      destination: unsigned
