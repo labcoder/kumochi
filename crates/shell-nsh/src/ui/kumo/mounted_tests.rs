@@ -441,6 +441,30 @@ fn mounted_floor(cloud: &mut Option<CloudFloor>, items: &[MountItem]) -> Option<
 }
 
 impl Mounted {
+    fn finish_fade(&mut self) -> Vec<MountItem> {
+        assert!(self.step_by(Duration::ZERO).is_empty(), "start at zero");
+        let halfway = self.step_by(Duration::from_millis(60));
+        assert_eq!(layers(&halfway), [], "the pose holds during the fade");
+        self.step_by(Duration::from_millis(60))
+    }
+
+    fn finish_still(&mut self, first: &[MountItem]) {
+        let (id, _) = cloud_layer(first);
+        let pieces = plain_pieces(first, id);
+        for _ in 0..2 {
+            assert!(self.step().is_empty(), "wait through the first refresh");
+        }
+        let shaded = self.step();
+        assert_eq!(layers(&shaded), [], "no new shader");
+        assert!(
+            !shaded.iter().any(|i| matches!(i, MountItem::Create { .. })),
+            "the handoff only removes views"
+        );
+        for piece in pieces {
+            assert!(self.core.measure(piece).is_none(), "plain piece {piece}");
+        }
+    }
+
     /// A display frame's time passes: the frame comes if the view asked for one, due timers
     /// fire, and what that committed comes back.
     fn step(&mut self) -> Vec<MountItem> {
@@ -570,6 +594,7 @@ fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_betwe
 
     REFRESH_HZ.set(Some(144.0));
     let (mut ready, _) = mount("ready", &[]);
+    ready.finish_fade();
     let blink = ready.at + Duration::from_millis(3600);
     for _ in 0..300 {
         ready.refresh(refresh);
@@ -795,8 +820,69 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     assert_eq!(thinking, 20, "thinking draws on each step after it starts");
 }
 
+fn shading(shader: u32, items: &[MountItem]) -> f32 {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == shader => Some(style.opacity),
+            _ => None,
+        })
+        .expect("the shader's own opacity")
+}
+
+fn plain_pieces(items: &[MountItem], shader: u32) -> Vec<u32> {
+    let parent = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == shader => Some(*parent),
+            _ => None,
+        })
+        .expect("the cloud's box");
+    let cloud = subtree(items, [parent].into());
+    let pieces: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewStyle { id, style }
+                if cloud.contains(id) && style.background_color.0 & 0xff == 0xff =>
+            {
+                assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "opaque piece");
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pieces.len(), 6, "four opaque body pieces and both eyes");
+    pieces
+}
+
 #[test]
-fn a_cold_peek_never_mounts_plain_art_if_the_first_frame_arrives_in_time() {
+fn losing_the_dock_mid_fade_does_not_finish_the_next_peek() {
+    let (mut peek, first) = mount_placed(
+        "quiet",
+        vec![(0, Some(open())), (65, None), (100, Some(open()))],
+    );
+    let (old, _) = cloud_layer(&first);
+    peek.step_by(Duration::ZERO);
+    let halfway = peek.step_by(Duration::from_millis(60));
+    assert!((shading(old, &halfway) - 0.5).abs() < 0.001);
+    peek.step_by(Duration::from_millis(5));
+    assert!(peek.core.measure(old).is_none());
+    assert!(!peek.core.wants_frame());
+    let again = peek.step_by(Duration::from_millis(35));
+    let (new, _) = cloud_layer(&again);
+    let pieces = plain_pieces(&again, new);
+    assert_eq!(shading(new, &again).to_bits(), 0.0_f32.to_bits());
+    peek.step_by(Duration::ZERO);
+    let halfway = peek.step_by(Duration::from_millis(60));
+    assert!((shading(new, &halfway) - 0.5).abs() < 0.001);
+    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+    let shaded = peek.step_by(Duration::from_millis(60));
+    assert_eq!(shading(new, &shaded).to_bits(), 1.0_f32.to_bits());
+    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
+}
+
+#[test]
+fn a_cold_peek_mounts_plain_art_with_the_shader_before_the_card_moves() {
     DRAWS.set(false);
     for (preset, moves) in [("quiet", true), ("quiet:still", false)] {
         let (mut peek, first) = mount(preset, &[0, 100]);
@@ -808,11 +894,15 @@ fn a_cold_peek_never_mounts_plain_art_if_the_first_frame_arrives_in_time() {
             if shader.is_some() {
                 assert!(
                     !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
-                    "no plain cloud mounts while the shader is pending"
+                    "no late mounts while the shader is pending"
                 );
             }
             for words in layers(&items).into_iter().flatten() {
-                shader.get_or_insert_with(|| cloud_layer(&items));
+                shader.get_or_insert_with(|| {
+                    let layer = cloud_layer(&items);
+                    plain_pieces(&items, layer.0);
+                    layer
+                });
                 widths.push(f32::from_bits(words[34]));
             }
         }
@@ -831,7 +921,7 @@ fn a_cold_peek_never_mounts_plain_art_if_the_first_frame_arrives_in_time() {
             }
             assert!(
                 !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
-                "the open peek must not mount a temporary plain cloud"
+                "the handoff must not mount anything new"
             );
             assert!(
                 !items
@@ -845,30 +935,70 @@ fn a_cold_peek_never_mounts_plain_art_if_the_first_frame_arrives_in_time() {
 }
 
 #[test]
-fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
+fn a_warm_peek_swaps_the_moving_body_in_one_commit_after_two_frames() {
+    DRAWS.set(false);
+    let (mut peek, _) = mount("working", &[0, 100]);
+    peek.step_by(Duration::ZERO);
+    let first = peek.step_by(Duration::from_millis(100));
+    let (id, revision) = cloud_layer(&first);
+    let pieces = plain_pieces(&first, id);
+    assert_eq!(shading(id, &first).to_bits(), 0.0_f32.to_bits());
+    let travel = peek.step_by(Duration::from_millis(40));
+    let [Some(moving)] = &layers(&travel)[..] else {
+        panic!("Kumo is travelling");
+    };
+    let payload = peek
+        .core
+        .shader_first_frame(id, revision)
+        .expect("the first submitted frame");
+    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    peek.core.run_component_tasks();
+    let ready = peek.core.commit().map_or_default(|batch| batch.items);
+    for items in [ready, peek.step()] {
+        assert!(!items.iter().any(|item| matches!(
+            item,
+            MountItem::ViewStyle { id: layer, style } if *layer == id && style.opacity > 0.0
+        )));
+        assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+    }
+    let swap = peek.step();
+    let [Some(later)] = &layers(&swap)[..] else {
+        panic!("the card is still moving");
+    };
+    assert!(f32::from_bits(later[34]) > f32::from_bits(moving[34]));
+    assert_eq!(shading(id, &swap).to_bits(), 1.0_f32.to_bits());
+    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
+}
+
+#[test]
+fn a_card_that_leaves_mid_fade_travels_with_one_body() {
+    let (mut peek, first) = mount("quiet", &[65]);
+    let (id, _) = cloud_layer(&first);
+    let pieces = plain_pieces(&first, id);
+    peek.step_by(Duration::ZERO);
+    let halfway = peek.step_by(Duration::from_millis(60));
+    assert!((shading(id, &halfway) - 0.5).abs() < 0.001);
+    let closing = peek.step_by(Duration::from_millis(5));
+    let leaving = peek.step();
+    assert!(!layers(&leaving).is_empty(), "the body is moving");
+    assert!(closing.iter().chain(&leaving).any(|item| matches!(
+        item,
+        MountItem::ViewStyle { id: layer, style }
+            if *layer == id && style.opacity.to_bits() == 1.0_f32.to_bits()
+    )));
+    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
+}
+
+#[test]
+fn the_still_peek_keeps_its_first_plain_body_until_two_frames_after_a_late_ready() {
     DRAWS.set(false);
     let (mut peek, first) = mount("quiet:still", &[]);
     let (id, revision) = cloud_layer(&first);
+    let plain = plain_pieces(&first, id);
+    assert_eq!(shading(id, &first).to_bits(), 0.0_f32.to_bits());
     peek.step_by(Duration::ZERO);
     assert!(peek.step_by(Duration::from_millis(499)).is_empty());
-    let fallback = peek.step_by(Duration::from_millis(1));
-    assert!(
-        !fallback
-            .iter()
-            .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
-    );
-    let plain: Vec<_> = fallback
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewStyle { id, style } if style.background_color.0 & 0xff != 0 => Some(*id),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        plain.len(),
-        6,
-        "the four solid body pieces and both eyes show"
-    );
+    assert!(peek.step_by(Duration::from_millis(1)).is_empty());
     let [Some(words)] = &layers(&first)[..] else {
         panic!("one shader");
     };
@@ -882,10 +1012,14 @@ fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
         let size = body.frame.size;
         let left = body.page.x.0 - origin.x.0;
         let top = body.page.y.0 - origin.y.0;
-        assert!((left + size.width.0 / 2.0 - (x + across * unit)).abs() <= 1.0);
-        assert!((top + size.height.0 / 2.0 - (y - up * unit)).abs() <= 1.0);
-        assert!((size.width.0 - 2.0 * half_w * unit).abs() <= 1.0);
-        assert!((size.height.0 - 2.0 * half_h * unit).abs() <= 1.0);
+        let edges = [left, top, left + size.width.0, top + size.height.0];
+        let shaded = [
+            x + (across - half_w) * unit,
+            y - (up + half_h) * unit,
+            x + (across + half_w) * unit,
+            y - (up - half_h) * unit,
+        ];
+        assert_eq!(edges, shaded.map(f32::round));
     }
     assert!(peek.step_by(Duration::from_secs(1)).is_empty());
     assert_eq!(peek.core.next_task_timer(), None);
@@ -896,10 +1030,9 @@ fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
         .expect("lateness is not a refusal");
     assert!(peek.core.component_event(id, EventKind::Ready, &payload));
     peek.core.run_component_tasks();
-    assert!(
-        peek.core.commit().is_none(),
-        "submission is not presentation"
-    );
+    let ready = peek.core.commit().map_or_default(|batch| batch.items);
+    assert!(!ready.iter().any(|i| matches!(i, MountItem::Delete { .. })));
+    assert_eq!(shading(id, &ready).to_bits(), 1.0_f32.to_bits());
     assert!(peek.step().is_empty(), "the first refresh still has a body");
     let shaded = peek.step();
     for piece in plain {
@@ -920,10 +1053,38 @@ fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
 }
 
 #[test]
+fn the_plain_body_and_both_eyes_lift_with_the_shader() {
+    DRAWS.set(false);
+    let (peek, first) = mount("needs-you", &[]);
+    let (id, _) = cloud_layer(&first);
+    let plain = plain_pieces(&first, id);
+    let [Some(words)] = &layers(&first)[..] else {
+        panic!("one shader");
+    };
+    let [lift, floor, unit] = [2, 33, 34].map(|i| f32::from_bits(words[i]));
+    assert!(lift * unit > 1.0, "Needs you lifts Kumo by a visible pixel");
+    let origin = peek.core.measure(id).expect("shader").page.y.0;
+    let body = kumochi_shell_core::presence::geometry::peek::KUMO_SILHOUETTE;
+    let eyes = [4, 12].map(|i| std::array::from_fn(|j| f32::from_bits(words[i + j])));
+    for (piece, [_, up, _, half_height]) in plain.into_iter().zip(body.into_iter().chain(eyes)) {
+        let top = peek.core.measure(piece).expect("plain piece").page.y.0;
+        let shaded = floor - (lift + up + half_height) * unit;
+        assert_eq!(
+            (top - origin).to_bits(),
+            shaded.round().to_bits(),
+            "plain top at {}, shaded top at {shaded}",
+            top - origin
+        );
+    }
+}
+
+#[test]
 fn the_late_peek_keeps_its_place_and_blinks_and_drifts_once_shaded() {
     DRAWS.set(false);
     let (mut peek, first) = mount("ready", &[]);
     let (id, revision) = cloud_layer(&first);
+    assert_eq!(shading(id, &first).to_bits(), 0.0_f32.to_bits());
+    let plain = plain_pieces(&first, id);
     let mut floor = None;
     let origin = mounted_floor(&mut floor, &first).expect("placed");
     let [Some(rest)] = &layers(&first)[..] else {
@@ -941,11 +1102,32 @@ fn the_late_peek_keeps_its_place_and_blinks_and_drifts_once_shaded() {
         .expect("same layer");
     assert!(peek.core.component_event(id, EventKind::Ready, &payload));
     peek.core.run_component_tasks();
-    assert!(
-        peek.step().is_empty(),
-        "hold the still pose through the handoff"
-    );
+    let ready = peek.core.commit().map_or_default(|batch| batch.items);
+    assert_eq!(mounted_floor(&mut floor, &ready), Some(origin));
+    assert!(ready.is_empty());
+    for (ms, expected) in [(60, 0.5), (59, 119.0 / 120.0)] {
+        let items = peek.step_by(Duration::from_millis(ms));
+        assert!((shading(id, &items) - expected).abs() < 0.001);
+        assert_eq!(mounted_floor(&mut floor, &items), Some(origin));
+        assert!(
+            layers(&items).is_empty(),
+            "hold the still pose through the fade"
+        );
+        assert!(
+            plain
+                .iter()
+                .all(|piece| peek.core.measure(*piece).is_some())
+        );
+    }
     assert_eq!(peek.core.next_task_timer(), None);
+    let shaded = peek.step_by(Duration::from_millis(1));
+    assert_eq!(shading(id, &shaded).to_bits(), 1.0_f32.to_bits());
+    assert_eq!(mounted_floor(&mut floor, &shaded), Some(origin));
+    assert!(
+        plain
+            .iter()
+            .all(|piece| peek.core.measure(*piece).is_none())
+    );
     let mut drifted = false;
     let mut blinked = false;
     for _ in 0..300 {
@@ -1068,8 +1250,9 @@ fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_
     let [Some(mut shown)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
-    // The first step starts the view's task, which asks for its first frame.
-    assert!(peek.step().is_empty());
+    if let [Some(first_motion)] = layers(&peek.finish_fade()).as_slice() {
+        shown.clone_from(first_motion);
+    }
     for step in 0..20 {
         assert!(peek.core.wants_frame(), "step {step}");
         let items = peek.step();
@@ -1109,6 +1292,7 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
 #[test]
 fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     let (mut peek, first) = mount("quiet:still", &[]);
+    peek.finish_still(&first);
     assert_eq!(
         texts(&first),
         [
@@ -1410,8 +1594,9 @@ fn an_ask_withdrawn_before_its_first_frame_takes_its_mount_back() {
 #[test]
 fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
     CHORDS.set(vec![200]);
-    let (mut peek, _) = mount("quiet:still", &[]);
-    let drawn: Vec<(usize, Vec<bool>)> = (0..120)
+    let (mut peek, first) = mount("quiet:still", &[]);
+    peek.finish_still(&first);
+    let drawn: Vec<(usize, Vec<bool>)> = (3..123)
         .filter_map(|step| {
             let items = peek.step();
             let layers = layers(&items).iter().map(Option::is_some).collect();
@@ -1433,7 +1618,8 @@ fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
 #[test]
 fn a_peek_mounted_after_a_chord_draws_no_warm_up_for_it() {
     CHORDS_BEFORE.set(1);
-    let (mut peek, _) = mount("quiet:still", &[]);
+    let (mut peek, first) = mount("quiet:still", &[]);
+    peek.finish_still(&first);
     let drawn = (0..120).filter(|_| !peek.step().is_empty()).count();
     assert_eq!(drawn, 0);
 }

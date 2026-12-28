@@ -437,6 +437,10 @@ impl Reveal {
         self.target.get() == Target::Peek
     }
 
+    pub(crate) fn peek_at_rest(self) -> bool {
+        self.open() && self.picture.get() == Target::Peek.picture()
+    }
+
     pub(crate) fn preset_placed(self, preset: Preset) -> bool {
         self.target.get()
             == if preset.bar {

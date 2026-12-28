@@ -37,7 +37,7 @@ use crate::platform::{Os, Timers};
 use crate::ui::card;
 use crate::ui::control::inked;
 use crate::ui::motion::{
-    Reveal, greeting_expression, welcome_arrival, welcome_departure, welcome_idle,
+    LIGHT_MS, Reveal, greeting_expression, welcome_arrival, welcome_departure, welcome_idle,
 };
 use crate::ui::theme::Tone;
 
@@ -74,7 +74,7 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub(super) enum LateFrame {
-    Peek(Signal<bool>),
+    Dock(Signal<bool>, Reveal),
     Fixed(Signal<bool>),
     /// Another view shows him until then.
     Elsewhere,
@@ -264,9 +264,10 @@ fn mounted(
     let start = now();
     let compiles = program.is_some();
     let plain_only = signal(false);
-    let underlay = signal(false);
+    let underlay = signal(untracked(|| reveal.open()));
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let lifted = signal(None::<Off>);
+    let waiting = computed(move || underlay.get() && lifted.with(Option::is_none));
     let fits = computed(move || {
         lifted.with(Option::is_some) || place.with(|place| place.is_some_and(Place::drawn))
     });
@@ -284,7 +285,7 @@ fn mounted(
         let mut input = Input::new(
             preset,
             facts.get(),
-            reduce_motion() || underlay.get(),
+            reduce_motion() || waiting.get(),
             compiles && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
@@ -298,7 +299,7 @@ fn mounted(
         start,
         appearance,
         (heard, spoken),
-        Some((pulls.clone(), lifted)),
+        Some((pulls.clone(), lifted, reveal)),
     );
     let card = computed(move || place.get().map(|p| p.card));
     let perch = computed(move || {
@@ -329,7 +330,7 @@ fn mounted(
         place,
         words,
         (drawn, plain_only),
-        LateFrame::Peek(underlay),
+        LateFrame::Dock(underlay, reveal),
         || {},
     );
     // Words that come as the peek is asked to close wait until it's asked to open again.
@@ -422,7 +423,7 @@ fn staged(
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-    pull: Option<(KumoPull, Signal<Option<Off>>)>,
+    pull: Option<(KumoPull, Signal<Option<Off>>, Reveal)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
@@ -449,17 +450,17 @@ fn staged(
         next.wake
     };
     let kicks = signal(0_u64);
-    if let Some((pulls, _)) = &pull {
+    if let Some((pulls, ..)) = &pull {
         let wake: Rc<dyn Fn()> = Rc::new(move || kicks.update(|count| *count += 1));
         pulls.mount(&wake);
         cleanup(move || drop(wake));
     }
     let step = move |stage: &RefCell<Stage>, input: Input, now: Instant| {
-        let Some((pulls, lifted)) = &pull else {
+        let Some((pulls, lifted, reveal)) = &pull else {
             return show(stage.borrow_mut().step(input, now));
         };
-        let motion = if input.shader {
-            input.motion
+        let motion = if input.shader && !reveal.reduced() {
+            Motion::Full
         } else {
             Motion::Reduced
         };
@@ -557,20 +558,34 @@ pub(super) fn cloud(
                             .collect(),
                     )
                 });
+            let shading =
+                matches!(late_frame, LateFrame::Dock(_, reveal) if untracked(|| reveal.open()))
+                    .then(|| signal(0.0));
+            let cloud = match shading {
+                Some(opacity) => cloud.opacity(move || opacity.get()),
+                None => cloud,
+            };
             let ready = signal(false);
             let underlay = match late_frame {
                 LateFrame::Elsewhere => None,
-                LateFrame::Peek(late) | LateFrame::Fixed(late) => Some(when(
+                LateFrame::Dock(late, _) | LateFrame::Fixed(late) => Some(when(
                     move || !ready.get(),
                     move || {
                         cleanup(move || {
                             late.try_set(false);
                         });
-                        spawn(async move {
-                            timer(FIRST_FRAME_WITHIN).await;
+                        if shading.is_some() {
                             late.set(true);
-                        });
-                        when(move || late.get(), move || fallback().absolute())
+                        } else {
+                            spawn(async move {
+                                timer(FIRST_FRAME_WITHIN).await;
+                                late.set(true);
+                            });
+                        }
+                        when(
+                            move || shading.is_some() || late.get(),
+                            move || fallback().absolute(),
+                        )
                     },
                 )),
             };
@@ -578,12 +593,13 @@ pub(super) fn cloud(
                 .size_full()
                 .children(underlay)
                 .child(cloud.on_ready(move |(): &()| {
-                    if matches!(late_frame, LateFrame::Peek(late) if late.get()) {
-                        spawn(async move {
-                            next_frame().await;
-                            next_frame().await;
-                            ready.set(true);
-                        });
+                    if let LateFrame::Dock(late, reveal) = late_frame
+                        && late.get()
+                    {
+                        if shading.is_some() && !reveal.peek_at_rest() {
+                            late.set(false);
+                        }
+                        finish_handoff(ready, shading, reveal);
                     } else {
                         ready.set(true);
                     }
@@ -593,6 +609,41 @@ pub(super) fn cloud(
         },
     )
     .otherwise(fallback)
+}
+
+fn finish_handoff(ready: Signal<bool>, shading: Option<Signal<f32>>, reveal: Reveal) {
+    let start = now();
+    let mut moving = false;
+    let mut advance = move |at: Instant, protected: bool| {
+        let Some(opacity) = shading else {
+            return true;
+        };
+        moving |= !reveal.peek_at_rest();
+        let elapsed = at.saturating_duration_since(start).as_secs_f32();
+        let progress = if reveal.reduced() {
+            1.0
+        } else if moving {
+            f32::from(protected)
+        } else {
+            (elapsed * 1000.0 / LIGHT_MS).min(1.0)
+        };
+        if progress > opacity.get_untracked() {
+            opacity.set(progress);
+        }
+        progress >= 1.0
+    };
+    let mut shaded = advance(start, false);
+    spawn(async move {
+        for frame in 1.. {
+            let at = next_frame().await;
+            let protected = frame >= 2;
+            shaded = shaded || advance(at, protected);
+            if protected && shaded {
+                ready.set(true);
+                break;
+            }
+        }
+    });
 }
 
 /// Kumo from plain views: the silhouette in one tone and the pose's eyes.
@@ -1083,10 +1134,11 @@ fn plain_piece(
             return style.hidden();
         };
         let [x, y, unit, _] = place.k;
-        let [across, up, half_width, half_height] = shape(&words.get());
+        let words = words.get();
+        let [across, up, half_width, half_height] = shape(&words);
         style
             .left(px(x + (across - half_width) * unit))
-            .top(px(y - (up + half_height) * unit))
+            .top(px(y - (words.pose[2] + up + half_height) * unit))
             .w(px(2.0 * half_width * unit))
             .h(px(2.0 * half_height * unit))
             .rounded(px(half_width.min(half_height) * unit))
