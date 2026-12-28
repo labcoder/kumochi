@@ -50,6 +50,8 @@ draw public only if its records identify an overlay and its run received no prot
 An overlay drawn using a picture, an ambiguous or scrubbed draw, and a legacy draw without
 provenance are all protected. Image capability doesn't relax the
 existing sign-in check for replay or the exact-recipient check for a live drawing digest.
+The `drawing.ScreenChanged` result keeps its screenshot guidance through later rounds of
+the same turn. Older turns replay the error without that guidance: their pictures are gone.
 An Anthropic key round
 stores only its calls, each a `tool_use` item of its id,
 name and input, so its text replays as written, beside them. Its writer requires exactly one

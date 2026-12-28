@@ -4203,7 +4203,7 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
 - `source_woke` on `ScreenWoke`.
 
 While the answer on screen lost its marks to a changed screen (`Presenter::marks_skipped`), the
-peek's second line says "Marks skipped: your screen changed" in the glance's place, though never
+peek's second line says "Marks skipped: your screen may have changed" in the glance's place, though never
 over a failure's line, Esc's Stop or Clear, or a hold's warning. A live hold whose screen was left out
 says why there first (`Runs::hold_screen_text`), over two lines as a drawing notice does, until its
 answer starts: from the hold's start for a model that can't be sent images, else once the release is

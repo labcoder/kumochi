@@ -906,7 +906,7 @@ fn a_held_screen_scene_s_step_being_written_when_sharing_goes_off_shows_nothing(
     assert!(drawing.scenes.iter().all(|held| held.gone));
 }
 
-const CHANGED: &str = "surface: drawing.ScreenChanged; the user's screen may have changed after the picture was taken, so these marks weren't shown and the screen can't be marked again in this turn; explain in words or draw a card";
+pub(crate) const CHANGED: &str = "surface: drawing.ScreenChanged; only the marks were skipped, because the screen may have changed. You still have this turn's screenshot: answer from it in words. Don't mark again this turn and don't ask for an upload. The user can ask again with the screen included, without clicking or typing until the mark appears.";
 
 /// The visible screen scene.
 fn screen_scene(drawing: &Drawing) -> SceneId {
