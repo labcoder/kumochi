@@ -2204,11 +2204,8 @@ fn mac_voice_offers_speech_input_only_where_its_worker_runs() {
     use kumochi_shell_core::settings::VoiceAction;
     use kumochi_shell_core::strings::Text;
 
-    let hears = cfg!(all(
-        target_arch = "aarch64",
-        debug_assertions,
-        not(feature = "first-light")
-    ));
+    let hears = kumochi_protocol::constants::ProductIdentity::ACTIVE.mac_speech()
+        && cfg!(not(feature = "first-light"));
 
     let (link, _) = recording();
     let mut shell = Shell::new(link);
