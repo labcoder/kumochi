@@ -697,9 +697,9 @@ host can use OS reachability; it never probes a remote endpoint for this section
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
 present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
-Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+Windows x64, in an app that carries the speech libraries. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
-language.
+language, or the English one while the saved language's voice isn't offered.
 
 **Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
 enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks

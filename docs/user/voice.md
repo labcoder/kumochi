@@ -3,9 +3,9 @@
 Voice runs on your computer: you hold the [shortcut](shortcut.md) to talk, and Kumo can read his
 answers aloud. Only your words go to the model, as text.
 
-**Not yet on Windows:** a copy installed with Setup can't run speech input (holding to talk) or
-replies in Spanish, French and Portuguese, so don't press **Install** for those, even though
-Settings → Voice offers it.
+**Not yet on Windows:** a copy installed with Setup can't run speech input (holding to talk), so
+don't press **Install** for it, even though Settings → Voice offers it. Replies in Spanish, French and
+Portuguese aren't offered there yet.
 
 ## Install the voices
 

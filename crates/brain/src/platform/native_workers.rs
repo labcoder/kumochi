@@ -130,8 +130,33 @@ fn start_speech(
     (stt, heard)
 }
 
-/// Supertonic's owner, which starts its worker only to load the voice.
+/// Whether the app carries the two libraries a speech worker loads: beside the brain on Windows, in
+/// its helper's `Frameworks` on the Mac. It decides only what's offered; the worker checks the
+/// libraries themselves at each load.
+fn has_speech_libraries(exe: &Path) -> bool {
+    use kumochi_protocol::voice::{NATIVE_FILES, mac_arm64};
+
+    let Some(beside) = exe.parent() else {
+        return false;
+    };
+    if cfg!(target_os = "macos") {
+        let frameworks = beside.with_file_name("Frameworks");
+        [mac_arm64::ORT, mac_arm64::SHERPA]
+            .iter()
+            .all(|file| frameworks.join(file.name).is_file())
+    } else {
+        NATIVE_FILES
+            .iter()
+            .all(|file| beside.join(file.name).is_file())
+    }
+}
+
+/// Supertonic's owner, which starts its worker only to load the voice. Absent, so the voice isn't
+/// offered, without the libraries it needs.
 fn start_supertonic(exe: &Path, jobs: &Arc<Job>) -> Started<Supertonic> {
+    if !has_speech_libraries(exe) {
+        return absent();
+    }
     let (reports, heard) = voice::Reports::new();
     let owner = Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), reports, None);
     (Some(owner), heard)
@@ -302,6 +327,52 @@ async fn requested_native_workers_refuse_without_containment() {
     }
 }
 
+/// An install would download 145 MB that nothing here can load.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[tokio::test]
+async fn the_other_languages_are_offered_only_with_both_speech_libraries() {
+    use kumochi_protocol::message::PartState;
+
+    let (folder, names) = if cfg!(windows) {
+        ("bin", ["sherpa-onnx-c-api.dll", "onnxruntime.dll"])
+    } else {
+        (
+            "Frameworks",
+            ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"],
+        )
+    };
+    let scratch = crate::test_support::Scratch::trusted("voice-libraries");
+    let models = scratch.dir().join("models");
+    drop(super::create_model_dir(&models).unwrap());
+    let exe = scratch.dir().join("bin").join("kumochid");
+    let libraries = scratch.dir().join(folder);
+    std::fs::create_dir_all(&libraries).unwrap();
+    let jobs = Arc::new(super::voice_job().unwrap());
+    for (present, offered) in [
+        (&names[..0], None),
+        (&names[..1], None),
+        (&names[..], Some(PartState::NotInstalled)),
+    ] {
+        for name in present {
+            std::fs::write(libraries.join(name), "").unwrap();
+        }
+        let mut brain = crate::test_support::brain(&scratch, "");
+        brain.attach_voice(
+            models.clone(),
+            &[],
+            (
+                absent(),
+                start_replies(tokio::runtime::Handle::current()),
+                absent(),
+                start_supertonic(&exe, &jobs),
+            ),
+            Arc::new(voice::download::Online(models.clone())),
+        );
+        assert_eq!(brain.attached_voice().multilingual, offered, "{present:?}");
+        brain.close().await;
+    }
+}
+
 #[cfg(all(test, windows))]
 #[tokio::test]
 async fn missing_speech_worker_leaves_the_windows_reply_owners_running() {
@@ -314,6 +385,9 @@ async fn missing_speech_worker_leaves_the_windows_reply_owners_running() {
     let mut brain = crate::test_support::brain(&scratch, "");
     assert!(!brain.gpu_container_unowned(&models));
     let exe = scratch.dir().join("missing.exe");
+    for file in kumochi_protocol::voice::NATIVE_FILES {
+        std::fs::write(scratch.dir().join(file.name), "").unwrap();
+    }
     let jobs = Arc::new(Job::new().unwrap());
     start_voice(&mut brain, models, &[], &exe, &jobs);
     let view = brain.attached_voice();

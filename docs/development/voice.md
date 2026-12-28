@@ -277,6 +277,13 @@ speaks a language, and a run speaks only while that part is ready. The person ch
 language with its right to speak, before its first words. For the other three it's
 Supertonic 3, which Settings offers on Windows x64.
 
+The brain offers that voice only in an app that carries the two speech libraries
+(`has_speech_libraries` in `platform::native_workers`): beside `kumochid.exe` on Windows, in the brain
+helper's `Contents/Frameworks` on the Mac. It looks only for the files; the worker checks them at each
+load. While the voice isn't offered, a saved language that needs it counts as English and stays saved,
+so it speaks again once the voice is back (`Installer::spoken`, and `Settings::spoken_part` in the
+shell).
+
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a job of its own (`platform::voice_job`), which Windows limits to one process and
 [the Mac can't](processes.md). `voice::resident` owns that worker and the GPU voice's in the
