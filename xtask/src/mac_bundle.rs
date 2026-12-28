@@ -61,6 +61,9 @@ const MAX_CERTIFICATES: usize = 64;
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
+/// Tells the shell and the brain the bundle carries the speech libraries, so they offer and start
+/// speech; a bundle without it has none.
+const SPEECH_LIBRARIES: &str = "kumochi-protocol/mac-speech-libraries";
 /// The shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
@@ -431,6 +434,9 @@ impl Args {
             } else {
                 SPEECH_LEAF_FIXTURE
             });
+        }
+        if self.speech_libraries.is_some() {
+            return Some(SPEECH_LIBRARIES);
         }
         self.first_light.then_some(if self.key_paste {
             FIRST_LIGHT_KEY_PASTE

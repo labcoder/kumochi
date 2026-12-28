@@ -926,7 +926,11 @@ fn speech_libraries_are_opt_in_for_plain_dev_and_the_speech_fixture() {
     );
     assert!(parse(&[]).unwrap().speech_libraries.is_none());
     let dev = parse(&libraries).unwrap();
-    assert_eq!(dev.features(), None);
+    assert_eq!(
+        dev.features(),
+        Some("kumochi-protocol/mac-speech-libraries")
+    );
+    assert_eq!(parse(&[]).unwrap().features(), None);
     assert_eq!(dev.speech_libraries.as_deref(), Some(Path::new("local")));
     for flags in [libraries.as_slice(), selected.as_slice()] {
         assert!(parse(&[flags, &libraries].concat()).is_err());
