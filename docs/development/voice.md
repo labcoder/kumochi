@@ -569,7 +569,8 @@ At startup, without network access:
    Phonon and Supertonic checks them again (`platform::ModelFiles::pinned`): at start, after an
    install, on the hold that follows an idle unload or turning Hold to talk back on, and on the
    reload after a lost worker. The loader hashes the part's files through the handles it then
-   keeps until unload, before the model reader gets their paths. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
+   keeps until unload, before the model reader gets their paths. That adds time to each load,
+   most on older processors. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
    `installed` as recorded, and is left in place; Retry replaces it. On Windows those handles
    deny writers until unload. On the Mac a descriptor holds a file, not its name, so
    `platform::model_files`' shortcut stays: this user could rewrite the held file, or swap a
