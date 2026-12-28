@@ -1970,8 +1970,9 @@ asks for the keyboard. The bar, hover, voice and status changes cannot make that
 The native editor uses the theme's body font, line height, and text and hint colours. Equal
 padding above and below the line keeps the editor centred in its minimum 44-point hit area.
 Chat and an open task share a static AI notice below the composer, regardless of the model.
-It isn't part of the transcript or a live announcement. Short hosts (`short_for_text`) omit
-the notice so it takes no room from the draft or conversation.
+It isn't part of the transcript or a live announcement. It leaves the room to the draft and
+conversation in a short host and gives way to offline and recovery guidance. The room that
+sizes the transcript and draft is measured above the caption.
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 

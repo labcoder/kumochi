@@ -970,6 +970,32 @@ impl Room {
             )
             .children(conversation.into_elements())
     }
+
+    fn body(
+        self,
+        page: impl IntoElement,
+        footer: impl IntoElement,
+        caption: impl IntoElement,
+    ) -> View {
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                        if frame.size.height > px(0.0) {
+                            self.height.set(Some(frame.size.height));
+                        }
+                    })
+                    .child(page)
+                    .child(footer),
+            )
+            .child(caption)
+    }
 }
 
 /// A column that says how tall it is.
@@ -1210,63 +1236,69 @@ pub(crate) fn field(
     });
     let keyed = relinked(address, admitted, composer, editor);
     cleanup(move || editor.unmount());
-    let (spacer, notice) = composer_foot(inset);
-    view().size_full().flex_col().child(offline).child(
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .flex_col()
-            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
-                if frame.size.height > px(0.0) {
-                    room.height.set(Some(frame.size.height));
-                }
-            })
-            .child(room.page((address, composer_min), heading, conversation))
-            .child(
-                scroll()
-                    .element_ref(&footer.element)
-                    .keep_content_mounted()
-                    .min_h(px(0.0))
-                    .flex_shrink(1.0)
-                    .children(recovery.into_elements())
-                    .child(
-                        measured(room.rows[0])
-                            .flex_shrink_0()
-                            .child(question(state, field, inset))
-                            .child(held_row(state, inset)),
-                    )
-                    .child(refusal)
-                    .child(
-                        measured(room.rows[1])
-                            .flex_shrink_0()
-                            .child(linked_row(state, field, inset, compose)),
-                    )
-                    .child(
-                        composer_plate(field, state, inset, keyed, footer.focused, events)
-                            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
-                                room.plate.set(frame.size.height);
-                            })
-                            .style_with(move |s| match room.draft_max() {
-                                Some(draft) => s.flex_shrink(0.0).max_h(composer_min.get() + draft),
-                                None => s.flex_shrink(1.0),
-                            })
-                            .mt(px(RING_REACH)),
-                    )
-                    .child(spacer),
-            )
-            .child(notice),
-    )
+    let (spacer, notice) = composer_foot(inset, room, composer);
+    let below = scroll()
+        .element_ref(&footer.element)
+        .keep_content_mounted()
+        .min_h(px(0.0))
+        .flex_shrink(1.0)
+        .children(recovery.into_elements())
+        .child(
+            measured(room.rows[0])
+                .flex_shrink_0()
+                .child(question(state, field, inset))
+                .child(held_row(state, inset)),
+        )
+        .child(refusal)
+        .child(
+            measured(room.rows[1])
+                .flex_shrink_0()
+                .child(linked_row(state, field, inset, compose)),
+        )
+        .child(
+            composer_plate(field, state, inset, keyed, footer.focused, events)
+                .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                    room.plate.set(frame.size.height);
+                })
+                .style_with(move |s| match room.draft_max() {
+                    Some(draft) => s.flex_shrink(0.0).max_h(composer_min.get() + draft),
+                    None => s.flex_shrink(1.0),
+                })
+                .mt(px(RING_REACH)),
+        )
+        .child(spacer);
+    view()
+        .size_full()
+        .flex_col()
+        .child(offline)
+        .child(room.body(
+            room.page((address, composer_min), heading, conversation),
+            below,
+            notice,
+        ))
 }
 
-fn composer_foot(inset: impl Fn() -> Points + Copy + 'static) -> (View, impl IntoElement) {
+fn composer_foot(
+    inset: impl Fn() -> Points + Copy + 'static,
+    room: Room,
+    composer: Signal<Composer>,
+) -> (View, impl IntoElement) {
+    let height = host_height();
     let short = short_for_text();
+    let showing = computed(move || {
+        height.get().is_some()
+            && !short.get()
+            && !room.carded.get()
+            && !room.refused.get()
+            && composer.with(|c| c.online && c.held.is_none())
+    });
     let gap = px(6.0);
     let spacer = view()
-        .h(move || if short.get() { inset() } else { gap })
-        .min_h(move || if short.get() { px(RING_REACH) } else { gap })
+        .h(move || if showing.get() { gap } else { inset() })
+        .min_h(move || if showing.get() { gap } else { px(RING_REACH) })
         .flex_shrink(1.0);
     let notice = when(
-        move || !short.get(),
+        move || showing.get(),
         move || {
             caption(catalog().get(Text::ChatAiNotice))
                 .px(inset)
@@ -2662,10 +2694,12 @@ pub(super) mod tests {
         use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
         use nsh_core::geometry::Bounds;
 
-        for (width, height, scale, visible) in [
-            (520.0, 600.0, 1.0, true),
-            (320.0, 920.0, 1.5, true),
-            (320.0, 420.0, 1.5, false),
+        for (width, height, scale, online, held, visible) in [
+            (520.0, 600.0, 1.0, true, None, true),
+            (320.0, 920.0, 1.5, true, None, true),
+            (320.0, 420.0, 1.5, true, None, false),
+            (520.0, 600.0, 1.0, false, None, false),
+            (520.0, 600.0, 1.0, true, Some(Why::NotSent), false),
         ] {
             let viewport = Extent::new(px(width), px(height));
             let bounds = Bounds::new(point(px(0.0), px(0.0)), viewport);
@@ -2680,7 +2714,8 @@ pub(super) mod tests {
                 ..Environment::default()
             });
             SHOWN.set(compose::Composer {
-                online: true,
+                online,
+                held,
                 ..compose::Composer::default()
             });
             core.mount_root(&Root::new::<Sending>(|| ()));
@@ -2700,7 +2735,11 @@ pub(super) mod tests {
                 }
                 _ => None,
             });
-            assert_eq!(notice.is_some(), visible, "{width}×{height} at {scale}×");
+            assert_eq!(
+                notice.is_some(),
+                visible,
+                "{width}×{height} at {scale}×, online={online}, held={held:?}"
+            );
             assert!(editor.frame.size.height > px(0.0));
             if let Some(notice) = notice {
                 assert!(notice.page.y >= editor.page.y + editor.frame.size.height);
