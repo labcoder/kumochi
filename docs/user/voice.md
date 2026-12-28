@@ -67,8 +67,8 @@ unless you opened Chat, a task or the window first.
 
 ## Other languages
 
-On Windows (x64), Kumo can speak its answers in Spanish, French or Brazilian Portuguese
-too:
+On Windows (x64) and in [some Mac builds](README.md#on-a-mac), Kumo can speak its answers in Spanish,
+French or Brazilian Portuguese too:
 
 1. In **Settings → Voice**, choose the language under **Voice language**.
 2. Press **Install** beside **Talking back in other languages**. One download of 145 MB covers all three.

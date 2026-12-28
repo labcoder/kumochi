@@ -275,7 +275,7 @@ Phonon speaks only English. `VoicePart::speaking` is the one place that says whi
 speaks a language, and a run speaks only while that part is ready. The person chooses the language in
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
-Supertonic 3, which Settings offers on Windows x64.
+Supertonic 3, which Settings offers on Windows x64 and in an arm64 debug Dev build on the Mac.
 
 The brain offers that voice only in an app that carries the two speech libraries
 (`has_speech_libraries` in `platform::native_workers`): beside `kumochid.exe` on Windows, in the brain
@@ -533,7 +533,8 @@ as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecti
 pending reports into the same installer before the opening view.
 
 The Mac app starts voice once the [helpers gate](processes.md#the-helpers-lock) opens, which can be
-after chat starts. Its speech workers are off by default, so only English spoken replies run. A drawing
+after chat starts. It brings spoken replies: English in every build, and the other languages where
+[their worker is admitted](#the-speech-worker). Speech input stays off. A drawing
 replay starts no voice. One channel belongs to the brain for that start. Its connected loop takes
 speech input and Supertonic's owner, each with its reports and either of them absent, and adds
 English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
@@ -1408,8 +1409,8 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-On macOS the ordinary workers are off (`platform::MAC_SPEECH`). `SpeechMode::Replies` starts only
-Supertonic's owner, and `SpeechMode::Leaf` speech input as well. Either admits only
+On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Replies`, which
+starts only Supertonic's owner; `SpeechMode::Leaf` would start speech input as well. Either admits only
 arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
 normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
@@ -1474,8 +1475,8 @@ flowchart LR
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
   interrupted: a caller that gives up leaves the worker to finish the text it began.
-  Only Windows starts [Supertonic's owner](#spanish-french-and-brazilian-portuguese) while the Mac's
-  workers are off.
+  Windows x64 and an admitted Mac build start
+  [Supertonic's owner](#spanish-french-and-brazilian-portuguese).
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The

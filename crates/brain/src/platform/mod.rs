@@ -699,7 +699,7 @@ pub(crate) use windows::{profile_dir, user_folders};
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
 
-const MAC_SPEECH: SpeechMode = SpeechMode::Off;
+const MAC_SPEECH: SpeechMode = SpeechMode::Replies;
 
 /// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
