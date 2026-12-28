@@ -51,7 +51,9 @@ fn kept(dir: &Path, found: &mut Vec<(PathBuf, Vec<u8>)>) {
         }
         if path.is_dir() {
             kept(&path, found);
-        } else if name != SESSION_LOCK && !name.starts_with(SHELL_LOCK) {
+        } else if ![SESSION_LOCK, crate::update::LOCK].contains(&name)
+            && !name.starts_with(SHELL_LOCK)
+        {
             let bytes = fs::read(&path).expect("file");
             found.push((path, bytes));
         }
