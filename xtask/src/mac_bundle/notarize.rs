@@ -1,6 +1,5 @@
-//! Notarizing a `--beta` bundle with notarytool's keychain profile, and stapling the ticket. The
-//! step stays dormant on a Mac without that profile: the task never reads notary credentials
-//! itself, and passes notarytool only the profile's name.
+//! Notarizing a `--beta` bundle and stapling the ticket. The task passes notarytool only the
+//! keychain profile's name, never the credentials.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -30,10 +29,8 @@ pub(super) fn profile() -> String {
     format!("{}-notary", ProductIdentity::RELEASE.object_prefix)
 }
 
-/// Whether this Mac can notarize: notarytool lists past submissions with the profile, which also
-/// shows Apple accepts its credentials before the build. `false` when the keychain has no such
-/// profile; any other failure fails the task, so a broken profile is never taken for none.
-pub(super) fn configured(profile: &str) -> Result<bool> {
+/// Check that Apple accepts the profile's credentials before building.
+pub(super) fn check(profile: &str) -> Result<()> {
     let mut history = Command::new("/usr/bin/xcrun");
     history.args(history_args(profile));
     readiness(&output("notarytool", &mut history, None, CHECK_WAIT)?)
@@ -50,9 +47,9 @@ fn history_args(profile: &str) -> [&str; 6] {
     ]
 }
 
-fn readiness(output: &Output) -> Result<bool> {
+fn readiness(output: &Output) -> Result<()> {
     if output.status.success() {
-        return Ok(true);
+        return Ok(());
     }
     if output.status.code() == Some(UNAVAILABLE)
         && output
@@ -60,21 +57,16 @@ fn readiness(output: &Output) -> Result<bool> {
             .windows(MISSING.len())
             .any(|bytes| bytes == MISSING)
     {
-        return Ok(false);
+        let profile = profile();
+        bail!(
+            "notarytool has no keychain profile {profile}; \
+             `xcrun notarytool store-credentials {profile}` adds it"
+        );
     }
     bail!(
         "notarytool couldn't use its keychain profile ({}, {} bytes of stderr withheld)",
         output.status,
         output.stderr.len()
-    )
-}
-
-/// The line a beta without the profile ends with.
-pub(super) fn dormant(profile: &str) -> String {
-    format!(
-        "not notarized: this Mac has no notarytool keychain profile {profile}; \
-         `xcrun notarytool store-credentials {profile}` adds it. Until then the beta has no \
-         secure timestamp and Gatekeeper refuses it once it's downloaded to another Mac"
     )
 }
 
@@ -184,10 +176,14 @@ mod tests {
     }
 
     #[test]
-    fn only_notarytools_missing_profile_report_leaves_the_step_dormant() {
-        assert!(readiness(&exited(0, "{\"history\":[]}", "")).expect("ready"));
-        assert!(!readiness(&exited(69, "", NO_PROFILE)).expect("dormant"));
+    fn a_missing_or_unusable_profile_stops_the_beta_before_building() {
+        readiness(&exited(0, "{\"history\":[]}", "")).expect("ready");
         let refused = |output: &Output| readiness(output).expect_err("refused").to_string();
+        assert_eq!(
+            refused(&exited(69, "", NO_PROFILE)),
+            "notarytool has no keychain profile kumochi-notary; \
+             `xcrun notarytool store-credentials kumochi-notary` adds it"
+        );
         assert_eq!(
             refused(&exited(1, "", NO_PROFILE)),
             format!(
@@ -207,10 +203,6 @@ mod tests {
             refused(&exited(69, "", "")),
             "notarytool couldn't use its keychain profile (exit status: 69, 0 bytes of stderr withheld)"
         );
-        assert!(dormant("kumochi-notary").starts_with(
-            "not notarized: this Mac has no notarytool keychain profile kumochi-notary; \
-             `xcrun notarytool store-credentials kumochi-notary` adds it."
-        ));
     }
 
     #[test]
