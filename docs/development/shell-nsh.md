@@ -1969,6 +1969,10 @@ A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi*
 asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
 The native editor uses the theme's body font, line height, and text and hint colours. Equal
 padding above and below the line keeps the editor centred in its minimum 44-point hit area.
+Chat and an open task share a static AI notice below the composer, regardless of the model.
+It isn't part of the transcript or a live announcement. It leaves the room to the draft and
+conversation in a short host and gives way to offline and recovery guidance. The room that
+sizes the transcript and draft is measured above the caption.
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
@@ -3713,7 +3717,7 @@ shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc 
 
 ### Connections
 
-The Settings hosts and Welcome read four rows (ChatGPT plan, Claude plan, Claude API key and
+The Settings hosts and Welcome read four rows (ChatGPT plan, Via Claude Code, Anthropic API key and
 GitHub) from the portable `Connections` section; Welcome draws only the first three. The shell
 pump supplies ordered account updates and opens a visit while a host shows Connections. A saved
 but unlisted GitHub account gets one repository listing request while a Settings host shows the
@@ -3803,7 +3807,7 @@ its row says that Retry is in Settings → Connections.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
-notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each
+notice review, nothing sent), then **Sign in…**, and **Cancel** while signing in. Each
 is an `ActionKind::SignIn` or `CancelSignIn` whose label the view chose. `Connections::rows`
 draws a control only where the account owner allows its op; at press time
 `Connections::sign_in` picks the op from the view alone and dispatches through

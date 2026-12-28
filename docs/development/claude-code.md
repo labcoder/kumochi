@@ -600,8 +600,8 @@ What the sweep leaves, and why it stays small (seen on the reference machine by 
 ## A question
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
-attempts. A run's round, or a title or summary job, whose choice names Claude Code asks one: the
-runtime's `Brain::owned_engine` calls `Claude::question` for both. Admission requires an exact
+attempts. The runtime's `Brain::owned_engine` calls `Claude::question` for a run's round. No
+Claude Code sign-in starts a title or summary job after a run. Admission requires an exact
 model and level from the catalog. The launcher checks the same pair against `MODELS` before
 passing the alias as `--model` and mapping the level to its CLI word (`low`, `medium`, `high`,
 `xhigh`, `max`). It fixes the snapshot's tool offer and takes a fresh attempt. A
@@ -624,7 +624,7 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   generation, the tools it offers (`Offer::Nothing`, or `Offer::Mcp` with the authorized tools:
   `Offer::authorized` keeps those of the built request's tools that the origin may also call over
   MCP) and the version. A foreground build can call `draw` and `draft_issue`
-  with title and body only, each when the build offers it. Jobs and tool-free builds, including
+  with title and body only, each when the build offers it. Tool-free builds, including
   inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list and the
   start check's expected names. Model-only history schemas aren't
   offered. Tool-shaped text in instructions, user text, history or stdout grants no authority.
@@ -668,9 +668,8 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
      and spends no question);
   5. reserves one question from `KUMOCHI_CLAUDE_QUESTIONS` (debug builds only; out means
      `ClaudeCodeBudget` and the lease goes back unused). Every seeded launch reserves one, not
-     every user turn: a compaction the run needs before its answer, and the title and compaction
-     jobs after it, each count, so a cap of 1 can be spent before a long thread's first answer;
-     `claude-question` budgets its title job for this reason;
+     every user turn: if the run needs to rewrite an existing summary before answering, that
+     counts too, so a cap of 1 can be spent before the answer starts;
   6. moves the lease into the launch, and seeds.
 
   Then every `system:init` gets [the start check](#the-start-check). The gate passes at the first
