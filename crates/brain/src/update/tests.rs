@@ -79,7 +79,8 @@ async fn the_request_is_the_same_from_every_copy_and_its_answer_is_read() {
 
 /// Every way a check ends without an answer, each with its own cause: a closed port, a refusal,
 /// a reply cut short, a reply that stalls past the deadline, a file over the limit, a file no
-/// key signed, and an answer older than one the profile accepted.
+/// key signed, and an answer older than one the profile accepted. The file over the limit never
+/// ends, so only a check that stops reading at the limit says so before its time runs out.
 #[tokio::test]
 async fn a_check_without_an_answer_says_why_and_always_ends() {
     let closed = {
@@ -90,7 +91,14 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
 
     let good = answer(3, "9.0.0");
     let unsigned = good.replacen("\"serial\":3", "\"serial\":4", 1);
-    let long = format!("{good}{}", " ".repeat(MAX_BYTES));
+    let endless = Reply {
+        wire: format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: 9000000\r\n\r\n{good}{}",
+            " ".repeat(MAX_BYTES)
+        )
+        .into_bytes(),
+        hold: true,
+    };
     let cut = "HTTP/1.1 200 OK\r\nContent-Length: 900\r\nConnection: close\r\n\r\nabc";
     let cases = [
         (
@@ -99,7 +107,7 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
             CheckError::Refused,
         ),
         (Reply::raw(cut), 0, CheckError::Transport),
-        (served(&long), 0, Refusal::TooLarge.into()),
+        (endless, 0, Refusal::TooLarge.into()),
         (served(&unsigned), 0, Refusal::Signature.into()),
         (served(&good), 4, Refusal::Replayed.into()),
     ];

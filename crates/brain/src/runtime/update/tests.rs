@@ -145,8 +145,9 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
 }
 
 /// With the switch off the server sees no connection, by the day or by a press, and turning it
-/// off ends a check that is asking. Without the switch's test in `Updates::next`, or the abort
-/// in `update_switched`, a request is made or finishes.
+/// off ends a check that is asking at once, not when its answer's time runs out. Without the
+/// switch's test in `Updates::next` a request is made; without the abort in `update_switched`
+/// the check goes on.
 #[tokio::test]
 async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
     let stalled = Reply {
@@ -195,7 +196,8 @@ async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
     change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(false)).await;
     assert_eq!(told(&mut frames), [off()]);
     assert!(brain.update.check.is_none());
-    timeout(BOUND, async {
+    // The reply never comes, so left alone the check lasts the answer's whole five seconds.
+    timeout(Duration::from_secs(2), async {
         while !asking.is_finished() {
             tokio::task::yield_now().await;
         }
