@@ -2155,6 +2155,11 @@ around that line. So a compact button is 28 points tall up to 125% text, then 32
 between the buttons get the room. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
 reads `compact_height` and grows with it. An icon button stays 28 points square.
 
+Built-in line glyphs paint on `ui::glyph`'s canvases. The compact header icons and the
+18-point show/hide glyph inside the Anthropic key's 34-point toggle stroke path data, not
+SVG images: both native builds leave the SVG image decoder off. Settings and Welcome share
+the same toggle. Its input, accessible label and interaction are independent of the glyph.
+
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
 in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and

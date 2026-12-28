@@ -41,6 +41,7 @@ use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::platform::{Os, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
+use crate::ui::glyph;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
 
@@ -823,10 +824,6 @@ pub(crate) enum HostKind {
     Window,
 }
 
-/// A window with an arrow out of it.
-const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
-    M12 3 H17 V8 M17 3 L9.5 10.5";
-
 fn host_controls(
     host: HostKind,
     header: Header,
@@ -880,7 +877,7 @@ fn host_controls(
             view()
                 .style_when(shows(EndShows::BothIcons), |s| s.ms(px(ICON_GAP)))
                 .child(
-                    compact_icon(name.clone(), AS_WINDOW, Kind::Quiet, off)
+                    compact_icon(name.clone(), glyph::AS_WINDOW, Kind::Quiet, off)
                         .on_press(move || pressed()),
                 )
         },
