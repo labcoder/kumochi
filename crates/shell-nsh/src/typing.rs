@@ -1175,8 +1175,7 @@ pub(crate) fn field(
     };
     let boxed = *state;
     let composer_min = computed(move || boxed.composer_min());
-    let shares_footer = computed(move || room.shares_footer());
-    let footer = FooterScroll::new(field, state, shares_footer, room);
+    let footer = FooterScroll::new(field, state, room.shares_footer, room);
     // What is said over the box is read from its start. A reminder reveals itself, and so does a
     // focused button of the card.
     rest_at_end(
@@ -1261,7 +1260,7 @@ pub(crate) fn field(
 
 fn composer_foot(inset: impl Fn() -> Points + Copy + 'static) -> (View, impl IntoElement) {
     let short = short_for_text();
-    let gap = px(8.0);
+    let gap = px(6.0);
     let spacer = view()
         .h(move || if short.get() { inset() } else { gap })
         .min_h(move || if short.get() { px(RING_REACH) } else { gap })
@@ -1271,7 +1270,7 @@ fn composer_foot(inset: impl Fn() -> Points + Copy + 'static) -> (View, impl Int
         move || {
             caption(catalog().get(Text::ChatAiNotice))
                 .px(inset)
-                .pb(move || gap)
+                .pb(|| px(10.0))
                 .text_center()
                 .flex_shrink_0()
         },
