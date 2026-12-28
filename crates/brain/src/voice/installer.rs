@@ -10,7 +10,7 @@ mod removal_tests;
 #[cfg(test)]
 mod tests;
 
-use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, VoiceView};
+use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, SpokenLanguage, VoiceView};
 use kumochi_protocol::voice::VoicePart;
 
 use super::download::{DownloadError, FetchPhase, Progress};
@@ -213,6 +213,12 @@ pub(crate) struct Installer {
 }
 
 impl Installer {
+    /// Offers `part` as if its handle had started.
+    #[cfg(test)]
+    pub(crate) fn offer(&mut self, part: VoicePart) {
+        self.parts[index(part)].available = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn diagnostics(&self) -> [Diagnostic<'_>; VoicePart::COUNT] {
         self.parts.each_ref().map(Diagnostic)
@@ -325,6 +331,17 @@ impl Installer {
     pub(crate) fn activating(&self, part: VoicePart, token: u64) -> bool {
         let entry = &self.parts[index(part)];
         entry.available && entry.token == token && matches!(entry.phase, Phase::Committing { .. })
+    }
+
+    /// The language answers are spoken in: the saved one, or English while the voice that speaks it
+    /// isn't offered.
+    pub(crate) fn spoken(&self, saved: SpokenLanguage) -> SpokenLanguage {
+        match VoicePart::speaking(saved) {
+            VoicePart::SpokenRepliesMultilingual if self.view().multilingual.is_none() => {
+                SpokenLanguage::English
+            }
+            _ => saved,
+        }
     }
 
     /// Whether `part` is loaded with its install committed. A removal intent still being

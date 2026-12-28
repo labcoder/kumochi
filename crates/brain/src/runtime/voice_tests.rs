@@ -924,23 +924,37 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
     assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
 
+/// Offers the other languages' voice, which isn't installed.
+fn offer_languages(brain: &mut Brain) {
+    let offer = |installer: &mut crate::voice::installer::Installer| {
+        installer.offer(VoicePart::SpokenRepliesMultilingual);
+        Vec::new()
+    };
+    brain.voice_op(offer, None).expect("offered");
+}
+
 /// The English voice being ready doesn't promise speech for a reply in another language, and the
-/// next reply follows a change of language.
+/// next reply follows a change of language. A language whose voice isn't offered stays saved and
+/// counts as English.
 #[tokio::test]
 async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
-    for (language, changed, speaks) in [
-        ("en", None, true),
-        ("es", None, false),
-        ("fr", None, false),
-        ("pt-BR", None, false),
-        ("en", Some(SpokenLanguage::French), false),
-        ("es", Some(SpokenLanguage::English), true),
+    for (language, offered, changed, speaks) in [
+        ("en", true, None, true),
+        ("es", true, None, false),
+        ("fr", true, None, false),
+        ("pt-BR", true, None, false),
+        ("en", true, Some(SpokenLanguage::French), false),
+        ("es", true, Some(SpokenLanguage::English), true),
+        ("es", false, None, true),
     ] {
         let scratch = Scratch::new("voice-language");
         let saved = format!(
             "installed = [\"spoken-replies\"]\ntalk_back = true\nspoken_language = \"{language}\""
         );
         let (mut brain, release, _, _) = attached(&scratch, &saved);
+        if offered {
+            offer_languages(&mut brain);
+        }
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
@@ -964,7 +978,7 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
             assert_eq!(
                 spoke(&mut shell).await,
                 speaks,
-                "{language}, then {changed:?}"
+                "{language}, then {changed:?}, offered {offered}"
             );
             drop(shell);
         };
@@ -974,6 +988,11 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
         .await
         .expect("voice session completes in time");
         assert_eq!(ended, Ended::Lost);
+        if !offered {
+            let sample = brain.preview_sentence().map(|(_, language)| language);
+            assert_eq!(sample, Some(SpokenLanguage::English));
+            assert_eq!(brain.config.view().spoken_language, SpokenLanguage::Spanish);
+        }
         brain.close().await;
     }
 }
@@ -989,6 +1008,7 @@ async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply
     );
     let mut brain = test_support::brain(&scratch, "400 text Hello there.");
     let (release, _) = attach_tts(&mut brain, None, held_fetch().0);
+    offer_languages(&mut brain);
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
