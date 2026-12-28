@@ -549,7 +549,8 @@ impl Brain {
                 crate::update::Source::compiled(),
                 config.update_tuning(),
                 config.update_state(),
-                account.net.clock.unix_seconds(),
+                Arc::clone(&account.net.clock),
+                profile.data_dir().join(crate::update::FOLDER),
             ),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
@@ -741,6 +742,7 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.stop();
+            self.update.stop();
             let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
             self.claude.stop();
             self.offline(Input::ShellLost);
@@ -828,6 +830,7 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.stop();
+            self.update.stop();
             let deadline = Instant::now() + close_wait();
             self.voice_quit();
             self.pump_settings_offline();

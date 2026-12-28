@@ -1,23 +1,34 @@
-//! The update check: one bounded GET of the signed answer (`docs/development/updates.md`).
-//! The request is the same from every copy: it names no version, system or install. Nothing the
-//! answer says is used before [`Answer::open`] has admitted it.
+//! The update check and download (`docs/development/updates.md`): one bounded GET of the signed
+//! answer, and the fetch of the file it names for this computer. The check is the same from
+//! every copy: it names no version, system or install. Nothing the answer says is used before
+//! [`Answer::open`] has admitted it.
 
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use kumochi_protocol::constants::{self, ProductIdentity};
-use kumochi_protocol::update::{Answer, MAX_BYTES, Refusal};
+use kumochi_protocol::update::{Answer, File, MAX_BYTES, Refusal};
 use reqwest::header::ACCEPT_ENCODING;
 use ring::signature::{ED25519, UnparsedPublicKey};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use url::Url;
 
 use crate::platform::{self, TrustDiagnostics};
+use crate::voice::download::{DownloadError, Downloader, Progress, Wanted};
 
 /// The most redirects one check follows.
 const MAX_REDIRECTS: usize = 5;
+
+/// The folder in the profile's data that holds a newer version until it is installed.
+pub(crate) const FOLDER: &str = "updates";
+
+/// Where in that folder a downloaded version is, as a folder and a file name. This build's own
+/// names, so nothing an answer says names a path.
+pub(crate) const HELD: (&str, &str) = ("download", platform::UPDATE_FILE);
 
 /// Where this copy asks for a newer version: [`constants::UPDATE_SOURCE`], read once.
 #[derive(Clone, Debug)]
@@ -28,6 +39,9 @@ pub(crate) struct Source {
     /// Tests trust their own loopback server's certificate instead of the system's roots.
     #[cfg(test)]
     pub(crate) root: Vec<u8>,
+    /// Tests say how much room the disk has.
+    #[cfg(test)]
+    pub(crate) space: Option<u64>,
 }
 
 /// Why a check brought no answer. None carries anything the server sent.
@@ -58,12 +72,14 @@ impl Source {
             hosts: source.hosts,
             #[cfg(test)]
             root: Vec::new(),
+            #[cfg(test)]
+            space: None,
         })
     }
 
     /// Whether a request may go to `url`: HTTPS without credentials, to a listed host, on the
     /// port the answer's own address uses.
-    fn accepts(&self, url: &Url) -> bool {
+    pub(crate) fn accepts(&self, url: &Url) -> bool {
         url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
@@ -161,5 +177,34 @@ impl Source {
             file.extend_from_slice(&chunk);
         }
         Ok(file)
+    }
+
+    /// Fetches `file`, which an admitted answer named for this computer, to [`HELD`] in
+    /// `folder`, going on from what an earlier try left there. A file over `most` bytes isn't
+    /// asked for at all.
+    pub(crate) async fn download(
+        &self,
+        folder: PathBuf,
+        file: &File,
+        most: u64,
+        progress: &watch::Sender<Progress>,
+    ) -> Result<(), DownloadError> {
+        if file.size > most {
+            return Err(DownloadError::Size);
+        }
+        let wanted = Wanted {
+            dir: HELD.0,
+            name: HELD.1,
+            url: &file.url,
+            bytes: file.size,
+            sha256: &file.sha256,
+        };
+        // Nothing cancels a download but dropping it: what arrived stays for the next try.
+        let (_never, cancel) = watch::channel(false);
+        // shortcut: twice the download stands in for the room an install needs, since an answer
+        // doesn't carry the installed size; upgrade when a real installer shows the ratio.
+        Downloader::for_update(folder, self.clone())?
+            .fetch_wanted(&[wanted], file.size.saturating_mul(2), progress, &cancel)
+            .await
     }
 }

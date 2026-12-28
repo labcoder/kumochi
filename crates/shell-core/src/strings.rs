@@ -667,6 +667,13 @@ texts! {
     AboutUpdateGet => "about-update-get",
     AboutUpdateFailed => "about-update-failed",
     AboutUpdateFailedHelp => "about-update-failed-help",
+    AboutUpdateDownloading => "about-update-downloading",
+    AboutUpdateReady => "about-update-ready",
+    AboutUpdateReadyHelp => "about-update-ready-help",
+    AboutUpdateReadyOffHelp => "about-update-ready-off-help",
+    AboutUpdateCut => "about-update-cut",
+    AboutUpdateRefused => "about-update-refused",
+    AboutUpdateNoSpace => "about-update-no-space",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
@@ -1446,6 +1453,16 @@ impl Strings {
     pub fn update_checked(&self, text: Text, when: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("when", when);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// About's line about a newer `version`: so many hundredths of it are here, and this copy
+    /// is `current`.
+    pub fn update_newer(&self, text: Text, version: &str, percent: u8, current: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("version", version);
+        args.set("percent", percent);
+        args.set("current", current);
         self.format(text.id(), Some(&args))
     }
 

@@ -2,13 +2,15 @@
 
 Kumochi will learn of a newer version from one signed file, the **update answer**, and install it
 only when the person restarts or at the next start. This page grows with each part. So far it has
-the answer's format, the rule for reading one, the daily check with its switch, and the task that
-makes and checks one. Nothing is downloaded or installed yet. No address is compiled in and
-Kumochi has no update keys, so no copy asks anyone and no answer is Kumochi's.
+the answer's format, the rule for reading one, the daily check with its switch, the download of
+the version an answer offers, and the task that makes and checks one. Nothing is installed yet.
+No address is compiled in and Kumochi has no update keys, so no copy asks anyone and no answer is
+Kumochi's.
 
 The code is `crates/protocol/src/update.rs` (the format and the rule),
-`crates/brain/src/update.rs` (the request), `crates/brain/src/runtime/update.rs` (when to ask
-and what the shell is told) and `xtask/src/update_answer.rs` (the task).
+`crates/brain/src/update.rs` (the request and the download, which uses the voice models'
+downloader in `crates/brain/src/voice/download.rs`), `crates/brain/src/runtime/update.rs` (when
+to ask, when to fetch and what the shell is told) and `xtask/src/update_answer.rs` (the task).
 
 ## The answer
 
@@ -90,6 +92,8 @@ flowchart TD
   P[Check for updates is pressed] --> G
   G --> A{Answer::open admits it within answer_s?}
   A -- yes --> K[keep its serial and the time in config.toml, tell the shell]
+  K --> V{a newer version for this computer, and the switch on?}
+  V -- yes --> L[fetch its file: the download, below]
   A -- no, pressed --> F[tell the shell the check got no answer]
   A -- no, daily --> Q[say nothing]
   K --> D[the next check is check_every_s away]
@@ -99,7 +103,12 @@ flowchart TD
 
 - **Nothing runs at start.** Until the first check is due there is no client, no task and no
   file read beyond `config.toml`, which the brain has read anyway. The first check is five
-  minutes after the brain starts at the earliest, and a day after the last answer.
+  minutes after the brain starts at the earliest, and a day after the last answer. While a
+  newer version is known and not installed the day isn't waited out: the check five minutes
+  after a start is what goes on with its download.
+- **The day is counted on the wall clock too.** A timer stands still while a Mac sleeps, so a
+  day on it can be a week on a laptop. The wait wakes at least every 15 minutes and asks the
+  clock, and the check is due once either says so.
 - **The request is the same from every copy.** One HTTPS `GET` with `User-Agent: Kumochi`,
   `Accept: */*` and `Accept-Encoding: identity`. No version, system, language, install number,
   cookie, query, referrer or cache header, and no proxy. The copy finds its own system in the
@@ -113,9 +122,13 @@ flowchart TD
   signed and an answer older than the profile accepted each end the check with their own cause.
   The log names the cause and never what the server sent.
 - **The switch** is `auto_update` in `config.toml`, on by default and saved like every setting
-  (`SettingsOp::SetAutoUpdate`). Off: no daily check, a check that is asking is ended, and
-  `CheckForUpdates` is refused, because the approved privacy sentence allows only a check the
-  person can switch off. A file that can't be read counts as off.
+  (`SettingsOp::SetAutoUpdate`). Off: no daily check, a check that is asking and a download on
+  its way are ended, and `CheckForUpdates` is refused, because the approved privacy sentence
+  allows only a check the person can switch off. A file that can't be read counts as off.
+- **Quit and Delete everything** end a check that is asking and a download on its way as they
+  begin. No check starts while Delete everything is under way or once shutdown has begun, so
+  nothing of updates reaches out or writes to the profile after either. An erase that couldn't
+  go through lets the next check start, five minutes later.
 - **What is kept.** `[update] serial`, `checked` and `newer` in `config.toml`: the highest
   serial accepted, when an answer was last read, and the version the last answer offered this
   computer. The serial is what `Answer::open` is given next time, so a replay stays refused
@@ -126,13 +139,52 @@ flowchart TD
   asks again five minutes after that start.
 - **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
   change: the switch, when an answer was last read, the version when it is higher than this
-  copy's, whether a check is asking or the pressed one got no answer, and the page to get the
-  latest version from. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
+  copy's, whether a check is asking or the pressed one got no answer, where that version's
+  file stands (`UpdateDownload`), and the page to get the latest version from. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
   checked today at 09:12" in the person's own time, **Check for updates**, and the switch. With
   the switch off it shows a link to that page and no check button. Only a check the person
   pressed says that it failed; the daily one tries again the next day. A check pressed while
   the daily one is asking joins it: there is one request, and its failure is said.
 - The reviewed Claude model list in the answer isn't used yet.
+
+## The download
+
+When an admitted answer offers this computer a newer version and the switch is on, the brain
+fetches the file the answer names. Nothing else starts a download, and nothing is fetched with
+the switch off.
+
+- **Where it is kept.** `updates/download/` in the profile's data folder, as `Setup.exe` on
+  Windows and `app.zip` on the Mac, with `.part` after the name until it is whole. The names are
+  the build's own, so nothing an answer says names a path. Delete everything removes the folder
+  with the rest of the profile.
+- **Where a request may go.** The file's address and every redirect follow the check's rule:
+  HTTPS without credentials, a listed host, the port the answer's address uses. The request has
+  `User-Agent: Kumochi`, `Accept-Encoding: identity` and, when it goes on from a part, `Range`.
+  It names no version and carries no cookie.
+- **One downloader.** `Downloader::for_update` is the voice models' downloader with the update
+  source's rule for addresses. The folder is opened under the model storage's rules
+  (`platform/model_files.rs`), a download cut short goes on from what arrived, and the file gets
+  its name only once its size and SHA-256 are the answer's. A file that is already whole is
+  hashed and kept without a request.
+- **Bounds.** A file over `[tuning.update] download_mb` isn't asked for. Before a byte is asked
+  for, the disk must have room for the file, twice that again for the install, and a tenth to
+  spare.
+
+| How it ends | `UpdateDownload` | What is kept | Tried again |
+|---|---|---|---|
+| Whole, with the answer's size and SHA-256 | `Ready` | The file | No need |
+| Another size or SHA-256, or over the limit | `Refused` | Nothing: what arrived is deleted | Not for that version while the brain runs |
+| No room on the disk | `NoSpace` | Nothing was asked for | With the next answer that offers it |
+| Anything else: the connection, the host's refusal, an address off the list | `Cut` | What arrived | With the next answer that offers it |
+
+- **The next answer that offers it** is the next daily check, a pressed check, or the first
+  check after a start. Turning the switch back on puts the next check `first_check_s` away.
+- **The switch off** ends a download at once and keeps what arrived. A file that is already
+  whole stays ready, and About says then that it installs only when the person chooses.
+- **After a start** the brain doesn't know where the file stands until that first check has
+  found it, so About says nothing of the newer version until then.
+- **About** shows where it stands in one line: "Downloading 1.1.0 · 42%", "Kumochi 1.1.0 is
+  ready", or why it isn't. The order is in `status_lines` (`settings_view/about.rs`).
 
 ## What a release owes the copies before it
 

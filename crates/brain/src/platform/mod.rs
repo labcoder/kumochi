@@ -443,6 +443,12 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+/// The name a downloaded newer version is kept under: Setup on Windows, the zipped app elsewhere.
+pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
+    "Setup.exe"
+} else {
+    "app.zip"
+};
 /// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
 #[cfg(not(windows))]
 pub(crate) use config_dir as account_config_dir;

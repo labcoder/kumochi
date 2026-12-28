@@ -95,6 +95,7 @@ impl Brain {
         }
         let held = self.voice_op(Installer::hold_fetches, None);
         debug_assert!(held.is_ok(), "applying without a shell can't fail");
+        self.update.stop();
         vec![
             Effect::RetirePreviews { thread: None },
             Effect::Store(StoreOp::EraseAdmits { key }),

@@ -1,14 +1,21 @@
 //! The check against a server of the test's own on `127.0.0.1:0`. Nothing leaves the machine.
 
+use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kumochi_protocol::constants::ProductIdentity;
-use kumochi_protocol::update::{self, MAX_BYTES, Refusal, Signature};
+use kumochi_protocol::update::{self, File, MAX_BYTES, Refusal, Signature};
 use ring::signature::Ed25519KeyPair;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::watch;
+use url::Url;
 
-use super::{CheckError, Source, system};
+use super::{CheckError, FOLDER, HELD, Source, system};
+use crate::test_support::Scratch;
 pub(crate) use crate::voice::download::tests::{Reply, Server};
+use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
 /// The secret key of RFC 8032's first Ed25519 test vector, printed there. Its public half is the
 /// first stand-in key that Dev and Gate builds trust.
@@ -16,13 +23,41 @@ const SEED: &[u8] = b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031c
 /// Long enough for a loopback answer, short enough to watch a deadline pass.
 const WITHIN: Duration = Duration::from_secs(5);
 
-/// A signed answer for this build's edition and system, as the file a server sends.
+/// A signed answer for this build's edition and system, as the file a server sends. Its file
+/// is at an address no source lists, so nothing is fetched.
 pub(crate) fn answer(serial: u64, version: &str) -> String {
+    let file = File {
+        url: "https://example.test/file".to_owned(),
+        size: 1,
+        sha256: "ab".repeat(32),
+    };
+    offer(serial, version, &file)
+}
+
+/// What an answer says of the file `body` at `url`.
+pub(crate) fn named(url: &Url, body: &[u8]) -> File {
+    let sha256 = Sha256::digest(body)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").expect("writing to a string");
+            hex
+        });
+    File {
+        url: url.to_string(),
+        size: u64::try_from(body.len()).expect("a length"),
+        sha256,
+    }
+}
+
+/// A signed answer that offers `file` to this build's edition and system.
+pub(crate) fn offer(serial: u64, version: &str, file: &File) -> String {
     let body = format!(
-        r#"{{"product":"{}","serial":{serial},"version":"{version}","notes":"https://example.test/notes","files":{{"{}":{{"url":"https://example.test/file","size":1,"sha256":"{}"}}}},"claude_models":[]}}"#,
+        r#"{{"product":"{}","serial":{serial},"version":"{version}","notes":"https://example.test/notes","files":{{"{}":{{"url":"{}","size":{},"sha256":"{}"}}}},"claude_models":[]}}"#,
         ProductIdentity::ACTIVE.display_name,
         system(),
-        "ab".repeat(32),
+        file.url,
+        file.size,
+        file.sha256,
     );
     let seed = update::unhex::<32>(SEED).expect("seed");
     let key = Ed25519KeyPair::from_seed_unchecked(&seed).expect("key");
@@ -49,6 +84,7 @@ pub(crate) fn source(server: &Server) -> Source {
         page: "https://example.test/get",
         hosts: &["127.0.0.1"],
         root: server.root.clone(),
+        space: Some(u64::MAX),
     }
 }
 
@@ -176,4 +212,146 @@ async fn a_redirect_is_followed_only_to_a_listed_host() {
     };
     assert_eq!(unlisted.check(0, WITHIN).await, Err(CheckError::Refused));
     assert_eq!(elsewhere.accepted.load(Ordering::SeqCst), 0);
+}
+
+/// Fetches `file` into `scratch` as a brain would, taking at most `most` bytes.
+async fn fetch(
+    source: &Source,
+    scratch: &Scratch,
+    file: &File,
+    most: u64,
+) -> Result<(), DownloadError> {
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    source
+        .download(scratch.dir().join(FOLDER), file, most, &progress)
+        .await
+}
+
+/// Where a fetched file is in `scratch`, and where its unfinished part is.
+pub(crate) fn held(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let dir = scratch.dir().join(FOLDER).join(HELD.0);
+    (dir.join(HELD.1), dir.join(format!("{}.part", HELD.1)))
+}
+
+/// A download cut short keeps what arrived, and the next try asks only for the rest, with a
+/// request that names nothing about the copy. A whole file is kept without asking again.
+/// Without the shared downloader's resume the second request would ask for all of it.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_cut_download_goes_on_from_what_arrived_and_a_whole_file_asks_nothing() {
+    let mut server = Server::start(vec![
+        Reply::raw("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc"),
+        Reply::raw(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndef",
+        ),
+    ]);
+    let scratch = Scratch::trusted("update-resumed");
+    let source = source(&server);
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    let (whole, part) = held(&scratch);
+
+    let cut = fetch(&source, &scratch, &file, 6).await;
+    assert_eq!(cut, Err(DownloadError::Transport));
+    assert_eq!(std::fs::read(&part).expect("what arrived"), b"abc");
+    assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
+    assert_eq!(std::fs::read(&whole).expect("the file"), b"abcdef");
+    assert!(!part.exists());
+
+    let first = server.requests.recv().await.expect("a request");
+    assert!(!first.to_lowercase().contains("range:"), "{first}");
+    let second = server.requests.recv().await.expect("a request");
+    let mut lines: Vec<String> = second.trim_end().lines().map(str::to_lowercase).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "accept-encoding: identity".to_owned(),
+            "accept: */*".to_owned(),
+            "get /file http/1.1".to_owned(),
+            format!("host: {}", server.base.authority()),
+            "range: bytes=3-".to_owned(),
+            "user-agent: kumochi".to_owned(),
+        ]
+    );
+
+    assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 2, "asked again");
+}
+
+/// Every way a download ends without a file, and nothing of it is kept where what came isn't
+/// what the answer named: other bytes, another length. A file over the limit, a disk without
+/// room for it twice over and an address off the list aren't asked for at all, and a redirect
+/// off the list isn't followed.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_file_that_is_not_what_the_answer_named_is_not_kept_or_not_asked_for() {
+    let elsewhere = Server::start(vec![served("abcdef")]);
+    let other = elsewhere.base.port().expect("port");
+    let moved = format!("https://127.0.0.1:{other}/file");
+    let cases = [
+        (served("abcdeX"), DownloadError::Hash),
+        (served("abcdefg"), DownloadError::Size),
+        (Reply::redirect(&moved), DownloadError::Refused),
+    ];
+    for (reply, error) in cases {
+        let server = Server::start(vec![reply]);
+        let scratch = Scratch::trusted("update-refused");
+        let file = named(&server.base.join("file").expect("address"), b"abcdef");
+        let result = fetch(&source(&server), &scratch, &file, 6).await;
+        assert_eq!(result, Err(error));
+        let (whole, part) = held(&scratch);
+        let part = std::fs::read(part).unwrap_or_default();
+        assert!(!whole.exists() && part.is_empty(), "kept after {error:?}");
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    }
+    assert_eq!(elsewhere.accepted.load(Ordering::SeqCst), 0, "followed");
+
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-unasked");
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    let source = source(&server);
+    // Six bytes, twice that to install them, and a tenth of it all to spare.
+    let full = Source {
+        space: Some(19),
+        ..source.clone()
+    };
+    let unlisted = File {
+        url: file.url.replace("127.0.0.1", "localhost"),
+        ..file.clone()
+    };
+    let unasked = [
+        (
+            fetch(&source, &scratch, &file, 5).await,
+            DownloadError::Size,
+        ),
+        (
+            fetch(&full, &scratch, &file, 6).await,
+            DownloadError::NoSpace { needed: 20 },
+        ),
+        (
+            fetch(&source, &scratch, &unlisted, 6).await,
+            DownloadError::Refused,
+        ),
+    ];
+    for (result, error) in unasked {
+        assert_eq!(result, Err(error));
+    }
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0, "asked");
+    let room = Source {
+        space: Some(20),
+        ..source
+    };
+    assert_eq!(fetch(&room, &scratch, &file, 6).await, Ok(()));
 }
