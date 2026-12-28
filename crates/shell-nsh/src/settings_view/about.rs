@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL, SUPPORT_ADDRESS};
-use kumochi_protocol::message::{UpdateCheck, UpdateView};
+use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
 use kumochi_shell_core::button;
 use kumochi_shell_core::strings::Text;
 use nsh_base::collapsible;
@@ -188,14 +188,11 @@ fn updates(
             .get()
             .is_some_and(|update| update.check == UpdateCheck::Failed)
     };
-    let status = move || {
-        let now = UtcDateTime::from_unix_timestamp(now_ms().div_euclid(1_000));
-        status_line(
-            update.get().as_deref()?,
-            now.ok()?,
-            crate::platform::local_time,
-        )
-    };
+    let status = computed(move || {
+        let now = UtcDateTime::from_unix_timestamp(now_ms().div_euclid(1_000)).ok()?;
+        let update = update.get()?;
+        Some(status_lines(&update, now, crate::platform::local_time))
+    });
     let check_label = move || {
         SharedString::from(catalog().get(if failed() {
             Text::AboutUpdateRetry
@@ -215,10 +212,8 @@ fn updates(
                 .items_center()
                 .text_center()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(super::line(status))
-                .child(when(failed, || {
-                    caption(catalog().get(Text::AboutUpdateFailedHelp))
-                })),
+                .child(super::line(move || status.get()?.0))
+                .child(super::line(move || status.get()?.1)),
         )
         .child(when(automatic, move || {
             let check = check.clone();
@@ -250,24 +245,55 @@ fn updates(
         }))
 }
 
-/// What About says of updates in one line, at `now` where `local` gives the civil time: that
-/// they're off, that a pressed check got no answer, or that this copy is up to date and when it
-/// last checked. Nothing before the first answer, or while a newer version is known.
-fn status_line(
+/// What About says of updates, a line and the help under it, at `now` where `local` gives the
+/// civil time. In this order: a newer version is here and ready; updates are off; a pressed check
+/// got no answer; where a newer version's download stands; this copy is up to date and when it
+/// last checked. Nothing before the first answer.
+fn status_lines(
+    update: &UpdateView,
+    now: UtcDateTime,
+    local: impl Fn(UtcDateTime) -> Option<PrimitiveDateTime>,
+) -> (Option<String>, Option<String>) {
+    let strings = catalog();
+    let newer = |text, percent| {
+        let version = update.newer.as_deref().unwrap_or_default();
+        Some(strings.update_newer(text, version, percent, env!("CARGO_PKG_VERSION")))
+    };
+    match (update.newer.is_some(), update.download) {
+        (true, UpdateDownload::Ready) => {
+            let help = if update.automatic {
+                Text::AboutUpdateReadyHelp
+            } else {
+                Text::AboutUpdateReadyOffHelp
+            };
+            (
+                newer(Text::AboutUpdateReady, 100),
+                Some(strings.with_app(help)),
+            )
+        }
+        _ if !update.automatic => (Some(strings.with_app(Text::AboutUpdateOff)), None),
+        _ if update.check == UpdateCheck::Failed => (
+            Some(strings.get(Text::AboutUpdateFailed)),
+            Some(strings.get(Text::AboutUpdateFailedHelp)),
+        ),
+        (true, UpdateDownload::Fetching(percent)) => {
+            (newer(Text::AboutUpdateDownloading, percent), None)
+        }
+        (true, UpdateDownload::Cut) => (newer(Text::AboutUpdateCut, 0), None),
+        (true, UpdateDownload::Refused) => (newer(Text::AboutUpdateRefused, 0), None),
+        (true, UpdateDownload::NoSpace) => (newer(Text::AboutUpdateNoSpace, 0), None),
+        (true, UpdateDownload::None) => (None, None),
+        (false, _) => (up_to_date(update, now, local), None),
+    }
+}
+
+/// "Up to date", with the day and time of the last check as the person's own clock has them.
+fn up_to_date(
     update: &UpdateView,
     now: UtcDateTime,
     local: impl Fn(UtcDateTime) -> Option<PrimitiveDateTime>,
 ) -> Option<String> {
     let strings = catalog();
-    if !update.automatic {
-        return Some(strings.with_app(Text::AboutUpdateOff));
-    }
-    if update.check == UpdateCheck::Failed {
-        return Some(strings.get(Text::AboutUpdateFailed));
-    }
-    if update.newer.is_some() {
-        return None;
-    }
     let checked = UtcDateTime::from_unix_timestamp(i64::try_from(update.checked?).ok()?).ok()?;
     let (checked, today) = (local(checked)?, local(now)?.date());
     let time = || checked.format(format_description!("[hour]:[minute]")).ok();
@@ -478,79 +504,146 @@ mod tests {
     use std::path::{Component, Path};
 
     use kumochi_protocol::constants::DISPLAY_NAME;
-    use kumochi_protocol::message::{UpdateCheck, UpdateView};
+    use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
     use time::macros::{offset, utc_datetime};
     use time::{PrimitiveDateTime, UtcDateTime};
 
-    use super::{Document, status_line};
+    use super::{Document, status_lines};
+
+    const NOW: UtcDateTime = utc_datetime!(2026-12-28 22:30);
+    const CHECKED: Option<UtcDateTime> = Some(utc_datetime!(2026-12-28 22:12));
+
+    /// A clock two hours ahead of UTC.
+    fn two_ahead(utc: UtcDateTime) -> Option<PrimitiveDateTime> {
+        let local = utc.checked_to_offset(offset!(+2))?;
+        Some(PrimitiveDateTime::new(local.date(), local.time()))
+    }
+
+    /// A view with the switch on.
+    fn view(
+        checked: Option<UtcDateTime>,
+        newer: Option<&str>,
+        check: UpdateCheck,
+        download: UpdateDownload,
+    ) -> UpdateView {
+        UpdateView {
+            automatic: true,
+            checked: checked.map(|at| u64::try_from(at.unix_timestamp()).expect("after 1970")),
+            newer: newer.map(str::to_owned),
+            check,
+            download,
+            page: String::new(),
+        }
+    }
+
+    /// `view` with the switch off.
+    fn off(view: UpdateView) -> UpdateView {
+        UpdateView {
+            automatic: false,
+            ..view
+        }
+    }
+
+    /// Each view gives its line and the help under it.
+    fn shows<const N: usize>(cases: [(UpdateView, &str, &str); N]) {
+        for (view, line, help) in cases {
+            let (shown, under) = status_lines(&view, NOW, two_ahead);
+            assert_eq!(shown.unwrap_or_default(), line, "{view:?}");
+            assert_eq!(under.unwrap_or_default(), help, "{view:?}");
+        }
+    }
 
     /// The line names the day and the time of the last check as the person's own clock has
     /// them, and says nothing of "up to date" before an answer or once a newer version is known.
     /// Reading the day in UTC would call a check after local midnight yesterday's.
     #[test]
     fn the_update_line_gives_the_last_check_in_local_time() {
-        let two_ahead = |utc: UtcDateTime| {
-            let local = utc.checked_to_offset(offset!(+2))?;
-            Some(PrimitiveDateTime::new(local.date(), local.time()))
-        };
-        let now = utc_datetime!(2026-12-28 22:30);
-        let view =
-            |automatic, checked: Option<UtcDateTime>, newer: Option<&str>, check| UpdateView {
-                automatic,
-                checked: checked.map(|at| u64::try_from(at.unix_timestamp()).expect("after 1970")),
-                newer: newer.map(str::to_owned),
-                check,
-                page: String::new(),
-            };
-        let checked = Some(utc_datetime!(2026-12-28 22:12));
-        let off = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
-        let cases = [
+        let (idle, none) = (UpdateCheck::Idle, UpdateDownload::None);
+        let gone = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
+        let yesterday = Some(utc_datetime!(2026-12-28 07:12));
+        let earlier = Some(utc_datetime!(2026-12-20 10:00));
+        shows([
             (
-                view(true, checked, None, UpdateCheck::Idle),
-                Some("Up to date · checked today at 00:12"),
+                view(CHECKED, None, idle, none),
+                "Up to date · checked today at 00:12",
+                "",
             ),
             (
-                view(true, checked, None, UpdateCheck::Running),
-                Some("Up to date · checked today at 00:12"),
+                view(CHECKED, None, UpdateCheck::Running, none),
+                "Up to date · checked today at 00:12",
+                "",
             ),
             (
-                view(
-                    true,
-                    Some(utc_datetime!(2026-12-28 07:12)),
-                    None,
-                    UpdateCheck::Idle,
+                view(yesterday, None, idle, none),
+                "Up to date · checked yesterday at 09:12",
+                "",
+            ),
+            (
+                view(earlier, None, idle, none),
+                "Up to date · checked Dec 20, 2026",
+                "",
+            ),
+            (view(None, None, idle, none), "", ""),
+            (
+                view(CHECKED, None, UpdateCheck::Failed, none),
+                "Couldn't check for updates",
+                "You're offline, or the update check got no answer.",
+            ),
+            (off(view(CHECKED, None, idle, none)), gone.as_str(), ""),
+            (view(CHECKED, Some("1.1.0"), idle, none), "", ""),
+        ]);
+        let unknown = view(CHECKED, None, idle, none);
+        assert_eq!(status_lines(&unknown, NOW, |_| None), (None, None));
+    }
+
+    /// A newer version gets the line for where its download stands. One that is ready says so
+    /// even with updates off, and says then that it won't install by itself; with updates off
+    /// nothing else is said of a download.
+    #[test]
+    fn the_update_line_says_where_a_newer_version_stands() {
+        let newer = |download| view(CHECKED, Some("1.1.0"), UpdateCheck::Idle, download);
+        let gone = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
+        let ready = format!("{DISPLAY_NAME} 1.1.0 is ready");
+        let current = env!("CARGO_PKG_VERSION");
+        shows([
+            (
+                newer(UpdateDownload::Fetching(42)),
+                "Downloading 1.1.0 · 42%",
+                "",
+            ),
+            (off(newer(UpdateDownload::Cut)), gone.as_str(), ""),
+            (
+                newer(UpdateDownload::Ready),
+                ready.as_str(),
+                &format!("It installs the next time {DISPLAY_NAME} starts."),
+            ),
+            (
+                off(newer(UpdateDownload::Ready)),
+                ready.as_str(),
+                "Updates are off, so it installs only when you choose.",
+            ),
+            (
+                newer(UpdateDownload::Cut),
+                &format!("The download didn't finish. {DISPLAY_NAME} will try again tomorrow."),
+                "",
+            ),
+            (
+                newer(UpdateDownload::Refused),
+                &format!(
+                    "The update didn't pass its check. 1.1.0 wasn't installed. You're still on \
+                     {current}."
                 ),
-                Some("Up to date · checked yesterday at 09:12"),
+                "",
             ),
             (
-                view(
-                    true,
-                    Some(utc_datetime!(2026-12-20 10:00)),
-                    None,
-                    UpdateCheck::Idle,
+                newer(UpdateDownload::NoSpace),
+                &format!(
+                    "There isn't enough room on this disk to update. Free up some space; \
+                     {DISPLAY_NAME} tries again the next time it starts."
                 ),
-                Some("Up to date · checked Dec 20, 2026"),
+                "",
             ),
-            (view(true, None, None, UpdateCheck::Idle), None),
-            (view(true, checked, Some("1.1.0"), UpdateCheck::Idle), None),
-            (
-                view(true, checked, None, UpdateCheck::Failed),
-                Some("Couldn't check for updates"),
-            ),
-            (
-                view(false, checked, None, UpdateCheck::Idle),
-                Some(off.as_str()),
-            ),
-        ];
-        for (view, line) in cases {
-            assert_eq!(
-                status_line(&view, now, two_ahead).as_deref(),
-                line,
-                "{view:?}"
-            );
-        }
-        let unknown = view(true, checked, None, UpdateCheck::Idle);
-        assert_eq!(status_line(&unknown, now, |_| None), None, "no local time");
+        ]);
     }
 
     /// Each document is a bare file name, so joined to the package's documents directory it names

@@ -91,7 +91,7 @@ pub use threads::{
     ThreadTitle, admit_effort, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
-pub use update::{UpdateCheck, UpdateView};
+pub use update::{UpdateCheck, UpdateDownload, UpdateView};
 pub use voice::{
     CardVoice, Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS,
     MAX_MIC_SAMPLES, MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN,

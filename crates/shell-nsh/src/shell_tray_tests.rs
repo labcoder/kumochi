@@ -951,7 +951,7 @@ fn a_refused_taskbar_save_rolls_back_the_mounted_switch_and_shows_why() {
     );
     let refresh = |shell: &mut Shell, core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>| {
         super::settle(shell, &mut |_| {}, &mut |next| match next {
-            Next::Screen(screen) => screens.try_send(screen).expect("General is still mounted"),
+            Next::Screen(screen) => screens.try_send(*screen).expect("General is still mounted"),
             Next::Taskbar(..) => panic!("the unconfirmed save may not change the taskbar"),
             _ => {}
         });
@@ -1113,7 +1113,7 @@ fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
             &mut |act| assert!(!matches!(act, Act::Quit)),
             &mut |next| match next {
                 Next::Screen(screen) => {
-                    screens.try_send(screen).expect("General is still mounted");
+                    screens.try_send(*screen).expect("General is still mounted");
                     updated = true;
                 }
                 Next::Tray(ask) => requests.push(ask),

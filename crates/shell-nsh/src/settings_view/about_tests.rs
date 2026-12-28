@@ -319,6 +319,7 @@ fn about_shows_updates_only_where_the_copy_updates_itself() {
             checked: None,
             newer: None,
             check,
+            download: kumochi_protocol::message::UpdateDownload::None,
             page: "https://example.test/get".to_owned(),
         };
         views.try_send(view).expect("the page listens");

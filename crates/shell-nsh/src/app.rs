@@ -519,7 +519,7 @@ impl Component for EmptyApp {
                 }
                 Next::Screen(next) => {
                     picture_screen(&next, &mut picker, conversation);
-                    show(next);
+                    show(*next);
                 }
                 Next::Connections(next) => {
                     if settings

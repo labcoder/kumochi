@@ -13,6 +13,8 @@ pub struct UpdateView {
     pub newer: Option<String>,
     /// The check running now, or how the last pressed one ended.
     pub check: UpdateCheck,
+    /// Where the newer version's file stands on this computer.
+    pub download: UpdateDownload,
     /// The page where a person gets the latest version themselves.
     pub page: String,
 }
@@ -29,9 +31,27 @@ pub enum UpdateCheck {
     Failed,
 }
 
+/// The newer version's file on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateDownload {
+    /// None is on its way, and none is known to be here.
+    #[default]
+    None,
+    /// It is on its way, with so many hundredths here.
+    Fetching(u8),
+    /// It is here whole and is what the answer named.
+    Ready,
+    /// It didn't all arrive. The next check goes on from what did.
+    Cut,
+    /// What arrived wasn't what the answer named, and was deleted.
+    Refused,
+    /// The disk has no room for it.
+    NoSpace,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{UpdateCheck, UpdateView};
+    use super::{UpdateCheck, UpdateDownload, UpdateView};
     use crate::message::{ControlToShell, SettingsOp};
 
     #[test]
@@ -52,9 +72,16 @@ mod tests {
             checked: Some(5),
             newer: Some("1.1.0".to_owned()),
             check: UpdateCheck::Failed,
+            download: UpdateDownload::Fetching(42),
             page: "https://p".to_owned(),
         });
-        let bytes = [&[56, 1, 1, 5, 1, 5][..], b"1.1.0", &[2, 9], b"https://p"].concat();
+        let bytes = [
+            &[56, 1, 1, 5, 1, 5][..],
+            b"1.1.0",
+            &[2, 1, 42, 9],
+            b"https://p",
+        ]
+        .concat();
         assert_eq!(postcard::to_allocvec(&view).expect("encodes"), bytes);
         assert_eq!(
             postcard::from_bytes::<ControlToShell>(&bytes).expect("decodes"),

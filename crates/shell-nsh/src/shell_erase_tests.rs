@@ -1836,10 +1836,10 @@ fn a_press_about_an_earlier_window_changes_nothing() {
 #[test]
 fn the_screen_never_prints_the_assistant_s_name() {
     let marker = "SENTINEL-NAME";
-    let next = Next::Screen(Screen {
+    let next = Next::Screen(Box::new(Screen {
         assistant: marker.to_owned(),
         ..Screen::default()
-    });
+    }));
     let printed = format!("{next:?}");
     assert!(!printed.contains(marker), "as text");
     let bytes = format!("{:?}", marker.as_bytes());

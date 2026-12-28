@@ -416,7 +416,7 @@ pub(crate) enum SettingsWrite {
 }
 
 #[cfg(all(test, unix))]
-pub(crate) use std::os::unix::fs::symlink as test_symlink_file;
+pub(crate) use std::os::unix::fs::{symlink as test_symlink_dir, symlink as test_symlink_file};
 #[cfg(all(test, windows))]
 pub(crate) use std::os::windows::fs::{
     symlink_dir as test_symlink_dir, symlink_file as test_symlink_file,
@@ -443,6 +443,12 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+/// The name a downloaded newer version is kept under: Setup on Windows, the zipped app elsewhere.
+pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
+    "Setup.exe"
+} else {
+    "app.zip"
+};
 /// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
 #[cfg(not(windows))]
 pub(crate) use config_dir as account_config_dir;
@@ -570,8 +576,8 @@ pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
     hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
-    resume_model_write, unmark, validate_model_path,
+    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry,
+    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
 #[cfg(all(test, target_os = "macos"))]

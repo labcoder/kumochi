@@ -451,9 +451,9 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
         );
         drop(shell);
     };
-    let (ended, ()) = timeout(PATIENCE, async {
+    let (ended, ()) = Box::pin(timeout(PATIENCE, async {
         tokio::join!(brain.serve(control, data, &mut tap), client)
-    })
+    }))
     .await
     .expect("routed runtime finishes");
     assert_eq!(ended, Ended::Lost);
