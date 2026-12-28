@@ -2029,7 +2029,8 @@ fn a_chosen_language_is_saved_by_its_tag_beside_the_other_voice_settings() {
 
 /// The update switch is on unless the file says `false`; anything else there, or a file that
 /// can't be read, may have said off, so nothing is asked. What an answer leaves is kept beside
-/// the keys other code owns, and a value of the wrong kind reads as none.
+/// the keys other code owns, and a value of the wrong kind reads as none. A serial too high for
+/// the file keeps the highest it holds, so an older answer stays refused.
 #[test]
 fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
     let scratch = Scratch::new("config-update");
@@ -2072,6 +2073,17 @@ fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
         assert_eq!(config.update_state(), state);
     }
     assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
+    let highest = UpdateState {
+        serial: u64::MAX,
+        ..UpdateState::default()
+    };
+    let pending = load().stage_update(&highest).expect("staged");
+    pending.write().expect("written");
+    assert_eq!(
+        load().update_state().serial,
+        u64::try_from(i64::MAX).expect("positive"),
+        "the highest serial the file holds, not none"
+    );
     let unchanged = load().stage(SettingsOp::CheckForUpdates).expect("staged");
     assert_eq!(unchanged.table, saved(&path), "a check saves nothing");
 }

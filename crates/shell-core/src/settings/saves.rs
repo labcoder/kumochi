@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{
     AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, DockWidth, ErrorKey,
-    KumoRate, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload, UpdateCheck,
+    KumoRate, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -184,12 +184,13 @@ impl Settings {
         }
     }
 
-    /// The update switch when it would change something, or a check while the switch is on and
-    /// none is asking. One at a time, and only in a copy that updates itself.
+    /// The update switch when it would change something, or a check while the switch is on. A
+    /// check pressed while the daily one is asking is sent too: the brain joins the two, so that
+    /// one says when it got no answer. One at a time, and only in a copy that updates itself.
     fn send_update(&mut self, op: SettingsOp, send: impl FnOnce(SettingsOp) -> bool) -> bool {
         let wanted = self.update.as_ref().is_some_and(|update| match op {
             SettingsOp::SetAutoUpdate(on) => update.automatic != on,
-            _ => update.automatic && update.check != UpdateCheck::Running,
+            _ => update.automatic,
         });
         let waiting = self
             .pending

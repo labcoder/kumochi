@@ -121,14 +121,17 @@ flowchart TD
   computer. The serial is what `Answer::open` is given next time, so a replay stays refused
   across restarts. The version keeps a copy that restarts from calling itself up to date; it
   is forgotten once the copy has reached it. A `checked` in the future, left by a clock that
-  was wrong, counts as no last answer. The answer itself isn't kept.
+  was wrong, counts as no last answer and isn't shown. The answer itself isn't kept. Only an
+  answer moves `checked`: a check that got none taught nothing, so a copy that is restarted
+  asks again five minutes after that start.
 - **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
   change: the switch, when an answer was last read, the version when it is higher than this
   copy's, whether a check is asking or the pressed one got no answer, and the page to get the
   latest version from. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
   checked today at 09:12" in the person's own time, **Check for updates**, and the switch. With
   the switch off it shows a link to that page and no check button. Only a check the person
-  pressed says that it failed; the daily one tries again the next day.
+  pressed says that it failed; the daily one tries again the next day. A check pressed while
+  the daily one is asking joins it: there is one request, and its failure is said.
 - The reviewed Claude model list in the answer isn't used yet.
 
 ## What a release owes the copies before it

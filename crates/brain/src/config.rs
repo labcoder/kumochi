@@ -504,8 +504,10 @@ impl Config {
         let (path, mut table) = self.editable()?;
         let mut update = Table::new();
         for (key, value) in [(SERIAL, Some(state.serial)), (CHECKED, state.checked)] {
-            // TOML holds no integer above i64's; a serial that high stays in memory only.
-            if let Some(value) = value.and_then(|value| i64::try_from(value).ok()) {
+            // TOML holds no integer above i64's, so a higher serial is kept as that one: still a
+            // floor under every answer the profile accepted before.
+            if let Some(value) = value {
+                let value = i64::try_from(value).unwrap_or(i64::MAX);
                 update.insert(key.to_owned(), Value::Integer(value));
             }
         }

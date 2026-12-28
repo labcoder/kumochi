@@ -188,9 +188,10 @@ fn about_sends_the_update_switch_and_a_check_only_where_the_copy_updates_itself(
     told(&mut shell, true, UpdateCheck::Running);
     assert_eq!(
         press(&mut shell, GeneralPress::CheckForUpdates),
-        [],
-        "one is asking"
+        check,
+        "the brain joins it to the one asking"
     );
+    answered(&mut shell);
     told(&mut shell, true, UpdateCheck::Failed);
     assert_eq!(
         press(&mut shell, GeneralPress::CheckForUpdates),

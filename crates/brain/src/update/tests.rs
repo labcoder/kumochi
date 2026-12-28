@@ -129,7 +129,8 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
     );
 }
 
-/// The answer's address may forward, but only to a listed host on the same port, over HTTPS.
+/// The answer's address may forward, but only to a listed host on the same port, over HTTPS and
+/// without credentials. Each refused address breaks one of those rules and keeps the others.
 #[tokio::test]
 async fn a_redirect_is_followed_only_to_a_listed_host() {
     let good = answer(3, "9.0.0");
@@ -137,19 +138,35 @@ async fn a_redirect_is_followed_only_to_a_listed_host() {
     let read = source(&server).check(0, WITHIN).await.expect("followed");
     assert_eq!(read.serial, 3);
 
-    let port = |server: &Server| server.base.port().expect("port");
     let elsewhere = Server::start(vec![served(&good)]);
-    for location in [
-        format!("https://localhost:{}/update", port(&elsewhere)),
-        format!("https://127.0.0.1:{}/update", port(&elsewhere)),
-        format!("http://{}/update", elsewhere.base.authority()),
-    ] {
-        let server = Server::start(vec![Reply::redirect(&location)]);
+    let other = elsewhere.base.port().expect("port").to_string();
+    let refused = [
+        "https://localhost:OWN/update",
+        "http://127.0.0.1:OWN/update",
+        "https://user@127.0.0.1:OWN/update",
+        "https://:word@127.0.0.1:OWN/update",
+        "https://127.0.0.1:OTHER/update",
+    ];
+    for location in refused {
+        let server = Server::start_with(|base| {
+            let own = base.port().expect("port").to_string();
+            let location = location.replace("OWN", &own).replace("OTHER", &other);
+            vec![Reply::redirect(&location)]
+        });
+        let source = source(&server);
         assert_eq!(
-            source(&server).check(0, WITHIN).await,
+            source.check(0, WITHIN).await,
             Err(CheckError::Refused),
             "{location}"
         );
+        // The rule itself, which the client's own refusal of plain http can't stand in for.
+        let own = server.base.port().expect("port").to_string();
+        let address = location.replace("OWN", &own).replace("OTHER", &other);
+        assert!(
+            !source.accepts(&address.parse().expect("an address")),
+            "{location}"
+        );
+        assert!(source.accepts(&server.base.join("moved").expect("an address")));
     }
     assert_eq!(elsewhere.accepted.load(Ordering::SeqCst), 0);
 

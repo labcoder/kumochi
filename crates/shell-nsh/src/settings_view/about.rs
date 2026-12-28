@@ -178,7 +178,7 @@ pub(super) fn content(
 }
 
 /// Where a copy that updates itself stands: the line that says so, Check for updates, and the
-/// switch. A press while a check is asking does nothing, so the button keeps the focus.
+/// switch. A press while a check is asking joins it, and the button keeps the focus.
 fn updates(
     screen: Signal<Screen>,
     link_failed: Signal<bool>,

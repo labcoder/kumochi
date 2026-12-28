@@ -68,6 +68,11 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) fn start(replies: Vec<Reply>) -> Self {
+        Self::start_with(|_| replies)
+    }
+
+    /// As [`Server::start`], with replies that name the server's own address.
+    pub(crate) fn start_with(replies: impl FnOnce(&Url) -> Vec<Reply>) -> Self {
         let key = KeyPair::generate().expect("valid voice fixture");
         let cert = CertificateParams::new(vec!["127.0.0.1".into()])
             .expect("valid voice fixture")
@@ -91,6 +96,7 @@ impl Server {
             listener.local_addr().expect("valid voice fixture")
         ))
         .expect("valid voice fixture");
+        let replies = replies(&base);
         listener.set_nonblocking(true).expect("valid voice fixture");
         let stop = Arc::new(AtomicBool::new(false));
         let accepted = Arc::new(AtomicUsize::new(0));

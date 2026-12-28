@@ -124,30 +124,38 @@ async fn pressed(
 /// Nothing is asked before the first check is due, and one request is made once it is. What the
 /// answer leaves is saved, so a brain started later waits out the rest of the day. Without the
 /// wait in `Updates::next`, the request comes at start. A last answer in the future, left by a
-/// clock that was wrong once, doesn't put the next check off by a day at every start.
-#[tokio::test]
+/// clock that was wrong once, doesn't put the next check off by a day at every start, and isn't
+/// shown as the last check.
+#[tokio::test(start_paused = true)]
 async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     let server = Server::start(vec![served(&answer(3, "9.0.0"))]);
     let scratch = Scratch::new("update-due");
-    let mut brain = updating(&scratch, source(&server), 2 * QUIET);
-    assert!(timeout(QUIET, brain.idle()).await.is_err());
+    let mut brain = updating(&scratch, source(&server), Duration::from_mins(5));
+    // On the timer alone, which moves only as far as this test waits: nothing is due a moment
+    // before the five minutes are over, and the check is due a moment after.
+    let almost = Duration::from_millis(299_999);
+    let early = timeout(almost, brain.update.next(&brain.config)).await;
+    assert!(early.is_err(), "due before its time");
+    assert!(brain.update.check.is_none());
+    let due = timeout(Duration::from_millis(2), brain.update.next(&brain.config)).await;
+    assert!(matches!(due, Ok(None)), "not due at its time");
     assert_eq!(
         server.accepted.load(Ordering::SeqCst),
         0,
         "asked before it was due"
     );
-    assert!(brain.update.check.is_none());
+    tokio::time::resume();
 
+    // Through the brain's own loop, until what the answer leaves is saved.
     timeout(BOUND, async {
-        while brain.update.state.checked.is_none() {
+        while brain.config.update_state() != kept(3, Some("9.0.0")) {
             assert!(timeout(QUIET / 10, brain.idle()).await.is_err());
         }
     })
     .await
-    .expect("the check was made");
-    assert!(timeout(QUIET, brain.idle()).await.is_err());
+    .expect("the check was made and what it left saved");
     assert_eq!(server.accepted.load(Ordering::SeqCst), 1, "asked once");
-    assert_eq!(brain.config.update_state(), kept(3, Some("9.0.0")));
+    assert!(brain.update.check.is_none());
     assert!(brain.update.due > Instant::now() + DAY - BOUND);
 
     restart(&mut brain, NOW + 60);
@@ -159,6 +167,7 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
         brain.update.due <= Instant::now() + brain.update.tuning.first_check,
         "a last answer in the future counts as none"
     );
+    assert_eq!(brain.update.state.checked, None, "and isn't shown");
     brain.close().await;
 }
 
@@ -222,6 +231,46 @@ async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
     })
     .await
     .expect("the check ended with the switch");
+    brain.close().await;
+}
+
+/// A check pressed while the daily one is asking joins it: the server sees one request, and when
+/// that brings no answer the person is told. Without the promotion in `check_for_updates` the
+/// press is lost and nothing is said.
+#[tokio::test]
+async fn a_check_pressed_while_the_daily_one_asks_joins_it_and_says_how_it_ended() {
+    let stalled = Reply {
+        wire: Vec::new(),
+        hold: true,
+    };
+    let mut server = Server::start(vec![stalled]);
+    let accepted = std::sync::Arc::clone(&server.accepted);
+    let scratch = Scratch::new("update-joined");
+    let mut brain = updating(&scratch, source(&server), Duration::ZERO);
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+
+    // The daily check, due at once here, asks and gets no reply yet.
+    step(&mut brain, &mut link).await;
+    timeout(BOUND, server.requests.recv())
+        .await
+        .expect("the daily check asked")
+        .expect("a request");
+    change(&mut brain, &mut link, SettingsOp::CheckForUpdates).await;
+    // The server goes away without a reply.
+    drop(server);
+    step(&mut brain, &mut link).await;
+    assert_eq!(
+        told(&mut frames),
+        [
+            view(None, None, UpdateCheck::Running),
+            view(None, None, UpdateCheck::Failed)
+        ]
+    );
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "one request for both");
     brain.close().await;
 }
 
@@ -350,6 +399,7 @@ async fn a_copy_that_does_not_update_itself_asks_nothing_and_has_no_switch() {
         );
     }
     assert!(brain.config.auto_update(), "nothing was saved");
+    brain.update.due = Instant::now();
     assert!(
         timeout(QUIET, brain.update.next(&brain.config))
             .await

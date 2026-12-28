@@ -55,8 +55,8 @@ pub(super) type Checked = Option<(Result<Answer, CheckError>, Asked)>;
 impl Updates {
     /// `state` is what the profile kept; `now` is the wall clock. The first check waits
     /// `first_check`, and longer while the last answer is under a `check_every` old. A last
-    /// answer in the future, left by a clock that was wrong, counts as none. A kept version this
-    /// copy has reached since is forgotten.
+    /// answer in the future, left by a clock that was wrong, counts as none and isn't shown. A
+    /// kept version this copy has reached since is forgotten.
     pub(super) fn new(
         source: Option<Source>,
         tuning: UpdateTuning,
@@ -66,9 +66,10 @@ impl Updates {
         state.newer = state
             .newer
             .filter(|newer| newer.cmp_precedence(&running()).is_gt());
-        let since = now
-            .zip(state.checked)
-            .and_then(|(now, checked)| now.checked_sub(checked));
+        state.checked = state
+            .checked
+            .filter(|&checked| now.is_none_or(|now| checked <= now));
+        let since = now.zip(state.checked).map(|(now, checked)| now - checked);
         let wait = since.map_or(tuning.first_check, |since| {
             let left = tuning
                 .check_every
