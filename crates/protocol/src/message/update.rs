@@ -17,6 +17,8 @@ pub struct UpdateView {
     pub download: UpdateDownload,
     /// The page where a person gets the latest version themselves.
     pub page: String,
+    /// How many times installing the file that is here was started and left this copy as it is.
+    pub tried: u8,
 }
 
 /// A check for a newer version.
@@ -52,7 +54,7 @@ pub enum UpdateDownload {
 #[cfg(test)]
 mod tests {
     use super::{UpdateCheck, UpdateDownload, UpdateView};
-    use crate::message::{ControlToShell, SettingsOp};
+    use crate::message::{ControlToBrain, ControlToShell, SettingsOp};
 
     #[test]
     fn the_update_messages_are_appended() {
@@ -67,6 +69,8 @@ mod tests {
                 op
             );
         }
+        let restart = postcard::to_allocvec(&ControlToBrain::RestartToUpdate).expect("encodes");
+        assert_eq!(restart, [55]);
         let view = ControlToShell::Update(UpdateView {
             automatic: true,
             checked: Some(5),
@@ -74,12 +78,14 @@ mod tests {
             check: UpdateCheck::Failed,
             download: UpdateDownload::Fetching(42),
             page: "https://p".to_owned(),
+            tried: 1,
         });
         let bytes = [
             &[56, 1, 1, 5, 1, 5][..],
             b"1.1.0",
             &[2, 1, 42, 9],
             b"https://p",
+            &[1],
         ]
         .concat();
         assert_eq!(postcard::to_allocvec(&view).expect("encodes"), bytes);

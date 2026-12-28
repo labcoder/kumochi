@@ -1134,6 +1134,8 @@ impl Brain {
             .expect("connection epochs never wrap");
         self.coordinator.begin_session();
         self.holds.opened();
+        // Restart to update was the last connection's: a Quit on this one is a plain Quit.
+        self.update.restart = false;
         self.account.connections.stage_session(Some(self.epoch));
         self.account.github_session(Some(self.epoch));
         self.crashes.begin_session();

@@ -393,7 +393,7 @@ fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
         ),
         Some(Refusal::FirstTouch(error)) => format!("first touch at the brain's READY: {error}"),
         Some(Refusal::Expired) => "the brain didn't connect before the deadline".to_owned(),
-        Some(Refusal::Connect) => "no brain reached READY".to_owned(),
+        Some(Refusal::Connect | Refusal::MixedPair) => "no brain reached READY".to_owned(),
         Some(Refusal::Lost) => "the link to the brain was lost".to_owned(),
         None => "the app ended before the brain was ready".to_owned(),
     };

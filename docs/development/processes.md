@@ -82,6 +82,15 @@ goes through the parent, the item's entitlement, custody (a normal start can reo
 the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
 
+Two one-shot modes of the brain start nothing and serve no shell ([updates.md](updates.md#the-install)).
+`--check` exits with 82 (`CHECK_OK`) when this brain can open this computer's profile: there is
+no store yet, or its schema isn't newer than this build knows. It opens the store read-only and
+writes nothing into it (SQLite may leave its empty log beside it); anything else exits 1.
+`--install-update`, with `now` after it when the person pressed Restart to update, exits with 81
+(`UPDATE_INSTALLING`) once it has started Setup for a downloaded version that passed every check
+again, and with 0 when it started nothing: also while an erase is owed or another Setup holds
+`updates/install.lock`.
+
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is
 treated as an invalid launch (exit 1 on Windows); and any non-Unicode argument in a tail that was
@@ -104,9 +113,10 @@ reaps its brain. These are observations, not crash diagnoses, and don't create p
 
 | Exit | When |
 |---|---|
-| 0 | NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
+| 0 | A start whose first act handed a downloaded version to the brain, which started Setup ([updates.md](updates.md#the-install)); NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
 | 1 | The lock's admission, the log, the flags or the lock failed; NativeShell's message loop ended with a nonzero result (its quit message's `wParam`), its main window couldn't be created (after its message box is dismissed), its UI thread couldn't start, or its UI thread started and ended without reporting a result (a panic in a build that unwinds; a release build aborts instead); or the deadline backstop couldn't start |
 | 69 | A Gate build on the Mac, and any build on a system other than Windows and the Mac, before the lock or the log |
+| 82 | `--check` alone on the line: Setup asks a staged shell whether it loads on this computer, before anything else runs |
 | 124 | The backstop ended it: 15 s past `--quit-after-ms`; with no flag, 30 s after start, or after the pump applied `Reconnecting`, with no open connection applied since; or 15 s after a quit was asked, or the flag's limit if that's sooner |
 
 ## Containment tiers

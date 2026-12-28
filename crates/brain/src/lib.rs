@@ -43,6 +43,7 @@ mod tap;
 mod test_support;
 mod update;
 pub use erase::uninstall::Scope;
+pub use kumochi_protocol::update::Install;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
@@ -242,6 +243,20 @@ impl BrainError {
 /// The first failure; each is deleted even when another fails.
 pub fn forget_containers() -> std::io::Result<()> {
     erase::forget_containers(platform::Container::delete)
+}
+
+/// Starts the installer for the newer version the profile holds, for the shell's start: true
+/// once it runs. The caller then ends, and so does the shell that asked.
+#[must_use]
+pub fn install_update(asked: Install) -> bool {
+    startup::install_update(asked)
+}
+
+/// Whether this brain can open this computer's profile, for Setup to ask of a staged brain
+/// before it replaces the installed one. It changes nothing.
+#[must_use]
+pub fn check() -> bool {
+    store::default_path().is_ok_and(|store| store::fits(&store))
 }
 
 /// How long an uninstall may take before it counts as not finished [guess]. It can be run again.
@@ -1121,24 +1136,24 @@ async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> 
     Some(delay)
 }
 
-/// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,
-/// once the runtime is gone.
+/// A fresh shell an erase that may be recorded owes, or Restart to update, which gives it the
+/// flag to install first: `main` starts it as the brain's last act, once the runtime is gone.
 #[derive(Debug)]
-pub struct Restart(PathBuf);
+pub struct Restart(PathBuf, &'static [&'static str]);
 
 impl Restart {
     /// Starts the shell beside this brain, with the budget handoff a relaunch uses.
     pub fn launch(self) {
-        if let Err(error) = launch_shell(&self.0) {
-            tracing::error!(%error, "can't start a fresh shell after the erase");
+        if let Err(error) = launch_shell(&self.0, self.1) {
+            tracing::error!(%error, "can't start a fresh shell");
         }
     }
 }
 
-/// Starts `shell` detached, handing on a spent live-test budget.
-fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
+/// Starts `shell` detached with `args`, handing on a spent live-test budget.
+fn launch_shell(shell: &std::path::Path, args: &[&str]) -> io::Result<std::process::Child> {
     let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
-    platform::launch_detached(shell, budgets)
+    platform::launch_detached(shell, args, budgets)
 }
 
 /// Relaunches the shell after `delay`, then reports its exit code on `exited` when it ends, so a
@@ -1151,7 +1166,7 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<Optio
         tracing::debug!("a shell connected during the backoff; not relaunching");
         return;
     }
-    let mut child = match launch_shell(&shell) {
+    let mut child = match launch_shell(&shell, &[]) {
         Ok(child) => child,
         Err(error) => {
             tracing::error!(%error, "can't relaunch the shell");

@@ -75,6 +75,9 @@ pub(crate) enum LinkError {
     ConnectExpired,
     #[error("the brain is from another build")]
     BuildMismatch,
+    #[cfg(not(target_os = "macos"))]
+    #[error("the brain beside the shell is from another build")]
+    MixedPair,
     #[cfg(target_os = "macos")]
     #[error("can't read the instance item")]
     Item(#[source] kumochi_storage::ItemError),
@@ -123,6 +126,8 @@ impl LinkError {
             Self::Tuning => ("tuning", None),
             Self::ConnectExpired => ("connect_expired", None),
             Self::BuildMismatch => ("build_mismatch", None),
+            #[cfg(not(target_os = "macos"))]
+            Self::MixedPair => ("mixed_pair", None),
             #[cfg(target_os = "macos")]
             Self::Item(kumochi_storage::ItemError::Failed(code)) => ("item", Some(*code)),
             #[cfg(target_os = "macos")]
@@ -167,6 +172,8 @@ impl LinkError {
             Self::StoreRetired => Refusal::StoreRetired,
             Self::EraseOwed => Refusal::EraseOwed,
             Self::ConnectExpired => Refusal::Expired,
+            #[cfg(not(target_os = "macos"))]
+            Self::MixedPair => Refusal::MixedPair,
             _ => Refusal::Connect,
         }
     }

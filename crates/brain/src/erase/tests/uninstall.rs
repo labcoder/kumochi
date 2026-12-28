@@ -51,7 +51,9 @@ fn kept(dir: &Path, found: &mut Vec<(PathBuf, Vec<u8>)>) {
         }
         if path.is_dir() {
             kept(&path, found);
-        } else if name != SESSION_LOCK && !name.starts_with(SHELL_LOCK) {
+        } else if ![SESSION_LOCK, crate::update::LOCK].contains(&name)
+            && !name.starts_with(SHELL_LOCK)
+        {
             let bytes = fs::read(&path).expect("file");
             found.push((path, bytes));
         }
@@ -123,6 +125,24 @@ fn a_running_shell_stops_it_before_anything_is_deleted() {
     assert_eq!((data(&fixture).len(), fixture.store.names()), before);
     assert!(fixture.local.join(CLAUDE_CODE_DIR).exists());
     drop(shell);
+    assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
+}
+
+/// Setup holds an update's lock while it replaces the programs. An uninstall asked for then
+/// would remove what Setup is putting in place, so it stops as for an open Kumochi.
+#[test]
+fn an_update_being_installed_stops_it_before_anything_is_deleted() {
+    let fixture = profile_in_use("uninstall-updating");
+    let updates = fixture.local.join(crate::update::FOLDER);
+    private_dirs(&updates).expect("the downloads' folder");
+    let setup = platform::open_alone(&updates.join(crate::update::LOCK)).expect("the lock");
+    let before = (data(&fixture).len(), fixture.store.names());
+
+    assert_eq!(remove(&fixture, Scope::Everything), Err(Stopped::Open));
+
+    assert_eq!((data(&fixture).len(), fixture.store.names()), before);
+    assert!(fixture.local.join(CLAUDE_CODE_DIR).exists());
+    drop(setup);
     assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
 }
 

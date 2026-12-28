@@ -277,6 +277,8 @@ pub(crate) enum GeneralPress {
     AutoUpdate(bool),
     /// About's Check for updates.
     CheckForUpdates,
+    /// About's Restart to update.
+    RestartToUpdate,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -324,6 +326,7 @@ impl fmt::Debug for GeneralPress {
             Self::ReadLogin => f.write_str("ReadLogin"),
             Self::AutoUpdate(on) => write!(f, "AutoUpdate({on})"),
             Self::CheckForUpdates => f.write_str("CheckForUpdates"),
+            Self::RestartToUpdate => f.write_str("RestartToUpdate"),
         }
     }
 }

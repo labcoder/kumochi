@@ -5,7 +5,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL, SUPPORT_ADDRESS};
+use kumochi_protocol::constants::{
+    DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL, SUPPORT_ADDRESS, UPDATE_INSTALL_TRIES,
+};
 use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
 use kumochi_shell_core::button;
 use kumochi_shell_core::strings::Text;
@@ -202,7 +204,15 @@ fn updates(
     };
     let label = strings.get(Text::AboutUpdateSwitch);
     let help = caption(strings.with_app(Text::AboutUpdateSwitchHelp));
-    let (check, flip) = (press.clone(), press);
+    // Restart to update takes Check for updates' place while a newer version is here and its
+    // installer may still be started.
+    let installs = move || {
+        update.get().is_some_and(|update| {
+            let ready = update.newer.is_some() && update.download == UpdateDownload::Ready;
+            ready && update.tried < UPDATE_INSTALL_TRIES
+        })
+    };
+    let (check, restart, flip) = (press.clone(), press.clone(), press);
     view()
         .w_full()
         .items_center()
@@ -215,11 +225,20 @@ fn updates(
                 .child(super::line(move || status.get()?.0))
                 .child(super::line(move || status.get()?.1)),
         )
-        .child(when(automatic, move || {
-            let check = check.clone();
-            action_button(check_label, Kind::Secondary, || false)
-                .on_press(move || check(GeneralPress::CheckForUpdates))
+        .child(when(installs, move || {
+            let restart = restart.clone();
+            let label = SharedString::from(catalog().get(Text::AboutUpdateRestart));
+            action_button(move || label.clone(), Kind::Secondary, || false)
+                .on_press(move || restart(GeneralPress::RestartToUpdate))
         }))
+        .child(when(
+            move || automatic() && !installs(),
+            move || {
+                let check = check.clone();
+                action_button(check_label, Kind::Secondary, || false)
+                    .on_press(move || check(GeneralPress::CheckForUpdates))
+            },
+        ))
         .child(when(
             move || !automatic(),
             move || {
@@ -261,15 +280,23 @@ fn status_lines(
     };
     match (update.newer.is_some(), update.download) {
         (true, UpdateDownload::Ready) => {
-            let help = if update.automatic {
-                Text::AboutUpdateReadyHelp
-            } else {
-                Text::AboutUpdateReadyOffHelp
+            let (line, help) = match (update.tried, update.automatic) {
+                (UPDATE_INSTALL_TRIES.., _) => (
+                    Text::AboutUpdateInstallFailed,
+                    Text::AboutUpdateInstallWaits,
+                ),
+                (0, true) => (Text::AboutUpdateReady, Text::AboutUpdateReadyHelp),
+                (0, false) => (Text::AboutUpdateReady, Text::AboutUpdateReadyOffHelp),
+                (_, true) => (
+                    Text::AboutUpdateInstallFailed,
+                    Text::AboutUpdateInstallAgain,
+                ),
+                (_, false) => (
+                    Text::AboutUpdateInstallFailed,
+                    Text::AboutUpdateReadyOffHelp,
+                ),
             };
-            (
-                newer(Text::AboutUpdateReady, 100),
-                Some(strings.with_app(help)),
-            )
+            (newer(line, 100), Some(strings.with_app(help)))
         }
         _ if !update.automatic => (Some(strings.with_app(Text::AboutUpdateOff)), None),
         _ if update.check == UpdateCheck::Failed => (
@@ -533,6 +560,7 @@ mod tests {
             check,
             download,
             page: String::new(),
+            tried: 0,
         }
     }
 
@@ -598,14 +626,40 @@ mod tests {
 
     /// A newer version gets the line for where its download stands. One that is ready says so
     /// even with updates off, and says then that it won't install by itself; with updates off
-    /// nothing else is said of a download.
+    /// nothing else is said of a download. One whose install was started and left this copy
+    /// as it is says so, and whether it tries again.
     #[test]
     fn the_update_line_says_where_a_newer_version_stands() {
         let newer = |download| view(CHECKED, Some("1.1.0"), UpdateCheck::Idle, download);
         let gone = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
         let ready = format!("{DISPLAY_NAME} 1.1.0 is ready");
         let current = env!("CARGO_PKG_VERSION");
+        let tried = |tried, view| UpdateView { tried, ..view };
+        let failed = format!(
+            "{DISPLAY_NAME} couldn't install 1.1.0. You're still on {current}, and nothing of \
+             yours was changed."
+        );
         shows([
+            (
+                tried(1, newer(UpdateDownload::Ready)),
+                failed.as_str(),
+                &format!("It tries again the next time {DISPLAY_NAME} starts."),
+            ),
+            (
+                tried(1, off(newer(UpdateDownload::Ready))),
+                failed.as_str(),
+                "Updates are off, so it installs only when you choose.",
+            ),
+            (
+                tried(2, off(newer(UpdateDownload::Ready))),
+                failed.as_str(),
+                "It will wait for the next version.",
+            ),
+            (
+                tried(2, newer(UpdateDownload::Fetching(42))),
+                "Downloading 1.1.0 · 42%",
+                "",
+            ),
             (
                 newer(UpdateDownload::Fetching(42)),
                 "Downloading 1.1.0 · 42%",

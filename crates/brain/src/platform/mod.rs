@@ -382,6 +382,7 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use erase_files::{EraseFiles, Removal};
+pub(crate) use library::check_pin;
 pub(crate) use model_files::{ModelFiles, Unpinned};
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
@@ -445,10 +446,21 @@ pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is u
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
 /// The name a downloaded newer version is kept under: Setup on Windows, the zipped app elsewhere.
 pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
-    "Setup.exe"
+    kumochi_protocol::constants::UPDATE_SETUP
 } else {
-    "app.zip"
+    kumochi_protocol::constants::UPDATE_ARCHIVE
 };
+/// Opens `path`, made if it's missing, for this process and whatever inherits the handle: no one
+/// else can open it on Windows or lock it elsewhere until the last of them has ended.
+pub(crate) fn open_alone(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let file = options.open(path)?;
+    file.try_lock()?;
+    Ok(file)
+}
 /// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
 #[cfg(not(windows))]
 pub(crate) use config_dir as account_config_dir;
@@ -567,7 +579,7 @@ pub use process::quiet_failures;
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
-    containment, launch_detached, spawn, system_env,
+    containment, launch_detached, run_installer, spawn, system_env,
 };
 pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]

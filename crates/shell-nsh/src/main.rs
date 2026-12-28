@@ -34,6 +34,12 @@ use crate::platform::{Host as _, Os};
 const OVERDUE: u8 = 124;
 
 fn main() -> ExitCode {
+    // Setup asks a staged shell whether it loads on this computer before it replaces the
+    // installed one. Nothing else is done or touched.
+    let check = std::ffi::OsString::from(constants::CHECK_ARG);
+    if std::env::args_os().skip(1).eq([check]) {
+        return ExitCode::from(constants::CHECK_OK);
+    }
     let launch = Launch::parse(std::env::args_os().skip(1));
     // Windows' start takes the session lock; the Mac's takes it later, in the link's first touch.
     let (launch, held) = match Os::start(launch) {

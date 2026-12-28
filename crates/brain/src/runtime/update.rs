@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ControlToShell, UpdateCheck, UpdateDownload, UpdateView};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, UpdateCheck, UpdateDownload, UpdateView,
+};
 use kumochi_protocol::update::{Answer, File, Version};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -21,7 +23,7 @@ use super::{Brain, Full, Link};
 use crate::config::tuning::UpdateTuning;
 use crate::config::{Config, UpdateState};
 use crate::connections::clock::Clock;
-use crate::update::{CheckError, Source};
+use crate::update::{CheckError, Source, running};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
 /// The longest the daily wait goes without asking the wall clock. The timer stops while a Mac
@@ -39,7 +41,7 @@ pub(super) struct Updates {
     /// When the next daily check is due: on the timer, and by the wall clock when it can be read.
     due: (Instant, Option<u64>),
     /// The check asking now, and who asked for it.
-    check: Option<(JoinHandle<Result<Answer, CheckError>>, Asked)>,
+    check: Option<(JoinHandle<Checked>, Asked)>,
     /// What the answers so far left: the serial, the time, and the version when it's higher
     /// than this copy's.
     state: UpdateState,
@@ -52,6 +54,9 @@ pub(super) struct Updates {
     download: Option<Download>,
     /// Where it stands once nothing is on its way.
     file: UpdateDownload,
+    /// The person chose Restart to update: the Quit that follows on that connection ends with a
+    /// fresh shell.
+    pub(super) restart: bool,
 }
 
 impl std::fmt::Debug for Updates {
@@ -64,17 +69,15 @@ impl std::fmt::Debug for Updates {
 struct Download {
     task: JoinHandle<Result<(), DownloadError>>,
     progress: watch::Receiver<Progress>,
+    /// A later answer that offered this same file: once the file is whole it is kept beside it
+    /// in the first one's place, since an install trusts only the latest.
+    later: Option<Vec<u8>>,
 }
 
 impl Drop for Download {
     fn drop(&mut self) {
         self.task.abort();
     }
-}
-
-/// The version of this copy.
-fn running() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version")
 }
 
 /// Who asked for a check: the day, or the person with Check for updates. Only the person's
@@ -85,12 +88,15 @@ pub(super) enum Asked {
     Pressed,
 }
 
+/// How a check ended: the answer, and the file it was read from as it was signed.
+type Checked = Result<(Answer, Vec<u8>), CheckError>;
+
 /// What [`Updates::next`] waits for.
 pub(super) enum Event {
     /// The daily check is due.
     Due,
     /// A check ended.
-    Checked(Result<Answer, CheckError>, Asked),
+    Checked(Checked, Asked),
     /// More of the download has arrived.
     Progress,
     /// The download ended.
@@ -102,7 +108,8 @@ impl Updates {
     /// first check waits `first_check`, and longer while the last answer is under a
     /// `check_every` old, unless a newer version is known and still to fetch or install. A last
     /// answer in the future, left by a clock that was wrong, counts as none and isn't shown. A
-    /// kept version this copy has reached since is forgotten.
+    /// kept version this copy has reached since is forgotten, and one an earlier run downloaded
+    /// whole is ready from the start.
     pub(super) fn new(
         source: Option<Source>,
         tuning: UpdateTuning,
@@ -113,6 +120,16 @@ impl Updates {
         state.newer = state
             .newer
             .filter(|newer| newer.cmp_precedence(&running()).is_gt());
+        let kept = source
+            .as_ref()
+            .and_then(|_| crate::update::kept(&folder, state.serial));
+        let (offer, file) = match kept {
+            Some((version, file)) => {
+                state.newer = Some(version);
+                (Some(file), UpdateDownload::Ready)
+            }
+            None => (None, UpdateDownload::None),
+        };
         let now = clock.unix_seconds();
         state.checked = state
             .checked
@@ -135,9 +152,10 @@ impl Updates {
             check: None,
             state,
             failed: false,
-            offer: None,
+            offer,
             download: None,
-            file: UpdateDownload::None,
+            file,
+            restart: false,
         };
         updates.wait(wait);
         updates
@@ -188,13 +206,17 @@ impl Updates {
         asking.is_some() | self.download.take().is_some()
     }
 
-    /// Starts fetching `file`, the newer version an answer offered this computer, unless it's
-    /// on its way already or what came for it wasn't what the answer named.
-    fn fetch(&mut self, file: &File) {
+    /// Starts fetching `file`, the newer version the answer `signed` offered this computer,
+    /// unless it's on its way already or what came for it wasn't what the answer named.
+    fn fetch(&mut self, file: &File, signed: Vec<u8>) {
         let Some(source) = self.source.clone() else {
             return;
         };
-        if self.download.is_some() || self.file == UpdateDownload::Refused {
+        if let Some(download) = &mut self.download {
+            download.later = Some(signed);
+            return;
+        }
+        if self.file == UpdateDownload::Refused {
             return;
         }
         let (progress, shown) = watch::channel(Progress {
@@ -203,11 +225,14 @@ impl Updates {
             total: file.size,
         });
         let (folder, file, most) = (self.folder.clone(), file.clone(), self.tuning.download);
-        let task =
-            tokio::spawn(async move { source.download(folder, &file, most, &progress).await });
+        let task = tokio::spawn(async move {
+            let fetched = source.download(folder, &file, &signed, most, &progress);
+            fetched.await
+        });
         self.download = Some(Download {
             task,
             progress: shown,
+            later: None,
         });
     }
 }
@@ -278,19 +303,23 @@ impl Brain {
 
     fn update_checked(
         &mut self,
-        result: Result<Answer, CheckError>,
+        result: Checked,
         asked: Asked,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         match result {
-            Ok(answer) => {
+            Ok((answer, signed)) => {
                 let offered = answer.newer(&running(), &crate::update::system());
+                let update = &mut self.update;
                 let state = UpdateState {
                     serial: answer.serial,
-                    checked: self.update.clock.unix_seconds(),
+                    checked: update.clock.unix_seconds(),
                     newer: offered.map(|_| answer.version.clone()),
+                    // How often an install was tried counts for the file it was tried for.
+                    tried: update.state.tried.take().filter(|(tried, _)| {
+                        offered.is_some_and(|offered| offered.sha256 == *tried)
+                    }),
                 };
-                let update = &mut self.update;
                 // Another file, or none: the last one's download and where it stood aren't
                 // this one's, whatever the version is called.
                 if offered != update.offer.as_ref() {
@@ -300,9 +329,11 @@ impl Brain {
                 }
                 update.state = state.clone();
                 update.failed = false;
-                // A check runs only while the switch is on, so the file may be fetched.
-                if let Some(file) = offered {
-                    update.fetch(file);
+                // A check runs only while the switch is on, so the file may be fetched. With
+                // nothing newer, what the installed version's download left goes.
+                match offered {
+                    Some(file) => update.fetch(file, signed),
+                    None => drop(crate::update::clear_others(&update.folder, "")),
                 }
                 self.settings_ops.push_back(Queued {
                     change: Change::Update(state),
@@ -326,7 +357,8 @@ impl Brain {
         result: Result<(), DownloadError>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        self.update.download = None;
+        let download = self.update.download.take();
+        let later = download.and_then(|mut download| download.later.take());
         self.update.file = match result {
             Ok(()) => UpdateDownload::Ready,
             Err(DownloadError::NoSpace { .. }) => UpdateDownload::NoSpace,
@@ -335,6 +367,9 @@ impl Brain {
         };
         if let Err(error) = result {
             tracing::warn!(?error, "the newer version wasn't downloaded");
+        } else if let (Some(signed), Some(file)) = (later, self.update.offer.clone()) {
+            // The file is whole, so this only reads it once more and keeps the later answer.
+            self.update.fetch(&file, signed);
         }
         self.tell_update(link)
     }
@@ -364,6 +399,19 @@ impl Brain {
         self.update_view()
     }
 
+    /// Whether `message` is the person's Restart to update, which a copy that updates itself
+    /// keeps for the Quit that follows.
+    pub(super) fn restart_to_update(&mut self, message: &ControlToBrain) -> bool {
+        let asked = *message == ControlToBrain::RestartToUpdate;
+        self.update.restart |= asked && self.update.source.is_some();
+        asked
+    }
+
+    /// The person chose Restart to update on the connection that ended.
+    pub(crate) fn restarts_to_update(&self) -> bool {
+        self.update.restart
+    }
+
     /// Tells the shell where this copy stands, when it updates itself.
     pub(super) fn tell_update(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
         match (link, self.update_view()) {
@@ -388,6 +436,10 @@ impl Brain {
                 UpdateDownload::Fetching(download.percent())
             }),
             page: source.page.to_owned(),
+            tried: match (&update.offer, &update.state.tried) {
+                (Some(file), Some((of, count))) if file.sha256 == *of => *count,
+                _ => 0,
+            },
         }))
     }
 }

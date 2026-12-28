@@ -63,6 +63,9 @@ pub(crate) enum Act {
     Preview(LinkHandle, Session, voice_settings::PreviewCommand),
     /// The tray shows Retry for the failed link, so the attempt limit waits for the user.
     Waiting,
+    /// The brain beside this shell is another build, which only Setup mends: say so in the
+    /// system's own box, then quit.
+    Repair,
     /// The user picked Retry: ask the link off the engine thread, since a retry already pending
     /// logs.
     Retry(LinkHandle),

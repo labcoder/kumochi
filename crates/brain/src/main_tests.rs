@@ -2,7 +2,7 @@ use std::{fs, io};
 
 use kumochi_brain::ipc::IpcError;
 
-use kumochi_brain::{ParentBoundError, Scope};
+use kumochi_brain::{Install, ParentBoundError, Scope};
 
 use super::{
     BrainError, DevCheck, Route, StartMode, constants, detached_exit, log_brain_stopped,
@@ -129,6 +129,15 @@ fn only_the_first_flag_selects_a_route() {
         (&["--uninstall"], Route::BadArguments),
         (&["--uninstall", "Other"], Route::BadArguments),
         (&["--uninstall", "delete", "Other"], Route::BadArguments),
+        (&["--install-update"], Route::InstallUpdate(Install::Start)),
+        (
+            &["--install-update", "now"],
+            Route::InstallUpdate(Install::Pressed),
+        ),
+        (&["--install-update", "later"], Route::BadArguments),
+        (&["--check"], Route::Check),
+        (&["--check", "Other"], Route::BadArguments),
+        (&["--install-update", "now", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

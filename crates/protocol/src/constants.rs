@@ -560,6 +560,53 @@ pub const UNINSTALL_OTHERS: i32 = 0x80;
 /// An erase that began earlier is still owed, and the next start finishes it.
 pub const UNINSTALL_OWED: i32 = 0x100;
 
+/// The folder in the profile's data that holds a newer version until it is installed: each
+/// download in a folder named by its SHA-256, under [`UPDATE_SETUP`] or [`UPDATE_ARCHIVE`].
+pub const UPDATE_FOLDER: &str = "updates";
+/// The name Windows' download is kept under: the installer.
+pub const UPDATE_SETUP: &str = "Setup.exe";
+/// The name the Mac's download is kept under: the zipped app.
+pub const UPDATE_ARCHIVE: &str = "app.zip";
+
+/// The file in [`UPDATE_FOLDER`] that stays open, shared with no one, from the moment an install
+/// is decided until the installer has ended. A start that finds it held ends at once.
+pub const UPDATE_LOCK: &str = "install.lock";
+
+/// How long a starting shell waits for the brain's install before it ends that brain and goes on
+/// [guess]: checking the file takes a second or two, and a start is waiting.
+pub const UPDATE_INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many times the installer is started for one download: About says "the next time" after
+/// the first and "the next version" after the second, so this isn't a tuning key.
+pub const UPDATE_INSTALL_TRIES: u8 = 2;
+
+/// The brain's argument that installs the newer version this profile holds and exits, for the
+/// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
+/// Restart to update, so the switch isn't asked. After an install that stopped halfway a newer
+/// shell asks an older brain, so neither word nor [`UPDATE_INSTALLING`] ever changes.
+pub const UPDATE_INSTALL_ARG: &str = "--install-update";
+/// The person chose this install.
+pub const UPDATE_INSTALL_NOW: &str = "now";
+/// [`UPDATE_INSTALL_ARG`]'s exit code once the installer runs: the shell that asked ends at once,
+/// so both programs can be replaced. Any other code means nothing was started.
+pub const UPDATE_INSTALLING: u8 = 81;
+/// Setup's flag, after `/S`, for an update Kumochi started itself: it waits for both programs
+/// to end, and opens Kumochi again whatever happened.
+pub const SETUP_UPDATE_FLAG: &str = "/UPDATE";
+/// The shell's flag at the start that follows Restart to update: its first act installs
+/// whatever the switch says.
+pub const SHELL_UPDATE_NOW: &str = "--update-now";
+/// The shell's flag at the start Setup makes once an update ended, well or badly: this start
+/// installs nothing, so a version that couldn't be installed is tried at a later start and not
+/// in a loop. A later version's Setup gives it to this shell, so its name never changes.
+pub const SHELL_AFTER_UPDATE: &str = "--after-update";
+/// The one argument Setup gives each staged program before it replaces an installed one. The
+/// program answers with [`CHECK_OK`] and does nothing else; a program that can't load on this
+/// computer, or a brain that can't open this profile, answers otherwise or not at all.
+pub const CHECK_ARG: &str = "--check";
+/// [`CHECK_ARG`]'s exit code: this program runs here.
+pub const CHECK_OK: u8 = 82;
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a

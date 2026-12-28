@@ -73,6 +73,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
     let attempt = Some(deadline);
     let mut launched: Option<Exit> = None;
     let mut exited = false;
+    let mut mixed = false;
     loop {
         check_attempt(attempt)?;
         let error = match handshake(attempt) {
@@ -92,9 +93,13 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
                 exited = false;
                 continue;
             }
-            // That brain exits by itself; start ours once its pipe is gone.
+            // That brain exits by itself; start ours once its pipe is gone. The first to say so
+            // after a start can be an older one still leaving. The second is the one beside this
+            // shell, which no retry changes.
             Err(LinkError::BuildMismatch) => {
-                launched = None;
+                if launched.take().is_some() && std::mem::replace(&mut mixed, true) {
+                    return Err(LinkError::MixedPair);
+                }
                 LinkError::BuildMismatch
             }
             Err(error @ LinkError::NotOurBrain) => {

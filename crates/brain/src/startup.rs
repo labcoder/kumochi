@@ -6,8 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, UNINSTALL_DONE,
-    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, SHELL_UPDATE_NOW, STORE_FILE,
+    UNINSTALL_DONE, UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -134,6 +134,8 @@ pub(super) async fn run_admitted(
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
     let erased = brain.erase_ended();
+    // Restart to update counts only when its Quit came, and never beside an erase.
+    let update = brain.restarts_to_update() && matches!(ended, Ok(Some(_))) && erased.is_none();
     let settlement = Box::pin(lifecycle.settle(&ended, Job::shut_down, credential::delete)).await;
     if SCOPED_GATE {
         scoped_exit(ended, settlement, erased)?;
@@ -141,9 +143,10 @@ pub(super) async fn run_admitted(
     }
     detached_exit(ended, settlement)?;
     let shell = lifecycle.pipes.served().cloned();
+    let args: &[&str] = if update { &[SHELL_UPDATE_NOW] } else { &[] };
     Ok(
-        (erased.is_some() && Box::pin(lifecycle.restarts(settlement, shell)).await)
-            .then_some(Restart(identity.shell_image)),
+        ((erased.is_some() || update) && Box::pin(lifecycle.restarts(settlement, shell)).await)
+            .then_some(Restart(identity.shell_image, args)),
     )
 }
 
@@ -345,8 +348,8 @@ impl Lifecycle {
         })
     }
 
-    /// The restart barrier after an erase that may be recorded (design v4, amendment 3): the shell
-    /// that asked for it has ended, every stage settled and the capability went, then the pipes
+    /// The restart barrier after an erase that may be recorded (design v4, amendment 3), and after
+    /// Restart to update's Quit: the shell that asked for it has ended, every stage settled and the capability went, then the pipes
     /// and the profile lock let go. True only when all of it is shown, so a fresh shell can start;
     /// otherwise nothing starts, and the next launch runs the erase.
     async fn restarts(
@@ -663,6 +666,25 @@ pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
             )
         });
     uninstall_code(ran)
+}
+
+/// Starts the installer for the newer version the profile holds, as the shell's first act at a
+/// start or after Restart to update: true once it runs, and the shell then ends so both
+/// programs can be replaced. Nothing is installed in a copy that doesn't update itself, or
+/// while a brain has the profile.
+pub(crate) fn install_update(asked: kumochi_protocol::update::Install) -> bool {
+    if SCOPED_GATE || crate::update::Source::compiled().is_none() {
+        return false;
+    }
+    let Ok(store) = store::default_path() else {
+        return false;
+    };
+    let Ok(profile) = super::profile_lock(&store.with_file_name(SESSION_LOCK)) else {
+        return false;
+    };
+    // Only `[update]` and the switch are read, so the thread the settings view names is none.
+    let config = Config::load(platform::config_dir(), ThreadId(0));
+    crate::update::install(&config, &profile, asked, platform::run_installer)
 }
 
 /// The folders an uninstall of `local` may touch. Only deleting the rest needs the settings folder,

@@ -43,6 +43,8 @@ mod keys;
     reason = "reads and writes this edition's Run value in the user's registry"
 )]
 mod login;
+#[expect(unsafe_code, reason = "shows Windows' own message box")]
+mod repair;
 #[expect(
     unsafe_code,
     reason = "reads the apps' and taskbar's color scheme from the registry"
@@ -79,7 +81,7 @@ use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::{GateRun, data_dir};
+use kumochi_shell_core::platform::{GateRun, data_dir, run_brain};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
@@ -158,6 +160,10 @@ impl super::Host for Windows {
         }
     }
 
+    fn repair(sentence: &str) -> bool {
+        repair::ask(sentence)
+    }
+
     fn run(root: Root) -> ExitCode {
         run(root)
     }
@@ -174,10 +180,20 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     {
         return Err(ExitCode::FAILURE);
     }
-    startup::start(InstanceLock::admit_current_session, launch, || {
+    let (launch, held) = startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })
-    .map_err(Refused::exit_code)
+    .map_err(Refused::exit_code)?;
+    // The first act, with the lock held and no brain started: a copy that updates itself hands
+    // a newer version it holds to the brain's one-shot. Every copy ends while Setup runs.
+    if let (Some(asked), Some(data)) = (launch.install, data_dir()) {
+        let wait = constants::UPDATE_INSTALL_WAIT;
+        let install = constants::UPDATE_SOURCE.map(|_| || run_brain(asked.args(), wait));
+        if startup::installing(&data, constants::UPDATE_SETUP, install) {
+            return Err(ExitCode::SUCCESS);
+        }
+    }
+    Ok((launch, held))
 }
 
 fn claim_shell(set: impl Fn(&str) -> bool, claim: impl FnOnce() -> bool) -> bool {

@@ -3,14 +3,16 @@
 Kumochi will learn of a newer version from one signed file, the **update answer**, and install it
 only when the person restarts or at the next start. This page grows with each part. So far it has
 the answer's format, the rule for reading one, the daily check with its switch, the download of
-the version an answer offers, and the task that makes and checks one. Nothing is installed yet.
-No address is compiled in and Kumochi has no update keys, so no copy asks anyone and no answer is
-Kumochi's.
+the version an answer offers, the install on Windows, and the task that makes and checks one.
+The Mac installs nothing yet. No address is compiled in and Kumochi has no update keys, so no
+copy asks anyone, no answer is Kumochi's, and no start looks for a download.
 
 The code is `crates/protocol/src/update.rs` (the format and the rule),
 `crates/brain/src/update.rs` (the request and the download, which uses the voice models'
-downloader in `crates/brain/src/voice/download.rs`), `crates/brain/src/runtime/update.rs` (when
-to ask, when to fetch and what the shell is told) and `xtask/src/update_answer.rs` (the task).
+downloader in `crates/brain/src/voice/download.rs`, and the check at the moment of use),
+`crates/brain/src/runtime/update.rs` (when to ask, when to fetch and what the shell is told),
+`crates/shell-core/src/startup.rs` (the shell's first act), `xtask/windows/installer.nsi`
+(Setup's update mode) and `xtask/src/update_answer.rs` (the task).
 
 ## The answer
 
@@ -133,9 +135,10 @@ flowchart TD
   lock. When Delete everything ended a check or a download, the shell is told at once that
   none is on its way, and the next check is five minutes away, for an erase that doesn't go
   through.
-- **What is kept.** `[update] serial`, `checked` and `newer` in `config.toml`: the highest
-  serial accepted, when an answer was last read, and the version the last answer offered this
-  computer. The serial is what `Answer::open` is given next time, so a replay stays refused
+- **What is kept.** `[update] serial`, `checked`, `newer`, `tried` and `tries` in
+  `config.toml`: the highest serial accepted, when an answer was last read, the version the
+  last answer offered this computer, and the SHA-256 of the file an install was last started
+  for with how many times it was. The serial is what `Answer::open` is given next time, so a replay stays refused
   across restarts. The version keeps a copy that restarts from calling itself up to date; it
   is forgotten once the copy has reached it. A `checked` in the future, left by a clock that
   was wrong, counts as no last answer and isn't shown. The answer itself isn't kept. Only an
@@ -144,7 +147,8 @@ flowchart TD
 - **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
   change: the switch, when an answer was last read, the version when it is higher than this
   copy's, whether a check is asking or the pressed one got no answer, where that version's
-  file stands (`UpdateDownload`), and the page to get the latest version from. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
+  file stands (`UpdateDownload`), the page to get the latest version from, and how many times
+  an install of the file that is here was started. Settings → About shows it (`settings_view/about.rs`): "Up to date ·
   checked today at 09:12" in the person's own time, **Check for updates**, and the switch. With
   the switch off it shows a link to that page and no check button. Only a check the person
   pressed says that it failed; the daily one tries again the next day. A check pressed while
@@ -195,10 +199,122 @@ the switch off.
   offered now.
 - **The switch off** ends a download at once and keeps what arrived. A file that is already
   whole stays ready, and About says then that it installs only when the person chooses.
-- **After a start** the brain doesn't know where the file stands until that first check has
-  found it, so About says nothing of the newer version until then.
+- **The signed offer.** Once the file is whole, the answer that offered it is written beside
+  the folders as `updates/offer`, byte for byte as it was signed, by the download's own task:
+  whatever ends a download ends that write too. It is written and read through the model
+  storage's checked files, replaced whole and never cut in place, and never through a link.
+  When a later answer offers the same file while it downloads, the latest one is kept. It
+  is the only thing a profile keeps that says what may be installed, and it says so only
+  through its signature.
+- **After a start** the brain reads that offer. When it still stands (signed for this edition,
+  not older than the serial the profile accepted, a higher version than this copy's) and its
+  file is where a download is put only after its check, the newer
+  version is ready from the first moment, with the switch on or off. Nothing is hashed for
+  that; an install checks everything again. A profile with no `updates` folder reads nothing.
+- **An answer that offers nothing newer** removes every download's folder: that is how the
+  file of the version just installed goes.
 - **About** shows where it stands in one line: "Downloading 1.1.0 · 42%", "Kumochi 1.1.0 is
   ready", or why it isn't. The order is in `status_lines` (`settings_view/about.rs`).
+
+## The install
+
+Both programs are replaced together, and only as the first act of a start or after the person
+chose **Restart to update**, once the normal Quit has finished. Never while either runs, and
+never by itself. This part is Windows'; the Mac's swap comes next and uses the same one-shot.
+
+```mermaid
+sequenceDiagram
+  participant S as shell (kumochi.exe)
+  participant B as brain one-shot (kumochid.exe --install-update)
+  participant U as Setup (/S /UPDATE)
+  S->>S: lock held, no brain yet: is a whole download in updates/?
+  S->>B: run it and wait for its exit code
+  B->>B: profile lock, no erase owed, the switch, the signed offer, tries left
+  B->>B: open updates/install.lock, shared with no one
+  B->>B: open the file, read its size and SHA-256 from that handle
+  B->>B: count the try in config.toml
+  B->>U: start Setup from the open file, detached, holding the lock
+  B-->>S: exit 81
+  S-->>S: exit, so both programs can be replaced
+  U->>U: stage every file, wait up to 15 s for both programs to close
+  U->>U: run the staged shell and brain with --check: each must exit 82 within 30 s
+  U->>U: copy the old pair to Kumochi.previous, then replace by renames
+  U->>S: once the old shell has gone: start kumochi.exe --after-update, whatever happened
+```
+
+- **The shell's first act** (`startup::installing`) is two looks. Is `updates/install.lock`
+  held? Then Setup is at work and opens Kumochi again itself, so this start ends at once,
+  in every copy. Does a folder in `updates/` hold `Setup.exe`? If not, nothing else happens,
+  so a start with nothing to install costs one open and one directory read. If so, it runs
+  the brain beside it with `--install-update` and ends when that exits with 81
+  (`UPDATE_INSTALLING`). It waits 30 s (`UPDATE_INSTALL_WAIT`) for that answer, ends a brain
+  that is still running then, and opens as usual unless the lock is held. The shell decides
+  nothing and has no hashing or signature code. A copy without an update source asks no
+  brain. A whole file that can't be installed now (the switch is off, or it was tried
+  twice) still costs that one-shot at every start until an answer removes it.
+- **The brain's one-shot** (`update::install`) is the moment of use, so it asks everything
+  again: no brain has the profile (its lock), no erase is owed, the switch is on unless the
+  person pressed Restart to update (`--install-update now`), the signed offer still stands
+  (`offered`), the file has the size and SHA-256 it names, read from the handle that stays
+  open until Setup runs, and the installer was started for this file fewer than twice. The
+  try is saved before Setup starts, so an installer that keeps ending badly can't run at
+  every start. Setup is started as `/S /UPDATE /D=<the brain's own folder>`.
+- **Delete everything comes first.** While an erase is owed, or its marker can't be read,
+  the one-shot starts nothing and counts no try: the start that follows finishes the erase,
+  which removes `updates/` with the rest.
+- **One owner until Setup ends.** Before it counts the try, the one-shot opens
+  `updates/install.lock` for itself alone and hands it to Setup as its input. Setup takes
+  the handle out of what its own children inherit, so neither check nor the Kumochi it opens
+  again has it, and the lock is held exactly as long as Setup lives, also if Setup crashes
+  or is ended while a check hangs. While it is held a second one-shot counts nothing and
+  starts nothing, a start ends quietly, and the brain's uninstall stops as it does for an
+  open Kumochi.
+- **Setup's update mode** (`/UPDATE`) makes no new copy: without this copy's install record
+  it stops. It waits up to 15 s for both programs to close, then runs the staged shell and
+  the staged brain with `--check`, and each must exit with 82 (`CHECK_OK`) within 30 s. The
+  shell answers as soon as it loads, which shows no more than that. The brain also opens the
+  profile's store read-only and refuses one whose schema is newer than it knows. Any other
+  answer, and nothing is replaced; a program that hasn't answered in time is ended first,
+  and Windows shows no box of its own for one that can't load or that crashes. The pair it
+  replaces is first copied to `Kumochi.previous` beside the new one, while still in its
+  place, so the programs' places are never empty. A link under that name stops the update,
+  a link in place of either kept file is removed as itself and never written through, and
+  the uninstaller removes the two files and the folder under the same rule. The programs
+  are then replaced one at a time, the brain last. If one can't be, Setup puts the shell it
+  kept back, so the pair that opens next is one build.
+  Everything else is Setup's own update ([release.md](release.md)): the Run value, a removed
+  shortcut and the profile are left alone.
+- **Setup tries to open Kumochi again however it ended**, with `--after-update`, once the
+  shell that asked has gone or its 15 s are over: also when Setup stops before it staged
+  anything. That start installs nothing, so a version whose install failed is tried again at
+  a later start and not in a loop. After two starts of its installer a file is left alone,
+  and the next version installs as usual. An update that was refused after the old pair was
+  copied leaves that copy in `Kumochi.previous`.
+- **An update cut off between the renames**, by a power cut or an ended Setup, can leave a
+  new shell beside an old brain, which refuse each other at the handshake
+  ([release.md](release.md)). When the automatic install is on and the file has a try left,
+  the next start repairs it: the new shell asks the old brain's one-shot, which starts Setup
+  again. Otherwise the shell finds that two brains it started itself, one after the other,
+  are another build (`Refusal::MixedPair`). Retry would start the same brain, so none is
+  offered. Windows' own box says "The last update didn't finish. Run Kumochi Setup again to
+  repair it. Your chats and settings stay. Choose OK to open the download page.", and
+  Kumochi quits whatever is chosen. The repairing Setup copies the mixed pair over the one
+  kept before. So `--install-update`, `now` and 81 never change, and neither do `--check`,
+  82 and `--after-update`, which a later version's Setup gives this version's programs.
+- **Restart to update** (About) asks first, every time and whatever Quit's own warning is set
+  to: a message that isn't sent won't be kept, and a task that works stops. On Restart it
+  sends `ControlToBrain::RestartToUpdate` and then quits as Quit does. The brain keeps the
+  request for the Quit that follows on that connection, also when it reads it only as the
+  connection ends; a new connection clears it. Once it has quit and the shell has gone, its
+  last act starts a fresh shell with `--update-now`, whose first act asks the one-shot with
+  `now`. If the install can't start, that shell opens as usual. If that Quit can't be
+  settled, Kumochi stays closed and the next start installs.
+- **What About says** when a try left this copy as it is: "Kumochi couldn't install 1.1.0.
+  You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
+  time Kumochi starts." after the first try and "It will wait for the next version." after
+  the second, when Restart to update is no longer offered.
+- **Not built yet:** the tray's Restart to update line, going back to `Kumochi.previous`, and
+  all of it on the Mac.
 
 ## What a release owes the copies before it
 
@@ -208,10 +324,10 @@ one added later would be ignored by the copies already installed. So the rule is
 from the first beta on, a published release opens the profile of every release that can update
 to it, betas included, not only the one before it.
 
-The install's own check will be the safety net. Before anything is replaced, the new programs
-are started once with `--check`, and they can refuse a profile they don't know. The same check
-covers a computer whose system is too old for the new version. A copy that is refused stays as
-it is.
+The install's own check is the safety net. Before anything is replaced, the new programs are
+started once with `--check`: the new brain refuses a store newer than it knows, and a program
+that can't load on a system too old for it gives no answer at all. A copy that is refused
+stays as it is.
 
 ## Making and checking one
 

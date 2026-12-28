@@ -24,6 +24,7 @@ pub(crate) use credential::{WindowsKeyStageWriter, read_instance};
 pub use folders::{data_dir, profile_folder};
 pub(crate) use pipe::PipeClient;
 pub use pipe::session_id;
+pub use process::run_brain;
 pub(crate) use process::{launch_detached, launch_gate};
 
 /// Milliseconds since boot, on the clock used for Windows message timestamps.

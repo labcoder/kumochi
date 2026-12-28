@@ -86,6 +86,73 @@ fn held(lock: Result<Option<InstanceLock>, SessionLockError>) -> Result<Instance
     }
 }
 
+/// The shell's first act at a start, with its lock held and before any brain runs: whether the
+/// installer of a newer version runs, so that this shell ends at once and both programs can be
+/// replaced. `data` is the profile's data folder and `file` the name a whole download has
+/// there. An installer that is already at work holds the install's lock and opens Kumochi again
+/// itself, so every start ends while it does. `run`, which only a copy that updates itself
+/// has, asks the brain beside this shell to install and gives its exit code, or none once it
+/// was ended at its time limit; it is asked only when a whole download is there, so a start
+/// with nothing to install costs two looks at a folder. The brain decides everything else, at
+/// the moment of use.
+pub fn installing(
+    data: &std::path::Path,
+    file: &str,
+    run: Option<impl FnOnce() -> std::io::Result<Option<i32>>>,
+) -> bool {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+
+    use kumochi_protocol::constants::{UPDATE_FOLDER, UPDATE_INSTALLING, UPDATE_LOCK};
+
+    let folder = data.join(UPDATE_FOLDER);
+    let at_work = || match std::fs::File::open(folder.join(UPDATE_LOCK)) {
+        Ok(lock) => lock.try_lock().is_err(),
+        // Windows opens it for no one else. A lock this account may not open isn't one.
+        Err(error) => !matches!(error.kind(), NotFound | PermissionDenied),
+    };
+    if at_work() {
+        return true;
+    }
+    let Some(run) = run else {
+        return false;
+    };
+    let mut held = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    if !held.any(|held| held.path().join(file).is_file()) {
+        return false;
+    }
+    match run() {
+        Ok(code) if code == Some(UPDATE_INSTALLING.into()) => true,
+        // Nothing was started, as far as this brain says: another start's installer may be.
+        Ok(_) => at_work(),
+        Err(error) => {
+            tracing::warn!(%error, "couldn't ask the brain to install the newer version");
+            false
+        }
+    }
+}
+
+/// Waits at most `within` for `child` to end and gives its exit code. One still running then is
+/// ended first and gives none, so nothing it would have done comes later.
+///
+/// # Errors
+/// Fails when the child can't be asked, ended or waited for.
+pub fn ended_within(
+    mut child: std::process::Child,
+    within: Duration,
+) -> std::io::Result<Option<i32>> {
+    let by = std::time::Instant::now() + within;
+    loop {
+        if let Some(ended) = child.try_wait()? {
+            return Ok(ended.code());
+        }
+        if std::time::Instant::now() >= by {
+            child.kill()?;
+            return child.wait().map(|_| None);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The deadline `--quit-after-ms=<value>` names: 1 to 120000 milliseconds.
 #[must_use]
 pub fn quit_after_ms(value: &str) -> Option<Duration> {
@@ -321,6 +388,108 @@ mod tests {
             "one error line names the failure: {log:?}"
         );
         assert_eq!(log.lines().count(), 1, "one line");
+    }
+
+    #[test]
+    fn a_start_asks_the_brain_only_for_a_whole_download_and_ends_only_when_setup_runs() {
+        let data = scratch::dir("startup-update");
+        let updates = data.join(kumochi_protocol::constants::UPDATE_FOLDER);
+        let asked = std::cell::Cell::new(0);
+        let installing = |code| {
+            let run = || {
+                asked.set(asked.get() + 1);
+                code
+            };
+            installing(&data, "Setup.exe", Some(run))
+        };
+        assert!(!installing(Ok(Some(81))), "no folder");
+        fs::create_dir_all(updates.join("ab")).expect("a download's folder");
+        fs::write(updates.join("offer"), b"signed").expect("the offer");
+        fs::write(updates.join("ab").join("Setup.exe.part"), b"half").expect("a part");
+        assert!(!installing(Ok(Some(81))), "a part isn't a whole download");
+        assert_eq!(asked.get(), 0, "so the brain isn't started");
+        fs::write(updates.join("ab").join("Setup.exe"), b"whole").expect("the file");
+        assert!(installing(Ok(Some(81))), "Setup runs");
+        for code in [
+            Ok(Some(0)),
+            Ok(Some(82)),
+            Ok(None),
+            Err(std::io::ErrorKind::NotFound.into()),
+        ] {
+            assert!(!installing(code), "nothing was started: Kumochi opens");
+        }
+        assert_eq!(asked.get(), 5);
+    }
+
+    /// While Setup works it holds the install's lock, and every start ends: one that would ask
+    /// the brain, before it asks; one whose brain started nothing or was ended at its limit;
+    /// and one in a copy that doesn't update itself. Without the look at the lock a start
+    /// would open the programs Setup is about to replace.
+    #[test]
+    fn a_start_ends_while_setup_holds_the_installs_lock() {
+        use kumochi_protocol::constants::{UPDATE_FOLDER, UPDATE_LOCK};
+
+        let data = scratch::dir("startup-update-lock");
+        let updates = data.join(UPDATE_FOLDER);
+        fs::create_dir_all(updates.join("ab")).expect("a download's folder");
+        fs::write(updates.join("ab").join("Setup.exe"), b"whole").expect("the file");
+        let lock = updates.join(UPDATE_LOCK);
+        let asked = std::cell::Cell::new(0);
+        let none = None::<fn() -> std::io::Result<Option<i32>>>;
+        // The brain's own answer is that nothing was started; with `setup`, Setup takes the
+        // lock while that brain runs, as another start's would.
+        let installing = |setup: Option<&fs::File>| {
+            let run = || {
+                asked.set(asked.get() + 1);
+                if let Some(setup) = setup {
+                    setup.try_lock().expect("the lock");
+                }
+                Ok(None)
+            };
+            installing(&data, "Setup.exe", Some(run))
+        };
+        assert!(!installing(None), "no lock: Kumochi opens");
+        assert!(!super::installing(&data, "Setup.exe", none), "nor here");
+        let setup = fs::File::create(&lock).expect("the lock's file");
+        assert!(!installing(None), "a lock nobody holds");
+        assert!(installing(Some(&setup)), "taken while the brain ran");
+        assert_eq!(asked.get(), 3);
+        assert!(installing(None), "held before the brain is asked");
+        assert_eq!(asked.get(), 3, "so the brain isn't started");
+        assert!(super::installing(&data, "Setup.exe", none), "in every copy");
+        drop(setup);
+        assert!(!installing(None), "Setup ended");
+    }
+
+    /// The child a test starts to wait on: this test binary, running this test alone. Told to
+    /// by `KUMOCHI_TEST_WAITS`, it goes on long past any limit that test sets.
+    #[test]
+    fn a_child_that_waits() {
+        if std::env::var_os("KUMOCHI_TEST_WAITS").is_some() {
+            std::thread::sleep(Duration::from_secs(120));
+        }
+    }
+
+    /// A one-shot that ends gives its exit code, and one that doesn't is ended at the limit
+    /// and gives none. Without the limit a brain that hangs would keep Kumochi from opening.
+    #[test]
+    fn a_child_is_waited_for_until_it_ends_or_its_limit_passes() {
+        let child = |waits: bool| {
+            let mut child = std::process::Command::new(std::env::current_exe().expect("this"));
+            child.args(["--exact", "startup::tests::a_child_that_waits"]);
+            child.stdout(std::process::Stdio::null());
+            if waits {
+                child.env("KUMOCHI_TEST_WAITS", "1");
+            }
+            #[expect(clippy::disallowed_methods, reason = "a child that only waits")]
+            child.spawn().expect("started")
+        };
+        let ended = ended_within(child(false), Duration::from_secs(60));
+        assert_eq!(ended.expect("waited"), Some(0), "it ended by itself");
+        let started = std::time::Instant::now();
+        let ended = ended_within(child(true), Duration::from_millis(300));
+        assert_eq!(ended.expect("waited"), None, "it went on past the limit");
+        assert!(started.elapsed() < Duration::from_secs(60), "the limit");
     }
 
     #[test]

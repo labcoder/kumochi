@@ -63,6 +63,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::RetryNarration(..) => "retry narration",
         Act::Preview(..) => "voice preview",
         Act::Waiting => "waiting",
+        Act::Repair => "repair",
         Act::Retry(_) => "retry",
     }
 }

@@ -1453,6 +1453,46 @@ impl Component for AsksToQuit {
     }
 }
 
+/// A root that asks before restarting to update, while a task works or while none does.
+struct AsksToRestart<const WORKING: bool>;
+
+impl<const WORKING: bool> Component for AsksToRestart<WORKING> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let question = QuitQuestion::new(Owner::current(), natives);
+        question.ask(Ask::UpdateQuestion(Ticket::new(3), WORKING));
+        view()
+    }
+}
+
+/// Restart to update's question says every time that an unsent message won't be kept, after the
+/// task's sentence while one works, and has no "Don't show this again": that belongs to Quit.
+/// Without the line a restart would lose a half-written message unannounced.
+#[test]
+fn the_update_question_always_says_an_unsent_message_goes() {
+    let said = |page: Page| -> Vec<String> {
+        let lines = [Text::UpdateWorking, Text::UpdateUnsent, Text::QuitSuppress];
+        let lines = lines.map(|line| catalog().get(line));
+        let mut said = page.texts();
+        said.retain(|(.., words)| lines.contains(words));
+        said.sort_by(|(_, one, _), (_, next, _)| one.origin.y.0.total_cmp(&next.origin.y.0));
+        said.into_iter().map(|(.., words)| words).collect()
+    };
+    let room = size(px(2560.0), px(1360.0));
+    let [task, unsent] = [Text::UpdateWorking, Text::UpdateUnsent].map(|line| catalog().get(line));
+    assert_eq!(
+        said(Page::of::<AsksToRestart<true>>(room, 1.0, false)),
+        [task, unsent.clone()]
+    );
+    assert_eq!(
+        said(Page::of::<AsksToRestart<false>>(room, 1.0, false)),
+        [unsent]
+    );
+}
+
 /// The window `page` asked for.
 fn asked(page: &Page) -> (NodeId, WindowOptions) {
     let opened = page.items.iter().find_map(|item| match item {

@@ -801,6 +801,9 @@ pub enum ControlToBrain {
     },
     /// A download at Ollama's usual address. Appended.
     Ollama(OllamaRequest),
+    /// The person chose Restart to update, and [`Self::Quitting`] follows: once the brain has
+    /// quit, its last act starts a fresh shell that installs before anything else. Appended.
+    RestartToUpdate,
 }
 
 /// The requested change to the local Settings audition.

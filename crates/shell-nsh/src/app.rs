@@ -37,8 +37,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path,
+    open_url, px, reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_core::file_dialog::PickControl;
 use nsh_core::storage::Storage;
@@ -441,6 +441,26 @@ impl Component for EmptyApp {
                 }));
             }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
+            // The box waits for the person, so the attempt limit does too. Kumochi quits
+            // whatever they choose there.
+            Act::Repair => {
+                backstop.tell(Order::Offered(Instant::now()));
+                let sentence = catalog().get(kumochi_shell_core::strings::Text::UpdateRepair);
+                let page = constants::UPDATE_SOURCE.map_or(constants::SOURCE_URL, |from| from.page);
+                let quit = (Rc::clone(&owner), natives.clone(), Rc::clone(&quit_panel));
+                let cleanups = cleanups.clone();
+                root.run(|| {
+                    drop(spawn(async move {
+                        if blocking(move || Os::repair(&sentence))
+                            .await
+                            .is_ok_and(|ok| ok)
+                        {
+                            open_url(page).await;
+                        }
+                        ask_quit(&quit.0, root, &quit.1, &quit.2, &cleanups);
+                    }));
+                });
+            }
             Act::Retry(link) => drop(blocking(move || link.retry())),
             Act::RetryNarration(session, retry) => {
                 let report = natives.clone();

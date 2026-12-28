@@ -182,6 +182,7 @@ impl Shell {
                     self.owed.push(Owed::Next(Next::Login(None)));
                 }
             }
+            GeneralPress::RestartToUpdate => self.ask_restart_to_update(),
             GeneralPress::AutoUpdate(_) | GeneralPress::CheckForUpdates => {
                 let pair = self
                     .session

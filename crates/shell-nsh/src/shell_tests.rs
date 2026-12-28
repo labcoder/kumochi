@@ -111,6 +111,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::RetryNarration(..)) => "retry narration",
         Some(Act::Preview(..)) => "voice preview",
         Some(Act::Waiting) => "waiting",
+        Some(Act::Repair) => "repair",
         Some(Act::Retry(_)) => "retry",
     }
 }
@@ -3939,6 +3940,26 @@ fn a_failed_links_peek_says_its_latest_refusals_recovery() {
             "{reason:?}: said in the same opening"
         );
     }
+}
+
+/// A brain beside the shell that is another build is what a power cut between an install's two
+/// renames leaves. Retry would start that same brain again, so none is offered, in the peek or
+/// the tray: the root is asked for the box that says to run Setup. Any other failure of the
+/// same link still offers Retry. Mutation: a mixed pair is one more failed link.
+#[test]
+fn a_mixed_pair_asks_for_the_repair_box_and_offers_no_retry() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::MixedPair));
+    assert_eq!(name(shell.apply(failed()).as_ref()), "repair");
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+    assert!(owed(&mut shell).iter().all(|owed| !owed.contains("offer")));
+
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::Connect));
+    assert!(shell.apply(failed()).is_none(), "an ordinary failure");
+    assert_ne!(shell.offer, Offer::None, "Retry is asked of the tray");
 }
 
 /// A link that can't retry, as the Mac's ships, doesn't quit on a failure that names a recovery:

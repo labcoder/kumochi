@@ -5,8 +5,8 @@ use std::{ffi::OsString, io, process::ExitCode};
 
 use kumochi_brain::platform::{Mode, SpeechMode, admits_parent_bound, supports};
 use kumochi_brain::{
-    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
-    Scope, StartMode, VOICE_WORKER, logging,
+    BrainError, Install, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER,
+    SPEECH_WORKER, Scope, StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
     self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ParentBoundStart,
@@ -47,6 +47,8 @@ enum Route {
     Picture(Picture),
     ForgetContainers,
     Uninstall(Scope),
+    InstallUpdate(Install),
+    Check,
     Diagnostic(DevCheck),
 }
 
@@ -124,6 +126,20 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
             (Some(rest), None) if rest == constants::UNINSTALL_DELETE => {
                 Route::Uninstall(Scope::Everything)
+            }
+            _ => Route::BadArguments,
+        },
+        Some(arg) if arg == constants::CHECK_ARG => {
+            if args.next().is_none() {
+                Route::Check
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::UPDATE_INSTALL_ARG => match (args.next(), args.next()) {
+            (None, _) => Route::InstallUpdate(Install::Start),
+            (Some(now), None) if now == constants::UPDATE_INSTALL_NOW => {
+                Route::InstallUpdate(Install::Pressed)
             }
             _ => Route::BadArguments,
         },
@@ -291,6 +307,12 @@ fn main() -> ExitCode {
         Route::Uninstall(scope) => {
             std::process::exit(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE.into()))
         }
+        Route::InstallUpdate(asked) if kumochi_brain::install_update(asked) => {
+            ExitCode::from(constants::UPDATE_INSTALLING)
+        }
+        Route::InstallUpdate(_) => ExitCode::SUCCESS,
+        Route::Check if kumochi_brain::check() => ExitCode::from(constants::CHECK_OK),
+        Route::Check => ExitCode::FAILURE,
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

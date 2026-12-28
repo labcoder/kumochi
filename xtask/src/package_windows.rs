@@ -5,9 +5,10 @@ use std::process::Command;
 use crate::notices::{SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
-    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP,
-    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
+    BRAIN_EXE, CHECK_ARG, CHECK_OK, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION,
+    NSH_SHELL_EXE, ProductIdentity, SETUP_UPDATE_FLAG, SHELL_AFTER_UPDATE, SHELL_EXE,
+    UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP, UNINSTALL_OPEN,
+    UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -121,6 +122,10 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DUNINSTALL_OTHERS={UNINSTALL_OTHERS}"))
         .arg(format!("/DUNINSTALL_OWED={UNINSTALL_OWED}"))
         .arg(format!("/DUNINSTALL_DONE={UNINSTALL_DONE}"))
+        .arg(format!("/DSETUP_UPDATE_FLAG={SETUP_UPDATE_FLAG}"))
+        .arg(format!("/DSHELL_AFTER_UPDATE={SHELL_AFTER_UPDATE}"))
+        .arg(format!("/DCHECK_ARG={CHECK_ARG}"))
+        .arg(format!("/DCHECK_OK={CHECK_OK}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -330,6 +335,7 @@ mod tests {
         let ask = at("ExecWait '\"$INSTDIR\\${BRAIN_EXE}\" ${UNINSTALL_ARG} $3' $5");
         assert!(at("RequireClosed \"${BRAIN_EXE}\"") < ask);
         assert!(ask < at("RemoveStaged") && ask < at("RemoveFile") && ask < at("Delete "));
+        assert!(ask < at("DeleteFileW"));
         let mut last = ask;
         for (nth, category) in Category::ALL.into_iter().enumerate() {
             let line = at(&format!(
@@ -339,6 +345,29 @@ mod tests {
             assert!(last < line, "{category:?} is out of order");
             last = line;
         }
+    }
+
+    /// The lines of `script` that read Setup's arguments, but for the one place that may: `.onInit`
+    /// asks only whether Kumochi started Setup to update itself, and the uninstaller has no
+    /// `.onInit`.
+    fn argument_reads(script: &str) -> Vec<&str> {
+        let (before, init) = script.split_once("Function .onInit").expect(".onInit");
+        let (init, after) = init.split_once("FunctionEnd").expect("its end");
+        let update = [
+            "${GetParameters} $0",
+            r#"${GetOptions} $0 "${SETUP_UPDATE_FLAG}" $1"#,
+        ];
+        let reads = |line: &&str| {
+            ["GetParameters", "GetOptions", "$CMDLINE"]
+                .iter()
+                .any(|reads| line.contains(reads))
+        };
+        let inside = init.lines().map(str::trim).filter(reads);
+        let outside = before.lines().chain(after.lines()).map(str::trim);
+        inside
+            .filter(|line| !update.contains(line))
+            .chain(outside.filter(reads))
+            .collect()
     }
 
     /// Only the box itself, as it stands when the person continues, can delete chats and settings.
@@ -358,8 +387,11 @@ mod tests {
                 "StrCmp $DeleteData ${BST_CHECKED} 0 +2",
             ]
         );
-        for reads in ["GetParameters", "GetOptions", "$CMDLINE"] {
-            assert!(!script.contains(reads), "the script uses {reads}");
+        assert_eq!(argument_reads(script), [""; 0]);
+        // Read anywhere in the uninstaller, an argument is found: it could ask to delete the rest.
+        for part in ["Function un.ReadBox", "Section \"Uninstall\""] {
+            let asked = script.replace(part, &format!("{part}\n  ${{GetParameters}} $0"));
+            assert_eq!(argument_reads(&asked), ["${GetParameters} $0"], "{part}");
         }
         let ticks: Vec<_> = script
             .lines()
@@ -409,8 +441,10 @@ mod tests {
     }
 
     /// Setup writes the startup entry as the shell writes it and nothing else but its own entry in
-    /// Installed apps. It starts nothing but the shell, and that only from the done page's box: an
-    /// uninstaller it ran would take the user's connections with it, and a silent Setup opens nothing.
+    /// Installed apps. It starts the shell from the done page's box, and nothing else, unless
+    /// Kumochi asked it to update: then it asks each staged program whether it runs here and opens
+    /// the shell again at the end. An uninstaller it ran would take the user's connections with
+    /// it, and any other silent Setup opens nothing.
     #[test]
     fn setup_writes_only_its_two_entries_and_starts_only_the_shell_from_its_box() {
         let script = include_str!("../windows/installer.nsi");
@@ -429,21 +463,62 @@ mod tests {
             .expect("the uninstaller's section");
         let lines: Vec<_> = setup.lines().map(str::trim).collect();
         let starts: Vec<_> = (0..lines.len())
-            .filter(|&at| lines[at].starts_with("Exec"))
+            .filter(|&at| lines[at].starts_with("Exec") || lines[at].starts_with("nsExec"))
             .collect();
-        let [exec] = starts[..] else {
+        let [check, reopen, exec] = starts[..] else {
             panic!("Setup starts {} programs", starts.len());
         };
+        // A check has a time limit, and anything but its own answer stops the update.
         assert_eq!(
-            lines[exec - 4..=exec],
+            lines[check - 1..=check + 2],
+            [
+                "!macro CheckStaged name",
+                r#"nsExec::Exec /TIMEOUT=${CHECK_LIMIT} '"$INSTDIR\${STAGED}\${name}" ${CHECK_ARG}'"#,
+                "Pop $0",
+                "StrCmp $0 ${CHECK_OK} 0 failed",
+            ]
+        );
+        // Kumochi is opened again only by an update, and only after the wait for the one closing.
+        let begins = lines.iter().position(|line| *line == "Function Reopen");
+        let begins = begins.expect("Reopen");
+        assert_eq!(lines[begins + 1], "StrCmp $Update 1 0 reopened");
+        assert_eq!(
+            lines[reopen - 1..=reopen + 1],
+            [
+                "reopen:",
+                r#"Exec '"$INSTDIR\${SHELL_EXE}" ${SHELL_AFTER_UPDATE}'"#,
+                "reopened:",
+            ]
+        );
+        assert!(begins < reopen && lines[begins..reopen].contains(&"Goto closed"));
+        assert_eq!(
+            lines[exec - 5..=exec],
             [
                 "Function .onInstSuccess",
+                "Call Reopen",
                 r#"StrCmp $OpenBox "" silent"#,
                 "SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0",
                 "StrCmp $0 ${BST_CHECKED} 0 silent",
                 r#"Exec '"$INSTDIR\${SHELL_EXE}"'"#,
             ]
         );
+        // Both checks come only in an update, once Kumochi has closed and before any file is
+        // replaced or kept aside.
+        let at = |step: &str| {
+            let found = lines.iter().position(|line| *line == step);
+            found.unwrap_or_else(|| panic!("no {step}"))
+        };
+        let order = [
+            at(r#"!insertmacro RequireClosed "${BRAIN_EXE}""#),
+            at("StrCmp $Update 1 0 replace"),
+            at("System::Call 'kernel32::SetErrorMode(i 0x8003)'"),
+            at(r#"!insertmacro CheckStaged "${SHELL_EXE}""#),
+            at(r#"!insertmacro CheckStaged "${BRAIN_EXE}""#),
+            at(r#"!insertmacro KeepFile "${SHELL_EXE}""#),
+            at("replace:"),
+            at(r#"!insertmacro ReplaceFile "${UNINSTALL_EXE}""#),
+        ];
+        assert!(order.is_sorted(), "{order:?}");
         for acts in ["Exec", "Delete ", "RMDir", "WriteReg", "WriteINI"] {
             assert!(!LOOK.contains(acts), "look.nsh uses {acts}");
         }

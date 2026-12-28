@@ -144,6 +144,7 @@ fn about_sends_the_update_switch_and_a_check_only_where_the_copy_updates_itself(
                 check,
                 download: kumochi_protocol::message::UpdateDownload::None,
                 page: "https://example.test/get".to_owned(),
+                tried: 0,
             },
         });
         shell.erase_screen();
