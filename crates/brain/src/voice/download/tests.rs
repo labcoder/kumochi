@@ -1652,7 +1652,9 @@ async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch(VoicePart::SpeechInput, &progress, &receiver);
+    let future = downloader.fetch(VoicePart::SpeechInput, &progress, &receiver, || {
+        panic!("speech input needs no graphics card runtime")
+    });
     assert_eq!(
         send_future(future).await,
         Err(DownloadError::Cancelled),
@@ -1664,6 +1666,48 @@ async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
         "partial untouched"
     );
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0, "no request");
+}
+
+#[tokio::test]
+async fn only_the_graphics_card_voice_checks_the_runtime_before_touching_models() {
+    let server = Server::start(vec![]);
+    let (_scratch, mut downloader) = server.downloader();
+    downloader.space = Some(0);
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(
+        downloader
+            .fetch(gpu, &progress, &cancel, || Ok(false))
+            .await,
+        Err(DownloadError::RuntimeMissing)
+    );
+    assert_eq!(
+        downloader
+            .fetch(gpu, &progress, &cancel, || Err(
+                io::ErrorKind::PermissionDenied.into()
+            ))
+            .await,
+        Err(DownloadError::Io)
+    );
+    assert!(!downloader.models.exists());
+    for part in VoicePart::ALL {
+        let result = downloader
+            .fetch(part, &progress, &cancel, || {
+                assert_eq!(part, gpu);
+                Ok(true)
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(DownloadError::NoSpace { .. } | DownloadError::UnsupportedPlatform)
+        ));
+    }
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]

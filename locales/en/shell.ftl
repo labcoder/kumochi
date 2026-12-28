@@ -823,6 +823,7 @@ voice-supertonic-name = Supertonic 3 (int8)
 voice-graphics-card = Graphics card voice
 voice-graphics-card-does = A more natural voice
 voice-graphics-card-name = LFM3-Audio 2B (Q4_K_M)
+voice-runtime-package = Microsoft Visual C++ Redistributable (x64)
 # The card is full, so the smaller voice speaks until there's room.
 voice-graphics-card-waiting = Installed · waiting for graphics memory
 voice-graphics-card-failed = Installed · not in use
@@ -1456,6 +1457,7 @@ error-voice-download = Voice couldn't be downloaded. Check your connection and t
 error-voice-corrupt = A voice file didn't match what Kumochi expected, so it wasn't used.
 error-voice-storage = Kumochi couldn't read, write or delete its voice files.
 error-voice-load = Voice couldn't start.
+error-voice-runtime-missing = This needs the { voice-runtime-package }. Install it, then try again.
 error-voice-model-path = The speech model folder goes through a link or network location, or has unsafe permissions. Use an ordinary local folder.
 error-drawing-replacement-failed = The replacement couldn't be drawn. Your previous drawings were removed.
 error-drawing-not-returned = No drawing came back.

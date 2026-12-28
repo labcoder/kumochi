@@ -1087,5 +1087,6 @@ fn fetch_key(error: DownloadError) -> ErrorKey {
         DownloadError::Size | DownloadError::Hash => ErrorKey::VoiceCorrupt,
         DownloadError::Io => ErrorKey::VoiceStorage,
         DownloadError::ModelPath => ErrorKey::VoiceModelPath,
+        DownloadError::RuntimeMissing => ErrorKey::VoiceRuntimeMissing,
     }
 }

@@ -1,6 +1,6 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{PartState, SpokenLanguage, SttUnload, UserError};
+use kumochi_protocol::message::{ErrorKey, PartState, SpokenLanguage, SttUnload, UserError};
 use kumochi_protocol::voice::VoicePart;
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
@@ -8,9 +8,10 @@ use kumochi_shell_core::settings::{
     VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::Text;
+use nsh_base::{TextViewLinkPressEvent, TextViewLinks, text_view, theme};
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
-    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
+    Styled, computed, dynamic, element_ref, font_scale, px, signal, view, when,
 };
 
 use super::super::erase::Screen;
@@ -27,7 +28,11 @@ use crate::ui::setting::{
 };
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
+use crate::ui::theme::{Size as ThemeSize, length};
 use crate::words::catalog;
+
+const RUNTIME_GUIDE: &str =
+    "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -703,6 +708,28 @@ pub(super) fn toggle(
     )
 }
 
+fn runtime_guide(message: &str) -> impl IntoElement {
+    let package = local(Text::VoiceRuntimePackage);
+    let linked = message.replacen(&package, &format!("[{package}]({RUNTIME_GUIDE})"), 1);
+    let failed = signal(false);
+    view()
+        .child(
+            text_view()
+                .markdown(Some(linked.into()))
+                .text_size(|| px(length(ThemeSize::TextCaption, 12.0)))
+                .line_height(|| px(length(ThemeSize::LeadingCaption, 16.0)))
+                .text_color(|| theme().muted_foreground)
+                .links(TextViewLinks::Report)
+                .on_link_press(move |_: &TextViewLinkPressEvent| {
+                    super::launch(RUNTIME_GUIDE, failed);
+                }),
+        )
+        .child(when(
+            move || failed.get(),
+            || caption(local(Text::AboutOpenFailed)),
+        ))
+}
+
 /// A voice model's row: one line with what it does, its status and its size, which carries the
 /// model's name for screen readers. Its buttons name the model they act on as their hint.
 fn model(
@@ -733,6 +760,10 @@ fn model(
             }
         })
     });
+    let note = computed(move || {
+        let m = read_model()?;
+        Some((m.request_error.or(m.failure), m.notice))
+    });
     let notes = view()
         .child(dynamic(move || match summary.get() {
             Some(summary) => caption(summary)
@@ -748,14 +779,13 @@ fn model(
                 })
             },
         ))
-        .child(line(move || {
-            read_model().and_then(|m| {
-                m.request_error
-                    .as_ref()
-                    .or(m.failure.as_ref())
-                    .map(|error| catalog().error(error))
-                    .or_else(|| m.notice.map(local))
-            })
+        .child(dynamic(move || match note.get() {
+            Some((Some(error), _)) if error.key() == ErrorKey::VoiceRuntimeMissing => {
+                runtime_guide(&catalog().error(&error)).into_element()
+            }
+            Some((Some(error), _)) => caption(catalog().error(&error)).into_element(),
+            Some((None, Some(text))) => caption(local(text)).into_element(),
+            _ => view().into_element(),
         }));
     let buttons = dynamic(move || {
         let press = press.clone();
@@ -1650,6 +1680,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_graphics_card_runtime_message_links_only_the_package_name_to_microsoft() {
+        use nsh_core::{EventKind, EventPayload, PressEvent};
+
+        struct Missing;
+        impl Component for Missing {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mut voice = VoiceDisplay::with_every_voice();
+                let gpu = voice.graphics_card.as_mut().unwrap();
+                gpu.failure = Some(ErrorKey::VoiceRuntimeMissing.into());
+                let screen = signal(Screen {
+                    voice: Some(Arc::new(voice)),
+                    ..Screen::default()
+                });
+                graphics_card(screen, |_| {})
+            }
+        }
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(332.0), Points(480.0)));
+        core.set_tokens(tokens::tokens().unwrap());
+        core.mount_root(&Root::new::<Missing>(|| ()));
+        let mut items = core.commit().unwrap().items;
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        let message = "This needs the Microsoft Visual C++ Redistributable (x64). Install it, then try again.";
+        let text = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { text, .. } if &*text.text == message => Some(text),
+                _ => None,
+            })
+            .expect("the complete message without markup");
+        assert_eq!(text.links.len(), 1);
+        assert_eq!(text.link_href(0), Some(RUNTIME_GUIDE));
+        let link = text.links[0];
+        assert!(link.focus_stop);
+        let range = usize::try_from(link.start).unwrap()..usize::try_from(link.end).unwrap();
+        assert_eq!(&text.text[range], local(Text::VoiceRuntimePackage));
+        let mut opens = Vec::new();
+        core.take_url_opens(&mut opens);
+        assert!(opens.is_empty());
+        assert!(core.component_event(
+            link.node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ));
+        core.run_component_tasks();
+        core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].1, RUNTIME_GUIDE);
     }
 
     #[test]

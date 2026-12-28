@@ -87,6 +87,9 @@ card. It speaks all four languages and needs a card with at least 2.25 GiB of it
 beside the installed voice for your **Voice language**, so install that first: **Settings → Voice** then
 shows a **Graphics card voice** row if your card is big enough. **Install** downloads about 1.4 GB.
 
+If the row asks for the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170),
+install it from Microsoft, then press **Retry setup**.
+
 While it's loaded, the voice uses about 1.9 GB of the card's memory. **Free memory when idle** doesn't
 change that. Ten seconds after it stops speaking, Kumochi checks the card once. If other
 programs have filled it, the voice unloads, and loads again for a later answer once there's room.

@@ -193,6 +193,29 @@ fn start_voice(
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn gpu_voice_runtime() -> io::Result<bool> {
+    runtime_present(&super::windows::system_dir()?)
+}
+
+#[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "only the Windows probe can fail")]
+pub(crate) fn gpu_voice_runtime() -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(any(windows, test))]
+fn runtime_present(system: &Path) -> io::Result<bool> {
+    for name in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+        match std::fs::metadata(system.join(name)) {
+            Ok(file) if file.is_file() => {}
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// The folder Claude Code's sign-in folder is made in: Kumochi's folder under the local
 /// application data folder the shell reports.
 #[cfg(windows)]
@@ -249,6 +272,26 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
 #[cfg(not(windows))]
 fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
     None
+}
+
+#[cfg(test)]
+#[test]
+fn the_gpu_voice_needs_only_its_three_visual_cpp_imports() {
+    #[cfg(not(windows))]
+    assert!(gpu_voice_runtime().unwrap());
+    let root = crate::test_support::Scratch::new("gpu-runtime");
+    let system = root.dir();
+    std::fs::create_dir(system).unwrap();
+    let names = ["vcruntime140_1.dll", "msvcp140.dll", "vcruntime140.dll"];
+    for name in names {
+        std::fs::write(system.join(name), b"present").unwrap();
+    }
+    assert!(runtime_present(system).unwrap());
+    for name in names {
+        std::fs::remove_file(system.join(name)).unwrap();
+        assert!(!runtime_present(system).unwrap(), "{name} missing");
+        std::fs::write(system.join(name), b"present").unwrap();
+    }
 }
 
 #[cfg(test)]

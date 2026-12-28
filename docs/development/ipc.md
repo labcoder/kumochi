@@ -942,7 +942,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   can't offer that voice. `VoiceView.gpu` follows it, with that voice's state, whether this computer can run it
   and whether it has files to remove; it is empty where neither holds. Recordings
   keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
-  older file at its header.
+  older file at its header. A failed GPU voice install can carry `VoiceRuntimeMissing`
+  (error key 92, appended after `ScreenMirrored`) in `VoiceView.gpu.state`. No existing tag,
+  payload shape or control greeting changes. KTAP stays at 5: earlier frames still decode,
+  and an older `pipe-dump` marks a frame with the new key undecodable and continues.
   `SettingsOp::SetDockWidth` appends tag 28 and its value follows Kumo's frame rate in
   `SettingsView.appearance`. The tap records no settings payload, so the recording's version stays.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
