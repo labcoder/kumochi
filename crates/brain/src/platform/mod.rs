@@ -750,7 +750,7 @@ pub(crate) fn display_at(
 }
 
 /// The folders only Claude Code's sign-in gets, so the browser it opens uses the user's real
-/// profile and keeps no folder of Kumochi's open.
+/// profile and doesn't start in a folder of Kumochi's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserFolders {
     pub(crate) profile: std::path::PathBuf,
