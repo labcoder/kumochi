@@ -41,7 +41,8 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
 
 ## Rules that protect users
 - No telemetry. Network calls are limited to the accounts the user sets up, model downloads they
-  authorize, and a link preview the user asks for by clicking "Load preview" on that link: it
+  authorize, a daily update check and download the user can switch off, and a link preview the
+  user asks for by clicking "Load preview" on that link: it
   contacts that site, may follow checked redirects to other public http(s) addresses, extracts
   only the page's Open Graph title and description as text, and requests no image, favicon or
   other subresource. During those HTTPS handshakes, including setup, macOS trust services may fetch

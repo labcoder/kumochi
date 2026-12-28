@@ -1,0 +1,194 @@
+//! Updates on the brain's side: when a copy that updates itself asks for a newer version, and
+//! what it tells the shell (`docs/development/updates.md`). Nothing here runs at start: the
+//! first check waits `[tuning.update] first_check_s`, and until then no client, file or task
+//! exists.
+
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use kumochi_protocol::message::{ControlToShell, UpdateCheck, UpdateView};
+use kumochi_protocol::update::{Answer, Version};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::settings::{BRAIN, Change, Queued};
+use super::{Brain, Full, Link};
+use crate::config::tuning::UpdateTuning;
+use crate::update::{CheckError, Source};
+
+/// This copy's updates. Without a `source` it doesn't update itself: nothing is asked, nothing
+/// is told, and the switch is refused.
+#[derive(Debug)]
+pub(super) struct Updates {
+    pub(super) source: Option<Source>,
+    tuning: UpdateTuning,
+    /// When the next daily check is due.
+    due: Instant,
+    /// The check asking now, and whether the person pressed for it.
+    check: Option<(JoinHandle<Result<Answer, CheckError>>, bool)>,
+    /// The highest serial of an answer this profile accepted.
+    serial: u64,
+    /// When an answer was last read, in Unix seconds.
+    checked: Option<u64>,
+    /// The version the last answer named, when it's higher than this copy's.
+    newer: Option<Version>,
+    /// The last check the person pressed for brought no answer.
+    failed: bool,
+}
+
+/// A check that ended, with whether the person pressed for it; `None` when the daily one is due.
+pub(super) type Checked = Option<(Result<Answer, CheckError>, bool)>;
+
+impl Updates {
+    /// `state` is the profile's serial and when it last read an answer; `now` is the wall clock.
+    /// The first check waits `first_check`, and longer while the last answer is under a
+    /// `check_every` old.
+    pub(super) fn new(
+        source: Option<Source>,
+        tuning: UpdateTuning,
+        (serial, checked): (u64, Option<u64>),
+        now: Option<u64>,
+    ) -> Self {
+        let since = now
+            .zip(checked)
+            .map(|(now, checked)| now.saturating_sub(checked));
+        let wait = since.map_or(tuning.first_check, |since| {
+            let left = tuning
+                .check_every
+                .saturating_sub(Duration::from_secs(since));
+            tuning.first_check.max(left)
+        });
+        Self {
+            source,
+            tuning,
+            due: Instant::now() + wait,
+            check: None,
+            serial,
+            checked,
+            newer: None,
+            failed: false,
+        }
+    }
+
+    /// The check that ended, or the daily one coming due while `automatic` is on. Never in a
+    /// copy that doesn't update itself.
+    pub(super) async fn next(&mut self, automatic: bool) -> Checked {
+        let Some((check, _)) = &mut self.check else {
+            if self.source.is_none() || !automatic {
+                return std::future::pending().await;
+            }
+            tokio::time::sleep_until(self.due).await;
+            return None;
+        };
+        // A check that panicked brought no answer either.
+        let result = check.await.unwrap_or(Err(CheckError::Transport));
+        let (_, pressed) = self.check.take().expect("the check that ended");
+        Some((result, pressed))
+    }
+}
+
+impl Brain {
+    /// Acts on what [`Updates::next`] gave.
+    pub(super) fn update_event(
+        &mut self,
+        checked: Checked,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        match checked {
+            None => self.check_for_updates(false, link),
+            Some((result, pressed)) => self.update_checked(result, pressed, link),
+        }
+    }
+
+    /// Asks for the answer now, unless a check is already asking. Either way the next daily
+    /// check is a whole `check_every` away.
+    pub(super) fn check_for_updates(
+        &mut self,
+        pressed: bool,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let update = &mut self.update;
+        update.due = Instant::now() + update.tuning.check_every;
+        if let Some((_, was_pressed)) = &mut update.check {
+            *was_pressed |= pressed;
+            return Ok(());
+        }
+        let Some(source) = update.source.clone() else {
+            return Ok(());
+        };
+        let (accepted, within) = (update.serial, update.tuning.answer);
+        let check = tokio::spawn(async move { source.check(accepted, within).await });
+        update.check = Some((check, pressed));
+        update.failed &= !pressed;
+        self.tell_update(link)
+    }
+
+    fn update_checked(
+        &mut self,
+        result: Result<Answer, CheckError>,
+        pressed: bool,
+        mut link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        match result {
+            Ok(answer) => {
+                let running =
+                    Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version");
+                let system = crate::update::system();
+                let checked = self.account.net.clock.unix_seconds();
+                let update = &mut self.update;
+                update.newer = answer
+                    .newer(&running, &system)
+                    .map(|_| answer.version.clone());
+                update.serial = answer.serial;
+                update.checked = checked;
+                update.failed = false;
+                self.settings_ops.push_back(Queued {
+                    change: Change::Update {
+                        serial: answer.serial,
+                        checked,
+                    },
+                    epoch: BRAIN,
+                });
+            }
+            // A daily check that fails says nothing and waits for the next one.
+            Err(error) => {
+                tracing::warn!(%error, pressed, "the update check brought no answer");
+                self.update.failed |= pressed;
+            }
+        }
+        self.tell_update(link.as_deref_mut())?;
+        self.pump_settings(link)
+    }
+
+    /// The switch changed: off ends a check that is asking.
+    pub(super) fn update_switched(&mut self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        if !self.config.auto_update() {
+            if let Some((check, _)) = self.update.check.take() {
+                check.abort();
+            }
+            self.update.failed = false;
+        }
+        self.tell_update(link)
+    }
+
+    /// Tells the shell where this copy stands, when it updates itself.
+    pub(super) fn tell_update(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        let update = &self.update;
+        let (Some(link), Some(source)) = (link, &update.source) else {
+            return Ok(());
+        };
+        link.control(&ControlToShell::Update(UpdateView {
+            automatic: self.config.auto_update(),
+            checked: update.checked,
+            newer: update.newer.as_ref().map(Version::to_string),
+            check: match (&update.check, update.failed) {
+                (Some(_), _) => UpdateCheck::Running,
+                (None, true) => UpdateCheck::Failed,
+                (None, false) => UpdateCheck::Idle,
+            },
+            page: source.page.to_owned(),
+        }))
+    }
+}

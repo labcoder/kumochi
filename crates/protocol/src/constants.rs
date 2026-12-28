@@ -141,6 +141,22 @@ pub struct ProductIdentity {
     pub update_keys: &'static [crate::update::PublicKey],
 }
 
+/// Where a copy that updates itself asks for a newer version, and where it may go from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateSource {
+    /// The one address every copy fetches the signed answer from.
+    pub answer: &'static str,
+    /// The page where a person gets the latest version themselves.
+    pub page: &'static str,
+    /// The only hosts the answer, a file it names and every redirect on the way may be on.
+    pub hosts: &'static [&'static str],
+}
+
+/// Who updates this copy, fixed when it is built: itself, from this source, or with `None`
+/// not Kumochi. A copy with `None` holds no check, no download, no switch and no address.
+/// Pending (OSC-785): until the address is settled that is every copy.
+pub const UPDATE_SOURCE: Option<UpdateSource> = None;
+
 /// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
 /// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
 const REHEARSAL_UPDATE_KEYS: [crate::update::PublicKey; 2] = [

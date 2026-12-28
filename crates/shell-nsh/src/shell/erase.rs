@@ -313,6 +313,7 @@ impl Shell {
             && old.local.as_deref() == local.as_ref()
             && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
+            && old.update.as_ref() == self.prefs.update()
         {
             return;
         }
@@ -337,6 +338,7 @@ impl Shell {
             privacy: std::sync::Arc::new(privacy),
             grants: std::sync::Arc::new(grants),
             about: self.about,
+            update: self.prefs.update().cloned(),
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

@@ -474,6 +474,8 @@ than growing the window with the text. The existing Settings content region owns
 | `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
+| `auto_update` | boolean | `true`; anything else there, or a file that can't be read, counts as `false` ([updates](updates.md#the-check)) |
+| `[update] serial`, `checked` | integers the brain writes: the highest serial of an update answer this profile accepted, and when one was last read, in Unix seconds | absent |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
@@ -886,6 +888,8 @@ history reads and older reference excerpts; recall replay still checks saved sel
 the fixed record and request limits. `summary_input_bytes` limits the background compaction
 input estimate (JSON-escaped strings plus fixed overhead), not inline rewriting or exact
 provider request bytes. See [tuning](../user/tuning.md) for the examples the docs test checks.
+
+`[tuning.update]` is read when the brain starts and times the [update check](updates.md#the-check).
 
 `[tuning.hold]` supplies the same startup and drain values to the brain and shell-core.
 Missing, mistyped and negative entries use the key's default; nonnegative out-of-range

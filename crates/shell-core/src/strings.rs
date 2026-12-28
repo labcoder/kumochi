@@ -655,6 +655,17 @@ texts! {
     AboutSupertonic => "about-supertonic",
     AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
+    AboutUpdateSwitch => "about-update-switch",
+    AboutUpdateSwitchHelp => "about-update-switch-help",
+    AboutUpdateCheck => "about-update-check",
+    AboutUpdateRetry => "about-update-retry",
+    AboutUpdateToday => "about-update-today",
+    AboutUpdateYesterday => "about-update-yesterday",
+    AboutUpdateOn => "about-update-on",
+    AboutUpdateOff => "about-update-off",
+    AboutUpdateGet => "about-update-get",
+    AboutUpdateFailed => "about-update-failed",
+    AboutUpdateFailedHelp => "about-update-failed-help",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
@@ -1426,6 +1437,14 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("version", version);
         self.format(Text::AboutVersion.id(), Some(&args))
+    }
+
+    /// About's line for a copy that is up to date: `text` is the one for the day it last
+    /// checked, and `when` is the time that day or, for an older day, its date.
+    pub fn update_checked(&self, text: Text, when: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("when", when);
+        self.format(text.id(), Some(&args))
     }
 
     /// The complete text offered to the clipboard and the mail app.

@@ -29,6 +29,7 @@ mod store_thread;
 mod terminal;
 #[cfg(test)]
 mod terminal_tests;
+mod update;
 pub(crate) use issues::IssueEpochs;
 #[cfg(test)]
 pub(crate) use store_thread::REFUSE_SPAWN;
@@ -281,6 +282,8 @@ pub(crate) struct Brain {
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
     /// The local server the local route answers on; none while `LOCAL_CHAT` is off.
     local: local::Local,
+    /// When this copy asks for a newer version, if it updates itself.
+    update: update::Updates,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
@@ -542,6 +545,12 @@ impl Brain {
             round: None,
             key_round: None,
             local: local::Local::default(),
+            update: update::Updates::new(
+                crate::update::Source::compiled(),
+                config.update_tuning(),
+                config.update_state(),
+                account.net.clock.unix_seconds(),
+            ),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
             compact_at: crate::jobs::compact_at(config.context_tuning().compact_at),
@@ -890,7 +899,13 @@ impl Brain {
         self.pump_settings_offline();
         loop {
             let send_due = self.next_send_deadline();
+            let automatic = self.config.auto_update();
             let input = tokio::select! {
+                checked = self.update.next(automatic) => {
+                    let applied = self.update_event(checked, None);
+                    debug_assert!(applied.is_ok(), "applying without a shell can't fail");
+                    continue;
+                }
                 event = self.filing.next() => {
                     let effects = self.issue_event(event);
                     self.apply(effects, None).expect("offline issue effects cannot fill a shell queue");
@@ -1548,6 +1563,7 @@ impl Brain {
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
             let take_speech = self.late_speech.active() && !self.erase_fenced();
+            let automatic = self.config.auto_update();
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1602,6 +1618,12 @@ impl Brain {
                 }
                 progress = self.local.next_pull() => {
                     if link.control(&progress).is_err() {
+                        return Ended::Lost;
+                    }
+                    continue;
+                }
+                checked = self.update.next(automatic) => {
+                    if self.update_event(checked, Some(&mut link)).is_err() {
                         return Ended::Lost;
                     }
                     continue;
@@ -1853,6 +1875,7 @@ impl Brain {
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
+        self.tell_update(Some(link)).map_err(|Full| Ended::Lost)?;
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;
         // A clear whose write failed while no shell was connected is retried now at the latest.

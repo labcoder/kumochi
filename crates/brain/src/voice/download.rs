@@ -2,7 +2,7 @@
 
 mod archive;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::File;
 use std::future::Future;

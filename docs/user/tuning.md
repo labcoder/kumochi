@@ -196,3 +196,19 @@ start_ms = 10000
 # 500–2000 milliseconds: time to finish draining the last audio.
 drain_ms = 2000
 ```
+
+## Update checks
+
+These apply to a version that updates itself. The waits can only lengthen, and the time one
+check may take can only shorten. To stop the checks, use **Settings → About → Update
+automatically**.
+
+```toml
+[tuning.update]
+# 300–3600 seconds: from Kumochi's start to its first update check, at the earliest.
+first_check_s = 300
+# 86400–604800 seconds: from one update check to the next.
+check_every_s = 86400
+# 5–30 seconds: one whole update check, from connecting to the last byte of the answer.
+answer_s = 30
+```

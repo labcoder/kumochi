@@ -2026,3 +2026,47 @@ fn a_chosen_language_is_saved_by_its_tag_beside_the_other_voice_settings() {
         assert_eq!(read.view().spoken_language, language, "after a restart");
     }
 }
+
+/// The update switch is on unless the file says `false`; anything else there, or a file that
+/// can't be read, may have said off, so nothing is asked. What an answer leaves is kept beside
+/// the keys other code owns, and a value that isn't a whole number reads as none.
+#[test]
+fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
+    let scratch = Scratch::new("config-update");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    for (text, on) in [
+        ("", true),
+        ("auto_update = true\n", true),
+        ("auto_update = false\n", false),
+        ("auto_update = \"yes\"\n", false),
+        ("[auto_update\n", false),
+    ] {
+        std::fs::write(&path, text).expect("seeded");
+        assert_eq!(load().auto_update(), on, "{text}");
+    }
+
+    std::fs::write(
+        &path,
+        "future_key = 7\n[update]\nserial = -1\nchecked = \"x\"\n",
+    )
+    .expect("seeded");
+    let mut config = load();
+    assert_eq!(config.update_state(), (0, None));
+    let pending = config
+        .stage(SettingsOp::SetAutoUpdate(false))
+        .expect("staged");
+    pending.write().expect("written");
+    config.commit(pending);
+    let pending = config.stage_update(9, Some(1_800_000_000)).expect("staged");
+    pending.write().expect("written");
+    config.commit(pending);
+    for config in [config, load()] {
+        assert!(!config.auto_update());
+        assert_eq!(config.update_state(), (9, Some(1_800_000_000)));
+    }
+    assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
+    let unchanged = load().stage(SettingsOp::CheckForUpdates).expect("staged");
+    assert_eq!(unchanged.table, saved(&path), "a check saves nothing");
+}

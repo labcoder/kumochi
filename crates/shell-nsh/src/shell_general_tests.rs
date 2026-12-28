@@ -120,6 +120,99 @@ fn general_saves_kumo_s_name_and_a_refusal_returns_to_the_saved_one() {
     );
 }
 
+/// About's switch and Check for updates reach the brain only once it has said this copy updates
+/// itself: the switch only to change it, a check only while the switch is on and none is asking,
+/// and one of them at a time. A lost connection forgets what the brain said. Without the test in
+/// `send_update`, a copy that doesn't update itself could send them.
+#[test]
+fn about_sends_the_update_switch_and_a_check_only_where_the_copy_updates_itself() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateView};
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let press = |shell: &mut Shell, press| {
+        panel_press(shell, 1, press, now);
+        sent(&heard)
+    };
+    let told = |shell: &mut Shell, automatic, check| {
+        shell.apply(LinkEvent::Update {
+            generation: 1,
+            view: UpdateView {
+                automatic,
+                checked: None,
+                newer: None,
+                check,
+                page: "https://example.test/get".to_owned(),
+            },
+        });
+        shell.erase_screen();
+    };
+    let answered = |shell: &mut Shell| {
+        let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+            unreachable!("settings_at makes a settings event")
+        };
+        shell.apply(LinkEvent::Settings {
+            generation: 1,
+            view,
+            answer: true,
+        });
+    };
+    let check = [ControlToBrain::Settings(SettingsOp::CheckForUpdates)];
+    let off = [ControlToBrain::Settings(SettingsOp::SetAutoUpdate(false))];
+
+    assert_eq!(shell.screen.update, None);
+    for update in [
+        GeneralPress::AutoUpdate(false),
+        GeneralPress::CheckForUpdates,
+    ] {
+        assert_eq!(press(&mut shell, update), [], "nothing to switch or check");
+    }
+
+    told(&mut shell, true, UpdateCheck::Idle);
+    assert_eq!(
+        shell.screen.update.as_ref().map(|update| update.automatic),
+        Some(true)
+    );
+    assert_eq!(
+        press(&mut shell, GeneralPress::AutoUpdate(true)),
+        [],
+        "already on"
+    );
+    assert_eq!(press(&mut shell, GeneralPress::CheckForUpdates), check);
+    assert_eq!(
+        press(&mut shell, GeneralPress::AutoUpdate(false)),
+        [],
+        "one at a time"
+    );
+    answered(&mut shell);
+    told(&mut shell, true, UpdateCheck::Running);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        [],
+        "one is asking"
+    );
+    told(&mut shell, true, UpdateCheck::Failed);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        check,
+        "Try again"
+    );
+    answered(&mut shell);
+
+    assert_eq!(press(&mut shell, GeneralPress::AutoUpdate(false)), off);
+    answered(&mut shell);
+    told(&mut shell, false, UpdateCheck::Idle);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        [],
+        "the switch is off"
+    );
+
+    shell.prefs.disconnected();
+    shell.erase_screen();
+    assert_eq!(shell.screen.update, None, "a new brain says it again");
+}
+
 /// The help box saves its whole text like a name, and a refusal keeps the draft, with the reason,
 /// so it can be retried; Esc restores the saved text.
 #[test]
