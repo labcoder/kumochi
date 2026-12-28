@@ -305,7 +305,7 @@ sequenceDiagram
   without it is malformed, which keeps the check that Claude Code read Kumochi's own sign-in.
   Whatever sign-in the user
   chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
-  Connect text steers to the subscription.
+  Connect text names both a Claude subscription and Anthropic Console.
 - **One job per process,** nested in the brain job except for a sign-in's. A call ends only when its job is terminated and
   confirmed empty, its root has finished exiting (up to `PIPE_GRACE`, 1 s, so its handles on its
   working folder are closed before the next job can delete the folder), and both pipes have ended.
@@ -379,10 +379,13 @@ stateDiagram-v2
   the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
   from the profile, roaming and local application data Known Folders, never the brain's
   environment, so the browser it opens uses the user's real profile instead of making one in
-  Kumochi's folder. Its `TEMP` and `TMP` are `Temp` in that local folder and its working folder is
-  the Windows folder, so an open browser holds nothing in Kumochi's folder and Disconnect can
-  delete it. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, which Claude Code
-  documents for its own temporary files, and the switches stay Kumochi's, so the stores Claude Code documents are Kumochi's: `.credentials.json`
+  Kumochi's folder. Its `TEMP` and `TMP` are always `Temp` in that local folder, even if the user's own
+  variables name another, and its working folder is the Windows folder. So a browser it opens
+  inherits no working folder of Kumochi's, which would keep Disconnect from deleting the folder,
+  and no `TEMP` of Kumochi's. Its environment still names four of Kumochi's folders: `HOME`,
+  `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR` and `CLAUDE_CODE_TMPDIR`, which Claude Code
+  documents for its own temporary files. A program that opens a file in one of them can still leave
+  Disconnect unfinished. The switches stay Kumochi's too, so the stores Claude Code documents are Kumochi's: `.credentials.json`
   in `config`, an Anthropic profile in `appdata\Anthropic`, or, for the legacy route that creates
   a Console API key, Claude Code's own `config\.claude.json`. All three are Claude Code's own
   files holding its sign-in, under the exemption above: Kumochi never reads them, and Disconnect
@@ -405,7 +408,7 @@ stateDiagram-v2
   remove. Only two failures of either call delete nothing: Busy (another brain holds the lock)
   and Refused (the lane is stuck). A second
   Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
-  the console prints, signs in, and pastes the code the page shows back into the console. Kumochi
+  the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
   never reads or relays that link or code.
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the
   folder as a new file, never truncating or following what's at that name; one an earlier

@@ -1527,8 +1527,8 @@ async fn a_newer_generation_ends_a_running_sign_in() {
 }
 
 /// A browser closed before the sign-in is started by it, in its working folder. It's the user's: it
-/// stays when the sign-in ends or is cancelled and when the brain quits, and never keeps Kumochi's
-/// folder from being deleted.
+/// stays when the sign-in ends or is cancelled and when the brain quits, and its working folder
+/// doesn't keep Kumochi's folder from being deleted.
 #[tokio::test]
 async fn the_browser_a_sign_in_opens_outlives_it_and_lets_kumochis_folder_go() {
     let base = Base::new("login-opens");
@@ -1547,6 +1547,8 @@ async fn the_browser_a_sign_in_opens_outlives_it_and_lets_kumochis_folder_go() {
         Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
+    // A process a job ends can still hold its file for a moment, so its membership is asked too.
+    assert_eq!(brain_job.active_processes().expect("the brain's job"), 0);
     brain_job.terminate().expect("the brain's helpers end");
     assert!(opened.runs(), "the brain's end left it");
 }
@@ -1564,19 +1566,20 @@ async fn cancel_and_quit_end_claude_code_and_not_the_browser_its_sign_in_opened(
         );
         assert!(lane.submit(0, Work::Login));
         let root = opened.0.with_extension("claude");
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let ready = tokio::time::timeout(Duration::from_secs(10), async {
             while !in_use(&root) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the sign-in opened its browser");
-        if !quit {
+        .is_ok();
+        if ready && !quit {
             lane.fence(1);
             assert!(lane.submit(1, Work::Status));
             assert_eq!(next(&mut lane).await.result, Ok(SIGNED_OUT));
         }
         assert!(lane.close(soon()).await);
+        assert!(ready, "the sign-in opened its browser");
         assert!(!in_use(&root), "Claude Code ended, quit: {quit}");
         assert!(opened.runs(), "the browser stays, quit: {quit}");
     }
