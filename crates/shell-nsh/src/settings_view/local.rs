@@ -531,7 +531,7 @@ fn download(
                     .child(when(active, move || {
                         view()
                             .child(super::download_bar(bar.clone(), move || {
-                                f32::from(percent().unwrap_or(0))
+                                f32::from(percent().unwrap_or(100))
                             }))
                             .child(caption(catalog().with_app(Text::OllamaKeepOpen)))
                     }))
