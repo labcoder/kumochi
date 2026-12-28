@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{BufRead, Write as _};
+use std::io::{BufRead, IsTerminal as _, Write as _};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -22,9 +22,13 @@ pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <seria
                          [<system>=<file>=<url>]...
                     write a signed update answer for Kumochi naming that version, which is
                     this checkout's, each system's file with its size and SHA-256, and the
-                    reviewed Claude models, one ID a line; the serial is higher than the
-                    published answer's; the secret key is KUMOCHI_UPDATE_KEY or, without
-                    it, the first line of standard input, as 64 lowercase hex digits
+                    reviewed Claude models, one ID a line; it names a file for both
+                    systems, or none to take that version back; the serial is one above
+                    the published answer's, or 1 for the first; the secret key is
+                    KUMOCHI_UPDATE_KEY or, without it, the first line of piped input, as
+                    64 lowercase hex digits. Build first, without the key (cargo build
+                    --locked -p xtask), and give it only to the built xtask program:
+                    cargo xtask with the key set would hand it to every build script
   update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
                          [--after <published-answer>] [--models <file>]
                          [<system>=<file>=<url>]...
@@ -34,7 +38,7 @@ pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <seria
                     it; fail unless a key of Kumochi (or of Kumochi Gate) signed it and each
                     file given is the one it names
   update-answer public
-                    print the public half of that secret key";
+                    print the public half of that secret key, given the same way";
 
 /// Names the release's secret key in the environment: the Ed25519 seed as 64 lowercase hex
 /// digits. It is never an argument, which other programs can read, and nothing prints it.
@@ -63,17 +67,23 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
 
 /// The secret key this run was given.
 fn given() -> Result<Secret<String>> {
-    secret(std::env::var_os(KEY), std::io::stdin().lock())
+    let input = std::io::stdin();
+    let piped = (!input.is_terminal()).then(|| input.lock());
+    secret(std::env::var_os(KEY), piped)
 }
 
-/// The secret key: `named`, which is [`KEY`]'s value, or without it the first line of `input`.
-fn secret(named: Option<OsString>, mut input: impl BufRead) -> Result<Secret<String>> {
+/// The secret key: `named`, which is [`KEY`]'s value, or without it the first line of `piped`,
+/// the input when it isn't a terminal. A terminal would show a key typed there, so nothing is
+/// read from one.
+fn secret(named: Option<OsString>, piped: Option<impl BufRead>) -> Result<Secret<String>> {
+    const HOW: &str = "set it for this program alone or pipe the key in; typed here it would show";
     let mut key = String::new();
     if let Some(named) = named {
         let text = named.into_string().ok();
         key = text.context("the signing key isn't text")?;
     } else {
-        let read = input.read_line(&mut key);
+        let mut piped = piped.with_context(|| format!("no {KEY}: {HOW}"))?;
+        let read = piped.read_line(&mut key);
         read.context("reading the signing key")?;
     }
     Ok(Secret::new(key.trim_end_matches(['\r', '\n']).to_owned()))
@@ -109,9 +119,9 @@ fn make_for(
         files: std::collections::BTreeMap::new(),
         claude_models: Vec::new(),
     };
-    // How many of `--after` and `--first` say what this answer follows, and whether the
-    // models were listed.
-    let (mut follows, mut listed) = (0, false);
+    // The serial each `--after` and `--first` gives this answer, and whether the models
+    // were listed.
+    let (mut follows, mut listed) = (Vec::new(), false);
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if arg == "--models" {
@@ -123,21 +133,18 @@ fn make_for(
         }
         if arg == "--after" {
             let path = rest.next().context("--after needs the published answer")?;
-            let published = read(path, identity)?.serial;
-            ensure!(
-                answer.serial > published,
-                "serial {} isn't higher than the published answer's, {published}",
-                answer.serial
-            );
+            follows.push(read(path, identity)?.serial.checked_add(1));
+            continue;
         }
-        if arg == "--after" || arg == "--first" {
-            follows += 1;
+        if arg == "--first" {
+            follows.push(Some(1));
             continue;
         }
         let mut parts = arg.splitn(3, '=');
         let (Some(system), Some(file), Some(url)) = (parts.next(), parts.next(), parts.next())
         else {
-            bail!("expected <system>=<file>=<url>, not {arg:?}");
+            // Not repeated: whatever was put here by mistake may be a secret.
+            bail!("expected <system>=<file>=<url>");
         };
         ensure!(
             rehearsal || SYSTEMS.contains(&system),
@@ -154,15 +161,26 @@ fn make_for(
             "{system} is listed twice"
         );
     }
+    // A mistyped serial can't be taken back, so it is never chosen: only checked.
+    let next = match follows.as_slice() {
+        [] if rehearsal => answer.serial,
+        [next] => next.context("no serial is left after the published answer's")?,
+        _ => bail!(
+            "an answer follows the published one, --after <published-answer>, or is the --first"
+        ),
+    };
     ensure!(
-        follows == 1 || rehearsal && follows == 0,
-        "an answer follows the published one, --after <published-answer>, or is the --first"
+        answer.serial == next,
+        "this answer's serial is {next}: one above the published answer's, or 1 for the first"
     );
     ensure!(
         rehearsal || listed,
         "a release answer needs --models <file>"
     );
-    // A withdrawal names the last good version, so it is made from that version's tag.
+    ensure!(
+        rehearsal || answer.files.is_empty() || answer.files.len() == SYSTEMS.len(),
+        "a release answer names a file for each of {SYSTEMS:?}, or none to take a version back"
+    );
     ensure!(
         rehearsal || version == env!("CARGO_PKG_VERSION"),
         "a release answer names this checkout's version, {}",
@@ -354,7 +372,8 @@ mod tests {
     #[test]
     fn the_secret_key_is_the_named_one_or_else_the_first_line_of_the_input() {
         let read = |named: Option<&str>| {
-            let secret = secret(named.map(OsString::from), "first\r\nsecond\n".as_bytes());
+            let piped = Some("first\r\nsecond\n".as_bytes());
+            let secret = secret(named.map(OsString::from), piped);
             secret.expect("read").expose().clone()
         };
         assert_eq!(read(Some("named")), "named");
@@ -362,10 +381,23 @@ mod tests {
         assert_eq!(read(None), "first");
     }
 
+    /// A key typed at a terminal would show on the screen and stay in its scrollback. So
+    /// without the variable an input that isn't piped is never read: the run stops and says
+    /// how a key is given. With the variable the terminal isn't asked either.
+    #[test]
+    fn no_key_is_read_from_a_terminal() {
+        let terminal = None::<&[u8]>;
+        let stopped = secret(None, terminal).expect_err("nothing was piped");
+        let said = format!("{stopped:#}");
+        assert!(said.contains(KEY) && said.contains("pipe"), "{said}");
+        let named = secret(Some("named".into()), terminal).expect("named");
+        assert_eq!(named.expose(), "named");
+    }
+
     /// A release answer is made only with everything publishing needs: this checkout's
-    /// version, a serial above the published answer's, which a key of Kumochi signed, or
-    /// `--first`, the model list, only Kumochi's systems, and a key of Kumochi. A refusal
-    /// writes nothing and never repeats the key.
+    /// version, the serial after the published answer's, which a key of Kumochi signed, or 1
+    /// with `--first`, the model list, a file for both of Kumochi's systems or for none, and
+    /// a key of Kumochi. A refusal writes nothing and never repeats the key.
     #[test]
     fn a_release_answer_needs_what_publishing_needs_and_a_key_of_kumochi() {
         let dir = scratch::dir("update-answer-release");
@@ -389,12 +421,14 @@ mod tests {
         let begun = [[&first, version, "1", NOTES].as_slice(), &models].concat();
         let begun = [begun.as_slice(), &["--first", &windows, &mac]].concat();
         make(MADE_UP[0], &kumochi, &begun).expect("the first answer");
-        let next = [&second, version, "2", NOTES, "--after", &first, &windows];
+        let next = [
+            &second, version, "2", NOTES, "--after", &first, &mac, &windows,
+        ];
         let next = [next.as_slice(), &models].concat();
         make(MADE_UP[1], &kumochi, &next).expect("the spare key signs the next");
         let taken = read(&second, &kumochi).expect("opens");
         assert_eq!((taken.product.as_str(), taken.serial), ("Kumochi", 2));
-        assert!(taken.claude_models.is_empty() && taken.files.len() == 1);
+        assert!(taken.claude_models.is_empty() && taken.files.len() == 2);
         let rehearsed = ["--rehearsal", &gate, "1.0.0", "2", NOTES];
         make(MADE_UP[0], &kumochi, &rehearsed).expect("a rehearsal needs none of it");
 
@@ -411,13 +445,13 @@ mod tests {
         let after = ["--after", second.as_str()];
         let full = [after.as_slice(), &models].concat();
         let with = |more| and(&full, more);
+        let unkeyed = [["--first"].as_slice(), &models].concat();
         for (why, head, tail) in [
             ("another version", [&third, "9.9.9", "3"], with(&[])),
-            (
-                "a serial that isn't higher",
-                [&third, version, "2"],
-                with(&[]),
-            ),
+            ("the same serial", [&third, version, "2"], with(&[])),
+            ("a serial too far", [&third, version, "4"], with(&[])),
+            ("a first answer that isn't 1", new, unkeyed.clone()),
+            ("a file for one system only", new, with(&[&windows])),
             ("an answer that exists", [&first, version, "3"], with(&[])),
             ("both --after and --first", new, with(&["--first"])),
             ("a system Kumochi doesn't have", new, with(&[&linux])),
@@ -438,30 +472,15 @@ mod tests {
         ] {
             refused(why, MADE_UP[0], &kumochi, head, &tail);
         }
-        refused(
-            "a key that isn't Kumochi's",
-            &[b'7'; 64],
-            &kumochi,
-            new,
-            &full,
-        );
+        refused("an unknown key", &[b'7'; 64], &kumochi, new, &full);
         refused("a key that isn't one", &[b'Z'; 64], &kumochi, new, &full);
-        let unkeyed = [["--first"].as_slice(), &models].concat();
-        let release = &ProductIdentity::RELEASE;
-        refused(
-            "Kumochi before it has keys",
-            MADE_UP[0],
-            release,
-            new,
-            &unkeyed,
-        );
-        assert_eq!(
-            read(&first, &kumochi).expect("opens").serial,
-            1,
-            "unchanged"
-        );
+        let (release, one) = (&ProductIdentity::RELEASE, [&third, version, "1"]);
+        refused("Kumochi without keys", MADE_UP[0], release, one, &unkeyed);
+        let kept = read(&first, &kumochi).expect("opens");
+        assert_eq!(kept.serial, 1, "unchanged");
         let good = [new.as_slice(), &[NOTES], &full].concat();
-        make(MADE_UP[0], &kumochi, &good).expect("and with all of it the third is made");
+        make(MADE_UP[0], &kumochi, &good).expect("the third, which takes a version back");
+        assert!(read(&third, &kumochi).expect("opens").files.is_empty());
     }
 
     #[test]
@@ -554,7 +573,10 @@ mod tests {
             run_with(&[rehearsal.as_slice(), after.as_slice()].concat())
         };
         follows("5").expect("a rehearsal may follow a rehearsal answer");
-        assert!(follows("4").is_err(), "only with a higher serial");
+        assert!(
+            follows("4").is_err() && follows("6").is_err(),
+            "only as the next serial"
+        );
 
         fs::write(&setup, b"hullo").expect("another file of the same size");
         assert!(run_with(&["check", "--rehearsal", &answer, "1.0.0-beta.1", &on_file]).is_err());

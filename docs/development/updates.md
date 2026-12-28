@@ -346,30 +346,55 @@ cargo xtask update-answer public
 signs, reads its own answer back as a copy would and writes it as a new file. It prints one
 line, `<new-file>: Kumochi <version> serial <n>`. It refuses an address that isn't `https://`
 with a host, a system listed twice, an answer over 64 KiB and an output that exists, and a
-refusal writes nothing. It makes no network call: fetching the published answer and seeing
-that each file can be reached are the release workflow's.
+refusal writes nothing.
 
 **An answer for Kumochi** needs more, because every installed copy acts on it:
 
-- `<version>` is the version of the checkout the task runs from, prerelease part included. An
-  answer that takes a version back names the last good one, so it is made from that
-  version's tag.
-- `<serial>` is higher than the serial of `--after <published-answer>`, the answer copies
-  fetch now, which a key of Kumochi must have signed. `--first` stands for it only when
-  nothing was published yet.
+- `<version>` is the version of the checkout the task runs from, prerelease part included.
+- `<serial>` is one above the serial of `--after <published-answer>`, the answer copies fetch
+  now, which a key of Kumochi must have signed. With `--first` it is 1. A serial that went
+  out can't be taken back, so the task never accepts another one.
 - `--models <file>` is always given. The file may be empty.
-- `<system>` is `windows-x86_64` or `macos-aarch64`.
+- `<system>` is `windows-x86_64` or `macos-aarch64`, and the answer names a file for both or
+  for neither, so a system that was forgotten isn't signed without a word.
+
+**Taking a version back** is an answer made from `main` with that version's own number, the
+next serial, today's model list and no file. No copy is offered anything then, and a copy
+that had downloaded the version removes the download. It stops the version from spreading;
+copies already on it stay there until a higher version is out.
 
 **The secret key** is the Ed25519 seed as 64 lowercase hex digits, in `KUMOCHI_UPDATE_KEY` or,
-when that isn't set, on the first line of standard input. It is never an argument, which other
+when that isn't set, on the first line of piped input. It is never an argument, which other
 programs on the computer can read, and the task never prints it or repeats it in an error.
+Without the variable the task reads no terminal, which would show a typed key and keep it
+in its scrollback: it stops and says so. A variable that is set wins over piped input, also
+when it is empty.
+
+`cargo xtask` builds before it runs, and a build passes its environment to every build script
+and macro. So a real key is never given to `cargo`: the task is built first, without the key,
+and only the built program gets it.
+
+```console
+cargo build --locked -p xtask
+read -rs KEY; printf '%s\n' "$KEY" | target/debug/xtask update-answer public; unset KEY
+```
+
+A workflow does the same in two steps, with the variable set only in the second, which runs
+`target/debug/xtask update-answer make …` and compiles nothing.
+
 `public` prints the public half of that key, as `constants.rs` lists an update key. Either of
 Kumochi's keys signs, and the task doesn't know which is in use. An answer signed with any
 other key is refused before it is written, since no copy would take it; until Kumochi's keys
 are compiled in, that is every key.
 
+**What the task doesn't check** is the release workflow's. It makes no network call and
+doesn't look into a file. The workflow reads the published answer from the `updates` branch
+at a commit, not through the address, and never falls back to `--first` when that fails. It
+sees that each file can be reached, is the build for its system with the answer's version
+inside, is no larger than a copy downloads, and is on a host the copies accept.
+
 With `--rehearsal` the answer is for `Kumochi Gate`, signed with the first stand-in key, and
-only the first paragraph's rules apply. `--after` works there too.
+only the first paragraph's rules apply. `--after` works there too, with the next serial.
 
 `check` reads an answer as a fresh profile would: for Kumochi, or for Kumochi Gate with
 `--rehearsal`. It prints the version, the serial, the number of models and, for each system,
