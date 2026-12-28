@@ -851,6 +851,7 @@ fn a_segment_without_text_leaves_the_state_on_the_card() {
 #[test]
 fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
     const LINE: &str = "Look here.";
+    const NO_ANNOUNCEMENTS: [&str; 0] = [];
     for held in [false, true] {
         let now = Instant::now();
         let ready = if held {
@@ -878,10 +879,10 @@ fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
                 .map(|shown| shown.part(0).0.to_owned())
         };
         assert_eq!(chat(&spoken).as_deref(), Some(""));
-        assert_eq!(spoken.after(0).said(), []);
+        assert_eq!(spoken.after(0).said(), NO_ANNOUNCEMENTS);
         let heard = spoken.reaches(level(Some(0), None), 0);
         assert_eq!(chat(&spoken).as_deref(), Some(LINE));
-        assert_eq!(heard.said(), []);
+        assert_eq!(heard.said(), NO_ANNOUNCEMENTS);
         if held {
             assert!(
                 spoken.words().is_some(),
@@ -893,7 +894,7 @@ fn a_drawing_sentence_shows_in_chat_but_only_a_hold_writes_it_on_the_peek() {
                 "status wins when both won't fit"
             );
             let (_, written) = spoken.written();
-            assert_eq!(written.said(), []);
+            assert_eq!(written.said(), NO_ANNOUNCEMENTS);
             assert_eq!(spoken.words(), Some(LINE));
         } else {
             assert!(spoken.words().is_none());
