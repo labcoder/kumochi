@@ -1652,6 +1652,20 @@ fn an_ended_host_cannot_reopen_from_its_old_hold_line() {
 }
 
 #[test]
+fn a_stationary_cursor_read_after_key_up_keeps_the_picture_without_ink() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let edge = Instant::now();
+    let read = edge + Duration::from_micros(50);
+    rig.tick_at([100, 100], read);
+    assert!(matches!(
+        rig.drawings
+            .freeze_line(GestureId(1), PhysicalPoint([100, 100]), edge, read),
+        Freeze::Empty(_)
+    ));
+}
+
+#[test]
 fn key_up_processed_at_its_receipt_deadline_does_not_start_another_wait() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);

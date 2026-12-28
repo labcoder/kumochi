@@ -1451,9 +1451,10 @@ flowchart LR
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
   it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
   and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
-  before the End event. If a cursor read completed at or after that edge, or the budget already
-  ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
-  frozen receipt can start cover. `Watch::display_at` selects the
+  before the End event. An empty trail needs no paint receipt: even after a late cursor read it
+  goes straight to cover without ink. With any points, a read completed at or after key-up
+  makes the hold voice-only. On the primary display, only a matching frozen receipt within
+  the budget can start cover for that trail. `Watch::display_at` selects the
   display under key-up, never the nearest one; its bounds and scale are checked through cover
   and watch. A stable secondary receives a picture without the primary trail. If a primary frame
   is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
