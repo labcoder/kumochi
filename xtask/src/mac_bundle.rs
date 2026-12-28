@@ -221,14 +221,17 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         build(Some(SPEECH_LIBRARIES), Mode::Beta)?;
         return Ok(());
     }
-    let args = parse(args)?;
+    bundle(&parse(args)?)
+}
+
+fn bundle(args: &Args) -> Result<()> {
     let (product, ids) = args.mode.edition();
     let [shell, brain] = roles(
         &ids,
         load_profile(&args.shell_profile, "shell")?,
         load_profile(&args.brain_profile, "brain")?,
     );
-    let checked = || check_pair([&shell, &brain], &args, ids.instance_group);
+    let checked = || check_pair([&shell, &brain], args, ids.instance_group);
     checked()?;
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
     let notary = notarize::profile();
