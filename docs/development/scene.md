@@ -3017,7 +3017,7 @@ only when the brain says the setting is off. A display placed again after the fi
 | `screen_run` | `run_state` (`link.rs`) | The first `RunState` whose origin is the watched hold |
 | `run_ended` | After `run_state` and after `RunEnd` | Once, when `Runs::take_ended` gives the run whose terminal state and `RunEnd` are both in |
 | `screen_off` | `save_show_screen(false)`; `ScreenHolds::Off(TurnedOff)` | The box is unchecked, saved or not; the brain says the setting is off |
-| `marks_skipped` | The dock's screen line | "Marks skipped: your screen changed", only while the answer on screen is the skipped run's and no "Screen not included" line shows |
+| `marks_skipped` | The dock's screen line | "Marks skipped: your screen may have changed", only while the answer on screen is the skipped run's and no "Screen not included" line shows |
 
 After a report the scene watchdog is set to the presenter's deadline again, since a release, a
 name, a drop and an end each move the watch's limit. A report that cleared nothing leaves the

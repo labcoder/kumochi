@@ -118,6 +118,30 @@ fn failed(segment: u32, error: TtsError) -> TtsEvent {
 }
 
 #[tokio::test]
+async fn a_refused_load_says_whether_a_file_or_its_path_was_refused() {
+    for (refusal, event) in [
+        (NativeError::Pin, LoadEvent::Corrupt),
+        (NativeError::ModelPath, LoadEvent::ModelPath),
+        (NativeError::Create, LoadEvent::Failed),
+    ] {
+        let (speech, mut requests) = SpeechHandle::detached();
+        let worker = SpeechWorker {
+            speech,
+            natives: PathBuf::new(),
+        };
+        let answer = async {
+            let (_, answer) = requests.recv().await.expect("the load");
+            answer
+                .send(Ok((SpeechReply::Failed(refusal), Generation(0))))
+                .ok();
+        };
+        let exchange = async { tokio::join!(worker.load(PathBuf::new()), answer) };
+        let (loaded, ()) = timeout(WAIT, exchange).await.expect("an answer in time");
+        assert_eq!(loaded, Err(event), "{event:?}");
+    }
+}
+
+#[tokio::test]
 async fn only_the_first_piece_loses_quiet_before_the_first_words_lead() {
     let mut rig = rig();
     let line = format!("{}, al final.", "a".repeat(150));
