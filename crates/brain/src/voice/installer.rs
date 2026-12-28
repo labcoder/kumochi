@@ -230,9 +230,6 @@ impl Installer {
     /// The state at brain start, with no network. `whole` says every file of a part has its
     /// size, and `available` that its handle started. `stuck` names the removals whose folders
     /// couldn't be deleted; any other `Removing` part has its `RemoveDone` write queued.
-    /// shortcut: the English voice still loads a changed file of the right size until the next
-    /// install re-hashes it, because only the speech worker's loaders hash at each load; check
-    /// it in `Phonon::load` once that added load time is measured.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the committed input residency choice"

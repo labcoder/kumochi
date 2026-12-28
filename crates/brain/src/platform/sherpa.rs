@@ -34,8 +34,7 @@ use self::abi::{
 };
 #[cfg(any(not(windows), test))]
 use super::library::{Library, RawExport};
-use super::library::{PinError, check_pin};
-use super::{ModelFiles, Untrusted};
+use super::{ModelFiles, Unpinned, Untrusted};
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) use super::speech_fixture::Models;
@@ -425,24 +424,14 @@ impl Drop for ResultGuard<'_> {
     }
 }
 
-/// Opens `names` in `models` and checks each against its pin through the handle that's then held
-/// until the engine made from it drops. On Windows that handle keeps the file from being changed;
-/// on the Mac it can't (see `platform::model_files`). A name without a pin is refused, and a
-/// refused file is left as it is.
+/// [`ModelFiles::pinned`], with its refusals in the speech worker's words.
 fn pinned(models: &Path, names: &[&str], pins: &[&ModelFile]) -> Result<ModelFiles, NativeError> {
-    let mut held = ModelFiles::open(models, names).map_err(|error| match error {
-        Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
-        error => untrusted(error),
-    })?;
-    for (name, file) in names.iter().zip(&mut held.files) {
-        let pin = pins.iter().find(|pin| pin.name == *name);
-        let pin = pin.ok_or(NativeError::Pin)?;
-        check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
-            PinError::Mismatch => NativeError::Pin,
-            PinError::Io => NativeError::Load,
-        })?;
-    }
-    Ok(held)
+    ModelFiles::pinned(models, names, pins).map_err(|error| match error {
+        Unpinned::Path(Untrusted::Reparse | Untrusted::Unsafe) => NativeError::ModelPath,
+        Unpinned::Path(error) => untrusted(error),
+        Unpinned::Changed => NativeError::Pin,
+        Unpinned::Io => NativeError::Load,
+    })
 }
 
 fn untrusted(error: Untrusted) -> NativeError {

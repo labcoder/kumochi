@@ -17,12 +17,14 @@ use ptts::preprocess::Lang;
 use ptts::synth::{DeviceKind, Quant, SpeechStream, Synth};
 use xn::threadpool::PoolConfig;
 
-use crate::platform::ModelFiles;
+use kumochi_protocol::voice::VoicePart;
+
+use crate::platform::{ModelFiles, Unpinned, Untrusted};
 
 use super::TtsError;
 use super::{CONFIG, Engine, SAMPLE_RATE, TOKENIZER, VOICE, WEIGHTS};
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 const POOL_WIDTH: usize = 8;
@@ -84,14 +86,13 @@ pub(super) struct Phonon {
 
 impl Phonon {
     pub(super) fn load(dir: &Path) -> Result<Self, TtsError> {
-        let models = ModelFiles::open(dir, &[CONFIG, WEIGHTS, TOKENIZER, VOICE]).map_err(
-            |error| match error {
-                crate::platform::Untrusted::Reparse | crate::platform::Untrusted::Unsafe => {
-                    TtsError::ModelPath
-                }
-                _ => TtsError::Load,
-            },
-        )?;
+        let pins: Vec<_> = VoicePart::SpokenReplies.files().collect();
+        let names = [CONFIG, WEIGHTS, TOKENIZER, VOICE];
+        let models = ModelFiles::pinned(dir, &names, &pins).map_err(|error| match error {
+            Unpinned::Path(Untrusted::Reparse | Untrusted::Unsafe) => TtsError::ModelPath,
+            Unpinned::Changed => TtsError::Corrupt,
+            Unpinned::Path(_) | Unpinned::Io => TtsError::Load,
+        })?;
         pool()?;
         let config = read_config(dir.join(CONFIG)).map_err(|_| TtsError::Load)?;
         let synth = Synth::builder(config, dir.join(WEIGHTS), Lang::En)

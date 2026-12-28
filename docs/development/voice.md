@@ -565,16 +565,16 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   On both Windows and Mac, install and repair check size and SHA-256. Every load of Parakeet
-   and Supertonic checks them again: at start, after an install, on the hold that follows an idle
-   unload or turning Hold to talk back on, and on the reload after a lost worker. The worker
-   hashes the part's files through the handles it then keeps until unload, before the model
-   reader gets their paths. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
+   On both Windows and Mac, install and repair check size and SHA-256. Every load of Parakeet,
+   Phonon and Supertonic checks them again (`platform::ModelFiles::pinned`): at start, after an
+   install, on the hold that follows an idle unload or turning Hold to talk back on, and on the
+   reload after a lost worker. The loader hashes the part's files through the handles it then
+   keeps until unload, before the model reader gets their paths. That adds time to each load,
+   most on older processors. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
    `installed` as recorded, and is left in place; Retry replaces it. On Windows those handles
    deny writers until unload. On the Mac a descriptor holds a file, not its name, so
    `platform::model_files`' shortcut stays: this user could rewrite the held file, or swap a
-   checked name before the reader opens it. English spoken replies (Phonon) are checked at
-   install and repair only: a file of the right size changed later still reaches its reader.
+   checked name before the reader opens it.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
@@ -1288,7 +1288,7 @@ the ask is the caller's own counter, and send one `LoadReport { ask, event }` pe
 | `Loaded` | the load (with its warm-up) finished and the ask is still the wanted one |
 | `Discarded` | the load finished after its unload or a newer ask; sent once the model is freed in the owner thread |
 | `Failed` | the load failed and its resources have been released |
-| `Corrupt` | speech input and Supertonic: a model file missed its pin, so nothing read it, and the handles have been released |
+| `Corrupt` | a model file missed its pin, so nothing read it, and the handles have been released |
 | `Unloaded` | the ask's model is freed, or the owner never had that ask |
 | `Lost` | speech input only: its worker's exit is confirmed, or its load was definitively never dispatched |
 

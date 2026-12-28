@@ -28,7 +28,21 @@
 use std::fs::File;
 use std::path::Path;
 
+use kumochi_protocol::voice::ModelFile;
+
+use super::library::{PinError, check_pin};
 use super::{Untrusted, hold_model_chain, model_file, validate_model_path};
+
+/// Why [`ModelFiles::pinned`] refused. It names a kind only, never a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpinned {
+    /// The folder or a file was refused before anything was read.
+    Path(Untrusted),
+    /// A file's size or SHA-256 differs from its pin, or its name has none.
+    Changed,
+    /// A file couldn't be read.
+    Io,
+}
 
 /// Files in a part folder, each held against writers, deleters and renames, after the folder's
 /// path is checked and every folder on it from the root is held open. On Windows a folder with an
@@ -56,6 +70,27 @@ impl ModelFiles {
             _parents: parents,
             ..Self::open_inside(dir, names)?
         })
+    }
+
+    /// Opens `names` in `dir` and checks each against its pin through the handle that's then held
+    /// until the engine made from it drops. On Windows that handle keeps the file from being
+    /// changed; on the Mac it can't (see the module's shortcut). A name without a pin is refused,
+    /// and a refused file is left as it is.
+    pub(crate) fn pinned(
+        dir: &Path,
+        names: &[&str],
+        pins: &[&ModelFile],
+    ) -> Result<Self, Unpinned> {
+        let mut held = Self::open(dir, names).map_err(Unpinned::Path)?;
+        for (name, file) in names.iter().zip(&mut held.files) {
+            let pin = pins.iter().find(|pin| pin.name == *name);
+            let pin = pin.ok_or(Unpinned::Changed)?;
+            check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
+                PinError::Mismatch => Unpinned::Changed,
+                PinError::Io => Unpinned::Io,
+            })?;
+        }
+        Ok(held)
     }
 
     /// The files alone, for the GPU voice's worker: it can't open the folders above its part from
