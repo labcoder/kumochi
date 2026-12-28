@@ -166,15 +166,20 @@ fn overflowed(
     if compact_at == 0 {
         return Ok(true);
     }
-    let (items, stopped) = snapshot.newest(thread, Reader::Cloud, after, BOUND)?;
+    let (mut items, stopped) = snapshot.newest(thread, Reader::Cloud, after, BOUND)?;
     if stopped {
         return Ok(true);
     }
     let tuning = snapshot.tuning();
     let mut notes = snapshot.notes(thread, after, tuning.notes)?;
     let mut window = HistoryWindow::new(tuning.raw_runs, compact_at);
-    for segment in items.chunk_by(|a, b| a.run == b.run).rev() {
+    for segment in items.chunk_by_mut(|a, b| a.run == b.run).rev() {
         snapshot.check()?;
+        for item in segment.iter_mut() {
+            if let Body::Result { output, .. } = &mut item.body {
+                crate::drawing::CallEnd::omit_live_screen_note(output);
+            }
+        }
         let rendered = earlier(
             snapshot,
             run,

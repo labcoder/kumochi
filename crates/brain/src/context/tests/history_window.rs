@@ -37,6 +37,63 @@ fn a_native_round_fills_only_its_own_connections_window_and_never_enters_the_sum
 }
 
 #[test]
+fn summary_sizing_counts_the_replayed_draw_result_without_its_live_screen_hint() {
+    let mut world = world("history-screen");
+    let main = world.main;
+    let first = world.start("mark");
+    let route = Route::chatgpt(7);
+    let draw = json!({
+        "type": "function_call", "id": "fc_d", "call_id": "d", "name": "draw",
+        "arguments": r#"{"records":[]}"#,
+    });
+    let changed = crate::drawing::tests::screen::CHANGED;
+    let result = crate::dispatch::ToolOutput::Text(format!("drawn: []; stopped: {changed}"));
+    world
+        .store
+        .append_round(
+            (main, first),
+            route,
+            None,
+            &[Opaque::new(draw.to_string().into_bytes()).unwrap()],
+            &[(call("d"), result)],
+        )
+        .unwrap();
+    world.store.end_run(main, first, &[], RunEnd::Done).unwrap();
+    let (_, next) = world.run(Some(main), "next", None);
+    let run = snapshot(Origin::Kumo, None);
+    let picture = PictureRecipient {
+        route,
+        model: run.choice.as_ref().unwrap().model.clone(),
+    };
+    let reader = Connection::open(world.scratch.db()).unwrap();
+    let built = build(
+        Snapshot::begin(&reader).unwrap(),
+        &run,
+        Turn {
+            thread: main,
+            run: next,
+            local_time: TIME,
+            picture: Some(&picture),
+            key_results: &[],
+        },
+        Supplied::default(),
+        BOUND,
+    )
+    .unwrap();
+    let (_, replay) = built.request.input.split_last().unwrap();
+    assert!(
+        matches!(replay.last(), Some(InputItem::FunctionOutput { output, .. })
+        if output == "drawn: []; stopped: surface: drawing.ScreenChanged")
+    );
+    let tokens = u64::try_from(replay.iter().map(item_bytes).sum::<usize>().div_ceil(4)).unwrap();
+    world.runs(main, 6, 4);
+    let read = Snapshot::begin(&reader).unwrap();
+    let job = |limit| compaction(&read, &run, main, limit, Some(&picture)).unwrap();
+    assert!(job(tokens).is_none());
+    assert!(job(tokens - 1).is_some());
+}
+
+#[test]
 fn replay_and_summary_meet_at_the_same_escaped_byte() {
     for (extra, over) in [("", false), ("x", true)] {
         let mut world = world("history-cut");
