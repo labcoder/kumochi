@@ -5334,6 +5334,11 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+The Windows UI dispatcher carries Apache-2.0 code from
+[NativeShell #8146](https://github.com/longbridge/nsh/pull/8146), commit
+`692120a6a4797e39db77914f115ef2df8d175f1a`. Work stays in an owned FIFO for each
+dispatcher window; its messages carry only a wake, and callbacks run after the queue lock is released.
+
 The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
 one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
 The device is thread-safe; no immediate context crosses threads. The worker sends the device
