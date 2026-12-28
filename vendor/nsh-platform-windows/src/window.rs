@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; which window is active (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; which window is active; wake-only UI dispatch (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -20,9 +20,10 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -252,6 +253,8 @@ fn register_classes() {
             Some(hinstance),
             None,
         ) {
+            let stale = calls().remove(&(hwnd.0 as isize));
+            drop(stale);
             DISPATCHER.with(|d| d.set(hwnd.0 as isize));
         }
     }
@@ -1070,23 +1073,44 @@ impl UiThread {
         if self.0 == 0 {
             return;
         }
-        let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
-        let raw = Box::into_raw(boxed);
-        // SAFETY: the dispatcher takes ownership of `raw` when it gets the
-        // message; if posting fails it is freed here.
-        unsafe {
-            if PostMessageW(
+        let mut calls = calls();
+        let queue = calls.entry(self.0).or_default();
+        queue.push_back(Box::new(f));
+        // Posting under the lock makes the last closure this one if the post fails.
+        // SAFETY: a plain post; it does not invoke the window procedure.
+        let result = unsafe {
+            PostMessageW(
                 Some(HWND(self.0 as *mut _)),
                 WM_NSH_CALL,
                 WPARAM(0),
-                LPARAM(raw as isize),
+                LPARAM(0),
             )
-            .is_err()
-            {
-                drop(Box::from_raw(raw));
-            }
-        }
+        };
+        let failed = if result.is_err() {
+            queue.pop_back()
+        } else {
+            None
+        };
+        drop(calls);
+        drop(failed);
     }
+}
+
+type Call = Box<dyn FnOnce() + Send>;
+
+static CALLS: LazyLock<Mutex<HashMap<isize, VecDeque<Call>>>> = LazyLock::new(Default::default);
+
+fn calls() -> MutexGuard<'static, HashMap<isize, VecDeque<Call>>> {
+    CALLS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn take_call(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Call> {
+    if wparam.0 != 0 || lparam.0 != 0 {
+        return None;
+    }
+    calls()
+        .get_mut(&(hwnd.0 as isize))
+        .and_then(VecDeque::pop_front)
 }
 
 unsafe extern "system" fn dispatch_proc(
@@ -1096,9 +1120,9 @@ unsafe extern "system" fn dispatch_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NSH_CALL {
-        // SAFETY: `UiThread::invoke` posted a leaked box of this type.
-        let f = unsafe { Box::from_raw(lparam.0 as *mut Box<dyn FnOnce() + Send>) };
-        f();
+        if let Some(call) = take_call(hwnd, wparam, lparam) {
+            call();
+        }
         return LRESULT(0);
     }
     // SAFETY: default handling.
@@ -3108,6 +3132,52 @@ mod tests {
     use crate::text_input::sensitive::tests::pump::{
         char_queued, drain_messages, next_message, post_key, pump_for, translate_and_dispatch,
     };
+
+    #[test]
+    fn dispatcher_posts_only_wakes_and_runs_waiting_work_once_in_order() {
+        use std::sync::Mutex;
+
+        let ui = UiThread::current();
+        let hwnd = HWND(ui.0 as *mut _);
+        assert!(!hwnd.is_invalid());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let worker = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let first = Arc::clone(&worker);
+            ui.invoke(move || {
+                first.lock().unwrap().push(1);
+                ui.invoke(move || first.lock().unwrap().push(3));
+            });
+            ui.invoke(move || worker.lock().unwrap().push(2));
+        })
+        .join()
+        .unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(take_call(hwnd, WPARAM(1), LPARAM(0)).is_none());
+        assert!(take_call(hwnd, WPARAM(0), LPARAM(1)).is_none());
+
+        let next = || {
+            let mut msg = MSG::default();
+            // SAFETY: reads only this test thread's message-only dispatcher's wakes.
+            unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_NSH_CALL, WM_NSH_CALL, PM_REMOVE) }
+                .as_bool()
+                .then_some(msg)
+        };
+        let mut only_wakes = true;
+        for expected in 1..=3 {
+            let msg = next().expect("a wake posted by invoke");
+            only_wakes &= msg.wParam.0 == 0 && msg.lParam.0 == 0;
+            // SAFETY: this unchanged message was posted by invoke to this test's dispatcher.
+            unsafe { DispatchMessageW(&msg) };
+            assert_eq!(*seen.lock().unwrap(), (1..=expected).collect::<Vec<_>>());
+        }
+        assert!(next().is_none());
+        assert!(take_call(hwnd, WPARAM(0), LPARAM(0)).is_none());
+        assert!(
+            only_wakes,
+            "the dispatcher must not put work in a wake message"
+        );
+    }
 
     fn apply(surface: &Rc<Surface>, items: &[nsh_core::MountItem]) {
         for item in items {
