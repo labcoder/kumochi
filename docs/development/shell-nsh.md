@@ -715,10 +715,10 @@ UI thread. Missing documents aren't offered, so a loose build with no packaged d
 such list; a failed open says so until the next press or visit. What's new and the update
 row wait for updates.
 
-`constants::REPORTS_ENABLED` keeps Report a problem and its fallback off until the mailbox
-is live. When enabled, About gives `open_url` a `mailto:` link to `constants::SUPPORT_ADDRESS`
-only on a press. The subject and body are percent-encoded separately. Copy details uses
-the same plain text: two questions, `BUILD_ID`, OS name and version, and architecture.
+`constants::REPORTS_ENABLED` turns Report a problem and its fallback on, in every build.
+About gives `open_url` a `mailto:` link to `constants::SUPPORT_ADDRESS` only on a press.
+The subject and body are percent-encoded separately. Copy details uses the same plain
+text: two questions, `BUILD_ID`, OS name and version, and architecture.
 Both copy actions stay available even after a successful open: the mail app might have no
 account. Open folder uses Privacy's existing press and failure state. The draft reads no
 record, names no file and has no attachment. The mail app may sync the draft before Send.
