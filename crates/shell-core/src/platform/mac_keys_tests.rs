@@ -146,8 +146,9 @@ fn opens(events: &[Event]) -> bool {
 fn no_input_and_unchanged_flags_mean_nothing() {
     assert_eq!(run(&[], false), []);
     assert_eq!(
-        decode(Flags(CTRL), changed(59, CTRL), false),
-        ([None; 4], Flags(CTRL))
+        decode(Flags(OPT), changed(59, OPT), false),
+        ([None; 4], Flags(OPT)),
+        "a chord key that reads up and stays up"
     );
 }
 
@@ -179,14 +180,72 @@ fn the_next_event_repairs_a_missed_flags_change() {
         decode(Flags(CTRL | OPT), pressed(0, 0), false),
         (
             [
-                Some(edge(Key::ChordFirst, Edge::Up)),
-                Some(edge(Key::ChordSecond, Edge::Up)),
+                Some(Event::Reset),
                 Some(edge(other(0), Edge::Down)),
+                None,
                 None
             ],
             Flags(0)
         ),
-        "a key's flags end both missed releases before the key"
+        "a key's flags show both releases were missed, which resets before the key"
+    );
+}
+
+/// One event is one key's edge. A chord key that reads up in another key's event, or goes down
+/// again while it reads down, lost its release: nothing heard when it rose, so the keys reset
+/// where a release would send a hold. Mutations: take any cleared bit for a release; ignore a
+/// chord key's event that changes no bit; count a posted event.
+#[test]
+fn a_release_nothing_heard_resets_and_a_keys_own_release_is_an_edge() {
+    let held = Flags(CTRL | OPT);
+    for (raw, events, kept, why) in [
+        (
+            changed(58, 0),
+            vec![Event::Reset],
+            0,
+            "Option's release shows Control up too",
+        ),
+        (
+            changed(60, OPT | 0x4),
+            vec![Event::Reset, edge(other(60), Edge::Down)],
+            OPT | 0x4,
+            "right Shift's press shows Control up",
+        ),
+        (
+            changed(59, CTRL | OPT),
+            vec![Event::Reset],
+            CTRL | OPT,
+            "Control goes down while it reads down",
+        ),
+        (
+            changed(59, OPT),
+            vec![edge(Key::ChordFirst, Edge::Up)],
+            OPT,
+            "Control's own release",
+        ),
+        (
+            Raw::FlagsChanged {
+                keycode: 59,
+                flags: Flags(0),
+                posted: true,
+            },
+            vec![],
+            CTRL | OPT,
+            "a posted Control says nothing of the keyboard's",
+        ),
+    ] {
+        let (decoded, flags) = decode(held, raw, false);
+        let decoded: Vec<Event> = decoded.into_iter().flatten().collect();
+        assert_eq!((decoded, flags), (events, Flags(kept)), "{why}");
+    }
+    let (_, one_up) = decode(held, changed(59, OPT), false);
+    assert_eq!(
+        decode(one_up, changed(58, 0), false),
+        (
+            [Some(edge(Key::ChordSecond, Edge::Up)), None, None, None],
+            Flags(0)
+        ),
+        "both keys coming up, one event each, are two releases"
     );
 }
 
