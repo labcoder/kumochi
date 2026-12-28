@@ -453,10 +453,11 @@ sequenceDiagram
   the exact announced output generation and segment only for speech-start steps. Revocation
   after reservation leaves no promise; a stopped but unrevoked producer still announces the
   segment and owes an empty final. Narrated `now`/`after` steps and ordinary text are `Plain`.
-  If nonblank `say` gets no reservation, the successful step receipt puts the line ahead of
-  later text in the live reply and in the attempt's unflushed buffer. Chat history reads the
-  saved reply; replaying a drawing doesn't emit it again. An assigned segment that later fails
-  isn't written as a new Chat line.
+  A successful step receipt puts its nonblank `say` ahead of later text in the live reply and
+  in the current attempt's unflushed buffer, even if the scene retired before the receipt. The
+  reserved segment carries that text range, so it reveals the same line when its sound starts,
+  or Chat reveals it without audio on failure. Chat history reads the saved reply; neither a
+  speech receipt nor replaying a drawing adds another line.
 - **A closed text item behind held text.** While a step's write holds the run's text, a
   `TextClosed` travels behind it on the same queue: it closes the held text of its own
   attempt, or waits as an empty closed entry even at the queue limit. Text after it starts a
@@ -464,11 +465,10 @@ sequenceDiagram
   tail. If Stop or shell loss ends the run first, settlement keeps the accepted text and its
   paragraph breaks in history without sending late chat, speech or a pending `say`. A stale
   attempt's close is dropped with its text.
-- **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
-  text after its call, so later requests replay it. A reserved say lives only in the call's
-  arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
-  says aren't replayed. When a clean draw-only round ends the run, the says are its closing
-  words (runs.md, "The tool loop").
+- **What history keeps of says.** A committed say is stored as assistant narration with its call
+  identity if it has one. Requests that can read the turn replay the text even if the call's arguments
+  weren't kept or the call can't replay. A clean draw-only round ends with those says as its
+  closing words (runs.md, "The tool loop").
 - **Drawing timing.** The presenter doesn't estimate narration time for any step, assigned or
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech

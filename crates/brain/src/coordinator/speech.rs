@@ -466,11 +466,7 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
     let rate = run.reply.as_ref().map_or(0, Reply::rate);
     for speech in out {
         match &speech {
-            Speech::Queued {
-                segment,
-                step: None,
-                ..
-            } => segment_hint(run, *segment, effects),
+            Speech::Queued { segment, .. } => segment_hint(run, *segment, effects),
             Speech::Speak { segment, .. } => narration(run, "sentence", Some(*segment)),
             Speech::Prepare(key, _) => narration(run, "sentence", Some(key.segment)),
             Speech::Revoke { .. } => stop_hints(run, effects),
