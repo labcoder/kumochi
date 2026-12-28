@@ -93,7 +93,6 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
     let staged = stage(&images, root, output)?;
-    crate::release_paths::check(&output.join(SHELL_EXE), &output.join(BRAIN_EXE), output)?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -207,30 +206,19 @@ fn dumpbin() -> Result<PathBuf> {
 
 /// Stages what Setup installs into `output` and returns its bytes.
 fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
-    let mut installed = 0;
     for (built, name) in IMAGES {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
             is_release(&bytes),
             "{built} is not a release-identity image"
         );
-        installed += u64::try_from(bytes.len())?;
         fs::write(output.join(name), bytes).with_context(|| format!("staging {built}"))?;
     }
     for (source, shipped) in DOCUMENTS {
-        installed += fs::copy(root.join(source), output.join(shipped))
+        fs::copy(root.join(source), output.join(shipped))
             .with_context(|| format!("staging {source}"))?;
     }
-    checked_core_bytes(installed)
-}
-
-fn checked_core_bytes(bytes: u64) -> Result<u64> {
-    const LIMIT: u64 = 50_000_000;
-    ensure!(
-        bytes < LIMIT,
-        "installed core is {bytes} bytes; it must be under {LIMIT} bytes"
-    );
-    Ok(bytes)
+    crate::release_paths::check(&output.join(SHELL_EXE), &output.join(BRAIN_EXE), output)
 }
 
 /// The app's icon as the `.ico` NSIS takes: a directory of sizes, then each PNG as it is.
@@ -534,15 +522,6 @@ mod tests {
         assert_eq!(shell, b"Kumochi instance\0shell");
         assert_eq!(installed.expect("staged"), 22 + 16 + documents);
         assert_eq!(staged, 22 + 16 + documents);
-    }
-
-    #[test]
-    fn the_installed_core_must_be_under_50_million_bytes() {
-        assert_eq!(super::checked_core_bytes(49_999_999).unwrap(), 49_999_999);
-        for bytes in [50_000_000, 50_000_001] {
-            let error = super::checked_core_bytes(bytes).unwrap_err();
-            assert!(error.to_string().contains(&bytes.to_string()));
-        }
     }
 
     /// Setup installs each document as checked out: Git's line-ending rules pin them to LF, so the

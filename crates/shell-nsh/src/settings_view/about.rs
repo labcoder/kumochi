@@ -302,8 +302,10 @@ fn up_to_date(
     } else if checked.date().next_day() == Some(today) {
         (Text::AboutUpdateYesterday, time()?)
     } else {
-        let date = format_description!("[month repr:short] [day padding:none], [year]");
-        (Text::AboutUpdateOn, checked.format(date).ok()?)
+        (
+            Text::AboutUpdateOn,
+            crate::words::date_label(checked.date())?,
+        )
     };
     Some(strings.update_checked(text, &when))
 }

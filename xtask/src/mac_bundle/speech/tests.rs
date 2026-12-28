@@ -1,5 +1,5 @@
 use super::*;
-use crate::mac_bundle::{Timestamp, sign};
+use crate::mac_bundle::{Mode, sign};
 
 const TEAM: &str = "ABCDE12345";
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -103,11 +103,11 @@ fn a_real_signature_must_constrain_both_codes_not_just_the_team() {
     let path = root.join("speech.plist");
     let hashes = [HASH.to_owned(), "ff".repeat(20)];
     write_constraint(&path, TEAM, &hashes).unwrap();
-    sign(&exe, &entitlements, "-", Timestamp::Omitted, Some(&path)).unwrap();
+    sign(&exe, &entitlements, "-", Mode::Dev, Some(&path)).unwrap();
     check_constraint(&exe, TEAM, &hashes).unwrap();
     assert!(check_constraint(&exe, "OTHER12345", &hashes).is_err());
     assert!(check_constraint(&exe, TEAM, &[HASH.to_owned(), "00".repeat(20)]).is_err());
-    sign(&exe, &entitlements, "-", Timestamp::Omitted, None).unwrap();
+    sign(&exe, &entitlements, "-", Mode::Dev, None).unwrap();
     assert!(check_constraint(&exe, TEAM, &hashes).is_err());
 }
 

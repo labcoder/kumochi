@@ -272,6 +272,7 @@ impl Component for EmptyApp {
         reason = "one root owns the pump and native routes"
     )]
     fn view(props: EmptyAppProps, _: Scope<NoEvent>) -> impl IntoElement {
+        crate::words::select_language();
         let backstop = BACKSTOP
             .get()
             .cloned()

@@ -45,6 +45,7 @@ jobs:
           # Git Bash has no unzip, and its own tar can't read a ZIP. Windows' tar can.
           "$SYSTEMROOT/System32/tar.exe" -xf nsis.zip
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/voice-engine
       - name: Build Setup
         if: ${{ !inputs.unsigned }}
         run: cargo xtask package-windows "$env:RUNNER_TEMP\package"

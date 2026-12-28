@@ -128,9 +128,8 @@ the constants, open one image on a Mac and look at it, in light and dark appeara
 
 ## Signing and notarizing the image
 
-Not built yet (OSC-2037). `mac-bundle --beta` already
-[notarizes and staples the app](mac-dev-bundle.md#notarization), and that app goes into the
-image unchanged. The image's own steps come after this task, in this order: sign the `.dmg`
-with the Developer ID certificate, submit the `.dmg` to the notary, staple the `.dmg`. Stapling
-adds a ticket to the image file and leaves the volume inside alone, so what the check read
-stays true. The image must be final before it is signed.
+`mac-disk-image` alone stays unsigned. [`mac-bundle --beta`](mac-dev-bundle.md#notarization)
+puts the notarized, stapled app into the image unchanged. After the layout check and unmount,
+it signs the final `.dmg` with the same Developer ID and a secure timestamp, verifies the
+signature and submits the `.dmg` itself to the notary. Only an accepted submission proceeds
+to stapling and ticket validation. Stapling leaves the volume inside alone.

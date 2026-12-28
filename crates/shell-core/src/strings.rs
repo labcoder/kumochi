@@ -1,14 +1,17 @@
-//! User-facing text, from `locales/en/`. English only for now.
+//! The shell's compiled Fluent catalogs. English is the fallback and the only one shipped.
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
     ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS,
     ScreenClass, ScreenHolds, ShortcutChord, UserError,
 };
-use unic_langid::LanguageIdentifier;
 
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
+mod catalog;
+pub use catalog::Catalog;
 mod claude;
+#[cfg(test)]
+mod comparison;
 mod issues;
 pub use issues::IssueRowText;
 mod work;
@@ -1315,9 +1318,10 @@ impl Text {
     }
 }
 
-/// The loaded catalog, kept as a GPUI global on the UI thread.
+/// A thread's loaded catalog, including its English fallback when needed.
 pub struct Strings {
     bundle: FluentBundle<FluentResource>,
+    fallback: Option<Box<Self>>,
     /// The platform's name for its credential store, every message's `$store`.
     store: String,
     /// The platform's name for the app's tray menu, every message's `$tray`.
@@ -1331,6 +1335,22 @@ impl std::fmt::Debug for Strings {
 }
 
 impl Strings {
+    /// A notice followed by a second sentence explaining the outcome.
+    pub fn notice_pair(&self, notice: &str, detail: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("notice", notice);
+        args.set("detail", detail);
+        self.format("notice-pair", Some(&args))
+    }
+
+    /// A screen reader's name for an action in a named row.
+    pub fn row_action(&self, row: &str, action: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("row", row);
+        args.set("action", action);
+        self.format("row-action", Some(&args))
+    }
+
     /// Two pieces of one glanceable line, in the locale's order.
     pub fn peek_pair(&self, lead: &str, detail: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1494,27 +1514,6 @@ impl Strings {
         self.format(Text::EraseOthersLeft.id(), Some(&args))
     }
 
-    /// Loads the English catalog compiled into the binary.
-    pub fn english() -> Self {
-        let resource = FluentResource::try_new(ENGLISH.to_owned())
-            .expect("the bundled English catalog parses; strings::tests checks it");
-        let language: LanguageIdentifier = "en".parse().expect("\"en\" is a valid language id");
-        let mut bundle = FluentBundle::new(vec![language]);
-        // shortcut: isolation is off because GPUI doesn't prove FSI/PDI render invisibly; revisit with the first right-to-left locale.
-        bundle.set_use_isolating(false);
-        bundle
-            .add_resource(resource)
-            .expect("the bundled catalog has no duplicate ids; strings::tests checks it");
-        let mut strings = Self {
-            bundle,
-            store: String::new(),
-            tray: String::new(),
-        };
-        strings.store = strings.get(crate::platform::credential::STORE_NAME);
-        strings.tray = strings.with_app(crate::platform::TRAY_MENU);
-        strings
-    }
-
     /// The text for `text`. A missing entry shows its id, which the unit test rules out.
     pub fn get(&self, text: Text) -> String {
         self.format(text.id(), None)
@@ -1541,6 +1540,14 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("description", description);
         self.format("chat-picture-described", Some(&args))
+    }
+
+    /// The model and effort shown in the picker and the conversation.
+    pub fn model_effort(&self, model: &str, effort: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("model", model);
+        args.set("effort", self.get(effort));
+        self.format("model-effort", Some(&args))
     }
 
     /// A model row whose name another connection's model shares, with its connection's name.
@@ -1600,15 +1607,20 @@ impl Strings {
 
     /// A chord by every key's sided name in this platform's key names, such as "Left Ctrl + F6".
     pub fn shortcut_name(&self, chord: ShortcutChord) -> String {
-        let mut keys: Vec<_> = crate::platform::KEY_NAMES
+        let keys: Vec<_> = crate::platform::KEY_NAMES
             .into_iter()
             .filter(|(bit, ..)| chord.modifiers() & bit != 0)
             .map(|(.., name)| self.get(name))
+            .chain(chord.function().map(|key| self.function_key(key)))
             .collect();
-        if let Some(function) = chord.function() {
-            keys.push(format!("F{function}"));
-        }
-        keys.join(" + ")
+        keys.join(&format!(" {} ", self.get(Text::KeycapJoin)))
+    }
+
+    /// A shortcut candidate not yet saved.
+    pub fn unsaved_shortcut(&self, chord: ShortcutChord) -> String {
+        let mut args = FluentArgs::new();
+        args.set("keys", self.shortcut_name(chord));
+        self.format(Text::ShortcutUnsaved.id(), Some(&args))
     }
 
     /// A line naming a chord's keys in words, such as "Hold Ctrl + Alt to speak".
@@ -1650,11 +1662,7 @@ impl Strings {
     pub fn delete_body(&self, assistant: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("assistant", assistant);
-        format!(
-            "{} {}",
-            self.get(Text::DeleteThreadBody),
-            self.format("thread-delete-kumo", Some(&args))
-        )
+        self.format("thread-delete-confirmation", Some(&args))
     }
 
     /// The drop label under a carried Kumo: `app` is the window's title, which is screen text.
@@ -1862,29 +1870,6 @@ impl Strings {
             }
         }
         self.format(error_id(error.key()), Some(&args))
-    }
-
-    fn format(&self, id: &'static str, args: Option<&FluentArgs<'_>>) -> String {
-        let Some(pattern) = self.bundle.get_message(id).and_then(|m| m.value()) else {
-            tracing::error!(id, "missing string");
-            return id.to_owned();
-        };
-        let mut all = FluentArgs::new();
-        all.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        all.set("store", self.store.as_str());
-        all.set("tray", self.tray.as_str());
-        for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
-            all.set(name, value.clone());
-        }
-        let mut errors = Vec::new();
-        let value = self
-            .bundle
-            .format_pattern(pattern, Some(&all), &mut errors)
-            .into_owned();
-        if !errors.is_empty() {
-            tracing::error!(id, ?errors, "string failed to format");
-        }
-        value
     }
 }
 
@@ -2424,6 +2409,7 @@ mod tests {
         bundle.add_resource(resource).expect("one message");
         let strings = Strings {
             bundle,
+            fallback: None,
             store: String::new(),
             tray: String::new(),
         };

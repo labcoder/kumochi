@@ -1,9 +1,8 @@
 //! `cargo xtask mac-bundle`: a shell app with the brain nested in it as a background
 //! helper, each with its own provisioning profile, signed with a passed-in Apple Development
 //! identity for Dev (or, with `--beta`, a Developer ID one for Release), checked as staged,
-//! and its brain launched
-//! once to show the system accepts its entitlements. A `--beta` bundle is then notarized when
-//! this Mac has notarytool's keychain profile.
+//! and its brain launched once to show the system accepts its entitlements. A `--beta` bundle
+//! must also be notarized and carry a validated ticket.
 
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
@@ -87,9 +86,9 @@ pub(crate) const USAGE: &str =
                     exit 69, not be killed.
                     A Release pair opens the real Kumochi data of the macOS login that
                     launches it.
-                    --beta then notarizes and staples it with notarytool's kumochi-notary
-                    keychain profile, or says the bundle isn't notarized when
-                    this Mac has none;
+                    --beta requires notarytool's kumochi-notary keychain profile
+                    to notarize, staple and validate the app and disk image.
+                    The finished disk image and update zip go in package under --out;
                     prints no team, identity, profile or path";
 
 /// Which identity and profiles sign the bundle.
@@ -122,15 +121,6 @@ impl Mode {
             Self::Beta => MAC_BETA_FEATURE,
         }
     }
-}
-
-/// Whether a signature carries Apple's secure timestamp, which notarization requires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Timestamp {
-    /// Apple's timestamp service countersigns it, a network call.
-    Secure,
-    /// None, so signing stays offline.
-    Omitted,
 }
 
 /// How an app shows itself, which its `Info.plist` sets before any of its code runs.
@@ -220,15 +210,11 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     checked()?;
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
     let notary = notarize::profile();
-    // Asked before the build, so broken credentials fail fast and a dormant beta stays unstamped.
-    let notarizing = args.mode == Mode::Beta && notarize::configured(&notary)?;
-    let timestamp = if notarizing {
-        Timestamp::Secure
-    } else {
-        Timestamp::Omitted
-    };
+    if args.mode == Mode::Beta {
+        notarize::check(&notary)?;
+    }
 
-    if args.speech_libraries.is_some() {
+    if args.mode == Mode::Beta || args.speech_libraries.is_some() {
         private_output(&args.out)?;
     } else {
         std::fs::create_dir(&args.out)
@@ -271,7 +257,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 role.microphone,
             ))?,
         )?;
-        sign(app, &file, &args.identity, timestamp, constraint)
+        sign(app, &file, &args.identity, args.mode, constraint)
             .with_context(|| format!("signing the {}", role.name))?;
     }
     command(
@@ -293,11 +279,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
     println!("signed and verified the bundle; the detached brain refused launch as expected");
-    if notarizing {
-        notarize::notarize(&shell_app, &args.out, &notary)?;
-        println!("notarized the bundle and stapled its ticket");
-    } else if args.mode == Mode::Beta {
-        println!("{}", notarize::dormant(&notary));
+    if args.mode == Mode::Beta {
+        notarize::package(&shell_app, &args.out, &notary, &args.identity)?;
+        println!("notarized and stapled the app and disk image; the downloads are in package");
     }
     if let Some(count) = args.live_budget {
         println!(
@@ -847,6 +831,7 @@ fn app_info(id: &str, exe: &str, version: u64) -> Value {
         "CFBundleIdentifier": id,
         "CFBundleExecutable": exe,
         "CFBundlePackageType": "APPL",
+        "LSMinimumSystemVersion": "14.0",
         "CFBundleVersion": version.to_string(),
         "CFBundleShortVersionString": concat!(
             env!("CARGO_PKG_VERSION_MAJOR"), ".",
@@ -1028,7 +1013,7 @@ fn stage_picture(
     let sandbox = json!({"com.apple.security.app-sandbox": true});
     let file = out.join(format!("{PICTURE_EXE}.entitlements"));
     std::fs::write(&file, plist(&sandbox)?)?;
-    sign(&app, &file, identity, Timestamp::Omitted, None)?;
+    sign(&app, &file, identity, Mode::Dev, None)?;
     let (signed, display) = signature(&app)?;
     ensure!(
         signed == sandbox,
@@ -1067,13 +1052,13 @@ fn sign(
     app: &Path,
     entitlements: &Path,
     identity: &str,
-    timestamp: Timestamp,
+    mode: Mode,
     constraint: Option<&Path>,
 ) -> Result<()> {
     let entitlements = entitlements
         .to_str()
         .context("an entitlements path that is text")?;
-    let mut args = sign_args(entitlements, identity, timestamp).to_vec();
+    let mut args = sign_args(entitlements, identity, mode).to_vec();
     if let Some(path) = constraint {
         args.extend([
             "--enforce-constraint-validity",
@@ -1084,14 +1069,13 @@ fn sign(
     command("/usr/bin/codesign", &args, app).map(drop)
 }
 
-/// codesign's arguments before the app. Only a bundle that will be notarized is given a secure
-/// timestamp; every other signs offline.
-fn sign_args<'a>(entitlements: &'a str, identity: &'a str, timestamp: Timestamp) -> [&'a str; 8] {
+/// codesign's arguments before the app. Beta needs a secure timestamp; Dev signs offline.
+fn sign_args<'a>(entitlements: &'a str, identity: &'a str, mode: Mode) -> [&'a str; 8] {
     [
         "--force",
-        match timestamp {
-            Timestamp::Secure => "--timestamp",
-            Timestamp::Omitted => "--timestamp=none",
+        match mode {
+            Mode::Beta => "--timestamp",
+            Mode::Dev => "--timestamp=none",
         },
         "--options",
         "runtime",

@@ -230,7 +230,7 @@ fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoEle
     });
     let open_label = strings.get(Text::PrivacyOpenFolder);
     let button = action(open_label.clone(), Kind::Secondary, || false, open)
-        .accessibility_label(format!("{title}, {open_label}"))
+        .accessibility_label(strings.row_action(&title, &open_label))
         .into_element();
     erase::erase_row(title, under, Some(button))
 }
@@ -313,10 +313,7 @@ fn your_data(
         move || screen.with(|s| s.privacy.clearing || s.appearance_generation.is_none()),
         clear,
     )
-    .accessibility_label(format!(
-        "{clear_title}, {}",
-        strings.get(Text::ClearChatOpen)
-    ))
+    .accessibility_label(strings.row_action(&clear_title, &strings.get(Text::ClearChatOpen)))
     .into_element();
     let cleanup_line = strings.get(Text::HistoryCleanupPending);
     view()
