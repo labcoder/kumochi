@@ -66,8 +66,8 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 ## Dormant speech leaf check
 
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
-feature. The voice for Spanish, French and Portuguese needs it: without the pair, Settings doesn't
-offer that voice. Like the fixture, the pair excludes
+feature. Speech input and the voice for Spanish, French and Portuguese need it: without the pair,
+Settings still offers both, but neither can load. Like the fixture, the pair excludes
 `--beta`, `--first-light` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature

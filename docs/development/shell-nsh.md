@@ -4448,7 +4448,8 @@ applies each call's steps at once.
   hold alone.
 - **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
   (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
-  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  can change it. A host with no speech input, any Mac build but an arm64 debug one outside first
+  light, refuses
   every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
   this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the

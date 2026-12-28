@@ -198,7 +198,8 @@ still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
-`platform::DISPLAY_CAPTURE` is off, and `platform::MAC_SPEECH` starts only spoken replies' worker. A
+`platform::DISPLAY_CAPTURE` is off, and `platform::MAC_SPEECH` starts speech input's worker and
+the other languages' voice. A
 spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
 workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty

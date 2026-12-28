@@ -2195,11 +2195,16 @@ fn welcome_checks_the_allowed_mac_microphone_locally_without_a_model() {
     assert_eq!(sent(&heard), []);
 }
 
+/// Speech input is offered only in the builds whose brain starts its worker; any other Mac build
+/// says it has none and refuses a hold with that sentence. Replies install in all of them.
 #[test]
 #[cfg(target_os = "macos")]
-fn mac_voice_offers_replies_before_speech_input() {
+fn mac_voice_offers_speech_input_only_where_its_worker_runs() {
     use kumochi_protocol::message::{PartState, VoiceView};
     use kumochi_shell_core::settings::VoiceAction;
+    use kumochi_shell_core::strings::Text;
+
+    let hears = cfg!(all(target_arch = "aarch64", not(feature = "first-light")));
 
     let (link, _) = recording();
     let mut shell = Shell::new(link);
@@ -2214,8 +2219,12 @@ fn mac_voice_offers_replies_before_speech_input() {
             gpu: None,
         },
     });
+    let refused = shell.prefs.hold_to_talk_notice(shell.voice_models);
+    assert_eq!(refused == Some(Text::VoiceInputUnsupported), !hears);
     let section = shell.prefs.voice_section(shell.voice_host());
-    assert!(!section.hearing_you.supported);
+    assert_eq!(section.hearing_you.supported, hears);
+    let hearing = section.hearing_you.setup.map(|setup| setup.action);
+    assert_eq!(hearing, hears.then_some(VoiceAction::Install));
     let install = section
         .talking_back
         .setup
