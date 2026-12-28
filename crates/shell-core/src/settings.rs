@@ -297,7 +297,7 @@ pub struct Settings {
     talk_back_send_error: Option<Text>,
     spoken_language_send_error: Option<Text>,
     show_screen_send_error: Option<Text>,
-    talk_back_deferred: bool,
+    talk_back_default: voice::TalkBackDefault,
     appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
@@ -412,8 +412,15 @@ impl Settings {
                 self.clear_primary_notice();
             }
         }
-        self.talk_back_deferred =
-            view.talk_back && (self.talk_back_deferred || update == Update::SpokenRepliesDefaulted);
+        if !view.talk_back {
+            self.talk_back_default = voice::TalkBackDefault::None;
+        } else if update == Update::SpokenRepliesDefaulted {
+            self.talk_back_default = if self.voice_setup_in_progress() {
+                voice::TalkBackDefault::Installing
+            } else {
+                voice::TalkBackDefault::Deferred
+            };
+        }
         if let Some(pair) = self.view_generation {
             match (update, self.pending.front()) {
                 (
@@ -1266,7 +1273,7 @@ impl Settings {
         self.talk_back_send_error = None;
         self.spoken_language_send_error = None;
         self.show_screen_send_error = None;
-        self.talk_back_deferred = false;
+        self.talk_back_default = voice::TalkBackDefault::None;
         self.appearance_send_failed = None;
         self.refusals.clear();
         self.pending.clear();

@@ -240,12 +240,16 @@ Hiding or removing the exact active reply's thread ends its control side, but th
 waits for the reply's data end and any speaking quiet receipt before allowing a change.
 When successful Spoken Replies setup supplies the default (On for an unset preference),
 a queued pair opened Off gets the tagged `SpokenRepliesDefaulted` snapshot instead of an
-ordinary Settings change. On that snapshot, which arrives as the user's Install finishes,
-presence saves On again through the link switch the **Speak answers aloud** checkbox uses,
-skipping only the checkbox's already-on check. An idle pair takes it, and its answer reconnects
+ordinary Settings change. The shell waits until no voice setup is pending, verifying,
+downloading or loading. An Install answer precedes the first voice report, so only a voice
+report can end that wait. Failure and cancellation count as finished too. Until then the
+Voice tab gives no restart advice. Off or a disconnect clears the deferred default.
+On a link that can reconnect, the shell then offers On once through the link switch the
+**Speak answers aloud** checkbox uses, skipping its already-on check. An idle pair takes it, and its answer reconnects
 the pair in the saved mode, so the next reply speaks without a restart. A busy pair refuses it
 without an error and nothing retries: it speaks no new replies until its next ordinary
-connection, while the setting shows what was saved and the Voice tab asks for a restart. An
+connection, while the setting shows what was saved and the Voice tab asks for a restart.
+A capped link skips the offer and keeps that advice rather than replacing its budget. An
 accepted save closes turn and hold admission until its answer, as any Talk-back save does.
 That snapshot doesn't answer any queued preference write. An explicit Off still saves normally
 and clears the difference without re-registering.
