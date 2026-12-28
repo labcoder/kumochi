@@ -14,7 +14,10 @@ the groups sit side by side.
 - Each keeps its own unsent words.
 - A task starts on the **Chat** model in Settings → Models. Once started, the model chip changes
   only that task.
-- When you use Claude Code, Kumochi doesn’t ask it to summarize older messages in the background.
+- When a long chat or task fills its history window on ChatGPT or an Anthropic API key,
+  Kumochi asks the model after an answer to summarize older messages; with an API key, you pay
+  for that request.
+  When you use Claude Code, Kumochi doesn’t ask it to summarize older messages in the background.
   A long chat or task may stop sending older messages to the model, but they stay in your history.
   If a saved summary needs to be shortened to fit, that can take an extra question while Kumochi
   answers.
