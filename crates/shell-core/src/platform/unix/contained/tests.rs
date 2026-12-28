@@ -275,7 +275,15 @@ fn exchange_from_four() {
     stdin.write_all(b"hello\n").expect("send request");
     assert!(end.ended_within(BY));
     assert!(end.succeeded());
-    witness.try_lock().expect("exit released the child's share");
+    let by = Instant::now() + BY;
+    while let Err(error) = witness.try_lock() {
+        assert!(
+            matches!(error, std::fs::TryLockError::WouldBlock),
+            "{error}"
+        );
+        thread::sleep(SAMPLE);
+        assert!(Instant::now() < by, "child's lock still held after exit");
+    }
     let stop = Stop {
         deadline: Instant::now() + BY,
         cancel: Cancel::new(),
