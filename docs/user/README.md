@@ -26,9 +26,10 @@ It starts with **Language** (English), then Kumo's greeting and **Your name**. B
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
 sign in with ChatGPT or Claude Code, add an Anthropic API key, or continue without one; a sign-in you start there keeps
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.
-On Mac, **Permissions** shows whether Input Monitoring is allowed so the talk shortcut can
-work while you're in another app. You can **Continue** without allowing it and come back to
-the grant in Settings. On Windows, microphone privacy stays on **Voice**.
+On Mac, **Permissions** shows whether the microphone, Input Monitoring and Screen Recording are
+allowed: Input Monitoring so the talk shortcut can work while you're in another app, Screen
+Recording so a hold or a message can include a screenshot. You can **Continue** without allowing
+them and come back to them in Settings. On Windows, microphone privacy stays on **Voice**.
 **Voice** lets you choose how
 you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
@@ -98,7 +99,7 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies, attaching images and Claude Code.
+- Not yet: holding to talk, spoken replies, attaching images and Claude Code.
 
 ## The guide
 
