@@ -720,7 +720,8 @@ row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting ac
 device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
 and a list that fails is unknown, never absent. On both systems the row leaves out a device whose
 ID saving would refuse or change, and one it can't read; if that leaves none, it's unknown. A permission never asked for (the Mac's
-undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet; only
+undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet and that
+Settings → Privacy allows it; only
 a failed check says access couldn't be checked. On the Mac, a permission macOS can't read (before
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
