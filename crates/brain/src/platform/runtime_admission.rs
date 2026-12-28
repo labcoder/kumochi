@@ -50,16 +50,12 @@ fn speech(selected: SpeechMode, identity: ProductIdentity) -> SpeechMode {
     let supported = objc2::available!(macos = 14.0);
     #[cfg(not(target_os = "macos"))]
     let supported = false;
-    if supported
-        && identity == ProductIdentity::DEV
-        && cfg!(all(
-            debug_assertions,
-            target_arch = "aarch64",
-            not(feature = "first-light"),
-            not(feature = "speech-leaf-fixture"),
-            not(feature = "gate-fixture")
-        ))
-    {
+    let left_out = cfg!(any(
+        feature = "first-light",
+        feature = "speech-leaf-fixture",
+        feature = "gate-fixture"
+    ));
+    if supported && identity.mac_speech(left_out) {
         selected
     } else {
         SpeechMode::Off

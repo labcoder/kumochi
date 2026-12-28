@@ -1418,9 +1418,10 @@ speech worker, recognizer or voice runtime. Its native entry refuses before disp
 
 On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Leaf`, which
 starts speech input and Supertonic's owner; `SpeechMode::Replies` would start only the second. Either
-admits only arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. The Mac
-shell's `VOICE_MODELS` offers speech input under the same build conditions, so any other build still
-says it has none. Only a
+admits only arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. The
+build part of that is one rule, `ProductIdentity::mac_speech` in `constants.rs`: the brain starts the
+workers by it and the Mac shell's `VOICE_MODELS` offers speech input by it, so any other build
+still says it has none. Only a
 normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends both path fields

@@ -221,17 +221,39 @@ const _: () = {
 };
 
 const fn require_bundle_identity(expected: ProductIdentity) {
-    let expected = expected.object_prefix.as_bytes();
-    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
-    let mut matched = 0;
-    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
-    {
-        matched += 1;
-    }
     assert!(
-        matched == expected.len() && matched == active.len(),
+        ProductIdentity::ACTIVE.is(expected),
         "macOS bundle edition does not match the compiled product identity"
     );
+}
+
+impl ProductIdentity {
+    /// Whether this is the edition `other`, for constants: each edition has its own prefix.
+    const fn is(self, other: Self) -> bool {
+        let (own, other) = (
+            self.object_prefix.as_bytes(),
+            other.object_prefix.as_bytes(),
+        );
+        let mut matched = 0;
+        while matched < own.len() && matched < other.len() && own[matched] == other[matched] {
+            matched += 1;
+        }
+        matched == own.len() && matched == other.len()
+    }
+
+    /// Whether a Mac build of this edition runs the speech workers: only an arm64 debug build of
+    /// Dev that isn't `left_out`, a crate's word for its own builds without them (first light,
+    /// the brain's fixtures). This is the one rule: the brain starts the workers by it and the
+    /// shell offers speech input by it. The brain also needs macOS 14.
+    #[must_use]
+    pub const fn mac_speech(self, left_out: bool) -> bool {
+        cfg!(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            debug_assertions
+        )) && self.is(Self::DEV)
+            && !left_out
+    }
 }
 
 /// An edition's macOS bundle identifiers and group names.

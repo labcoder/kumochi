@@ -51,7 +51,9 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 
 `AppleIds::admitted` in `constants.rs` is the one rule for which editions may run on the Mac: Dev
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
-Keychain items and the Input Monitoring grant tile all ask it.
+Keychain items and the Input Monitoring grant tile all ask it. `ProductIdentity::mac_speech` beside
+it is the one rule for which Mac builds run the speech workers: an arm64 debug build of Dev outside
+first light and the fixtures. The brain's start and the shell's Voice page both ask it.
 
 Kumochi's test switches stay out of Release. First light and the storage test hooks don't compile
 in a release build, and the `KUMOCHI_*` test variables and `--live-budget` do nothing or are
