@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
@@ -94,6 +94,12 @@ struct Work {
     end: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Build,
+    Verify,
+}
+
 impl Work {
     fn run(&self, cmd: &mut Command) -> Result<()> {
         let name = cmd.get_program().to_string_lossy().into_owned();
@@ -141,9 +147,9 @@ impl Work {
         Ok(())
     }
 
-    fn prepare(&self, recipe: &Recipe, root: &Path, build: bool) -> Result<()> {
+    fn prepare(&self, recipe: &Recipe, root: &Path, action: Action) -> Result<()> {
         let kit = root.join("kit");
-        if !build || kit.try_exists()? {
+        if matches!(action, Action::Verify) || kit.try_exists()? {
             recipe
                 .verify(&kit)
                 .context("expected a verified kit; remove stale kit and run voice-engine build")?;
@@ -164,11 +170,11 @@ impl Work {
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let action = args.next();
-    ensure!(
-        matches!(action.as_deref(), Some("build" | "verify")) && args.next().is_none(),
-        "expected voice-engine build or voice-engine verify"
-    );
+    let action = match (args.next().as_deref(), args.next()) {
+        (Some("build"), None) => Action::Build,
+        (Some("verify"), None) => Action::Verify,
+        _ => bail!("expected voice-engine build or voice-engine verify"),
+    };
     let recipe: Recipe = toml::from_str(LOCK)?;
     ensure!(
         env::var("VSCMD_ARG_TGT_ARCH").as_deref() == Ok("x64")
@@ -190,7 +196,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     };
     fs::create_dir(&work.dir)
         .context("speech build busy; remove abandoned work only after it stops")?;
-    let result = work.prepare(&recipe, &root, action.as_deref() == Some("build"));
+    let result = work.prepare(&recipe, &root, action);
     job.end_others(Duration::from_secs(10))?;
     fs::remove_dir_all(&work.dir)?;
     result?;
@@ -220,7 +226,7 @@ mod tests {
         pin.check(&file)?;
         for data in ["abd", "ab"] {
             fs::write(&file, data)?;
-            assert!(pin.check(&file).is_err());
+            ensure!(pin.check(&file).is_err(), "accepted {data}");
         }
         Ok(())
     }
@@ -232,18 +238,18 @@ mod tests {
         for (_, name) in recipe.libraries() {
             fs::File::create_new(kit.join(&name))?.write_all(name.as_bytes())?;
         }
-        assert!(recipe.verify(&kit).is_err());
+        ensure!(recipe.verify(&kit).is_err(), "missing receipt accepted");
         let receipt = recipe.receipt(&kit)?;
         fs::write(kit.join(RECEIPT), &receipt)?;
         recipe.verify(&kit)?;
         fs::write(kit.join(RECEIPT), format!("stale\n{receipt}"))?;
-        assert!(recipe.verify(&kit).is_err());
+        ensure!(recipe.verify(&kit).is_err(), "stale receipt accepted");
         fs::write(kit.join(RECEIPT), receipt)?;
         fs::write(kit.join("onnxruntime_session.lib"), "replaced")?;
-        assert!(recipe.verify(&kit).is_err());
+        ensure!(recipe.verify(&kit).is_err(), "substituted library accepted");
         fs::remove_file(kit.join("onnxruntime_session.lib"))?;
         fs::write(kit.join("unexpected.lib"), "extra")?;
-        assert!(recipe.verify(&kit).is_err());
+        ensure!(recipe.verify(&kit).is_err(), "unlisted library accepted");
         Ok(())
     }
 }
