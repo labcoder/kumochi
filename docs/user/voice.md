@@ -54,9 +54,10 @@ app.
 ## When the answer is read aloud
 
 If you held to talk and Chat is closed, the peek shows the words Kumo is saying, a sentence at a
-time, with "Speaking · Esc to stop" under them when both fit. Typed answers show their words in
-Chat, not in the peek. A drawing's spoken sentence is also in Chat, even if the sound fails.
-Sending a message can interrupt him.
+time, with "Speaking · Esc to stop" underneath. If there isn't room for both, the peek keeps
+"Speaking · Esc to stop" and the words are in Chat. Typed answers show their words in Chat, not
+in the peek. A drawing's spoken sentence is also in Chat, even if the sound fails. Sending a
+message can interrupt him.
 
 ## When the answer isn't read aloud
 

@@ -240,7 +240,7 @@ activated bound and finished handles. Identical cut retries are idempotent. All 
 have NULL `text`: drawing content never enters FTS or a page's text, and pages omit cut metadata.
 Every drawing SQL or JSON failure becomes a fixed, source-free error, never a parser diagnostic.
 
-The drawing write doesn't append reply text. Round and outcome writes keep unspoken narration
+The drawing write doesn't append reply text. Round and outcome writes keep drawing narration
 in order with surrounding assistant text. Model draw narration uses the existing
 `assistant_text` kind; its `body` can carry the provider call ID for native replay.
 
