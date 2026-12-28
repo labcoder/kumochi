@@ -277,7 +277,10 @@ fn exchange_from_four() {
     assert!(end.succeeded());
     let by = Instant::now() + BY;
     while let Err(error) = witness.try_lock() {
-        assert!(matches!(error, std::fs::TryLockError::WouldBlock), "{error}");
+        assert!(
+            matches!(error, std::fs::TryLockError::WouldBlock),
+            "{error}"
+        );
         thread::sleep(SAMPLE);
         assert!(Instant::now() < by, "child's lock still held after exit");
     }
