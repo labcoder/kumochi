@@ -25,7 +25,7 @@ use nsh_core::element::{
     ParentElement, SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, computed,
     effect, element_ref, if_focus_unclaimed, px, relative, signal, text, view, when,
 };
-use nsh_core::geometry::{Bounds, Length, Points, bounds, point, size};
+use nsh_core::geometry::{Bounds, Length, Points};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
@@ -893,7 +893,7 @@ fn actions(
     };
     let glyph: fn() -> Painter = match screen {
         Some(HeldScreen::Image) => || glyph::picture(theme().muted_foreground),
-        _ => monitor,
+        _ => || glyph::screen(theme().muted_foreground),
     };
     beside(copy).child(picture_mark(note, glyph, current))
 }
@@ -906,23 +906,6 @@ fn beside(copy: View) -> View {
         .items_center()
         .gap(px(4.0))
         .child(copy)
-}
-
-/// A screenshot's mark: a monitor on its stand.
-fn monitor() -> Painter {
-    glyph::pen(theme().muted_foreground)
-        .begin_path()
-        .round_rect(
-            bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
-            px(1.5),
-        )
-        .stroke()
-        .begin_path()
-        .move_to(7.0, 9.5)
-        .line_to(7.0, 12.0)
-        .move_to(4.5, 12.0)
-        .line_to(9.5, 12.0)
-        .stroke()
 }
 
 /// The mark under a message whose picture may have left the machine. It always shows; its note is

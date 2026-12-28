@@ -21,14 +21,10 @@ use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_si
 use crate::ui::button::{Kind, compact, compact_icon, compact_named, growing};
 use crate::ui::control::RING_REACH;
 use crate::ui::focus::keep_focus;
+use crate::ui::glyph;
 use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
-
-/// Two cards, the front one crossed out.
-const ONE_OF_TWO: &str = "M4.5 6.5 H11.5 A2 2 0 0 1 13.5 8.5 V15.5 A2 2 0 0 1 11.5 17.5 H4.5 \
-    A2 2 0 0 1 2.5 15.5 V8.5 A2 2 0 0 1 4.5 6.5 Z M6.5 3 H15 A2 2 0 0 1 17 5 V13.5 \
-    M6 10 L10 14 M10 10 L6 14";
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
@@ -261,7 +257,7 @@ impl Panel {
                 let arm = Rc::clone(&in_header);
                 compact_icon(
                     catalog().get(Text::DismissOne),
-                    ONE_OF_TWO,
+                    glyph::DISMISS_ONE,
                     Kind::Quiet,
                     off,
                 )
