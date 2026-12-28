@@ -26,6 +26,8 @@ use crate::platform::shell::{Announcement, NativeEvent};
 use kumochi_shell_core::settings::MicrophoneAccess;
 
 impl Aids for Mac {
+    const GROW_AFTER_ADMISSION: bool = true;
+
     const MICROPHONES: bool = true;
 
     const MICROPHONE_SETTINGS: Text = Text::VoiceMicrophoneOpenSystemSettings;
@@ -135,6 +137,11 @@ fn speaks(said: &Announcement, link: Option<&LinkHandle>, shown: Option<NonZeroU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_peek_holds_through_the_panels_admission_commit() {
+        crate::platform::panel::assert_panel_growth(nsh_core::platform::Os::MacOs);
+    }
 
     #[test]
     fn about_documents_resolve_only_from_the_shell_bundle() {
