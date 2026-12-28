@@ -46,6 +46,7 @@ pub use erase::uninstall::Scope;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
+pub use update::Install;
 #[cfg_attr(
     not(test),
     expect(
@@ -242,6 +243,13 @@ impl BrainError {
 /// The first failure; each is deleted even when another fails.
 pub fn forget_containers() -> std::io::Result<()> {
     erase::forget_containers(platform::Container::delete)
+}
+
+/// Starts the installer for the newer version the profile holds, for the shell's start: true
+/// once it runs. The caller then ends, and so does the shell that asked.
+#[must_use]
+pub fn install_update(asked: Install) -> bool {
+    startup::install_update(asked)
 }
 
 /// How long an uninstall may take before it counts as not finished [guess]. It can be run again.

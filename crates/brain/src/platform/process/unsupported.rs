@@ -177,6 +177,14 @@ pub fn launch_detached(_: &Path, _: &[(&str, &str)]) -> io::Result<Child> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Starts the installer of a newer version. Only Windows has one.
+///
+/// # Errors
+/// Returns `Unsupported` without creating a process.
+pub fn run_installer(_: &Path, _: &std::fs::File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Returns the OS-supplied values an explicitly configured helper can inherit.
 ///
 /// # Errors

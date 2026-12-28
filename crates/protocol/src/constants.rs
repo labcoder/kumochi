@@ -560,6 +560,19 @@ pub const UNINSTALL_OTHERS: i32 = 0x80;
 /// An erase that began earlier is still owed, and the next start finishes it.
 pub const UNINSTALL_OWED: i32 = 0x100;
 
+/// The brain's argument that installs the newer version this profile holds and exits, for the
+/// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
+/// Restart to update, so the switch isn't asked.
+pub const UPDATE_INSTALL_ARG: &str = "--install-update";
+/// The person chose this install.
+pub const UPDATE_INSTALL_NOW: &str = "now";
+/// [`UPDATE_INSTALL_ARG`]'s exit code once the installer runs: the shell that asked ends at once,
+/// so both programs can be replaced. Any other code means nothing was started.
+pub const UPDATE_INSTALLING: u8 = 81;
+/// Setup's flag, after `/S`, for an update Kumochi started itself: it waits for both programs
+/// to end, and opens Kumochi again whatever happened.
+pub const SETUP_UPDATE_FLAG: &str = "/UPDATE";
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a

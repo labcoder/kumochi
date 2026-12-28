@@ -665,6 +665,25 @@ pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
     uninstall_code(ran)
 }
 
+/// Starts the installer for the newer version the profile holds, as the shell's first act at a
+/// start or after Restart to update: true once it runs, and the shell then ends so both
+/// programs can be replaced. Nothing is installed in a copy that doesn't update itself, or
+/// while a brain has the profile.
+pub(crate) fn install_update(asked: crate::update::Install) -> bool {
+    if SCOPED_GATE || crate::update::Source::compiled().is_none() {
+        return false;
+    }
+    let Ok(store) = store::default_path() else {
+        return false;
+    };
+    let Ok(profile) = super::profile_lock(&store.with_file_name(SESSION_LOCK)) else {
+        return false;
+    };
+    // Only `[update]` and the switch are read, so the thread the settings view names is none.
+    let config = Config::load(platform::config_dir(), ThreadId(0));
+    crate::update::install(&config, &profile, asked, platform::run_installer)
+}
+
 /// The folders an uninstall of `local` may touch. Only deleting the rest needs the settings folder,
 /// so only that is refused without this account's own.
 fn uninstall_profile(

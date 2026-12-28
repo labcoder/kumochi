@@ -68,6 +68,7 @@ fn kept(serial: u64, newer: Option<&str>) -> UpdateState {
         serial,
         checked: Some(NOW),
         newer: newer.map(|version| Version::parse(version).expect("a version")),
+        tried: None,
     }
 }
 
@@ -758,7 +759,7 @@ fn brought(serial: u64, version: &str, file: Option<&File>) -> Event {
     );
     let (_, body) = signed.split_once('\n').expect("a signature line");
     let answer = serde_json::from_str(body).expect("an answer");
-    Event::Checked(Ok(answer), Asked::Daily)
+    Event::Checked(Ok((answer, signed.clone().into_bytes())), Asked::Daily)
 }
 
 /// A download and where a file stands belong to the file the last answer offered. The same

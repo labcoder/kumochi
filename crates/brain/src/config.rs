@@ -49,6 +49,8 @@ const UPDATE: &str = "update";
 const SERIAL: &str = "serial";
 const CHECKED: &str = "checked";
 const NEWER: &str = "newer";
+const TRIED: &str = "tried";
+const TRIES: &str = "tries";
 const HELP_INSTRUCTIONS: &str = "help_instructions";
 const SHORTCUT: &str = "shortcut";
 const APPEARANCE: &str = "appearance";
@@ -183,6 +185,8 @@ pub(crate) struct UpdateState {
     /// The version the last answer offered this computer, if it offered one. Kept so a copy
     /// that restarts doesn't call itself up to date.
     pub(crate) newer: Option<Version>,
+    /// The SHA-256 of the file an install was last started for, and how many times it was.
+    pub(crate) tried: Option<(String, u8)>,
 }
 
 /// Only the table's shape: its values and the path can hold names.
@@ -493,6 +497,10 @@ impl Config {
             newer: update
                 .and_then(|update| update.get(NEWER)?.as_str())
                 .and_then(|version| Version::parse(version).ok()),
+            tried: update
+                .and_then(|update| update.get(TRIED)?.as_str())
+                .zip(number(TRIES))
+                .map(|(file, tries)| (file.to_owned(), u8::try_from(tries).unwrap_or(u8::MAX))),
         }
     }
 
@@ -513,6 +521,10 @@ impl Config {
         }
         if let Some(newer) = &state.newer {
             update.insert(NEWER.to_owned(), Value::String(newer.to_string()));
+        }
+        if let Some((file, tries)) = &state.tried {
+            update.insert(TRIED.to_owned(), Value::String(file.clone()));
+            update.insert(TRIES.to_owned(), Value::Integer((*tries).into()));
         }
         table.insert(UPDATE.to_owned(), Value::Table(update));
         let view = view_of(&table, self.view.main_thread, self.in_use);

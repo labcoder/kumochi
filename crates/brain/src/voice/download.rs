@@ -837,7 +837,7 @@ async fn hash_file(
     Ok((hash, length))
 }
 
-fn hash_matches(hash: Sha256, expected: &str) -> bool {
+pub(crate) fn hash_matches(hash: Sha256, expected: &str) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     expected.len() == 64
         && hash

@@ -12,7 +12,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use url::Url;
 
-use super::{CheckError, FOLDER, Source, system};
+use super::{CheckError, FOLDER, Install, MAX_TRIES, OFFER, Source, install, system};
+use crate::config::UpdateState;
 use crate::platform::UPDATE_FILE;
 use crate::test_support::Scratch;
 pub(crate) use crate::voice::download::tests::{Reply, Server};
@@ -98,11 +99,12 @@ pub(crate) fn source(server: &Server) -> Source {
 #[tokio::test]
 async fn the_request_is_the_same_from_every_copy_and_its_answer_is_read() {
     let mut server = Server::start(vec![served(&answer(3, "9.0.0"))]);
-    let read = source(&server).check(0, WITHIN).await.expect("an answer");
+    let (read, signed) = source(&server).check(0, WITHIN).await.expect("an answer");
     assert_eq!(
         (read.serial, read.version.to_string()),
         (3, "9.0.0".to_owned())
     );
+    assert_eq!(signed, answer(3, "9.0.0").into_bytes(), "as it was signed");
     let request = server.requests.recv().await.expect("one request");
     let mut lines: Vec<String> = request.trim_end().lines().map(str::to_lowercase).collect();
     lines.sort_unstable();
@@ -155,7 +157,7 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
     for (reply, accepted, error) in cases {
         let server = Server::start(vec![reply]);
         let result = source(&server).check(accepted, WITHIN).await;
-        assert_eq!(result.map(|answer| answer.serial), Err(error));
+        assert_eq!(result.map(|(answer, _)| answer.serial), Err(error));
     }
 
     let stalled = Reply {
@@ -176,7 +178,7 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
 async fn a_redirect_is_followed_only_to_a_listed_host() {
     let good = answer(3, "9.0.0");
     let server = Server::start(vec![Reply::redirect("/moved"), served(&good)]);
-    let read = source(&server).check(0, WITHIN).await.expect("followed");
+    let (read, _) = source(&server).check(0, WITHIN).await.expect("followed");
     assert_eq!(read.serial, 3);
 
     let elsewhere = Server::start(vec![served(&good)]);
@@ -219,7 +221,8 @@ async fn a_redirect_is_followed_only_to_a_listed_host() {
     assert_eq!(elsewhere.accepted.load(Ordering::SeqCst), 0);
 }
 
-/// Fetches `file` into `scratch` as a brain would, taking at most `most` bytes.
+/// Fetches `file` into `scratch` as a brain would for an answer with serial 1 that offers it as
+/// 9.0.0, taking at most `most` bytes.
 async fn fetch(
     source: &Source,
     scratch: &Scratch,
@@ -231,8 +234,9 @@ async fn fetch(
         done: 0,
         total: 0,
     });
+    let (folder, signed) = (scratch.dir().join(FOLDER), offer(1, "9.0.0", file));
     source
-        .download(scratch.dir().join(FOLDER), file, most, &progress)
+        .download(folder, file, signed.as_bytes(), most, &progress)
         .await
 }
 
@@ -358,10 +362,9 @@ async fn a_linked_folder_is_not_listed_or_cleared() {
     );
 }
 
-/// The clean-up removes other files' folders and nothing else. What is kept beside them in
-/// `updates`, as the signed offer an install reads at the next start, and a folder whose name
-/// isn't a SHA-256, is still there after a fetch that asked for the file and after one that
-/// found it whole.
+/// The clean-up removes other files' folders and nothing else. What else is kept beside them
+/// in `updates`, a file or a folder whose name isn't a SHA-256, is still there after a fetch
+/// that asked for the file and after one that found it whole.
 #[tokio::test]
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
@@ -374,8 +377,8 @@ async fn only_other_files_folders_are_cleared() {
     let folder = scratch.dir().join(FOLDER);
     let other = folder.join(sha256(b"other"));
     drop(crate::platform::create_model_dir(&other).expect("another file's folder"));
-    let offer = folder.join("offer");
-    std::fs::write(&offer, b"signed").expect("the offer");
+    let beside = folder.join("beside");
+    std::fs::write(&beside, b"kept").expect("a file that is no download's");
     let apart = folder.join("apart");
     drop(crate::platform::create_model_dir(&apart).expect("a folder that is no download's"));
     let source = source(&server);
@@ -384,10 +387,152 @@ async fn only_other_files_folders_are_cleared() {
     for asked in [1, 1] {
         assert_eq!(fetch(&source, &scratch, &file, 6).await, Ok(()));
         assert_eq!(server.accepted.load(Ordering::SeqCst), asked);
-        assert_eq!(std::fs::read(&offer).expect("kept"), b"signed");
+        assert_eq!(std::fs::read(&beside).expect("kept"), b"kept");
         assert!(apart.exists(), "a folder that is no download's went");
         assert!(!other.exists(), "another file's folder stays");
     }
+}
+
+/// A file that was fetched whole goes with its folder when the next one is fetched: one release
+/// after another must not each leave its installer behind.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn a_whole_older_file_goes_when_the_next_one_is_fetched() {
+    let server = Server::start(vec![served("abcdef"), served("uvwxyz")]);
+    let scratch = Scratch::trusted("update-older-whole");
+    let source = source(&server);
+    let address = server.base.join("file").expect("address");
+    let older = held(&scratch, b"abcdef").0;
+    assert_eq!(
+        fetch(&source, &scratch, &named(&address, b"abcdef"), 6).await,
+        Ok(())
+    );
+    assert!(older.exists(), "fetched whole");
+    assert_eq!(
+        fetch(&source, &scratch, &named(&address, b"uvwxyz"), 6).await,
+        Ok(())
+    );
+    let folder = older.parent().expect("its folder");
+    assert!(!folder.exists(), "the older file stays");
+    assert!(held(&scratch, b"uvwxyz").0.exists());
+}
+
+/// What an install finds in `scratch`, asked as `asked`: where the installer it would run is and
+/// what the handle it is given reads, or none when it runs nothing. Each call reads the
+/// settings afresh, as each start does.
+fn installed(scratch: &Scratch, asked: Install) -> Option<(PathBuf, Vec<u8>)> {
+    use std::io::{Read as _, Seek as _};
+
+    let lock = scratch
+        .dir()
+        .join(kumochi_protocol::constants::SESSION_LOCK);
+    let profile = crate::profile_lock(&lock).expect("the profile");
+    let mut ran = None;
+    let started = install(&scratch.config(), &profile, asked, |path, mut held| {
+        let mut bytes = Vec::new();
+        held.rewind()?;
+        held.read_to_end(&mut bytes)?;
+        ran = Some((path.to_owned(), bytes));
+        Ok(())
+    });
+    assert_eq!(started, ran.is_some());
+    ran
+}
+
+/// Keeps `change` in the settings of `scratch`.
+fn keep(scratch: &Scratch, change: impl FnOnce(&crate::config::Config) -> crate::config::Pending) {
+    change(&scratch.config()).write().expect("written");
+}
+
+/// The moment of use. The installer runs for the file the signed offer names, from the handle
+/// that was hashed, and is started twice for one file and no more. It doesn't run with the
+/// switch off unless the person pressed Restart to update, for an offer older than an answer
+/// the profile accepted since, for an offer that isn't signed, for a version that isn't higher
+/// than this copy's, or for a file that isn't what the offer names any more. Without the
+/// offer's check anything a profile holds would be run; without the count a failing installer
+/// would run at every start.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage, which only Windows and the Mac have; there: \
+              `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn the_installer_runs_only_for_the_file_the_signed_offer_names() {
+    let server = Server::start(vec![served("abcdef")]);
+    let scratch = Scratch::trusted("update-install");
+    let file = named(&server.base.join("file").expect("address"), b"abcdef");
+    assert_eq!(fetch(&source(&server), &scratch, &file, 6).await, Ok(()));
+    let (whole, kept_offer) = (
+        held(&scratch, b"abcdef").0,
+        scratch.dir().join(FOLDER).join(OFFER),
+    );
+    let runs = Some((whole.clone(), b"abcdef".to_vec()));
+    let state = |serial, tried: Option<u8>| UpdateState {
+        serial,
+        tried: tried.map(|tries| (file.sha256.clone(), tries)),
+        ..UpdateState::default()
+    };
+    let switch = |on| {
+        keep(&scratch, |config| {
+            let op = kumochi_protocol::message::SettingsOp::SetAutoUpdate(on);
+            config.stage(op).expect("staged")
+        });
+    };
+    let left = |serial, tried| {
+        keep(&scratch, |config| {
+            config.stage_update(&state(serial, tried)).expect("staged")
+        });
+    };
+
+    switch(false);
+    assert_eq!(
+        installed(&scratch, Install::Start),
+        None,
+        "the switch is off"
+    );
+    assert_eq!(installed(&scratch, Install::Pressed), runs);
+    switch(true);
+    assert_eq!(installed(&scratch, Install::Start), runs);
+    assert_eq!(scratch.config().update_state(), state(0, Some(MAX_TRIES)));
+    assert_eq!(installed(&scratch, Install::Pressed), None, "a third time");
+    left(1, Some(MAX_TRIES - 1));
+    assert_eq!(
+        installed(&scratch, Install::Start),
+        runs,
+        "the offer's serial"
+    );
+    left(2, None);
+    assert_eq!(installed(&scratch, Install::Start), None, "an older offer");
+
+    left(0, None);
+    let signed = std::fs::read(&kept_offer).expect("the offer");
+    for (unsigned, why) in [
+        (
+            offer(1, "0.0.1", &file).into_bytes(),
+            "not a higher version",
+        ),
+        (signed.to_ascii_uppercase(), "not signed"),
+    ] {
+        std::fs::write(&kept_offer, unsigned).expect("replaced");
+        assert_eq!(installed(&scratch, Install::Start), None, "{why}");
+    }
+    std::fs::remove_file(&kept_offer).expect("removed");
+    assert_eq!(installed(&scratch, Install::Start), None, "no offer");
+    std::fs::write(&kept_offer, &signed).expect("put back");
+    let kept = std::fs::metadata(&whole).expect("the file").permissions();
+    std::fs::remove_file(&whole).expect("removed");
+    std::fs::write(&whole, b"abcdeX").expect("other bytes");
+    std::fs::set_permissions(&whole, kept).expect("as it was");
+    assert_eq!(installed(&scratch, Install::Start), None, "other bytes");
+    assert_eq!(
+        scratch.config().update_state(),
+        state(0, None),
+        "not counted"
+    );
 }
 
 /// Every way a download ends without a file, and nothing of it is kept where what came isn't

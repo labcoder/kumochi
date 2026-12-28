@@ -567,7 +567,7 @@ pub use process::quiet_failures;
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
-    containment, launch_detached, spawn, system_env,
+    containment, launch_detached, run_installer, spawn, system_env,
 };
 pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]

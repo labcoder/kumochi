@@ -21,7 +21,7 @@ use super::{Brain, Full, Link};
 use crate::config::tuning::UpdateTuning;
 use crate::config::{Config, UpdateState};
 use crate::connections::clock::Clock;
-use crate::update::{CheckError, Source};
+use crate::update::{CheckError, Source, running};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
 /// The longest the daily wait goes without asking the wall clock. The timer stops while a Mac
@@ -39,7 +39,7 @@ pub(super) struct Updates {
     /// When the next daily check is due: on the timer, and by the wall clock when it can be read.
     due: (Instant, Option<u64>),
     /// The check asking now, and who asked for it.
-    check: Option<(JoinHandle<Result<Answer, CheckError>>, Asked)>,
+    check: Option<(JoinHandle<Checked>, Asked)>,
     /// What the answers so far left: the serial, the time, and the version when it's higher
     /// than this copy's.
     state: UpdateState,
@@ -72,11 +72,6 @@ impl Drop for Download {
     }
 }
 
-/// The version of this copy.
-fn running() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version")
-}
-
 /// Who asked for a check: the day, or the person with Check for updates. Only the person's
 /// says when it got no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +80,15 @@ pub(super) enum Asked {
     Pressed,
 }
 
+/// How a check ended: the answer, and the file it was read from as it was signed.
+type Checked = Result<(Answer, Vec<u8>), CheckError>;
+
 /// What [`Updates::next`] waits for.
 pub(super) enum Event {
     /// The daily check is due.
     Due,
     /// A check ended.
-    Checked(Result<Answer, CheckError>, Asked),
+    Checked(Checked, Asked),
     /// More of the download has arrived.
     Progress,
     /// The download ended.
@@ -188,9 +186,9 @@ impl Updates {
         asking.is_some() | self.download.take().is_some()
     }
 
-    /// Starts fetching `file`, the newer version an answer offered this computer, unless it's
-    /// on its way already or what came for it wasn't what the answer named.
-    fn fetch(&mut self, file: &File) {
+    /// Starts fetching `file`, the newer version the answer `signed` offered this computer,
+    /// unless it's on its way already or what came for it wasn't what the answer named.
+    fn fetch(&mut self, file: &File, signed: Vec<u8>) {
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -203,8 +201,10 @@ impl Updates {
             total: file.size,
         });
         let (folder, file, most) = (self.folder.clone(), file.clone(), self.tuning.download);
-        let task =
-            tokio::spawn(async move { source.download(folder, &file, most, &progress).await });
+        let task = tokio::spawn(async move {
+            let fetched = source.download(folder, &file, &signed, most, &progress);
+            fetched.await
+        });
         self.download = Some(Download {
             task,
             progress: shown,
@@ -278,19 +278,23 @@ impl Brain {
 
     fn update_checked(
         &mut self,
-        result: Result<Answer, CheckError>,
+        result: Checked,
         asked: Asked,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         match result {
-            Ok(answer) => {
+            Ok((answer, signed)) => {
                 let offered = answer.newer(&running(), &crate::update::system());
+                let update = &mut self.update;
                 let state = UpdateState {
                     serial: answer.serial,
-                    checked: self.update.clock.unix_seconds(),
+                    checked: update.clock.unix_seconds(),
                     newer: offered.map(|_| answer.version.clone()),
+                    // How often an install was tried counts for the file it was tried for.
+                    tried: update.state.tried.take().filter(|(tried, _)| {
+                        offered.is_some_and(|offered| offered.sha256 == *tried)
+                    }),
                 };
-                let update = &mut self.update;
                 // Another file, or none: the last one's download and where it stood aren't
                 // this one's, whatever the version is called.
                 if offered != update.offer.as_ref() {
@@ -302,7 +306,7 @@ impl Brain {
                 update.failed = false;
                 // A check runs only while the switch is on, so the file may be fetched.
                 if let Some(file) = offered {
-                    update.fetch(file);
+                    update.fetch(file, signed);
                 }
                 self.settings_ops.push_back(Queued {
                     change: Change::Update(state),

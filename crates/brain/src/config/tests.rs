@@ -2064,6 +2064,7 @@ fn the_update_switch_and_what_an_answer_leaves_survive_a_restart() {
         serial: 9,
         checked: Some(1_800_000_000),
         newer: Some("1.1.0-beta.2".parse().expect("a version")),
+        tried: Some(("ab".repeat(32), 2)),
     };
     let pending = config.stage_update(&state).expect("staged");
     pending.write().expect("written");
