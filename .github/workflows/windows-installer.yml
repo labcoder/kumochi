@@ -143,13 +143,14 @@ jobs:
             [DllImport("user32")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint how);
             [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string program, StringBuilder line, IntPtr first, IntPtr second, bool inherit, int how, IntPtr variables, string folder, ref Startup startup, out Started started);
             // Starts `line` with `input` as its standard input (0x100), the one way Kumochi's brain
-            // hands Setup the install's lock, and gives its process id. Its handle stays open, so
-            // the id is its own until this script ends.
-            public static int StartWithInput(string line, IntPtr input) {
+            // hands Setup the install's lock. Its handle stays open, for how it ended.
+            [DllImport("kernel32")] public static extern bool GetExitCodeProcess(IntPtr process, out int code);
+            public static Started StartWithInput(string line, IntPtr input) {
               var startup = new Startup { Flags = 0x100, Input = input };
               startup.Size = Marshal.SizeOf(startup);
               Started started;
-              return CreateProcessW(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref startup, out started) ? started.Id : 0;
+              CreateProcessW(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref startup, out started);
+              return started;
             }
             public static List<KeyValuePair<IntPtr, string>> Parts(uint process) {
               var parts = new List<KeyValuePair<IntPtr, string>>();
@@ -521,7 +522,8 @@ jobs:
             $null = New-Item (Split-Path $lock) -ItemType Directory -Force
             $mine = [IO.FileStream]::new($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
             $began = Get-Date
-            $setup = [Diagnostics.Process]::GetProcessById([Ui]::StartWithInput("`"$package\Kumochi-Setup.exe`" /S /UPDATE /D=$folder", $mine.SafeFileHandle.DangerousGetHandle()))
+            $started = [Ui]::StartWithInput("`"$package\Kumochi-Setup.exe`" /S /UPDATE /D=$folder", $mine.SafeFileHandle.DangerousGetHandle())
+            $setup = [Diagnostics.Process]::GetProcessById($started.Id)
             $mine.Dispose()
             # A virus scanner's hold on a new program, from when it is unpacked until Setup ends.
             $held = $null
@@ -551,7 +553,9 @@ jobs:
                 try { [IO.File]::Open("$installed\kumochi.exe", 'Open', 'ReadWrite', 'None').Dispose(); break } catch { Start-Sleep -Milliseconds 500 }
               }
             }
-            $setup.ExitCode
+            $code = 0
+            $null = [Ui]::GetExitCodeProcess($started.Process, [ref]$code)
+            $code
           }
           $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=15000' -PassThru
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
