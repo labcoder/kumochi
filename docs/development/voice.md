@@ -1446,7 +1446,8 @@ flowchart LR
 - **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 through the
   platform's library policy and speaks one unheard word as its warm-up. Like Parakeet's four,
   its seven model files are checked at each load, by size and SHA-256 against the manifest,
-  through handles kept until unload. Its changed file still shows `VoiceLoad`.
+  through handles kept until unload. Its changed file gives the same
+  `Failed { VoiceCorrupt, installed: true }`.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
   the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
