@@ -1,4 +1,4 @@
-//! Generates the shipped Windows dependency notices and every platform's asset notices
+//! Generates dependency and asset notices shared by the Windows and Mac packages
 //! (docs/development/release.md).
 
 mod graph;
@@ -19,9 +19,10 @@ use serde_json::Value;
 
 use licenses::Policy;
 
-/// The packages the Windows installer is built from and its third-party notices start at, so the
-/// package and its notices can't name different shells.
-pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell-nsh", "kumochi-brain"];
+pub(crate) const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
+pub(crate) const BRAIN_PACKAGE: &str = "kumochi-brain";
+pub(crate) const SHIPPED_PACKAGES: [&str; 2] = [SHELL_PACKAGE, BRAIN_PACKAGE];
+pub(crate) const MAC_BETA_FEATURE: &str = "kumochi-protocol/mac-bundle-release";
 
 /// The Mac's two speech libraries, which only a build made with them carries.
 const MAC_NATIVE_FILES: [NativeFile; 2] = [mac_arm64::SHERPA, mac_arm64::ORT];
@@ -59,7 +60,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 .push(format!("{name} {version}"));
         }
     }
-    output.push_str("\n# Rust dependencies\n\nThese source-package notices are not an audit of the linked installer.\n");
+    output.push_str("\n# Rust dependencies\n\nSource-package notices for the Windows x64 installer and Apple silicon Mac beta.\nThis combined list includes platform-specific crates and build-host macro inputs;\nit is not an inventory of what is linked into either individual package.\n");
     for ((license, text), mut names) in groups {
         names.sort();
         names.dedup();
@@ -83,7 +84,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         );
     }
     println!(
-        "{} shipped crates; third-party notices {}",
+        "{} source packages; third-party notices {}",
         packages.len(),
         if args.is_empty() {
             "generated"

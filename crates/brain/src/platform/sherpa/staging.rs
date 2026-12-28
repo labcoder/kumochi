@@ -55,7 +55,11 @@ impl Sherpa {
             .iter()
             .fold(root.to_owned(), |dir, name| dir.join(name));
         check_closure(&before, &system, &natives)?;
-        let staged = stage(source, root, NATIVE_FILES)?;
+        // A library that misses its pin is a damaged install, not a changed voice file.
+        let staged = stage(source, root, NATIVE_FILES).map_err(|error| match error {
+            NativeError::Pin => NativeError::Load,
+            error => error,
+        })?;
         let ort = staged.load_ort()?;
         let telemetry_off = telemetry::disable(&ort)?;
         let sherpa = staged.load_sherpa(telemetry_off)?;

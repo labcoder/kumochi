@@ -404,6 +404,8 @@ preflight and prompt offer the overlay and the screen.
   since its picture (`SceneSkipped`), its open calls end with `drawing.ScreenChanged`, it
   leaves, and the runs that drew it or were drawing in it refuse a later screen `begin` the
   same way; its steps still count as drawn, and neither ending opens the repair round.
+  Only the marks were skipped. The result asks the model to answer in words from the
+  turn's picture, not request an upload or mark again, and explains how to retry next turn.
 - **The stamp.** A screen `begin` is stamped with the picture's size and display
   (`scene::screen::stamp`) before its name is looked up or compared with a held scene, so a
   later call continues it with the same header. A written size other than the picture's is

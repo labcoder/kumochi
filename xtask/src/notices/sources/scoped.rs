@@ -5,18 +5,56 @@ use anyhow::{Context as _, Result, ensure};
 
 use super::PREFIX_LIMIT;
 
+const PERL_APACHE_END: &str = "# limitations under the License.";
+
 pub(super) const SCOPED: &[(&str, &str, &str, &str)] = &[
     (
         "ring 0.17.14",
         "crypto/cipher/asm/chacha20_poly1305_x86_64.pl",
         "# Copyright (c) 2015, CloudFlare Ltd.",
-        "# limitations under the License.",
+        PERL_APACHE_END,
     ),
     (
         "ring 0.17.14",
         "crypto/chacha/asm/chacha-x86_64.pl",
         "# Copyright 2016 The OpenSSL Project Authors. All Rights Reserved.",
-        "# limitations under the License.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/cipher/asm/chacha20_poly1305_armv8.pl",
+        "# Copyright (c) 2020, CloudFlare Ltd.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/aes/asm/aesv8-gcm-armv8.pl",
+        "# Copyright (c) 2022, ARM Inc.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/aes/asm/ghash-neon-armv8.pl",
+        "# Copyright 2010-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/sha/asm/sha512-armv8.pl",
+        "# Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/bn/asm/armv8-mont.pl",
+        "# Copyright 2015-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
+    ),
+    (
+        "ring 0.17.14",
+        "crypto/fipsmodule/ec/asm/p256-armv8-asm.pl",
+        "# Copyright 2015-2020 The OpenSSL Project Authors. All Rights Reserved.",
+        PERL_APACHE_END,
     ),
     (
         "icu_provider 2.4.0",
@@ -121,20 +159,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_requires_both_reviewed_generator_grants_without_copying_programs() {
+    fn ring_requires_the_reviewed_generator_grants_without_copying_programs() {
         let dir = crate::scratch::dir("ring-generator-grants");
-        let grants = [
-            (
-                "crypto/cipher/asm/chacha20_poly1305_x86_64.pl",
-                "# Copyright (c) 2015, CloudFlare Ltd.",
-            ),
-            (
-                "crypto/chacha/asm/chacha-x86_64.pl",
-                "# Copyright 2016 The OpenSSL Project Authors. All Rights Reserved.",
-            ),
-        ];
         let mut expected = Vec::new();
-        for (relative, credit) in grants {
+        for &(_, relative, credit, _) in SCOPED.iter().filter(|row| row.0 == "ring 0.17.14") {
             let path = dir.join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let notice = format!(
@@ -148,10 +176,10 @@ mod tests {
             expected.push(notice);
         }
         assert_eq!(read(&dir, "ring 0.17.14").unwrap(), expected);
-        fs::remove_file(dir.join(grants[1].0)).unwrap();
+        fs::remove_file(dir.join("crypto/cipher/asm/chacha20_poly1305_armv8.pl")).unwrap();
         assert_eq!(
             read(&dir, "ring 0.17.14").unwrap_err().to_string(),
-            "reading reviewed notice input for ring 0.17.14: crypto/chacha/asm/chacha-x86_64.pl"
+            "reading reviewed notice input for ring 0.17.14: crypto/cipher/asm/chacha20_poly1305_armv8.pl"
         );
     }
 

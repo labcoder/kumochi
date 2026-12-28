@@ -111,7 +111,10 @@ so look at what a mark is on before you click.
 A page that loads late, a moving video, a touch or a two-finger gesture on a touchpad can leave
 marks in the wrong place until you scroll, press a key or switch apps, or their time runs out.
 Moving the pointer alone doesn't clear them. If marks are skipped, the peek says "Marks skipped: your
-screen changed". Locking your computer can't take back a picture already sent to the model. On a Mac, a pinch,
+screen may have changed". The model can still answer from that picture. To try again, include
+the screen and wait for the mark before clicking or typing.
+
+Locking your computer can't take back a picture already sent to the model. On a Mac, a pinch,
 Mission Control, Show Desktop or a lock without sleep can also leave marks up until the next key,
 scroll or app switch, or their time limit.
 

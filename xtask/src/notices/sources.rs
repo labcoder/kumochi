@@ -24,7 +24,7 @@ const EXCLUDED: &[(&str, &str, &str)] = &[
     (
         "xn 0.2.13",
         "third_party/kleidiai",
-        "Arm kernels not built for x86-64 Windows",
+        "shipped builds do not enable xn's kai feature",
     ),
     (
         "tracing-core 0.1.36",

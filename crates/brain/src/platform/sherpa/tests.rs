@@ -314,11 +314,11 @@ struct FakeAudio {
     fixture: Arc<Mutex<Fake>>,
 }
 
-/// The fake table's voice takes files that all hold `fixture`, so its pins are that content's.
-pub(super) fn voice_pins(
+/// The fake table takes model files that all hold `fixture`, so its pins are that content's.
+pub(super) fn fixture_pins<const N: usize>(
     sherpa: &Sherpa,
-    pins: [&'static ModelFile; 7],
-) -> [&'static ModelFile; 7] {
+    pins: [&'static ModelFile; N],
+) -> [&'static ModelFile; N] {
     if sherpa.fake.is_none() {
         return pins;
     }
@@ -599,6 +599,27 @@ fn the_recognizer_gets_parakeet_on_eight_cpu_threads() {
             "greedy_search".to_owned(),
         ))
     );
+}
+
+#[test]
+fn a_changed_model_file_is_pin_on_every_load_with_no_native_call_and_is_kept() {
+    let sherpa = sherpa(None);
+    let models = model_fixture();
+    drop(sherpa.recognizer(models.dir()).expect("created"));
+    for name in MODEL_FILES {
+        let path = models.dir().join(name);
+        for changed in [&b"fixturE"[..], b"fixture."] {
+            std::fs::write(&path, changed).unwrap();
+            assert_eq!(
+                sherpa.recognizer(models.dir()).err(),
+                Some(NativeError::Pin),
+                "{name}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), changed, "{name}");
+        }
+        std::fs::write(&path, b"fixture").unwrap();
+    }
+    assert_eq!(calls(&sherpa), ["create recognizer", "destroy recognizer"]);
 }
 
 #[test]
@@ -1192,6 +1213,18 @@ fn a_source_that_misses_its_pin_leaves_nothing_staged() {
         b"abc"
     );
     drop(staged);
+}
+
+#[test]
+fn a_damaged_library_is_load_and_never_a_changed_voice_file() {
+    let root = stage_root("stage-damaged-library");
+    let source = root.join("source");
+    std::fs::create_dir(&source).expect("source directory");
+    for file in kumochi_protocol::voice::NATIVE_FILES {
+        std::fs::write(source.join(file.name), b"damaged").expect("a damaged library");
+    }
+    assert_eq!(Sherpa::load(&source, &root).err(), Some(NativeError::Load));
+    assert_eq!(std::fs::read_dir(staged_dir(&root)).unwrap().count(), 0);
 }
 
 #[test]

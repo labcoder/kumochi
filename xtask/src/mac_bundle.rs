@@ -18,6 +18,8 @@ use kumochi_protocol::constants::{
 };
 use serde_json::{Value, json};
 
+use crate::notices::{BRAIN_PACKAGE, MAC_BETA_FEATURE, SHELL_PACKAGE};
+
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
 
@@ -59,8 +61,6 @@ const MAX_CERTIFICATES: usize = 64;
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
-/// The shell's package.
-const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 /// The shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
@@ -119,7 +119,7 @@ impl Mode {
     fn identity_feature(self) -> &'static str {
         match self {
             Self::Dev => "kumochi-protocol/mac-bundle-dev",
-            Self::Beta => "kumochi-protocol/mac-bundle-release",
+            Self::Beta => MAC_BETA_FEATURE,
         }
     }
 }
@@ -882,7 +882,7 @@ fn build_args(features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
         "-p",
         SHELL_PACKAGE,
         "-p",
-        "kumochi-brain",
+        BRAIN_PACKAGE,
     ];
     if let Some(features) = features {
         args.extend(["--features", features]);
@@ -958,9 +958,9 @@ fn artifacts(
     let mut built = Vec::new();
     let pair = [
         (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
-        ("kumochi-brain", BRAIN_EXE, BRAIN_EXE),
+        (BRAIN_PACKAGE, BRAIN_EXE, BRAIN_EXE),
     ];
-    let picture = (mode == Mode::Dev).then_some(("kumochi-brain", PICTURE_EXE, PICTURE_EXE));
+    let picture = (mode == Mode::Dev).then_some((BRAIN_PACKAGE, PICTURE_EXE, PICTURE_EXE));
     for (package, exe, staged) in pair.into_iter().chain(picture) {
         let id = members
             .iter()
