@@ -470,7 +470,7 @@ pub enum PageEventKind {
         /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
         failure: Option<HistoryFailure>,
     },
-    /// Older turns no longer fit the context of the model on this computer that answers here.
+    /// Older turns no longer fit the request and no summary covers them.
     /// Appended.
     OlderLeftOut,
     /// The cloud model provably never got the turn before it, or refused it before any answer, so

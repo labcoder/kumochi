@@ -114,6 +114,7 @@ fn read_job(key: JobKey, kind: JobKind) -> Effect {
             Origin::Task(key.thread)
         },
         snapshot: None,
+        picture_models: Vec::new(),
         compact_at: COMPACT_AT,
     }))
 }
@@ -274,6 +275,52 @@ fn kumo_is_compacted_never_titled_and_a_signed_out_brain_starts_no_job() {
         ],
         "Kumo is never titled, only compacted"
     );
+}
+
+#[test]
+fn cancelling_our_summary_defers_the_gap_notice_for_only_this_answer() {
+    let mut core = signed_in();
+    run_done(&mut core, Some(MAIN), R);
+    for (turn, run, attempt, notice) in [(2, R2, 3, false), (3, RunId(12), 5, true)] {
+        core.handle(Input::Turn {
+            turn,
+            thread: Some(MAIN),
+            text: "next".into(),
+        })
+        .unwrap();
+        core.handle(Input::TurnStored { run }).unwrap();
+        let Input::ContextBuilt(mut done) = built(run, attempt, &[MAIN]) else {
+            unreachable!()
+        };
+        done.result.as_mut().unwrap().left_out = true;
+        let effects = core.handle(Input::ContextBuilt(done)).unwrap();
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::StartEngine { .. }))
+        );
+        assert_eq!(
+            effects.contains(&Effect::Store(StoreOp::NoteOlderLeftOut {
+                thread: MAIN,
+                run
+            })),
+            notice
+        );
+        core.handle(engine(
+            super::engine_key(&core, run),
+            TurnEvent::Finished(Finish::Completed),
+        ))
+        .unwrap();
+        core.handle(Input::RunStored { run }).unwrap();
+        core.handle(Input::JobBuilt(JobBuilt {
+            key: JobKey {
+                thread: MAIN,
+                serial: attempt + 1,
+            },
+            result: Ok(None),
+        }))
+        .unwrap();
+    }
 }
 
 #[test]

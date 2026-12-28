@@ -28,7 +28,7 @@ after their build stops; background jobs keep their separate job-keyed collector
 | Instructions | `prompts/instructions.md` and the role file for the run's origin (`kumo.md` or `task.md`). The assistant's name and the user's name come from the run's snapshot, taken once when the run starts, so a rename applies from the next run. Each name comes with a line saying it is the current one, so a different name in earlier turns or a summary is out of date. An unset user name leaves its lines out. Names are filled in one pass, so a name is never read as a placeholder. The person's own help instructions, when saved, join as their own framed and closed block, so every engine that sends this request carries them; title and summary jobs use other prompts and don't ([settings](settings.md#help-instructions)). |
 | Tools | Kumo: `draw`, `draft_issue`, `search_history`, `read_history`, `list_tasks`; a task: `draw`, `draft_issue`, `search_history`, `read_history`. |
 | Summary | The newest summary (PR 17), as `Summary of events 1–212:` and its text. Events it covers aren't sent raw. |
-| Raw runs | Up to the newest 8 runs, the current one included, oldest dropped first while over the bound. A run is kept or dropped whole, so a tool call never travels without its result. A failed run whose turn a later run repeated isn't read at all ([store](store.md#repeats)). |
+| Raw runs | The newest `raw_runs_count` runs (default eight, current included) plus older runs up to the [history budget](#compaction), newest first, all under the request bound. Stop at the first run that doesn't fit, so a tool call never travels without its result. A failed run whose turn a later run repeated isn't read at all ([store](store.md#repeats)). |
 | Deletion notes | Kumo's thread only: up to the newest 32 notes [guess] past the summary, each one developer message, `Note: a task was deleted at 2026-11-06 01:23.` A note sits after the last run that began before it, never inside a run, and is dropped with that run. A summary covers the notes up to its last event. A note names no task, so a deleted title never comes back in a request. |
 | Current turn | The user's text, plus their local time to the minute when the run started (its `started_ms` through SQLite's `localtime`, so the system's time zone on every platform), the same in every round of the run. It's never dropped. |
 
@@ -382,15 +382,17 @@ uses the thread's newest summary in place of every event through `last_event`. T
 `read_history` and search still reach every one, and a summary is never the only copy.
 
 - **After a run.** When a title job ends on its own (and at once for Kumo's runs, which have no
-  title job), a compaction job for the same thread takes the slot, under every fence above. Its
-  read sums the byte length of the text and bodies of every ended run no summary covers, ÷ 4 as
-  estimated tokens [guess: the catalog has no context sizes yet]. Under
-  `compact_at_token_count` (default 24k) it stops with no request. Debug builds take
-  `KUMOCHI_COMPACT_AT` to lower it for the live check. Measuring the whole uncovered backlog,
-  not just the current raw window, means runs that leave the raw window are summarized even
-  while the newest stay small.
-- **What it summarizes.** The uncovered runs older than the configured raw window (default eight)
-  are eligible. The job stops reading at the next run boundary after its raw UTF-8 text exceeds
+  title job), a compaction job for the same thread takes the slot, under every fence above.
+  It measures the history window: after the newest seven ended runs by
+  default, allow `compact_at_token_count` × 4 bytes (96,000 by default, a token estimate).
+  The job doesn't count the next request's separate 512 KiB limit, which can cut history sooner.
+  Both paths count rendered items including escaping, overhead, eligible native replay,
+  recall and deletion notes. The job uses the run's route and picture capability for sizing
+  only. Debug builds can override the job threshold with `KUMOCHI_COMPACT_AT`.
+- **What it summarizes.** On overflow, batch the oldest uncovered runs, keeping the newest
+  `raw_runs_count - 1` ended runs (default seven) out of the batch. This leaves space for more
+  exchanges without rewriting a summary every turn. Only user and assistant text and deletion
+  notes go into the summary. The job stops reading at the next run boundary after its raw UTF-8 text exceeds
   `summary_input_bytes` (default 96 KiB). The builder then uses that same budget for its input
   estimate: JSON-escaped strings plus fixed body and item allowances, including the instructions,
   previous summary, closing message and rendered whole runs. It doesn't measure the provider's
@@ -398,6 +400,11 @@ uses the thread's newest summary in place of every event through `last_event`. T
   alone doesn't fit, the job sends nothing and coverage doesn't move (`shortcut:` it stalls
   until a continuation scheme exists). A new summary covers from the previous summary's first
   event through the last whole run it carried.
+- **If turns are missing.** A foreground build that omits unsummarized turns, including a
+  store read stopped at its byte limit, sets `left_out`. On admission, chat says so once
+  until the model changes. An answer that cancelled its own thread's summary skips the notice;
+  a later answer can still show it if the gap remains. A saved summary replacing its own range
+  doesn't count. Claude Code uses the same history window but starts no background job.
 - **Answer.** At most 16 KiB of text, taken only when the round completes, trimmed and cut to
   `MAX_SUMMARY` = 8 KiB [guess] on a character boundary. Empty output fails the job.
 - **Write.** `StoreSummary { owner: SendKey::Job(key), generation, covers, … }` inserts only while

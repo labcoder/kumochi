@@ -278,6 +278,7 @@ fn no_title_or_summary_is_read_for_a_local_task() {
             kind: JobKind::Title,
             origin: Origin::Task(TASK),
             snapshot: Some(snapshot()),
+            picture_models: Vec::new(),
             compact_at: 0,
         };
         let job = super::context::read_job(Some(&side), read, ContextTuning::default(), || ());
@@ -354,6 +355,7 @@ fn a_cloud_job_reads_a_mixed_tasks_cloud_turns_alone() {
                 kind,
                 origin: Origin::Task(TASK),
                 snapshot: Some(snapshot()),
+                picture_models: Vec::new(),
                 compact_at: 0,
             };
             let tuning = ContextTuning {

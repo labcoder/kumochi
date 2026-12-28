@@ -602,12 +602,6 @@ impl Coordinator {
             .or_else(|| self.trusted_draw().then_some(DrawOffer::Full));
         let current = self.current(key.run)?;
         let thread = current.thread;
-        if made.left_out {
-            effects.push(Effect::Store(StoreOp::NoteOlderLeftOut {
-                thread,
-                run: key.run,
-            }));
-        }
         let mut request = made.request;
         if let (Some(choice), Some(effort)) = (&mut request.choice, current.effective_effort) {
             choice.effort = effort;
@@ -674,6 +668,12 @@ impl Coordinator {
             return Ok(());
         }
         build.admit(made.sources.clone());
+        if made.left_out && !current.cancelled_summary {
+            effects.push(Effect::Store(StoreOp::NoteOlderLeftOut {
+                thread,
+                run: key.run,
+            }));
+        }
         if key.round == 1 {
             current.sent.clear();
         }

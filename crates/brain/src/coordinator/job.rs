@@ -12,7 +12,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use kumochi_protocol::message::{ConnectionKind, Effort, EventId, RunId, ThreadId, ThreadTitle};
+use kumochi_protocol::message::{
+    ConnectionKind, Effort, EventId, ModelSlug, RunId, ThreadId, ThreadTitle,
+};
 
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, SendKey, Stale, StoreOp, SummaryText, Unbuilt};
@@ -50,8 +52,9 @@ pub struct ReadJob {
     /// The names and default model now; the runtime fills it in, and the read takes the
     /// thread's own model choice into it.
     pub(crate) snapshot: Option<RunSnapshot>,
-    /// The uncovered backlog, in estimated tokens, that compaction waits for; the runtime
-    /// fills it in.
+    /// Models whose protected drawing history counts toward replay on the job's route.
+    pub(crate) picture_models: Vec<(Route, Vec<ModelSlug>)>,
+    /// Extra history in estimated tokens, filled by the runtime.
     pub(crate) compact_at: u64,
 }
 
@@ -61,6 +64,7 @@ impl PartialEq for ReadJob {
             && self.kind == other.kind
             && self.origin == other.origin
             && self.snapshot == other.snapshot
+            && self.picture_models == other.picture_models
             && self.compact_at == other.compact_at
     }
 }
@@ -184,6 +188,16 @@ impl Coordinator {
             .then_some((job.route, effort))
     }
 
+    pub(crate) fn seed_job(&self, read: &mut ReadJob, mut snapshot: RunSnapshot) {
+        if let Some(job) = self.job.as_ref().filter(|job| job.key == read.key) {
+            snapshot.connection = job.route.tag;
+            if read.kind == JobKind::Compact {
+                read.picture_models = self.picture_models();
+            }
+        }
+        read.snapshot = Some(snapshot);
+    }
+
     /// `run` in `thread` ended `Done` on `route`: a task's title job starts, or Kumo's compaction.
     pub(super) fn after_run(
         &mut self,
@@ -249,6 +263,7 @@ impl Coordinator {
             kind,
             origin: origin(thread, self.main_thread),
             snapshot: None,
+            picture_models: Vec::new(),
             compact_at: COMPACT_AT,
         })));
     }
@@ -270,11 +285,12 @@ impl Coordinator {
         }
     }
 
-    /// Empties the slot; the runtime drops the job's request, whose lease settles on its own.
-    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(job) = self.job.take() {
-            effects.push(Effect::CancelJob(job.key));
-        }
+    /// Empties the slot, returning the thread whose summary was cancelled, if any.
+    /// The runtime drops the job's request, whose lease settles on its own.
+    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) -> Option<ThreadId> {
+        let job = self.job.take()?;
+        effects.push(Effect::CancelJob(job.key));
+        (job.kind == JobKind::Compact).then_some(job.key.thread)
     }
 
     /// Empties the slot if its job answers on `kind`.
