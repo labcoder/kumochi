@@ -2066,6 +2066,7 @@ impl Shell {
             super::chat::Chat::default(),
             super::CutView::default(),
         );
+        shell.voice_models = super::VoiceModels::NONE;
         connect(&mut shell, 1);
         let mut event = fresh(1);
         let LinkEvent::Settings { view, .. } = &mut event else {
@@ -2190,6 +2191,34 @@ fn welcome_checks_the_allowed_mac_microphone_locally_without_a_model() {
         1
     );
     assert_eq!(sent(&heard), []);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_offers_replies_before_speech_input() {
+    use kumochi_protocol::message::{PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    let section = shell.prefs.voice_section(shell.voice_host());
+    assert!(!section.hearing_you.supported);
+    let install = section
+        .talking_back
+        .setup
+        .expect("replies can be installed");
+    assert_eq!(install.action, VoiceAction::Install);
 }
 
 #[test]

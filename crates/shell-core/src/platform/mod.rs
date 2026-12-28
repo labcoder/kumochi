@@ -76,7 +76,7 @@ pub use macos::session_id;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{picked, picked::read as read_picked, picture_path};
 #[cfg(target_os = "macos")]
-pub(crate) use unix::contained::{self, picture_lock};
+pub(crate) use unix::contained::{self, picture_lock, picture_workers};
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
 #[cfg(target_os = "macos")]
@@ -128,8 +128,10 @@ pub(crate) struct ContainedWorker<'a> {
     pub(crate) memory: usize,
 }
 
-/// Whether this system can cap what a contained worker commits.
-pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn picture_workers() -> bool {
+    cfg!(windows)
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) use brain_path as picture_path;

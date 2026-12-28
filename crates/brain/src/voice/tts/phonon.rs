@@ -3,7 +3,9 @@
 //! shortcut: xn, xn-gemm and tokenizers read the nonsecret numeric tuning variables
 //! `XN_SPIN_BUDGET`, `XN_Q8_REPACK`, `GEMM_PACKED_LHS_CACHE`, `GEMM_PACKED_LHS_CACHE_MB` and
 //! `TOKENIZERS_PARALLELISM` from the process environment (an exception the owner granted).
-//! Kumochi never sets or unsets them. Upgrade when upstream takes explicit configuration for each.
+//! Kumochi never sets or unsets them. On the Mac, `platform::skip_packed_weights` overrides
+//! `GEMM_PACKED_LHS_CACHE_MB` in the library. Upgrade when upstream takes explicit configuration
+//! for each.
 
 use std::cell::Cell;
 use std::io;
@@ -32,8 +34,9 @@ pub(super) type Job = Box<dyn FnOnce() + Send + 'static>;
 /// a pool that came up short can't be rebuilt by a later handle.
 static POOL: OnceLock<Result<(), TtsError>> = OnceLock::new();
 
-fn pool() -> Result<(), TtsError> {
+pub(super) fn pool() -> Result<(), TtsError> {
     *POOL.get_or_init(|| {
+        crate::platform::skip_packed_weights();
         start_pool(
             |config, spawn| xn::threadpool::start_pool_with(config, spawn),
             xn::threadpool::size,

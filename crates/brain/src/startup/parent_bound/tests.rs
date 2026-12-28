@@ -1417,15 +1417,11 @@ fn a_drawing_replay_never_offers_a_late_speech_start() {
     let mut normal = Ordinary::production(StartMode::Normal.into());
     assert!(draw.speech_start().is_none());
     assert!(draw.speech(Off).is_none());
-    assert!(normal.speech(Off).is_none());
     for on in [Replies, Leaf] {
         assert!(draw.speech(on).is_none());
         assert!(normal.speech(on).is_some());
     }
-    assert_eq!(
-        normal.speech_start().is_some(),
-        platform::speech_mode() != Off
-    );
+    assert!(normal.speech_start().is_some());
 }
 
 #[test]
@@ -2373,6 +2369,24 @@ mod ordinary {
             assert!(matches!(heard.try_recv(), Err(Disconnected)));
             job.all_reaped().unwrap();
         }
+    }
+
+    /// Runs outside a runtime, so a start that reached for the speech worker would panic.
+    #[test]
+    fn an_ordinary_start_offers_voice_before_there_is_speech_input() {
+        let scratch = Scratch::new("voice-before-input");
+        std::fs::create_dir_all(scratch.dir()).unwrap();
+        let lock = std::fs::File::create(scratch.dir().join("helpers.lock")).unwrap();
+        let claim = live().claim_commit().expect("the one claim");
+        let launch = LeafLaunch::committed(claim, Incarnation(42));
+        let job = platform::admit_helpers(lock, "/usr/bin/true".into(), launch)
+            .unwrap()
+            .unwrap();
+        let start = Ordinary::production(StartMode::Normal.into())
+            .speech(platform::SpeechMode::Off)
+            .expect("spoken replies need a late start");
+        let ((input, _), (voice, _)) = start(Arc::new(job));
+        assert!(input.is_none() && voice.is_none());
     }
 
     #[test]

@@ -335,6 +335,17 @@ pub(crate) fn free_card_memory() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) use windows::free_card_memory;
 
+/// Turns off the packed copies of Phonon's weights that xn-gemm keeps, up to 256 MiB. It never
+/// clears them, and unloading the voice gives back at most 38 MiB, so they'd stay until quit.
+/// shortcut: Windows keeps them only because it hasn't been measured there; once it has and they
+/// can go, drop this condition.
+#[cfg(target_os = "macos")]
+pub(crate) fn skip_packed_weights() {
+    xn_gemm::packed_cache::set_budget_mb(0);
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn skip_packed_weights() {}
+
 pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]

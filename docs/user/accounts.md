@@ -218,6 +218,8 @@ out with providers or revoke keys; manage those keys with their providers. A Cla
 that some versions keep in Credential Manager stays, and so do files Claude Code wrote in your own
 folders (see [Claude Code](#claude-code)).
 
+On a Mac, Delete everything doesn't change the permissions you gave Kumochi in System Settings.
+
 Downloaded voice models can be kept only while the settings file can be read, since it lists
 them. If it can't, a request to keep them changes nothing and Kumochi says so; reopen Kumochi and
 choose **Also remove downloaded voice models**. If a deletion can't finish because of that, check the same option

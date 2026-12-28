@@ -11,17 +11,17 @@ use kumochi_shell_core::button::{
     self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
 };
 use nsh_base::{ButtonElement, button};
-use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
-    Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
-    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when, window,
+    ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, canvas, dark,
+    font_scale, px, reduce_motion, stored, text, view, when, window,
 };
 use nsh_core::geometry::{Points, auto, relative};
 use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
+use super::glyph;
 use super::setting::large_text;
 use super::text::{caption, tooltip};
 use super::theme::{self, length};
@@ -168,14 +168,7 @@ pub(crate) fn key_eye(
     disabled: impl Fn() -> bool + 'static,
 ) -> nsh_base::ToggleElement {
     use super::control::{Pressable, clear};
-    use nsh_core::element::{ImageSrc, svg};
 
-    let outline = ImageSrc::svg_markup(
-        r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1 10 Q10 -3 19 10 Q10 23 1 10 Z"/><circle cx="10" cy="10" r="3"/></svg>"#,
-    );
-    let hidden = ImageSrc::svg_markup(
-        r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1 10 Q10 -3 19 10 Q10 23 1 10 Z M2 2 L18 18"/><circle cx="10" cy="10" r="3"/></svg>"#,
-    );
     nsh_base::toggle()
         .accessibility_label(label)
         .pressed(shown)
@@ -187,17 +180,7 @@ pub(crate) fn key_eye(
         .items_center()
         .justify_center()
         .pressable(clear, || nsh_base::theme().foreground)
-        .child(
-            svg(move || {
-                if shown() {
-                    hidden.clone()
-                } else {
-                    outline.clone()
-                }
-            })
-            .size(px(18.0))
-            .text_color(|| nsh_base::theme().foreground),
-        )
+        .child(glyph::eye(shown))
 }
 
 /// A compact Link whose confirmation keeps the original button's layout and interaction.
@@ -246,6 +229,7 @@ pub(crate) fn compact_icon(
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
+    const SIDE: f32 = 16.0;
     let off = disabled.clone();
     frame(kind, Size::Compact.metrics(), disabled)
         .w(px(COMPACT_ICON))
@@ -261,15 +245,9 @@ pub(crate) fn compact_icon(
                 } else {
                     palette().faces(kind).rest.label
                 };
-                Painter::new()
-                    .scale(0.8, 0.8)
-                    .stroke_style(color(solid(ink)))
-                    .line_width(1.7)
-                    .line_cap(LineCap::Round)
-                    .line_join(LineJoin::Round)
-                    .stroke_svg(icon)
+                glyph::path(icon, SIDE, solid(ink))
             })
-            .size(px(16.0)),
+            .size(px(SIDE)),
         )
 }
 
@@ -477,3 +455,6 @@ pub(super) fn hsla(color: Rgba) -> Hsla {
     let [r, g, b, a] = color.channels();
     Channels { r, g, b, a }.into()
 }
+
+#[cfg(test)]
+mod glyph_tests;

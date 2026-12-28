@@ -23,6 +23,17 @@ const SAMPLE: Duration = Duration::from_millis(1);
 const REAP: Duration = Duration::from_secs(2);
 const ENABLED: bool = false;
 
+pub(crate) fn picture_workers() -> bool {
+    ENABLED
+        && !cfg!(any(test, feature = "test-support"))
+        && !cfg!(feature = "first-light")
+        && supported(ProductIdentity::ACTIVE)
+}
+
+fn supported(edition: ProductIdentity) -> bool {
+    edition == ProductIdentity::DEV && objc2::available!(macos = 14.0)
+}
+
 #[derive(Debug)]
 pub(crate) struct Ender {
     stop: SyncSender<()>,
@@ -70,7 +81,7 @@ pub(crate) fn start(
     worker: &ContainedWorker<'_>,
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<ContainedChild> {
-    if !ENABLED || ProductIdentity::ACTIVE != ProductIdentity::DEV {
+    if !picture_workers() {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;

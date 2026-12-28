@@ -133,7 +133,7 @@ fn only_a_shell_that_draws_on_a_host_that_speaks_asks_for_narration() {
             "{models:?}, draws: {draws}"
         );
     }
-    let here = if cfg!(windows) {
+    let here = if cfg!(any(windows, target_os = "macos")) {
         Narration::Conducted
     } else {
         Narration::Plain
@@ -141,7 +141,7 @@ fn only_a_shell_that_draws_on_a_host_that_speaks_asks_for_narration() {
     assert_eq!(
         narration(Os::VOICE_MODELS, true),
         here,
-        "only Windows speaks replies"
+        "Windows and the Mac speak replies"
     );
 }
 

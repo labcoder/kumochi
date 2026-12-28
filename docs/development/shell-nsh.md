@@ -1159,7 +1159,7 @@ The Settings section never opens a capture stream. A hold and Welcome's check op
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
-`Conducted` where the host speaks replies (`Host::VOICE_MODELS`, so Windows) and the shell draws,
+`Conducted` where the host speaks replies (`Host::VOICE_MODELS`) and the shell draws,
 otherwise `Plain`. On a `Conducted` pair a speech-start drawing step waits for its
 sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
 step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
@@ -1464,7 +1464,7 @@ flowchart LR
   `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
   is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
   pass again, on that same pair only. A refused update seals the pair and ends it once. Windows
-  asks for `Conducted` where it draws; the Mac asks for `Plain`, so none of this runs there.
+  and the Mac ask for `Conducted` where they draw.
 - **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
   state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
@@ -2155,6 +2155,11 @@ around that line. So a compact button is 28 points tall up to 125% text, then 32
 between the buttons get the room. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
 reads `compact_height` and grows with it. An icon button stays 28 points square.
 
+Built-in line glyphs paint on `ui::glyph`'s canvases. The compact header icons and the
+18-point show/hide glyph inside the Anthropic key's 34-point toggle stroke path data, not
+SVG images: both native builds leave the SVG image decoder off. Settings and Welcome share
+the same toggle. Its input, accessible label and interaction are independent of the glyph.
+
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
 in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and
@@ -2664,8 +2669,9 @@ the focused link, or makes it or a focused view no stop, clears that focus and r
 #### Diagram pictures
 
 While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
-alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
-so every diagram stays code there. They count as written, across all the
+alike, show as pictures on Windows; everything else stays code. The
+[Mac picture helper](processes.md#the-dormant-mac-picture-helper) is off, so every diagram
+stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -5398,8 +5404,11 @@ On macOS `file_requests::pick_owned` shows an `NSOpenPanel` sheet on the request
 window only. A missing or hidden owner or an existing sheet means refusal, not another window.
 It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
 file URL can give a path. On both systems a chosen file that gives none fails the whole choice, so none
-is left out unsaid. Kumochi's picker code doesn't read the file. Before enabling attaching,
-check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
+is left out unsaid. Kumochi's picker code doesn't read the file or save a last folder.
+[AppKit runs the panel separately](https://developer.apple.com/documentation/appkit/nsopenpanel)
+and can [remember folders in user defaults](https://developer.apple.com/documentation/appkit/nssavepanel/identifier).
+We set no panel identifier. Apple doesn't specify the defaults domain or keys for this case.
+Copies with the same bundle ID share app preferences. Delete everything doesn't clear them.
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
 the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
