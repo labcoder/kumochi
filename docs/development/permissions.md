@@ -7,7 +7,7 @@ resumes a saved `permissions` at Voice. A save at Voice or later never moves bac
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, Screen Recording for the screenshot a hold or a typed message can include ("Screen
-Recording" below, built but not shown yet), and Microphone for Welcome's local check. The Mac's permission to
+Recording" below, built but not shown yet), and Microphone for Welcome's local check and, where a Mac build has speech input, for a hold. The Mac's permission to
 read and use other apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
 the one instance and carries out its effects, and a platform backend, `platform::Grants`, does

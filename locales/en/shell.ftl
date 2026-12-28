@@ -1155,7 +1155,7 @@ grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in anothe
 grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
 # What a screen reader hears when the permission turns on while its row shows.
 grant-keys-allowed = Input Monitoring allowed
-grant-microphone-purpose = Lets { $app } check your microphone on this Mac. The check doesn’t save or send audio.
+grant-microphone-purpose = Lets { $app } hear you when you hold to talk or check your microphone. The check doesn’t save or send audio.
 grant-microphone-path = It's in System Settings › Privacy & Security › Microphone.
 grant-microphone-allowed = Microphone allowed
 # The permission to read and use other apps. Nothing uses it yet, so its row has its own name, and
