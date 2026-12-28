@@ -1134,6 +1134,8 @@ impl Brain {
             .expect("connection epochs never wrap");
         self.coordinator.begin_session();
         self.holds.opened();
+        // Restart to update was the last connection's: a Quit on this one is a plain Quit.
+        self.update.restart = false;
         self.account.connections.stage_session(Some(self.epoch));
         self.account.github_session(Some(self.epoch));
         self.crashes.begin_session();
@@ -1876,8 +1878,6 @@ impl Brain {
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
-        // Restart to update was the last connection's: a Quit on this one is a plain Quit.
-        self.update.restart = false;
         self.tell_update(Some(link)).map_err(|Full| Ended::Lost)?;
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;

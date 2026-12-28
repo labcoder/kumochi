@@ -300,8 +300,13 @@ Function .onInit
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "${SETUP_UPDATE_FLAG}" $1
-  IfErrors +2
+  IfErrors started
     StrCpy $Update 1
+    ; Kumochi hands an update the install's lock as Setup's input (-10). Setup alone holds it:
+    ; no program Setup starts inherits it (flag 1), so the lock ends when Setup does.
+    System::Call 'kernel32::GetStdHandle(i -10) p .r0'
+    System::Call 'kernel32::SetHandleInformation(p r0, i 1, i 0)'
+  started:
 FunctionEnd
 
 ; An update opens Kumochi again, with the flag that keeps that start from installing: after one
@@ -498,8 +503,12 @@ Section
     MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     ; The brain goes last, so it is still the old one. An update puts the shell it kept back
     ; beside it: the pair that opens next is one build, and its About says the update failed.
+    ; It is copied beside its place and renamed over, as every replacement is, so a stop in the
+    ; middle leaves no half program.
     StrCmp $Update 1 0 failed
-    System::Call 'kernel32::CopyFileW(w "$INSTDIR\${PREVIOUS}\${SHELL_EXE}", w "$INSTDIR\${SHELL_EXE}", i 0)'
+    System::Call 'kernel32::CopyFileW(w "$INSTDIR\${PREVIOUS}\${SHELL_EXE}", w "$INSTDIR\${STAGED}\${SHELL_EXE}", i 0) i .r0'
+    StrCmp $0 0 failed
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${STAGED}\${SHELL_EXE}", w "$INSTDIR\${SHELL_EXE}", i 9)'
   failed:
     SetErrorLevel 2
     Abort

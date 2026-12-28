@@ -497,19 +497,15 @@ jobs:
           Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
 
           # Kumochi updating itself: its brain starts Setup like this once a download has passed its
-          # check, with the install's lock open to no one else and handed on to Setup, the only thing
-          # Setup inherits that matters here. Setup then opens Kumochi again however it ended, told not
-          # to install at that start. `$during` runs while Setup works, and `$took` says how long it did.
+          # check, with the install's lock handed on as Setup's input. Setup then opens Kumochi again
+          # however it ended, told not to install at that start. `$during` runs while Setup works, and
+          # `$took` says how long it did.
           $lock = "$userData\updates\install.lock"
           function Locked { try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Dispose(); $false } catch { $true } }
           function Update($reopens = $true, $folder = $installed, $hold, $share, $during) {
-            $null = New-Item (Split-Path $lock) -ItemType Directory -Force
-            $mine = [IO.FileStream]::new($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
-            $start = [Diagnostics.ProcessStartInfo]::new("$package\Kumochi-Setup.exe", "/S /UPDATE /D=$folder")
-            $start.UseShellExecute = $false
+            if (-not (Test-Path $lock)) { $null = New-Item $lock -Force }
             $began = Get-Date
-            $setup = [Diagnostics.Process]::Start($start)
-            $mine.Dispose()
+            $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /UPDATE /D=$folder" -PassThru -RedirectStandardInput $lock
             # A virus scanner's hold on a new program, from when it is unpacked until Setup ends.
             $held = $null
             while ($hold -and -not $held -and -not $setup.HasExited) {
@@ -675,6 +671,23 @@ jobs:
           Assert ($took -ge 25 -and $took -lt 100) "after its 30 s (Setup ran for $took s)"
           Assert (-not (Asked)) 'and ends that program first'
           Assert ((Files $installed) -eq $old) 'and replaces and keeps nothing'
+          # Setup is ended while the program it asked still hasn't answered. The lock went with
+          # Setup, since nothing Setup starts inherits it, so Kumochi opens.
+          $app = Start-Process "$installed\kumochi.exe" -PassThru
+          Start-Sleep 5
+          $null = Update $false $installed $null $null {
+            for ($try = 0; -not (Test-Path "$staged\Uninstall.exe") -and $try -lt 240; $try++) { Start-Sleep -Milliseconds 250 }
+            Copy-Item "$env:RUNNER_TEMP\waits.exe" "$staged\kumochi.exe" -Force
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            for ($try = 0; -not (Asked) -and $try -lt 80; $try++) { Start-Sleep -Milliseconds 250 }
+            Assert ((Asked) -and (Locked)) 'Setup holds the lock while it waits for a new program'
+            $setup.Kill()
+            $setup.WaitForExit()
+            Assert ((Asked) -and -not (Locked)) "the install's lock is free once Setup has ended, though that program still runs"
+            $again = Start-Process "$installed\kumochi.exe" -PassThru
+            Assert (-not $again.WaitForExit(10000)) 'and Kumochi opens'
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
           if ($script:failed) { throw "$($script:failed) checks failed" }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() }}

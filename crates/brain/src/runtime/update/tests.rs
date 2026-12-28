@@ -619,12 +619,9 @@ async fn restart_to_update_is_kept_for_the_quit_that_follows() {
     assert!(!brain.restarts_to_update(), "nobody asked");
     brain.control_offline(ControlToBrain::RestartToUpdate, 1, &mut tap);
     assert!(brain.restarts_to_update());
-    // That connection is lost without its Quit, and another takes its place.
-    let (out, _frames) = mpsc::channel(32);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready = Notify::new();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
-    brain.open(&mut link).expect("a shell connected");
+    // That connection is lost without its Quit. The next one clears it as it begins, before
+    // anything of it is read, so a Quit that is its first word is a plain Quit.
+    brain.begin_pair();
     assert!(
         !brain.restarts_to_update(),
         "kept for another connection's Quit"

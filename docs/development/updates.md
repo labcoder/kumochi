@@ -263,11 +263,12 @@ sequenceDiagram
   the one-shot starts nothing and counts no try: the start that follows finishes the erase,
   which removes `updates/` with the rest.
 - **One owner until Setup ends.** Before it counts the try, the one-shot opens
-  `updates/install.lock` for itself alone, and Setup inherits that handle. Beyond Setup only
-  the two checks it waits for have it, and not the Kumochi it opens again, so the lock is
-  held exactly as long as Setup lives, also if Setup crashes. While it
-  is held a second one-shot counts nothing and starts nothing, a start ends quietly, and
-  the brain's uninstall stops as it does for an open Kumochi.
+  `updates/install.lock` for itself alone and hands it to Setup as its input. Setup takes
+  the handle out of what its own children inherit, so neither check nor the Kumochi it opens
+  again has it, and the lock is held exactly as long as Setup lives, also if Setup crashes
+  or is ended while a check hangs. While it is held a second one-shot counts nothing and
+  starts nothing, a start ends quietly, and the brain's uninstall stops as it does for an
+  open Kumochi.
 - **Setup's update mode** (`/UPDATE`) makes no new copy: without this copy's install record
   it stops. It waits up to 15 s for both programs to close, then runs the staged shell and
   the staged brain with `--check`, and each must exit with 82 (`CHECK_OK`) within 30 s. The
