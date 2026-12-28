@@ -25,7 +25,7 @@ pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 
 /// How long a picked file has to be read and sealed.
 // shortcut: a guess, not a measured time; measure a slow disk and the largest admitted input on the
-// reference machine before activation.
+// reference machine before tuning it.
 const SEAL_TIME: Duration = Duration::from_secs(15);
 
 /// Reads and seals the file the user picked, in the installed picture worker. Blocking, so never

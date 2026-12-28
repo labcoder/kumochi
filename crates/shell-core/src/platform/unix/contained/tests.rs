@@ -109,7 +109,7 @@ fn a_live_refusal_reaps_the_exact_child_before_returning_no_pipes() {
         unused_lock(),
         |child| {
             pid = child;
-            false
+            Err("certificate")
         },
     );
     assert_eq!(
@@ -117,6 +117,35 @@ fn a_live_refusal_reaps_the_exact_child_before_returning_no_pipes() {
         io::ErrorKind::PermissionDenied
     );
     reaped(pid);
+}
+
+#[test]
+fn picture_admission_logs_the_refusing_rule_without_the_program_or_arguments() {
+    let logs = crate::scratch::dir("picture-refused");
+    let subscriber = crate::logging::file_subscriber(&logs, "picture").expect("a test log");
+    tracing::subscriber::with_default(subscriber, || {
+        for memory in [0, usize::MAX] {
+            let refused = start_with(
+                Path::new("/bin/sh"),
+                &[OsStr::new("-c"), OsStr::new("read private_marker")],
+                memory,
+                &|| Some(BY),
+                unused_lock(),
+                |_| Err("grants"),
+            );
+            assert_eq!(
+                refused.expect_err("refused worker").kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+    });
+    let log: String = std::fs::read_dir(&logs)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(log.matches("footprint").count(), 1);
+    assert_eq!(log.matches("grants").count(), 1);
+    assert!(!log.contains("/bin/sh") && !log.contains("private_marker"));
 }
 
 #[test]
@@ -147,7 +176,7 @@ fn an_expired_start_does_not_hand_out_pipes() {
         |child| {
             pid = child;
             cancelled.cancel();
-            true
+            Ok(())
         },
     );
     assert_eq!(
@@ -193,7 +222,7 @@ fn isolated(role: u8) {
         usize::MAX,
         &|| Some(BY),
         unused_lock(),
-        |_| true,
+        |_| Ok(()),
     )
     .unwrap();
     stdin.write_all(&[role]).unwrap();
@@ -276,7 +305,7 @@ fn exchange_from_four() {
         lock,
         |child| {
             pid = child;
-            true
+            Ok(())
         },
     )
     .expect("bounded stand-in");
@@ -327,7 +356,7 @@ fn a_lingering_or_unsuccessful_worker_cannot_confirm_a_seal() {
             unused_lock(),
             |child| {
                 pid = child;
-                true
+                Ok(())
             },
         )
         .expect("stand-in");
@@ -354,7 +383,7 @@ fn cancellation_during_exit_grace_and_concurrent_ends_do_not_publish() {
         unused_lock(),
         |child| {
             pid = child;
-            true
+            Ok(())
         },
     )
     .expect("stand-in");
@@ -389,7 +418,7 @@ fn dropping_the_end_handle_retires_the_child_even_with_both_pipes_open() {
         unused_lock(),
         |child| {
             pid = child;
-            true
+            Ok(())
         },
     )
     .expect("stand-in");
@@ -519,7 +548,7 @@ fn both_blocked_directions_wake_on_cancel_or_timeout() {
             unused_lock(),
             |child| {
                 pid = child;
-                true
+                Ok(())
             },
         )
         .expect("non-reading child");

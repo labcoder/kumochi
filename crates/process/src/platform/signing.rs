@@ -6,6 +6,7 @@ use core_foundation::{
     number::CFNumber,
     string::{CFString, CFStringRef},
 };
+use security_framework::base::Result as SecResult;
 use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecStaticCode};
 
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod tests;
 
 const SIGNING: u32 = 1 << 1;
 const DYNAMIC: u32 = 1 << 3;
+const DEBUGGED: i64 = 0x1000_0000;
 
 /// Entitlement required on both the task and the signed image.
 pub const APP_SANDBOX: &str = "com.apple.security.app-sandbox";
@@ -39,6 +41,7 @@ pub enum AppleSigner {
 unsafe extern "C" {
     static kSecCodeInfoEntitlementsDict: CFStringRef;
     static kSecCodeInfoFlags: CFStringRef;
+    static kSecCodeInfoIdentifier: CFStringRef;
     static kSecCodeInfoStatus: CFStringRef;
     static kSecCodeInfoTeamIdentifier: CFStringRef;
     static kSecCodeInfoUnique: CFStringRef;
@@ -49,7 +52,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// Signing fields for code the caller has already validated against its own requirement.
+/// Signing fields. Trust them only after validating the code against the caller's requirement.
 pub struct SigningInfo(CFDictionary<CFType, CFType>);
 
 impl std::fmt::Debug for SigningInfo {
@@ -61,33 +64,57 @@ impl std::fmt::Debug for SigningInfo {
 impl SigningInfo {
     /// A live, hardened child signed by this process's team and certificate class.
     /// The caller must hold the unreaped child throughout the check.
-    #[must_use]
-    pub fn signed_child(pid: i32, signer: AppleSigner, shell: &str, child: &str) -> Option<Self> {
-        let own = SecCode::for_self(Flags::NONE).ok()?;
-        let info = Self::information(own.as_CFTypeRef(), SIGNING)?;
+    ///
+    /// # Errors
+    /// Returns only the name of the refusing rule, never a signing field.
+    pub fn signed_child(
+        pid: i32,
+        signer: AppleSigner,
+        shell: &str,
+        child: &str,
+    ) -> Result<Self, &'static str> {
+        let own = SecCode::for_self(Flags::NONE).map_err(|_| "lookup")?;
+        let info = Self::information(own.as_CFTypeRef(), SIGNING).ok_or("certificate")?;
         // SAFETY: Security's immutable key lives for the life of the process.
         let key = unsafe { kSecCodeInfoTeamIdentifier };
-        let team = info.0.find(key.cast())?.downcast::<CFString>()?.to_string();
+        let team = info.string(key).ok_or("certificate")?.to_string();
         let mut attrs = GuestAttributes::new();
         attrs.set_pid(pid);
-        let guest = SecCode::copy_guest_with_attribues(None, &attrs, Flags::NONE).ok()?;
+        let guest =
+            SecCode::copy_guest_with_attribues(None, &attrs, Flags::NONE).map_err(|_| "lookup")?;
         for (code, id) in [(&own, shell), (&guest, child)] {
-            let requirement = signer.requirement(&team, id)?.parse().ok()?;
-            code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement)
-                .ok()?;
-            if !Self::valid_status(Self::status(code)?) {
-                return None;
-            }
+            let text = signer.requirement(&team, id).ok_or("certificate")?;
+            let requirement = text.parse().map_err(|_| "certificate")?;
+            let signature = code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement);
+            Self::information(code.as_CFTypeRef(), DYNAMIC)
+                .ok_or("status")?
+                .check_live(signature, id)?;
         }
-        let info = Self::running(&guest)?;
-        (info.flags()? == 0x1_0000).then_some(info)
+        Self::running(&guest)
+            .filter(|info| info.flags() == Some(0x1_0000))
+            .ok_or("runtime")
+    }
+
+    fn check_live(&self, signature: SecResult<()>, id: &str) -> Result<(), &'static str> {
+        let status = self.live_status().ok_or("status")?;
+        if status & DEBUGGED != 0 {
+            return Err("debugged");
+        }
+        if signature.is_err() {
+            // SAFETY: Security's constant key is valid for the life of the process.
+            let key = unsafe { kSecCodeInfoIdentifier };
+            if self.string(key).is_some_and(|actual| actual != id) {
+                return Err("identifier");
+            }
+            return Err("certificate");
+        }
+        Self::valid_status(status).then_some(()).ok_or("status")
     }
 
     /// Valid and not debugged, independently of the signed code directory flags.
     #[must_use]
     pub fn valid_status(status: i64) -> bool {
         const VALID: i64 = 1;
-        const DEBUGGED: i64 = 0x1000_0000;
         status & (VALID | DEBUGGED) == VALID
     }
 
@@ -106,9 +133,12 @@ impl SigningInfo {
     /// The live process status, distinct from its signed code directory flags.
     #[must_use]
     pub fn status(code: &SecCode) -> Option<i64> {
-        let info = Self::information(code.as_CFTypeRef(), DYNAMIC)?;
+        Self::information(code.as_CFTypeRef(), DYNAMIC)?.live_status()
+    }
+
+    fn live_status(&self) -> Option<i64> {
         // SAFETY: Security's constant key is valid for the life of the process.
-        info.number(unsafe { kSecCodeInfoStatus })
+        self.number(unsafe { kSecCodeInfoStatus })
     }
 
     /// Signed code directory flags.
@@ -147,6 +177,10 @@ impl SigningInfo {
 
     fn number(&self, key: CFStringRef) -> Option<i64> {
         self.0.find(key.cast())?.downcast::<CFNumber>()?.to_i64()
+    }
+
+    fn string(&self, key: CFStringRef) -> Option<CFString> {
+        self.0.find(key.cast())?.downcast()
     }
 }
 

@@ -302,12 +302,12 @@ impl Shell {
         slot.map_or_else(Seen::default, |slot| m.seen_now(slot, &self.attach_now(&m)))
     }
 
-    /// Lets this shell attach images on any system, as `ATTACH_IMAGES` does on Windows.
+    /// Offers images even in a test build without picture workers.
     pub(crate) fn offer_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.offer_for_tests();
     }
 
-    /// Attaches no image, as with `ATTACH_IMAGES` off or on a system that can't cap the worker.
+    /// Hides the picker as in a build without picture workers.
     pub(crate) fn refuse_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.refuse_for_tests();
     }

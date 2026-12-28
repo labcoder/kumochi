@@ -655,6 +655,11 @@ an admitted footprint. A missing or refused helper gets no request. The image ca
 sent and the words wait for a choice; a failed drawing stays code. Neither falls back
 to the brain or an in-process codec.
 
+For a live admission refusal the shell logs the rule, not the path, team or name:
+`lookup`, `certificate` (including team), `identifier`, `status`, `debugged`, `runtime`,
+`grants` or `footprint`. The certificate and identifier share one requirement. Only
+after it fails does the shell compare the signed identifier to diagnose a mismatch.
+
 A refusal after spawn needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
 Checking the live image can't prove no earlier program passed on a pipe if the install was replaced.

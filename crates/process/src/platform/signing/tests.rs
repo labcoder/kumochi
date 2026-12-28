@@ -14,6 +14,35 @@ fn dynamic_status_is_not_a_signature_flag_and_debugging_invalidates_a_live_pair(
 }
 
 #[test]
+fn a_failed_requirement_reports_the_rule_but_never_the_signing_identifier() {
+    let [status, id] = [
+        // SAFETY: Security owns this immutable key throughout the test.
+        unsafe { kSecCodeInfoStatus },
+        // SAFETY: Security owns this immutable key throughout the test.
+        unsafe { kSecCodeInfoIdentifier },
+    ]
+    .map(|key| {
+        // SAFETY: retain Security's borrowed, non-null CFString keys.
+        unsafe { CFString::wrap_under_get_rule(key) }
+    });
+    let check = |bits: i64, signature, actual: &str| {
+        SigningInfo(CFDictionary::from_CFType_pairs(&[
+            (status.as_CFType(), CFNumber::from(bits).as_CFType()),
+            (id.as_CFType(), CFString::new(actual).as_CFType()),
+        ]))
+        .check_live(signature, "expected")
+    };
+    let failed = Err(security_framework::base::Error::from_code(-1));
+    assert_eq!(check(1, Ok(()), "expected"), Ok(()));
+    assert_eq!(check(1, failed, "expected"), Err("certificate"));
+    assert_eq!(check(1, failed, "private-marker"), Err("identifier"));
+    assert_eq!(check(0, Ok(()), "expected"), Err("status"));
+    for signature in [Ok(()), failed] {
+        assert_eq!(check(0x1000_0001, signature, "expected"), Err("debugged"));
+    }
+}
+
+#[test]
 fn only_an_explicit_sandbox_without_inheritance_or_other_grants_is_admitted() {
     let sandbox = (CFString::new(APP_SANDBOX), CFBoolean::true_value());
     let valid = |pairs: &[_]| sandbox_only(&CFDictionary::from_CFType_pairs(pairs).into_untyped());
