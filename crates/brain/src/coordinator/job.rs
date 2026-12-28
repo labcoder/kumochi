@@ -105,7 +105,7 @@ impl fmt::Debug for JobOutput {
 /// The job in the slot.
 #[derive(Debug)]
 pub(super) struct Job {
-    control: crate::recall::control::CancelOnDrop,
+    _cancel_read: crate::recall::control::CancelOnDrop,
     pub(super) key: JobKey,
     kind: JobKind,
     /// The run whose end started it.
@@ -235,7 +235,7 @@ impl Coordinator {
             std::time::Instant::now() + self.tuning.wall_clock,
         );
         self.job = Some(Job {
-            control: crate::recall::control::CancelOnDrop(control.clone()),
+            _cancel_read: crate::recall::control::CancelOnDrop(control.clone()),
             key,
             kind,
             run,
