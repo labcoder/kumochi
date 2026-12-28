@@ -66,8 +66,9 @@ free some space and run Setup again.
 Open **Settings > Apps > Installed apps** in Windows, find Kumochi and choose **Uninstall**.
 
 - The connections saved on this computer always go: your keys, your sign-ins and Kumochi's Claude
-  Code sign-in folder. Your sessions with the providers don't end and your keys aren't revoked; do
-  that with each provider.
+  Code sign-in folder. A sign-in that some Claude Code versions keep in Windows Credential Manager
+  stays (see [Claude Code](accounts.md#claude-code)). Your sessions with the providers don't end
+  and your keys aren't revoked; do that with each provider.
 - Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them.
   To delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That
   can't be undone.

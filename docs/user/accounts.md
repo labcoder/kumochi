@@ -94,9 +94,8 @@ Personal plans have no organization-managed settings.
 
 Choose **Sign in…** to open Claude Code’s own window. You can use a Claude subscription or choose
 a Console or API-key sign-in there. If your browser doesn't open, open the link shown in that
-window yourself, sign in and authorize access.
-Copy the code from the page,
-paste it into the Claude Code window, and press Enter. Kumochi never
+window yourself, sign in and authorize access. Only if Claude Code asks for a code, copy it from
+the page, paste it into the Claude Code window and press Enter. Kumochi never
 reads or relays the link or code. During sign-in, Claude
 Code runs with your own Windows profile folders so it can open your browser, so it may leave its
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
@@ -107,10 +106,10 @@ that folder. Some Claude Code versions keep a sign-in in Windows Credential Mana
 which Disconnect doesn't remove. Disconnect never signs out with Anthropic, and an API key Claude
 Code created stays valid in the Console until you delete it there.
 
-Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
-Cancel does not sign it out. **Disconnect** asks for confirmation and removes
-Kumochi's Claude Code folder, with the sign-in kept there. Your other apps' sign-ins are not
-changed.
+Sign-in stops after five minutes. **Cancel** stops it sooner: it ends Claude Code, not the browser
+it opened. If a sign-in was already saved, Cancel does not sign it out. **Disconnect** asks for
+confirmation and removes Kumochi's Claude Code folder, with the sign-in kept there. Your other
+apps' sign-ins are not changed.
 
 If removing the folder doesn't finish, choose **Disconnect** again to retry it; Kumochi also retries
 at startup.
