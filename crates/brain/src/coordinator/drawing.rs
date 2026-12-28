@@ -365,12 +365,17 @@ impl Coordinator {
         self.revoke_pictures();
     }
 
+    fn deleting_scene_owner(&self, message: &DataToShell) -> Option<ThreadId> {
+        scene_id(message)
+            .and_then(|scene| self.drawing.thread(scene))
+            .filter(|thread| self.deleting_thread(*thread))
+    }
+
     fn apply_drawing_output(&mut self, output: Output, effects: &mut Vec<Effect>) {
         self.dismiss_from_key_digest(&output.dismissed);
         for effect in output.effects {
             if let Effect::Data(message) = &effect
-                && let Some(thread) = scene_id(message).and_then(|scene| self.drawing.thread(scene))
-                && self.deleting_thread(thread)
+                && let Some(thread) = self.deleting_scene_owner(message)
             {
                 if self.drawing_held.len() >= MAX_RESULTS {
                     effects.push(Effect::Broken("too many drawing frames await deletion"));
@@ -463,17 +468,10 @@ impl Coordinator {
             && let Some(staged) = self
                 .drawing_reply
                 .take_if(|reply| reply.key.run == *run && reply.revision == *index + 1)
+            && let Some(segment) = staged.segment
             && let Some(current) = self.current_attempt(staged.key)
+            && let Some(reply) = &mut current.reply
         {
-            let paragraph = &mut current.progress.paragraph;
-            paragraph.close();
-            let say = staged.say.as_str();
-            let before = paragraph.before(say);
-            let line = format!("{before}{say}");
-            paragraph.close();
-            current.unstored.narrate(&line, staged.call.as_deref());
-            let text_start = current.progress.delivered_bytes;
-            Self::carry_reply_text(current, &line, effects);
             let start = match step.start {
                 Start::Speech if !plain_say => SegmentStart::Speech,
                 Start::Speech | Start::Now | Start::After { .. } => SegmentStart::Plain,
@@ -483,15 +481,7 @@ impl Coordinator {
                 index: *index,
             };
             let mut out = Vec::new();
-            if let Some(reply) = &mut current.reply {
-                if let Some(segment) = staged.segment.filter(|_| !reply.revoked()) {
-                    reply.unspoken_text(before.len());
-                    *speech = reply.publish_say(segment, step, start, say, &mut out);
-                } else {
-                    reply.unspoken_text(line.len());
-                    speech::unsegmented_hint(current, text_start, effects);
-                }
-            }
+            *speech = reply.publish_say(segment, step, start, staged.say.as_str(), &mut out);
             effects.push(effect);
             speech::carry(current, out, effects);
             return;
@@ -565,7 +555,39 @@ impl Coordinator {
         reply: Result<Reply, ()>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        let step = matches!(reply, Ok(Reply::Step(_)));
         let output = self.drawing.handle(Input::Written { serial, reply })?;
+        if step && let Some(staged) = self.drawing_reply.take_if(|held| held.serial == serial) {
+            let live_commit = staged.segment.is_some()
+                && output.effects.iter().any(|effect| {
+                    matches!(effect, Effect::Data(frame @ DataToShell::SceneStepCommit {
+                        run, index, ..
+                    }) if *run == staged.key.run && *index + 1 == staged.revision
+                        && self.deleting_scene_owner(frame).is_none())
+                });
+            if let Some(run) = self.current_attempt(staged.key) {
+                let paragraph = &mut run.progress.paragraph;
+                paragraph.close();
+                let say = staged.say.as_str();
+                let before = paragraph.before(say);
+                let line = format!("{before}{say}");
+                paragraph.close();
+                // shortcut: a crash before the reply settles loses this line with the unflushed text.
+                run.unstored.narrate(&line, staged.call.as_deref());
+                let start = run.progress.delivered_bytes;
+                Self::carry_reply_text(run, &line, effects);
+                let paced = run.reply.as_mut().is_some_and(|reply| {
+                    let paced = live_commit && !reply.revoked();
+                    reply.unspoken_text(if paced { before.len() } else { line.len() });
+                    paced
+                });
+                if paced {
+                    self.drawing_reply = Some(staged);
+                } else {
+                    speech::unsegmented_hint(run, start, effects);
+                }
+            }
+        }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));
         Ok(())

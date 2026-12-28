@@ -445,11 +445,11 @@ sequenceDiagram
   the exact announced output generation and segment only for speech-start steps. Revocation
   after reservation leaves no promise; a stopped but unrevoked producer still announces the
   segment and owes an empty final. Narrated `now`/`after` steps and ordinary text are `Plain`.
-  A successful live step commit puts its nonblank `say` ahead of later text in the live reply
-  and in the attempt's unflushed buffer, whether speech was reserved or not. The reserved segment
-  carries that text range, so it reveals the same line when its sound starts, or Chat reveals it
-  without audio on failure. Chat history reads the saved reply; neither a speech receipt nor
-  replaying a drawing adds another line.
+  A successful step receipt puts its nonblank `say` ahead of later text in the live reply and
+  in the current attempt's unflushed buffer, even if the scene retired before the receipt. The
+  reserved segment carries that text range, so it reveals the same line when its sound starts,
+  or Chat reveals it without audio on failure. Chat history reads the saved reply; neither a
+  speech receipt nor replaying a drawing adds another line.
 - **A closed text item behind held text.** While a step's write holds the run's text, a
   `TextClosed` travels behind it on the same queue: it closes the held text of its own
   attempt, or waits as an empty closed entry even at the queue limit. Text after it starts a

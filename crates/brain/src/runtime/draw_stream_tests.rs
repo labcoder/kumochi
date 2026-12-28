@@ -426,7 +426,7 @@ fn assert_staged_speech(messages: &[DataToShell], owner: RunId, segments: &[u32]
     assert_eq!(promises, expected_promises);
 }
 
-async fn staged_say(brain: &mut Brain, narration: [&str; 2], expected: &[&str], segments: &[u32]) {
+async fn staged_say(brain: &mut Brain, narration: [&str; 2], segments: &[u32]) {
     let (out, mut controls) = mpsc::channel(64);
     let ready = Notify::new();
     let mut tap = Tap::from_env();
@@ -473,7 +473,7 @@ async fn staged_say(brain: &mut Brain, narration: [&str; 2], expected: &[&str], 
         step_landed(brain, &mut link).await;
     }
     let messages = all_frames(&queue);
-    let paragraphs = expected
+    let paragraphs = narration
         .iter()
         .enumerate()
         .map(|(at, text)| {
@@ -1004,18 +1004,27 @@ async fn unspoken_receipt_publishes_chat_after_presenter_retires_scene() {
 }
 
 #[tokio::test]
+async fn a_retired_scene_releases_its_reserved_sentence_without_a_speech_promise() {
+    Box::pin(held_say_with_interruption(
+        BeforeReceipt::RetiredWhileSpoken,
+    ))
+    .await;
+}
+
+#[tokio::test]
 async fn unspoken_held_receipt_does_not_lose_accepted_ordinary_text_on_shell_loss() {
     Box::pin(held_say_with_interruption(BeforeReceipt::ShellLost)).await;
 }
 
 enum BeforeReceipt {
     Retired,
+    RetiredWhileSpoken,
     ShellLost,
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "both cases share the real held receipt and wire fixture"
+    reason = "the cases share the real held receipt and wire fixture"
 )]
 async fn held_say_with_interruption(before: BeforeReceipt) {
     const PREFIX: &str = "Before the second step.";
@@ -1028,6 +1037,21 @@ async fn held_say_with_interruption(before: BeforeReceipt) {
         "unspoken-retired"
     });
     let mut brain = brain(&scratch);
+    let voiced = matches!(before, BeforeReceipt::RetiredWhileSpoken);
+    if voiced {
+        brain.offline(Input::SpokenReplies {
+            language: Some(kumochi_protocol::message::SpokenLanguage::English),
+        });
+        let effects = brain
+            .coordinator
+            .register_queued_output(
+                24_000,
+                OutputGeneration(1),
+                kumochi_protocol::message::Narration::Conducted,
+            )
+            .expect("register queued speech");
+        brain.apply(effects, None).expect("apply registration");
+    }
     let mut observed = brain.observe();
     let (out, _controls) = mpsc::channel(64);
     let ready = Notify::new();
@@ -1058,7 +1082,7 @@ async fn held_say_with_interruption(before: BeforeReceipt) {
     });
     let second = SECOND.replace(
         "\"id\":\"s2\",",
-        &format!("\"id\":\"s2\",\"say\":{},", json!(SAY)),
+        &format!("\"id\":\"s2\",\"start\":\"speech\",\"say\":{},", json!(SAY)),
     );
     apply(
         &mut brain,
@@ -1111,6 +1135,29 @@ async fn held_say_with_interruption(before: BeforeReceipt) {
                 .iter()
                 .any(|frame| matches!(frame, DataToShell::SceneStepCommit { index: 1, .. }))
         );
+        if voiced {
+            let hints = late.iter().filter_map(|frame| match frame {
+                DataToShell::ReplyUnsegmented {
+                    run,
+                    text_start,
+                    text_end,
+                } => Some((*run, *text_start, *text_end)),
+                _ => None,
+            });
+            assert_eq!(
+                hints.collect::<Vec<_>>(),
+                [(
+                    key.run,
+                    u32::try_from(PREFIX.len()).unwrap(),
+                    u32::try_from(PREFIX.len() + 2 + SAY.len()).unwrap(),
+                )]
+            );
+            assert!(
+                !late
+                    .iter()
+                    .any(|frame| matches!(frame, DataToShell::SegmentQueued { step: Some(_), .. }))
+            );
+        }
         brain.offline(Input::ShellLost);
         settled(&mut brain, &mut link).await;
     }
@@ -2062,6 +2109,13 @@ async fn narrated_class_survives_scene_revocation_on_the_shared_fifo() {
                 .expect("runtime scene revocation");
         }
         let mut delivered = all_frames(&queue).into_iter();
+        assert_eq!(
+            delivered.next(),
+            Some(DataToShell::AssistantText {
+                run,
+                delta: "This is the output.".into(),
+            })
+        );
         if !revoke {
             let Some(DataToShell::SceneStepCommit {
                 run: owner,
@@ -2109,7 +2163,7 @@ async fn unspoken_text_drawing_lines_appear_once_in_chat_and_history() {
     let scratch = Scratch::new("drawing-text-say");
     let mut brain = brain(&scratch);
     let lines = ["Name the input.", "Mark the output."];
-    staged_say(&mut brain, lines, &lines, &[]).await;
+    staged_say(&mut brain, lines, &[]).await;
     brain.close().await;
 }
 
@@ -2437,7 +2491,7 @@ async fn first_pcm_with_full_fifo(at: AtFirstPcm) {
 }
 
 #[tokio::test]
-async fn unspoken_lines_in_a_spoken_drawing_exclude_assigned_and_blank_say() {
+async fn a_spoken_drawing_keeps_assigned_and_unassigned_lines_but_not_blank_say() {
     let scratch = Scratch::new("drawing-spoken-say");
     let mut brain = brain(&scratch);
     brain.offline(Input::SpokenReplies {
@@ -2448,13 +2502,8 @@ async fn unspoken_lines_in_a_spoken_drawing_exclude_assigned_and_blank_say() {
         generation: OutputGeneration(1),
     });
     let unassigned = "界".repeat(350);
-    staged_say(
-        &mut brain,
-        ["Name the input.", &unassigned],
-        &[&unassigned],
-        &[0],
-    )
-    .await;
+    let lines = ["Name the input.", &unassigned];
+    staged_say(&mut brain, lines, &[0]).await;
     brain.close().await;
 }
 
