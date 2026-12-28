@@ -117,8 +117,8 @@ starting a worker, creating a recognizer or opening a microphone. It reads the t
 libraries extracted from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2` from the same v2.0.1
 release. The archive SHA-256 is
 `e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture uses the two
-upstream `protocol::voice::mac_arm64` pins, separate from the Windows manifests. It checks each
-library's byte count and SHA-256 while copying into a fresh private APFS directory. It
+upstream `protocol::voice::mac_arm64` pins. It checks each library's byte count and SHA-256
+while copying into a fresh private APFS directory. It
 checks the sealed files before loading the staged paths, ONNX Runtime first, then checks the
 pathnames reported for both exports. A nonprivate stage parent or same-size library with the
 wrong hash must refuse.

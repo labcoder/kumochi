@@ -1142,8 +1142,8 @@ flowchart LR
 
 ## Speech input
 
-`platform::sherpa` runs Parakeet through sherpa-onnx's C API, loaded at run time. Everything it
-makes lives on the thread that loaded it.
+`platform::sherpa` runs Parakeet through sherpa-onnx's C API, linked into the Windows
+executable and loaded at run time on Mac. The worker keeps the recognizer on its own thread.
 
 - **Recognizer:** Parakeet's transducer files, 8 CPU threads and greedy search.
 - **Audio:** mono 16-bit PCM at its capture rate, converted to `f32` once and passed to sherpa-onnx's
@@ -1157,7 +1157,7 @@ makes lives on the thread that loaded it.
 
 `voice::stt::SttHandle` owns speech input. Its one thread, `voice-stt`, asks the speech worker
 (below) to load, decode and unload through the brain's runtime, so the coordinator never waits on
-that work. sherpa-onnx never loads in the brain.
+that work. Only the speech worker calls the engine.
 
 ```mermaid
 flowchart LR

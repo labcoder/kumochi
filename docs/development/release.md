@@ -90,6 +90,9 @@ Optimizations can inline or remove frames, and not every address has a source li
 
 ## Windows installer
 
+Build the kit and package from a checkout outside your user folder: the kit's source paths
+stay in the program, and the path check refuses paths under your user folder.
+
 On Windows, unpack the [NSIS 3.13 portable ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download)
 and put its `makensis.exe` on `PATH`. In the [x64 developer prompt for the speech
 kit](voice-natives.md#building-the-static-windows-cpu-kit), run:

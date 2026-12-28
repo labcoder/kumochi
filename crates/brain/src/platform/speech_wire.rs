@@ -41,12 +41,6 @@ pub enum NativeError {
     /// A module the native libraries import is already loaded from another folder.
     #[error("a module the native libraries import is already loaded from another folder")]
     Conflict,
-    /// A system library the native libraries need is missing.
-    #[error("a system library the native libraries need is missing")]
-    Dependency,
-    /// Loading brought in a module from an unexpected folder.
-    #[error("loading brought in a module from an unexpected folder")]
-    Unexpected,
     /// A native library failed to load.
     #[error("a native library failed to load")]
     Load,

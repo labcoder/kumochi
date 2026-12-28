@@ -85,7 +85,8 @@ local one. A refusal ends startup with the fixed data-root error.
 
 The chain check itself (`hold_chain`, the checked create and the checks they're built from)
 lives in `kumochi-storage`'s Windows module, shared by the shell and the brain, beside the
-markers, private trees, deletion and model storage built on it. The handle's final path must match
+markers, private trees, deletion and model storage built on it. It refuses a folder whose
+integrity label is below medium or lacks no-write-up. The handle's final path must match
 the requested drive path. Only the plain requested path treats `/` like `\`; Windows' verbatim
 result does not. The brain's session lock uses the same local data root. It is the profile's one
 writer lock: the brain takes it before it opens the store and holds it for its whole run.

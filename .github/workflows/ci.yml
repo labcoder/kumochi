@@ -147,6 +147,8 @@ jobs:
       - name: Install the pinned toolchain
         run: *install_toolchain
       - uses: ./.github/actions/voice-engine
+      - name: Check the brain and its tests with Windows speech
+        run: cargo check --locked -p kumochi-brain --features windows-speech --tests
 
   # Main warms one cache with all test variants; the parallel lanes share it read-only.
   check:

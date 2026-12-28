@@ -2269,7 +2269,10 @@ fn mac_voice_shows_the_languages_once_the_brain_offers_their_voice() {
 fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::{PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+    use kumochi_shell_core::strings::Text;
 
+    let hears = kumochi_protocol::voice::WINDOWS_SPEECH;
     let (link, _) = recording();
     let mut shell = Shell::new(link);
     connect(&mut shell, 1);
@@ -2284,13 +2287,17 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
             gpu: None,
         },
     });
+    let refused = shell.prefs.hold_to_talk_notice(shell.voice_models);
+    assert_eq!(refused == Some(Text::VoiceInputUnsupported), !hears);
     let section = shell.prefs.voice_section(shell.voice_host());
-    for model in [section.hearing_you, section.talking_back] {
-        assert_eq!(
-            model.setup.expect("setup").action,
-            kumochi_shell_core::settings::VoiceAction::Install
-        );
-    }
+    assert_eq!(section.hearing_you.supported, hears);
+    let hearing = section.hearing_you.setup.map(|setup| setup.action);
+    assert_eq!(hearing, hears.then_some(VoiceAction::Install));
+    let install = section
+        .talking_back
+        .setup
+        .expect("replies can be installed");
+    assert_eq!(install.action, VoiceAction::Install);
     let window = shell.window;
     press(
         &mut shell,
