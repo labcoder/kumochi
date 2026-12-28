@@ -216,8 +216,8 @@ fn the_mac_admits_dev_and_release_as_themselves_and_never_gate() {
     assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
 }
 
-/// The Mac's speech workers belong only in an arm64 debug build of Dev that isn't left out, so
-/// Release, Gate and a first-light build neither start them nor offer speech input.
+/// The Mac's speech workers belong only in an arm64 debug build of Dev, so a Release or Gate
+/// build neither starts them nor offers speech input.
 #[test]
 fn only_an_arm64_debug_dev_build_runs_mac_speech() {
     let built = cfg!(all(
@@ -225,16 +225,9 @@ fn only_an_arm64_debug_dev_build_runs_mac_speech() {
         target_arch = "aarch64",
         debug_assertions
     ));
-    assert_eq!(ProductIdentity::DEV.mac_speech(false), built);
-    for identity in [
-        ProductIdentity::DEV,
-        ProductIdentity::RELEASE,
-        ProductIdentity::GATE,
-    ] {
-        assert!(!identity.mac_speech(true));
-    }
-    assert!(!ProductIdentity::RELEASE.mac_speech(false));
-    assert!(!ProductIdentity::GATE.mac_speech(false));
+    assert_eq!(ProductIdentity::DEV.mac_speech(), built);
+    assert!(!ProductIdentity::RELEASE.mac_speech());
+    assert!(!ProductIdentity::GATE.mac_speech());
 }
 
 #[test]

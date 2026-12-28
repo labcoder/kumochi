@@ -241,18 +241,17 @@ impl ProductIdentity {
         matched == own.len() && matched == other.len()
     }
 
-    /// Whether a Mac build of this edition runs the speech workers: only an arm64 debug build of
-    /// Dev that isn't `left_out`, a crate's word for its own builds without them (first light,
-    /// the brain's fixtures). This is the one rule: the brain starts the workers by it and the
-    /// shell offers speech input by it. The brain also needs macOS 14.
+    /// Whether a Mac build of this edition may run the speech workers: only an arm64 debug build
+    /// of Dev. This is the one rule: the brain starts the workers by it and the shell offers
+    /// speech input by it. Each then leaves out its own builds without them, by its own features
+    /// (first light, the brain's fixtures), and the brain also needs macOS 14.
     #[must_use]
-    pub const fn mac_speech(self, left_out: bool) -> bool {
+    pub const fn mac_speech(self) -> bool {
         cfg!(all(
             target_os = "macos",
             target_arch = "aarch64",
             debug_assertions
         )) && self.is(Self::DEV)
-            && !left_out
     }
 }
 

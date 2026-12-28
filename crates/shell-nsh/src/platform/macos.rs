@@ -135,10 +135,10 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 impl Host for Mac {
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
-    /// Speech input only where the brain starts its worker (`ProductIdentity::mac_speech`). Any
-    /// other build's Settings says it has none.
+    /// Speech input only where the brain starts its worker: `ProductIdentity::mac_speech`,
+    /// outside first light. Any other build's Settings says it has none.
     const VOICE_MODELS: VoiceModels = VoiceModels {
-        speech_input: ProductIdentity::ACTIVE.mac_speech(cfg!(feature = "first-light")),
+        speech_input: ProductIdentity::ACTIVE.mac_speech() && cfg!(not(feature = "first-light")),
         spoken_replies: true,
     };
 
