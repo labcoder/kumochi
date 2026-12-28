@@ -545,6 +545,7 @@ fn a_chord_during_the_check_leaves_it_listening() {
     };
     let key = HoldKey::Recognized {
         gesture: chord_id,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,

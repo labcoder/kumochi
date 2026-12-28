@@ -8,6 +8,7 @@
 //! through [`ChordKeys`]; plain Esc is each system's own.
 
 use std::cell::{Cell, RefCell};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_channel::Sender;
@@ -97,6 +98,7 @@ pub(crate) struct Hold<K: ChordKeys> {
     talk: RefCell<TalkEscape<K::Talk>>,
     /// The hold whose keys took `talk`.
     talking: Cell<Option<GestureId>>,
+    line_end: Cell<Option<(GestureId, Arc<OnceLock<Instant>>)>>,
     /// A key-down reached the pump since its gesture last disengaged.
     warm: Cell<bool>,
     /// The newest keys' stamp.
@@ -128,6 +130,7 @@ impl<K: ChordKeys> Hold<K> {
             presses: Cell::default(),
             talk: RefCell::default(),
             talking: Cell::new(None),
+            line_end: Cell::default(),
             warm: Cell::new(false),
             stamp: Cell::new(0),
             lost: Cell::new(false),
@@ -416,6 +419,20 @@ impl<K: ChordKeys> Hold<K> {
         entry.map(|_| session)
     }
 
+    fn arm_line(&self, gesture: GestureId) -> Arc<OnceLock<Instant>> {
+        let released_at = Arc::new(OnceLock::new());
+        self.line_end.set(Some((gesture, Arc::clone(&released_at))));
+        released_at
+    }
+
+    fn publish_release(&self, gesture: GestureId, at: Instant) {
+        if let Some((id, edge)) = self.line_end.take()
+            && id == gesture
+        {
+            edge.get_or_init(|| at);
+        }
+    }
+
     /// Tells the pump one reduction, in the order it hears it, and returns a double tap's open. A
     /// recognized hold is told once `take_talk` has its Esc, or when it armed no generation.
     fn tell(
@@ -478,6 +495,7 @@ impl<K: ChordKeys> Hold<K> {
                     hold(HoldKey::Recognized {
                         gesture,
                         generation,
+                        released_at: self.arm_line(gesture),
                         qpc: K::input_stamp(),
                         checked: permit,
                         pointer: K::pointer(),
@@ -487,6 +505,7 @@ impl<K: ChordKeys> Hold<K> {
                     effect
                 }
                 Intent::End { gesture, cancelled } => {
+                    self.publish_release(gesture, at.instant);
                     self.give_talk_back();
                     // First, so a slow read of the pointer can't make an old release look fresh.
                     let qpc = K::input_stamp();

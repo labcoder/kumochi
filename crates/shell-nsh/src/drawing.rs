@@ -8,7 +8,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use async_channel::{RecvError, Sender, TryRecvError};
@@ -275,6 +275,7 @@ pub(crate) struct Drawings {
     /// The running screen hold's line, sampled on each of the stage's ticks.
     line: Option<HeldLine>,
     line_gesture: Option<GestureId>,
+    pub(crate) line_end: Option<(GestureId, Arc<OnceLock<Instant>>)>,
     hold_interval: Duration,
     /// The line's points as the painter takes them, reserved once.
     points: Vec<TrailSample>,
@@ -354,6 +355,7 @@ impl Drawings {
             presented: None,
             line: None,
             line_gesture: None,
+            line_end: None,
             hold_interval: Duration::from_millis(17),
             points: Vec::with_capacity(ROUND_POINTS),
             cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),

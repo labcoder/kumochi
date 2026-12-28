@@ -594,6 +594,10 @@ fn screen_hold_at(
     now: Instant,
 ) -> (Join, HostId) {
     let join = listening_at(shell, G1, Some(ReleasePointer(origin)), now);
+    (join, open_line_host(shell, stage, now))
+}
+
+fn open_line_host(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> HostId {
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
@@ -608,7 +612,7 @@ fn screen_hold_at(
     shell.stage(stage.opened(host, request));
     shell.exclusion_turn(now);
     shell.owed.clear();
-    (join, host)
+    host
 }
 
 /// The keys release the hold at `at`.
@@ -1201,6 +1205,82 @@ fn an_earlier_pump_wake_keeps_the_frozen_receipt_wait_fine_during_dispatch() {
     links.close();
     assert_eq!(pumping.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(fine_held(), 0, "no guard when the pump exits");
+}
+
+#[test]
+fn a_published_key_up_keeps_the_picture_and_only_the_earlier_trail() {
+    assert_eq!(release_before_tick(Some(ACROSS), 500), Some(ACROSS));
+}
+
+#[test]
+fn a_move_after_key_up_cannot_start_a_trail() {
+    assert_eq!(release_before_tick(None, 500), None);
+}
+
+#[test]
+fn a_late_read_cannot_replace_a_faded_trail() {
+    assert_eq!(release_before_tick(Some(ACROSS), 1600), None);
+}
+
+fn release_before_tick(endpoint: Option<PhysicalPoint>, age_ms: u32) -> Option<PhysicalPoint> {
+    let now = Instant::now();
+    let cuts = CutView::default();
+    let (mut shell, stage, heard) = unread_on(now, LinkHandle::recording().0, cuts.clone());
+    answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
+    let (route, events) = async_channel::unbounded();
+    let hold = Hold::new(shell.link.clone(), route, cuts, || {});
+    let keys = Fake { refuse: false };
+    let down = chord(&hold, &keys, Edge::Down, now).expect("chord deadline");
+    deliver(&hold, &keys, Event::Deadline, down);
+    for event in native_events(&events) {
+        shell.native(event, down);
+    }
+    let running = admit_pending(&mut shell, G1, down);
+    let join = listening_from(&mut shell, G1, &running, down);
+    open_line_host(&mut shell, &stage, down);
+    if let Some(point) = endpoint {
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!()
+        };
+        drawings.cursor = Box::new(move || Some((point, down)));
+        shell.stage_at(stage.tick_at(down, None), down);
+        shell.drawn();
+        shell.stage_at(stage.hold_answer(0, None).expect("moving frame"), down);
+    }
+    told(&heard);
+
+    let up = down + Duration::from_millis(age_ms.into());
+    chord(&hold, &keys, Edge::Up, up);
+    let read = up + Duration::from_micros(50);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!()
+    };
+    drawings.cursor = Box::new(move || Some((PhysicalPoint([980, 400]), read)));
+    let due = up.checked_sub(Duration::from_millis(1)).unwrap();
+    shell.stage_at(stage.tick_at(due, None), read);
+    for event in native_events(&events) {
+        shell.native(event, read);
+    }
+    if endpoint.is_some() {
+        shell.drawn();
+        let frozen = stage.hold_answer(age_ms, Some(up)).expect("frozen frame");
+        shell.stage_at(frozen, read);
+    }
+    let excludes = snapshots(&mut shell, read);
+    land(&mut shell, excludes, read);
+    drawing_excluded(&mut shell, &stage, drawing_exclude(&stage), read);
+    let lease = start(&mut shell).expect("watch starts");
+    receipt(&mut shell, join, read);
+    watch_started(&mut shell, lease, read);
+    let sent = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible { ink, .. },
+        ControlToBrain::KeyUp { .. },
+    ] = &sent[..]
+    else {
+        panic!("one picture before key-up: {sent:?}");
+    };
+    ink.path.points().last().map(|sample| sample.point)
 }
 
 #[test]

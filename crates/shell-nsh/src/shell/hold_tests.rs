@@ -128,6 +128,7 @@ pub(in crate::platform::shell) fn recognize(
     assert!(generation.is_ok(), "armed");
     let recognized = HoldKey::Recognized {
         gesture,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,
@@ -372,6 +373,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
     let generation = gate.arm(G1).expect("armed");
     let recognized = HoldKey::Recognized {
         gesture: G1,
+        released_at: std::sync::Arc::default(),
         generation: Ok(generation),
         qpc: 2,
         checked: None,
@@ -1425,6 +1427,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     assert!(generation.is_ok(), "armed");
     let recognized = HoldKey::Recognized {
         gesture: G1,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,

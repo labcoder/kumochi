@@ -1452,10 +1452,15 @@ flowchart LR
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
   it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
   and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
-  before the End event. If a cursor read completed at or after that edge, or the budget already
-  ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
-  frozen receipt can start cover. `Watch::display_at` selects the
-  display under key-up, never the nearest one; its bounds and scale are checked through cover
+  before the End event. Recognition shares a fresh release cell with the stage's sampler.
+  The keys publish the native instant before queuing End. After each cursor read the sampler
+  checks that gesture's cell without waiting. A read completed at or after a published key-up
+  changes neither the trail nor the last read time. If a late read got through before publication,
+  a trail with points still makes the hold voice-only. An empty trail needs no paint receipt
+  but still waits for any pending monitor list before cover. On the primary display, only a
+  matching frozen receipt within the budget can start cover for a drawn trail.
+  `Watch::display_at` selects the display under key-up, never the nearest one;
+  its bounds and scale are checked through cover
   and watch. A stable secondary receives a picture without the primary trail. If a primary frame
   is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
   answers. Only a successful paint decision before the same deadline can start cover. Where the

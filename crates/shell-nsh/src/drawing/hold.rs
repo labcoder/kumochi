@@ -139,9 +139,7 @@ impl Drawings {
         let Some(line) = self.line.as_mut() else {
             return Freeze::Empty(target);
         };
-        if !matches!(line.phase, Phase::Sampling)
-            || line.last_read.is_some_and(|at| at >= released_at)
-        {
+        if !matches!(line.phase, Phase::Sampling) {
             return Freeze::Refused;
         }
         let bounds = line.sampler.display_bounds();
@@ -152,6 +150,9 @@ impl Drawings {
         }
         if self.points.is_empty() {
             return Freeze::Empty(target);
+        }
+        if line.last_read.is_some_and(|at| at >= released_at) {
+            return Freeze::Refused;
         }
         let deadline = released_at + 2 * self.hold_interval;
         if display.0 != bounds {
@@ -275,6 +276,12 @@ impl Drawings {
                     self.stop_line();
                     return false;
                 };
+                if let Some((gesture, edge)) = &self.line_end
+                    && *gesture == line.sampler.gesture()
+                    && edge.get().is_some_and(|at| *at <= read_at)
+                {
+                    return true;
+                }
                 line.last_read = Some(read_at);
                 if line.sampler.sample(point, now.min(read_at))
                     && !line.sampler.timed(line.start, &mut self.points)

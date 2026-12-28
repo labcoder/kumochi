@@ -415,6 +415,7 @@ pub(crate) enum HoldKey {
     /// under, if any.
     Recognized {
         gesture: GestureId,
+        released_at: Arc<OnceLock<Instant>>,
         generation: Result<
             kumochi_shell_core::platform::microphone::Generation,
             kumochi_shell_core::platform::microphone::MicError,
