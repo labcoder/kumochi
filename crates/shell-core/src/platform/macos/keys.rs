@@ -270,7 +270,8 @@ impl Scope {
         let age = seen
             .stamp
             .and_then(|stamp| mac_focused::age(stamp, seen.now));
-        let mut time = EventTime::new(age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+        let occurred = age.and_then(|age| at.checked_sub(age)).unwrap_or(at);
+        let mut time = EventTime::new(at).with_occurrence(occurred);
         time.queued_press = seen.stamp;
         self.wants = (self.tell)(event, time);
     }

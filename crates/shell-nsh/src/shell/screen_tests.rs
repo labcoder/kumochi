@@ -20,9 +20,10 @@ use kumochi_protocol::message::{
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
 use kumochi_scene::record::ScreenDisplay;
-use kumochi_shell_core::input::{Edge, Event, TalkHeld};
+use kumochi_shell_core::input::{Edge, Event, Key, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::microphone::Finalization;
 use kumochi_shell_core::presence::typing::ScreenCheck;
 use kumochi_shell_core::runs::{MODEL_READ_RETRY, ScreenNotice, ScreenTarget};
@@ -32,7 +33,7 @@ use super::super::capture_tests::connected_on;
 use super::super::tests::settings_at;
 use super::super::*;
 use super::tests::{
-    admit_pending, joined, key, listening_at, listening_from, recognize, stamp, warm,
+    G2, admit_pending, joined, key, listening_at, listening_from, recognize, stamp, warm,
 };
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
@@ -638,10 +639,11 @@ fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
 /// The root joins the hold's microphone and tells its receipt.
 fn receipt(shell: &mut Shell, join: Join, now: Instant) {
     let Join { mut mic, token, .. } = join;
+    let gesture = token.gesture();
     assert!(joined(&mut mic).is_ok(), "its device joined");
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
     let receipt = MicEvent::Receipt {
-        gesture: G1,
+        gesture,
         receipt: Ok(Finalization::Released { packets: 2 }),
         count: 2,
         stopped: None,
@@ -1209,48 +1211,85 @@ fn an_earlier_pump_wake_keeps_the_frozen_receipt_wait_fine_during_dispatch() {
 
 #[test]
 fn a_published_key_up_keeps_the_picture_and_only_the_earlier_trail() {
-    assert_eq!(release_before_tick(Some(ACROSS), 500), Some(ACROSS));
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 500, 0), Some(ACROSS));
+}
+
+#[test]
+fn a_coarse_release_date_keeps_the_point_read_before_the_callback() {
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 500, 10), Some(ACROSS));
+}
+
+#[test]
+fn a_second_hold_after_a_published_release_still_draws() {
+    assert_eq!(release_before_tick(G2, Some(ACROSS), 500, 0), Some(ACROSS));
 }
 
 #[test]
 fn a_move_after_key_up_cannot_start_a_trail() {
-    assert_eq!(release_before_tick(None, 500), None);
+    assert_eq!(release_before_tick(G1, None, 500, 0), None);
 }
 
 #[test]
 fn a_late_read_cannot_replace_a_faded_trail() {
-    assert_eq!(release_before_tick(Some(ACROSS), 1600), None);
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 1600, 0), None);
 }
 
-fn release_before_tick(endpoint: Option<PhysicalPoint>, age_ms: u32) -> Option<PhysicalPoint> {
-    let now = Instant::now();
+fn release_before_tick(
+    gesture: GestureId,
+    endpoint: Option<PhysicalPoint>,
+    age_ms: u32,
+    early_ms: u64,
+) -> Option<PhysicalPoint> {
+    let mut now = Instant::now();
     let cuts = CutView::default();
     let (mut shell, stage, heard) = unread_on(now, LinkHandle::recording().0, cuts.clone());
     answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
     let (route, events) = async_channel::unbounded();
     let hold = Hold::new(shell.link.clone(), route, cuts, || {});
     let keys = Fake { refuse: false };
+    if gesture == G2 {
+        let first = chord(&hold, &keys, Edge::Down, now).unwrap();
+        deliver(&hold, &keys, Event::Deadline, first);
+        chord(&hold, &keys, Edge::Up, first);
+        for event in native_events(&events) {
+            shell.native(event, first);
+        }
+        settled(&mut shell);
+        now = first + Duration::from_secs(1);
+    }
     let down = chord(&hold, &keys, Edge::Down, now).expect("chord deadline");
     deliver(&hold, &keys, Event::Deadline, down);
     for event in native_events(&events) {
         shell.native(event, down);
     }
-    let running = admit_pending(&mut shell, G1, down);
-    let join = listening_from(&mut shell, G1, &running, down);
+    let running = admit_pending(&mut shell, gesture, down);
+    let join = listening_from(&mut shell, gesture, &running, down);
     open_line_host(&mut shell, &stage, down);
+    let up = down + Duration::from_millis(age_ms.into());
     if let Some(point) = endpoint {
         let Scenes::Drawn(drawings) = &mut shell.scenes else {
             unreachable!()
         };
-        drawings.cursor = Box::new(move || Some((point, down)));
-        shell.stage_at(stage.tick_at(down, None), down);
+        let ms = if early_ms == 0 { 0 } else { age_ms - 5 };
+        let sampled = down + Duration::from_millis(ms.into());
+        drawings.cursor = Box::new(move || Some((point, sampled)));
+        shell.stage_at(stage.tick_at(sampled, None), sampled);
         shell.drawn();
-        shell.stage_at(stage.hold_answer(0, None).expect("moving frame"), down);
+        shell.stage_at(stage.hold_answer(ms, None).expect("moving frame"), sampled);
     }
     told(&heard);
 
-    let up = down + Duration::from_millis(age_ms.into());
-    chord(&hold, &keys, Edge::Up, up);
+    let at = EventTime::new(up)
+        .with_occurrence(up.checked_sub(Duration::from_millis(early_ms)).unwrap())
+        .with_queued_press(2)
+        .with_keyboard_read(Ok);
+    for key in [Key::ChordFirst, Key::ChordSecond] {
+        let event = Event::Key {
+            key,
+            edge: Edge::Up,
+        };
+        hold.deliver(1, &keys, event, at, || None);
+    }
     let read = up + Duration::from_micros(50);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!()
