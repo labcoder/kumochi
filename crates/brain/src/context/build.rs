@@ -174,9 +174,13 @@ pub(super) struct HistoryWindow {
 }
 
 impl HistoryWindow {
+    pub(super) fn protected(raw_runs: usize) -> usize {
+        raw_runs.saturating_sub(1)
+    }
+
     pub(super) fn new(raw_runs: usize, tokens: u64) -> Self {
         Self {
-            protected: raw_runs.saturating_sub(1),
+            protected: Self::protected(raw_runs),
             extra: usize::try_from(tokens)
                 .unwrap_or(usize::MAX)
                 .saturating_mul(4),

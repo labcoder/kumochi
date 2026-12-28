@@ -383,13 +383,14 @@ uses the thread's newest summary in place of every event through `last_event`. T
 
 - **After a run.** When a title job ends on its own (and at once for Kumo's runs, which have no
   title job), a compaction job for the same thread takes the slot, under every fence above.
-  It measures the history the next turn can replay: after the newest seven ended runs by
+  It measures the history window: after the newest seven ended runs by
   default, allow `compact_at_token_count` × 4 bytes (96,000 by default, a token estimate).
+  The job doesn't count the next request's separate 512 KiB limit, which can cut history sooner.
   Both paths count rendered items including escaping, overhead, eligible native replay,
   recall and deletion notes. The job uses the run's route and picture capability for sizing
   only. Debug builds can override the job threshold with `KUMOCHI_COMPACT_AT`.
 - **What it summarizes.** On overflow, batch the oldest uncovered runs, keeping the newest
-  `raw_runs_count` ended runs (default eight) out of the batch. This leaves space for more
+  `raw_runs_count - 1` ended runs (default seven) out of the batch. This leaves space for more
   exchanges without rewriting a summary every turn. Only user and assistant text and deletion
   notes go into the summary. The job stops reading at the next run boundary after its raw UTF-8 text exceeds
   `summary_input_bytes` (default 96 KiB). The builder then uses that same budget for its input
@@ -400,9 +401,10 @@ uses the thread's newest summary in place of every event through `last_event`. T
   until a continuation scheme exists). A new summary covers from the previous summary's first
   event through the last whole run it carried.
 - **If turns are missing.** A foreground build that omits unsummarized turns, including a
-  store read stopped at its byte limit, sets `left_out`. Chat says so once until the model
-  changes. A saved summary replacing its own range doesn't count. Claude Code uses the same
-  history window but starts no background job.
+  store read stopped at its byte limit, sets `left_out`. On admission, chat says so once
+  until the model changes. An answer that cancelled its own thread's summary skips the notice;
+  a later answer can still show it if the gap remains. A saved summary replacing its own range
+  doesn't count. Claude Code uses the same history window but starts no background job.
 - **Answer.** At most 16 KiB of text, taken only when the round completes, trimmed and cut to
   `MAX_SUMMARY` = 8 KiB [guess] on a character boundary. Empty output fails the job.
 - **Write.** `StoreSummary { owner: SendKey::Job(key), generation, covers, … }` inserts only while

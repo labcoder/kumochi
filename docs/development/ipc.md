@@ -1059,9 +1059,8 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
-`OlderLeftOut` (tag 17) says that the chat's older turns no longer fit the context of the model on
-this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
-as a centred caption.
+`OlderLeftOut` (tag 17) says older turns no longer fit the request and no summary covers them.
+Both tags are appended like the two above, and NativeShell draws each as a centred caption.
 
 `FellBack { why, from, model, without_screen }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a

@@ -111,7 +111,7 @@ fn lifecycle_background_compaction_remains_text_only_with_an_inactive_handler() 
     store
         .end_run(ThreadId(1), RunId(2), &[], RunEnd::Done)
         .unwrap();
-    for run in 3..=11 {
+    for run in 3..=10 {
         store
             .begin_turn(ThreadId(1), None, RunId(run), "later")
             .unwrap();

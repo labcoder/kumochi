@@ -285,11 +285,12 @@ impl Coordinator {
         }
     }
 
-    /// Empties the slot; the runtime drops the job's request, whose lease settles on its own.
-    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(job) = self.job.take() {
-            effects.push(Effect::CancelJob(job.key));
-        }
+    /// Empties the slot, returning the thread whose summary was cancelled, if any.
+    /// The runtime drops the job's request, whose lease settles on its own.
+    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) -> Option<ThreadId> {
+        let job = self.job.take()?;
+        effects.push(Effect::CancelJob(job.key));
+        (job.kind == JobKind::Compact).then_some(job.key.thread)
     }
 
     /// Empties the slot if its job answers on `kind`.

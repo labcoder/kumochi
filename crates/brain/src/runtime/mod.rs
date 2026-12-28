@@ -285,7 +285,7 @@ pub(crate) struct Brain {
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
     job: Option<(JobKey, Cancel)>,
-    /// The uncovered backlog, in estimated tokens, at which a thread compacts after a run.
+    /// Extra history beyond the newest runs, in estimated tokens, before a summary is due.
     pub(crate) compact_at: u64,
     /// Rounds waiting for leave to send.
     asks: Asks,

@@ -39,7 +39,7 @@ pub(crate) struct Compaction {
 /// estimate: JSON-escaped strings plus fixed body and item allowances, not provider wire bytes.
 /// The estimate includes instructions, the previous summary and the closing message. Coverage
 /// starts at the previous summary or the first included run and ends at the last included run.
-/// `None` when the thread is being deleted or gone, the backlog is under the threshold, or no
+/// `None` when the thread is being deleted or gone, the history fits the window, or no
 /// eligible run fits.
 ///
 /// # Errors
@@ -58,7 +58,8 @@ pub(crate) fn compaction(
     let after = previous.as_ref().map(|summary| summary.last);
     let uncovered = snapshot.uncovered(thread, after)?;
     let tuning = snapshot.tuning();
-    let eligible = &uncovered[..uncovered.len().saturating_sub(tuning.raw_runs)];
+    let protected = HistoryWindow::protected(tuning.raw_runs);
+    let eligible = &uncovered[..uncovered.len().saturating_sub(protected)];
     let Some(newest) = eligible.last() else {
         return Ok(None);
     };

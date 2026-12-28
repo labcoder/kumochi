@@ -17,7 +17,9 @@ If messages can't load, **Try again** reads them again; it never resends a messa
 
 In long chats, Kumo gets the newest exchanges that fit. ChatGPT and a connected Anthropic key
 can also summarize earlier messages. If older exchanges don't fit and no summary covers them,
-the chat says so once, until you change models. Those messages stay in your history.
+the chat says so once, until you change models. If your next message interrupts a summary,
+the notice waits to see whether those exchanges are still missing on a later answer.
+Those messages stay in your history.
 
 When a message fails, a line under it says so, and why if Kumochi knows. If the newest one was never
 sent, **Try again** sends it again. If the model may already have read it, the button says **Ask

@@ -21,7 +21,7 @@ fn a_native_round_fills_only_its_own_connections_window_and_never_enters_the_sum
     let mut world = world("native-history");
     let (main, first) = first_round(&mut world);
     world.store.end_run(main, first, &[], RunEnd::Done).unwrap();
-    world.runs(main, 8, 4);
+    world.runs(main, 7, 4);
     let mut run = snapshot(Origin::Kumo, None);
     let job = world.compact(&run, main, 100).unwrap();
     assert_eq!(
@@ -42,16 +42,15 @@ fn replay_and_summary_meet_at_the_same_escaped_byte() {
         let mut world = world("history-cut");
         let main = world.main;
         let run = snapshot(Origin::Kumo, None);
-        let first = format!("{}{extra}", "\"".repeat(23_967));
+        let first = format!("{}{extra}", "\"".repeat(47_967));
         world.run(Some(main), &first, None);
-        world.run(Some(main), &"z".repeat(47_934), None);
         world.runs(main, 7, 10_000);
         let job = world.compact(&run, main, compact::COMPACT_AT);
         assert_eq!(job.is_some(), over);
         let turn = world.run(Some(main), "next", None);
         let built = world.build(&run, turn, Supplied::default(), BOUND).unwrap();
         assert_eq!(built.left_out, over);
-        assert_eq!(built.request.input.len(), if over { 16 } else { 17 });
+        assert_eq!(built.request.input.len(), if over { 15 } else { 16 });
         assert_eq!(
             built.request.input.contains(&message(Role::User, &first)),
             !over

@@ -1492,14 +1492,13 @@ impl World {
 const WRITE_NOW: &str = "Write the new summary now.";
 
 #[test]
-fn compaction_waits_for_the_backlog_and_keeps_the_newest_eight_runs_raw() {
+fn compaction_waits_for_overflow_and_keeps_the_newest_seven_ended_runs_raw() {
     let mut world = world("compact-threshold");
     let (task, _) = world.run(None, &"a".repeat(400), Some(&"b".repeat(400)));
-    world.runs(task, 8, 400);
+    world.runs(task, 7, 400);
     let run = snapshot(Origin::Task(task), Some("Oscar"));
-    // Beyond the newest seven, two exchanges cost 932 rendered bytes each.
-    assert_eq!(world.compact(&run, task, 466), None);
-    let found = world.compact(&run, task, 465).expect("due");
+    assert_eq!(world.compact(&run, task, 233), None);
+    let found = world.compact(&run, task, 232).expect("due");
     let events = world.events(task);
     assert_eq!(found.covers, (events[0], events[1]), "only the oldest run");
     assert_eq!(found.built.sources, [task]);
@@ -1529,16 +1528,16 @@ fn many_small_runs_outside_the_window_reach_the_threshold() {
     let events = world.events(task);
     assert_eq!(
         found.covers,
-        (events[0], events[23]),
-        "the twelve oldest runs"
+        (events[0], events[25]),
+        "the thirteen oldest runs"
     );
 }
 
 #[test]
-fn eight_runs_or_fewer_never_compact() {
+fn seven_ended_runs_or_fewer_never_compact() {
     let mut world = world("compact-none");
     let (task, _) = world.run(None, &"a".repeat(10_000), None);
-    world.runs(task, 7, 10_000);
+    world.runs(task, 6, 10_000);
     assert_eq!(
         world.compact(&snapshot(Origin::Task(task), None), task, 1),
         None
@@ -1604,7 +1603,7 @@ fn tuned_compaction_covers_only_the_whole_prefix_that_fits_its_lower_input_cap()
 fn a_summary_is_carried_forward_replaces_its_events_and_never_hides_them() {
     let mut world = world("compact-summary");
     let (task, _) = world.run(None, "first zqxsummarized ask", Some("first reply"));
-    world.runs(task, 8, 4);
+    world.runs(task, 7, 4);
     let events = world.events(task);
     let generation = crate::store::Generation(0);
     assert!(
@@ -1614,7 +1613,7 @@ fn a_summary_is_carried_forward_replaces_its_events_and_never_hides_them() {
             .expect("stored")
     );
     let run = snapshot(Origin::Task(task), None);
-    assert_eq!(world.compact(&run, task, 1), None, "eight uncovered runs");
+    assert_eq!(world.compact(&run, task, 1), None, "seven uncovered runs");
 
     let (_, current) = world.run(Some(task), "next", None);
     let found = world.compact(&run, task, 1).expect("due");
@@ -2780,7 +2779,7 @@ fn compaction_summarizes_a_note_inside_its_range_and_leaves_a_later_one() {
     world.store.begin_delete(b).expect("b hidden");
     world.reply(one, "reply one");
     world.store.begin_delete(c).expect("c hidden");
-    world.runs(main, 8, 4);
+    world.runs(main, 7, 4);
     let notes = rendered_notes(&world);
     let found = world
         .compact(&snapshot(Origin::Kumo, None), main, 1)

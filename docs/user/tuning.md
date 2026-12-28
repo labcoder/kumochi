@@ -169,6 +169,7 @@ turns and when Kumochi starts a background summary on connections that allow one
 By default the current turn and seven earlier exchanges come first. Then Kumochi adds whole
 exchanges, newest first, up to 96,000 more bytes or the request limit, whichever comes first.
 The estimate counts four bytes per token, including formatting. It isn't a provider token count.
+With an API key, you also pay for the longer history sent with each question.
 The background compaction budget estimates JSON-escaped text and request overhead. It doesn't
 apply to a summary rewritten during an answer.
 
