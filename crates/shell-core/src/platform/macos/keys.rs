@@ -112,7 +112,7 @@ const NEVER: f64 = 1.0e10;
 
 /// A Mac key code is a physical position and no layout synthesizes a chord key, as Windows'
 /// right-Alt layouts do with a left Ctrl, so an event's layout is always current. A hold's end can
-/// then be continuous, which matters only once the Mac holds the screen; today it doesn't.
+/// then be continuous, which a hold needs to send a screenshot.
 pub(crate) const fn layout_current(_: Option<crate::platform::delivery::KeyLayout>) -> bool {
     true
 }
