@@ -17,6 +17,7 @@ use kumochi_protocol::tap;
 mod bench;
 mod check_core;
 mod check_platform_cfg;
+mod file_digest;
 #[cfg(windows)]
 mod gate;
 // The gate build is Windows-only; its folder rule is tested everywhere.
@@ -51,6 +52,8 @@ mod update_answer;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;
+#[cfg(windows)]
+mod voice_engine;
 #[cfg(any(windows, test))]
 mod windows_imports;
 
@@ -180,6 +183,8 @@ tasks:
   release --dry-run <new-output-dir>
                     check main, version and notices, build unsigned Windows Setup,
                     rehearse the update answer and write SHA256SUMS; publish nothing
+  voice-engine build | verify
+                    build the Windows x64 CPU speech kit from pinned sources, or verify it offline
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
@@ -235,6 +240,10 @@ fn main() -> Result<()> {
         Some("cold-start") => gate::cold(args),
         #[cfg(windows)]
         Some("voice-assets") => voice_assets::run(args),
+        #[cfg(windows)]
+        Some("voice-engine") => voice_engine::run(args),
+        #[cfg(not(windows))]
+        Some("voice-engine") => bail!("voice-engine requires Windows x64"),
         #[cfg(windows)]
         Some("input-quiet") => platform::input_session::quiet(quiet_seconds(args)?),
         #[cfg(not(windows))]

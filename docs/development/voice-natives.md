@@ -1,9 +1,48 @@
 # Voice native runtime
 
 Speech input runs Parakeet through sherpa-onnx's C API, loaded at run time from an owner-only
-copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so ordinary builds, tests and CI never need it, and
+copy under the user's local application data folder (see voice.md, "Staging"). Nothing in the app links to it at build time, so ordinary builds and tests never need it, and
 voice stays optional. Loading it at run time doesn't change what shipping it obliges, which is
 what this page records.
+
+## Building the static Windows CPU kit
+
+This is a build check, not yet the app's runtime. No model, microphone, separate runtime
+install or published library bundle is involved. Mac keeps its signed libraries.
+
+Use Visual Studio 2026 (MSVC 14.5x). If the **x64 Native Tools** prompt picks a newer
+SDK, run `vcvars64.bat 10.0.26100.0` from `VC\Auxiliary\Build` in a fresh command prompt.
+Use a short checkout path, 10 GB free and CMake 4, Ninja and Python 3.12–3.15 on `PATH`.
+
+```text
+cargo xtask voice-engine build
+cargo xtask voice-engine verify
+```
+
+`build` checks a present kit or builds once under `target/voice-engine`. It verifies each
+source archive against [engine.lock](../../xtask/src/voice_engine/engine.lock) before extraction.
+For an offline build, put each archive in `sources/<sha256>` under that folder and set
+`CARGO_NET_OFFLINE=true`. `verify` never fetches. Both check every library and link the C
+entry points into a disposable DLL to check its imports. They don't load it. Delete `kit/`
+to rebuild; after a hard interruption remove `work/` only when no build is using it.
+
+The native build runs offline. ONNX Runtime's own tool reduces CPU kernels using
+[ops.config](../../xtask/src/voice_engine/ops.config), the union of the raw and optimized
+Parakeet and Supertonic graphs. The normal ONNX reader and optimizer stay enabled. The
+ORT dependency mirror gives unused URLs empty files so an unexpected dependency fails
+its upstream hash check instead of downloading. Sherpa uses local source overrides.
+Both use `/MT`; no native source edits are carried.
+
+Windows CI and the installer share a cache keyed by recipe and MSVC toolset version.
+Branches can reuse main's kit. Only main saves, with no fallback keys. The receipt checks
+the exact `VCToolsVersion`, recipe hashes and library bytes, not the cache writer's
+identity. Never supply a pull request's kit to a release. The kit isn't in Setup.
+
+For a security update, review the archive, its upstream pins and patches, change the lock,
+and build clean. Recheck the library inventory, credits and corresponding sources, then
+the actual worker's imports, output, speed, memory and startup before shipping. Revisit
+the operator list after model or optimizer changes. A static fix needs a new app build,
+not a runtime swap.
 
 ## The artifact
 
