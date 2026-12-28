@@ -439,6 +439,7 @@ fn unread_with(
     // The host's display is placed once its drawings are in place, as the root reports it.
     shell.native(NativeEvent::Display(Changed::default()), now);
     shell.counter = Some(counter);
+    shell.voice_models.speech_input = true;
     shell.link.output().begin_quiet(1);
     let [voice, settings, models] = ready_on(1);
     let on = LinkEvent::ScreenHolds {
@@ -4763,6 +4764,29 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
         "one pictured turn"
     );
     assert!(!typed.checked(), "the check was used");
+}
+
+/// A build that can't hear says no hold can send a screenshot, and still sends a typed message's.
+/// Mutation: ask for speech input in `screen_hold_wired`.
+#[test]
+fn a_build_that_cant_hear_still_sends_a_typed_screenshot() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.shell.voice_models.speech_input = false;
+    typed.shell.erase_screen();
+    let strings = crate::words::catalog();
+    let help = typed.shell.screen.privacy.screen_help(&strings);
+    assert_eq!(help, strings.get(Text::ShowScreenSaveOnly));
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert!(
+        matches!(
+            typed.turns().as_slice(),
+            [DataToBrain::TextSubmit { screen: ScreenChoice::Screen(_), text, .. }] if text == WORDS
+        ),
+        "one pictured turn"
+    );
 }
 
 /// An image that comes while a pictured send waits for its cover takes that send back, as Esc

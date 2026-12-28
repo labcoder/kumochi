@@ -3231,7 +3231,8 @@ answer), or with `TYPED_SCREEN` off.
   Only an answer about the default counts: one about a chat's own model, which this shell also asks
   for, would make moving between chats look like a change. A shell whose holds can't carry a
   picture, from the start or since its screen watch or keys were lost for good
-  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change. Neither does one
+  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change. Neither does a
+  build without speech input, whose holds send nothing, or one
   whose Screen Recording row read off (`recording_off`; a row not read, or whose read failed,
   doesn't count), so no line says a hold could send a screenshot until that row reads on. The
   hold itself still asks, and its own line names the permission.
@@ -4687,16 +4688,18 @@ revoke and refresh steps aren't run: no notice or marks show here, and a hold's 
 release read the choice in flight. The visible and accessible switch description and Welcome's
 shortcut step read the same disclosure from `PrivacyDisplay`. While local screenshot permission
 is saved, What leaves names the server address and the model's display name, never its file path.
-The pump checks for an admitted drawing owner and a counter for an implemented screen release,
-not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter and
-the Mac its input stamp (`keys::input_stamp`).
-Without both, no shortcut screenshot can be taken or sent in
-this session; the saved choice may apply after a restart. With both, the copy describes what an
+The pump checks for an admitted drawing owner, a counter for an implemented screen release and
+a build with speech input (`VoiceModels::speech_input`), not merely a wired keyboard, paint clock
+or live screen offer. Windows uses its input counter and the Mac its input stamp
+(`keys::input_stamp`).
+Without all three, no shortcut screenshot can be taken or sent in
+this session; the saved choice may apply after a restart. With them, the copy describes what an
 eligible hold may send and notes that the local Claude Code process may keep a copy.
+A typed message's screenshot needs no speech input, so `screen_hold_wired` doesn't ask for it.
 While sharing is on, it names the recipient only under `Shell::current_offer`, from the brain's
-offer for the current conversation, not the saved default, and not while Screen Recording's row
-read off (`recording_off`). Without that offer it says a hold
-can't include a screenshot right now.
+offer for the current conversation, not the saved default, and only under `screen_hold_shows`:
+in a build that hears, and not while Screen Recording's row read off (`recording_off`). Without
+that offer it says a hold can't include a screenshot right now.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 "Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
 still owes physical cleanup, so old copies of deleted history are known to stay on disk until it

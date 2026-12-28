@@ -1577,6 +1577,7 @@ mod picker {
         drawings.primary = || None;
         opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
         opened.shell.counter = Some(|| 1);
+        opened.shell.voice_models.speech_input = true;
         opened.shell.watch_failed = false;
         stage
     }
@@ -1855,8 +1856,9 @@ mod picker {
         );
     }
 
-    /// A shell that can't show a hold the screen, from the start or since it lost its screen watch or
-    /// its keys for good, never says a hold could. Once it can again, the change is still said.
+    /// A shell that can't show a hold the screen, from the start, in a build that can't hear, or
+    /// since it lost its screen watch or its keys for good, never says a hold could. Once it can
+    /// again, the change is still said.
     /// Mutations: drop the `screen_hold_lasts` check; leave the check out of `screen_stamp`.
     #[test]
     fn a_shell_that_cannot_take_the_screen_leaves_no_line_about_it() {
@@ -1865,10 +1867,14 @@ mod picker {
         use crate::platform::shell::keys::{KeysLoss, KeysState};
 
         type Break = fn(&mut Shell);
-        let breaks: [(Break, Break); 3] = [
+        let breaks: [(Break, Break); 4] = [
             (
                 |shell| shell.counter = None,
                 |shell| shell.counter = Some(|| 1),
+            ),
+            (
+                |shell| shell.voice_models.speech_input = false,
+                |shell| shell.voice_models.speech_input = true,
             ),
             (
                 |shell| shell.watch_failed = true,

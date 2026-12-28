@@ -1167,10 +1167,11 @@ impl Shell {
         (epoch, choice, self.screen_hold_shows())
     }
 
-    /// [`Self::screen_hold_lasts`], and Screen Recording's row didn't read off. Only what is said
-    /// waits on it: the hold itself still asks, so its line can name the permission.
-    fn screen_hold_shows(&self) -> bool {
-        self.screen_hold_lasts() && !self.recording_off()
+    /// [`Self::screen_hold_lasts`] in a build that hears, and Screen Recording's row didn't read
+    /// off. Only what is said waits on it: a typed message's screenshot needs no speech input, and
+    /// the hold itself still asks, so its line can name the permission.
+    pub(super) fn screen_hold_shows(&self) -> bool {
+        self.screen_hold_lasts() && self.voice_models.speech_input && !self.recording_off()
     }
 
     /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.

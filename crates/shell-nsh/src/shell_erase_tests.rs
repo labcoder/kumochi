@@ -194,13 +194,14 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
 
     let capable = "With screen sharing on, releasing the talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
-    for (drawing, counter, expected) in [
-        (false, Some(false), save_only),
-        (false, Some(true), save_only),
-        (true, Some(false), save_only),
-        (true, Some(true), capable),
+    for (drawing, counter, hears, expected) in [
+        (false, Some(false), true, save_only),
+        (false, Some(true), true, save_only),
+        (true, Some(false), true, save_only),
+        (true, Some(true), false, save_only),
+        (true, Some(true), true, capable),
         #[cfg(any(windows, target_os = "macos"))]
-        (true, None, capable),
+        (true, None, true, capable),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -212,6 +213,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         } else {
             Shell::new(link)
         };
+        shell.voice_models.speech_input = hears;
         if let Some(counter) = counter {
             shell.counter = counter.then_some::<fn() -> i64>(|| 0);
         } else {
@@ -245,7 +247,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         assert_eq!(
             copy,
             [expected, expected],
-            "drawing={drawing}, counter={counter:?}"
+            "drawing={drawing}, counter={counter:?}, hears={hears}"
         );
         assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
         assert!(!texts.iter().any(|text| text.contains("Try it here")));
