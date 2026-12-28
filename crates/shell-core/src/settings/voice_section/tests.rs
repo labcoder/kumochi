@@ -547,7 +547,7 @@ fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unkno
     );
     assert_eq!(
         crate::strings::Strings::english().get(Text::VoiceMicrophoneUnasked),
-        "Kumochi hasn’t asked for microphone access yet."
+        "Kumochi hasn’t asked for microphone access yet. You can allow it in Settings → Privacy."
     );
 }
 

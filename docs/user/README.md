@@ -101,9 +101,13 @@ Kumochi requires macOS 14 or later on Apple silicon.
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
+- Holding to talk works only in a debug build for Apple silicon made with the
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check), once you allow
+  the microphone.
 - Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
-  [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), on macOS 14 or later.
-- Not yet: screenshots, holding to talk, attaching images and Claude Code.
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
+  on macOS 14 or later.
+- Not yet: screenshots, attaching images and Claude Code.
 
 ### Remove Kumochi from a Mac
 

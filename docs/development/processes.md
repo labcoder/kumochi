@@ -124,7 +124,8 @@ macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and ru
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-No macOS helper launch is enabled by this tier: a parent-bound brain starts no helper.
+This tier alone starts no helper: a parent-bound brain starts one only through the
+[helpers' gate](#the-helpers-lock), which can admit a speech leaf.
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a
@@ -198,7 +199,8 @@ still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
-`platform::DISPLAY_CAPTURE` is off, and `platform::MAC_SPEECH` starts only spoken replies' worker. A
+`platform::DISPLAY_CAPTURE` is off, and `platform::MAC_SPEECH` starts speech input's worker and
+the other languages' voice. A
 spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
 workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
@@ -257,7 +259,7 @@ and earns a `LeafRole::Speech` seat (tag 1). Before checking the parent code, sp
 that the [helper's signing files](voice-natives.md#signed-mac-speech-package) are local.
 Only then can a seated worker serve its pipes. Neither leaf opens a log.
 
-The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
+The [optional Dev speech fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or

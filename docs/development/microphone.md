@@ -383,7 +383,8 @@ cargo test -p kumochi-shell-core --lib platform::macos::microphone::core_audio::
 - **N3:** unplugging a USB input mid-hold ends it `Unavailable`, or
   `Unconfirmed`, after which holds refuse until the shell restarts.
 - **N4:** revoking access in System Settings mid-hold, then key-up, must end
-  `Discarded(Permission)`. This remains a gate for Mac dictation.
+  `Discarded(Permission)`. It hasn't been run. Dev builds take holds now, so it is owed before
+  the beta.
 - **N5:** killing the shell mid-hold clears the indicator.
 - **N6:** AirPods and other Bluetooth inputs are recorded as they behave.
 
