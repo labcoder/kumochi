@@ -1,10 +1,10 @@
 //! The background job slot: one model request at a time outside any run, which a run ending
 //! `Done` starts and any new run cancels (docs/development/engines.md, "Background jobs").
 //!
-//! A task's run starts a title job, and when that ends on its own a compaction job for the same
-//! thread; Kumo's run starts compaction only. A job reads like a build: on the page reader,
-//! after every op sent before it, with its own exposure to deletes, so a delete of what it read
-//! voids it. It asks to send under its own [`SendKey::Job`], so a delete of what it read is held
+//! On eligible connections, a task's run starts a title job, and when that ends on its own a
+//! compaction job for the same thread; Kumo's run starts compaction only. A job reads like a build:
+//! on the page reader after every op sent before it, with its own exposure to deletes, so a delete
+//! of what it read voids it. It asks to send under its own [`SendKey::Job`], so that delete is held
 //! while its body goes out, and its write is conditional on the deletion generation it read. It
 //! answers only while the run's exact sign-in is ready. For `ChatGPT`, sign-out cancels the job
 //! before anything else. A job never resumes or retries on its own.
@@ -164,18 +164,11 @@ impl Coordinator {
         &mut self,
         key: SendKey,
     ) -> Option<crate::recall::control::Control> {
-        match key {
-            SendKey::Build(key) => self
-                .current_claude_build(key)
-                .map(|build| build.control.0.clone()),
-            SendKey::Job(key) => {
-                let job = self.job.as_ref()?;
-                (job.key == key
-                    && matches!(job.stage, Stage::Sending { .. })
-                    && job.route.kind == ConnectionKind::ClaudeCode)
-                    .then(|| job.control.0.clone())
-            }
-        }
+        let SendKey::Build(key) = key else {
+            return None;
+        };
+        self.current_claude_build(key)
+            .map(|build| build.control.0.clone())
     }
 
     pub(super) fn key_job_route(
@@ -210,9 +203,9 @@ impl Coordinator {
         self.start_job(kind, thread, run, route, effects);
     }
 
-    /// Starts `kind` for `thread` on `route` in the slot, unless a run is current, that exact route can't
-    /// answer (for `ChatGPT`, no account is signed in) or sends failed closed. Its read stops it
-    /// when there's nothing to do.
+    /// Starts `kind` for `thread` on a route that allows background jobs, unless a run is current,
+    /// that exact route can't answer or sends failed closed. Its read stops it when there's nothing
+    /// to do.
     fn start_job(
         &mut self,
         kind: JobKind,
@@ -224,7 +217,10 @@ impl Coordinator {
         if self.current.occupied()
             || self.transport_failed
             || (route.kind == ConnectionKind::ChatGpt && self.account.is_none())
-            || route.kind == ConnectionKind::LocalChat
+            || matches!(
+                route.kind,
+                ConnectionKind::ClaudeCode | ConnectionKind::LocalChat
+            )
             || self.refusal(route).is_some()
         {
             return;

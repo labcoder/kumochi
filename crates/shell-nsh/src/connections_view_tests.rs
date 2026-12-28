@@ -497,7 +497,7 @@ fn narrow_connections_keep_all_offered_actions_in_bounds_and_in_tab_order() {
             }
             let mut expected = vec![
                 "ChatGPT plan, Continue with ChatGPT",
-                "Claude plan, Look again",
+                "Via Claude Code, Look again",
                 "Anthropic API key, Paste and check key",
                 "Anthropic API key, Check connection",
             ];

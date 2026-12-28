@@ -1,7 +1,7 @@
 //! `cargo xtask live <check>`: the real dev brain, on the developer's own dev account, driven over
 //! its real pipes by slice 2's gate client. `account` only reads the non-secret account view;
 //! `signin` and `claude-signin` perform their respective sign-in flows, `claude-question` asks
-//! Claude Code three questions. Checks such as `marks`, `screen-focus` and `draw` run only the
+//! Claude Code two questions. Checks such as `marks`, `screen-focus` and `draw` run only the
 //! copied brain, each in its own mode.
 //!
 //! The brain serves only the `kumochi.exe` beside it, so, as in the slice 2 gate, an outer xtask

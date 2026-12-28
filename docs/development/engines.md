@@ -313,11 +313,12 @@ A job is one model request outside any run, in a one-job slot the coordinator ow
 (`coordinator/job.rs`; the pure parts are in `jobs.rs` and `context/compact.rs`). A task's run
 starts a title job, and when that writes its title or its read finds nothing to do, a compaction
 job for the same thread (see [Compaction](#compaction)); Kumo's run starts compaction only.
+Claude Code and local runs start neither job.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Reading: a run ends Done while its route can answer
+    Idle --> Reading: an eligible run ends Done while its route can answer
     Reading --> Sending: the read finds work and no delete reached what it read
     Sending --> Writing: the round completes with a title or summary
     Writing --> Idle: TitleSet or SummaryStored for this job
@@ -341,9 +342,7 @@ stateDiagram-v2
   another, because the thread's choice changed since the run, ends the job unsent. Before any
   `ChatGPT` lookup or refresh, `sending` requires the exact current Sending job and its matching
   ready sign-in. The final send grant still independently checks that route.
-  The runtime starts its request through `Brain::owned_engine`, as it does a round's, so a Claude
-  Code job is one `Claude::question` on the row's alias with no tools
-  ([claude-code](claude-code.md#a-question)).
+  The runtime starts its request through `Brain::owned_engine`, as it does a round's.
 - **Read.** `StoreOp::ReadJob` runs on the page reader after every op sent before it, in one read
   transaction: the task's first user message, its deletion generation and its model choice. Like a
   build, the job keeps the threads a delete pending at its start, or accepted since, reached, so a
@@ -368,10 +367,8 @@ stateDiagram-v2
 - **Sign-out.** The runtime reports `SignedIn { generation }` and `SignedOut { generation }` when
   the account starts or stops being able to send, the generation being the catalog's epoch, before
   anything else that account input does. Sign-out cancels a `ChatGPT` job, so nothing is written
-  and no `ChatGPT` request starts until an account signs in again. A Claude Code job instead ends
-  when Claude Code becomes unavailable or draws another sign-in, as a run bound to it does;
-  `ChatGPT`'s sign-in and sign-out leave it. A grant and a write each need the job's own
-  account generation, and an older generation's `SignedOut` changes nothing.
+  and no `ChatGPT` request starts until an account signs in again. A grant and a write each
+  need the job's own account generation, and an older generation's `SignedOut` changes nothing.
 - **Logs** carry the job's key and kind and whether it produced anything, never the title,
   summary, ask or prompt.
 

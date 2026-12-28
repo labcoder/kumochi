@@ -18,7 +18,7 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::{before_buttons, body, muted_on_card, note},
+    text::{before_buttons, body, caption, muted_on_card, note},
     theme::{Size, Tone, length, text_input},
 };
 use crate::words::catalog;
@@ -1175,6 +1175,7 @@ pub(crate) fn field(
     };
     let boxed = *state;
     let composer_min = computed(move || boxed.composer_min());
+    let short = short_for_text();
     let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer, room);
     // What is said over the box is read from its start. A reminder reveals itself, and so does a
@@ -1254,7 +1255,17 @@ pub(crate) fn field(
                             .mt(px(RING_REACH)),
                     )
                     .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
-            ),
+            )
+            .child(when(
+                move || !short.get(),
+                move || {
+                    caption(catalog().get(Text::ChatAiNotice))
+                        .px(inset)
+                        .pb(|| px(RING_REACH))
+                        .text_center()
+                        .flex_shrink_0()
+                },
+            )),
     )
 }
 
@@ -2635,6 +2646,57 @@ pub(super) mod tests {
             })
             .collect();
         (core, input, said)
+    }
+
+    #[test]
+    fn the_ai_notice_fits_below_the_composer_and_gives_way_in_a_short_window() {
+        use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
+        use nsh_core::geometry::Bounds;
+
+        for (width, height, scale, visible) in [
+            (520.0, 600.0, 1.0, true),
+            (320.0, 920.0, 1.5, true),
+            (320.0, 420.0, 1.5, false),
+        ] {
+            let viewport = Extent::new(px(width), px(height));
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), viewport);
+            let placement = WindowPlacement::new(WindowMode::Normal, bounds);
+            let mut core = Core::new(TextEngine::default(), viewport);
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.set_environment(Environment {
+                window: viewport,
+                window_state: Some(WindowState::new(bounds, placement)),
+                font_scale: scale,
+                ..Environment::default()
+            });
+            SHOWN.set(compose::Composer {
+                online: true,
+                ..compose::Composer::default()
+            });
+            core.mount_root(&Root::new::<Sending>(|| ()));
+            let items = core.commit().expect("the shared box mounted").items;
+            let editor = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Input { id, .. } => core.measure(*id),
+                    _ => None,
+                })
+                .expect("the editor stays mounted");
+            let notice = items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. }
+                    if text.text == "Kumo is an AI and can make mistakes." =>
+                {
+                    core.measure(*id)
+                }
+                _ => None,
+            });
+            assert_eq!(notice.is_some(), visible, "{width}×{height} at {scale}×");
+            assert!(editor.frame.size.height > px(0.0));
+            if let Some(notice) = notice {
+                assert!(notice.page.y >= editor.page.y + editor.frame.size.height);
+                assert!(notice.page.y + notice.frame.size.height <= viewport.height);
+            }
+        }
     }
 
     /// The talk keys an empty box shows are a newly saved shortcut's at once, and leave once the

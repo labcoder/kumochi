@@ -171,6 +171,7 @@ texts! {
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",
     ChatConversation => "chat-conversation",
+    ChatAiNotice => "chat-ai-notice",
     ChatToday => "chat-today",
     ChatYesterday => "chat-yesterday",
     ChatNotSent => "chat-not-sent",

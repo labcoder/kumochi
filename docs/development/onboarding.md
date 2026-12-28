@@ -246,7 +246,7 @@ flowchart TD
   typing, and Finish queues it landing on the peek. Either goes once until it's answered or
   refused. The step records nothing: only the finish ends it. Enter does nothing there.
 - **A dismissal cancels this window's sign-ins.** A mark opens only on an op the window actually
-  queued (Sign in or Enable for `ChatGPT`, Connect Claude Code). Until the brain shows the wait,
+  queued (Sign in or Enable for `ChatGPT`, Sign in… via Claude Code). Until the brain shows the wait,
   no view on the asking connection settles it, refused or complete: a Claude Code frame may carry
   only the Anthropic half, sent before the brain read Connect, and a deferred Sign in again is
   answered by the unchanged complete account. It settles once the wait it showed ends, on a newer
