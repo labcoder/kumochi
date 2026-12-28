@@ -843,7 +843,7 @@ flowchart LR
   mood lift. Ready means submitted, not visible: the shaded picture can trail the card.
   Keep him plain through travel and two display callbacks at the final peek or Chat position.
   Once both that wait and Ready have passed, fade in the shading over 120 ms. Moving again
-  restarts the wait, not a fade already underway. Reduced motion takes full shading at rest.
+  mid-fade returns him to plain and restarts the wait. Reduced motion takes full shading at rest.
   Keep the plain body beneath it for at least two callbacks after Ready. A pull never waits.
   Refusal leaves him plain. Direct Chat and fixed faces keep their 500 ms wait for plain art.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with

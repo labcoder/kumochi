@@ -935,6 +935,70 @@ fn a_cold_peek_mounts_plain_art_with_the_shader_before_the_card_moves() {
 }
 
 #[test]
+fn a_card_that_leaves_mid_fade_travels_with_one_body() {
+    let (mut peek, first) = mount("quiet", &[65]);
+    let (id, _) = cloud_layer(&first);
+    let pieces = plain_pieces(&first, id);
+    peek.step_by(Duration::ZERO);
+    let halfway = peek.step_by(Duration::from_millis(60));
+    assert!((shading(id, &halfway) - 0.5).abs() < 0.001);
+    let closing = peek.step_by(Duration::from_millis(5));
+    let leaving = peek.step();
+    assert!(!layers(&leaving).is_empty(), "the body is moving");
+    assert!(closing.iter().chain(&leaving).any(|item| matches!(
+        item,
+        MountItem::ViewStyle { id: layer, style }
+            if *layer == id && style.opacity.to_bits() == 0.0_f32.to_bits()
+    )));
+    assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+}
+
+#[test]
+fn chat_leaves_a_half_shaded_or_still_waiting_peek_plain_until_its_own_landing() {
+    let mut panel = open();
+    panel.panel = Some(11);
+    for late in [true, false] {
+        DRAWS.set(!late);
+        let (mut peek, first) = mount_placed("quiet", vec![(65, Some(panel))]);
+        let (id, _) = cloud_layer(&first);
+        let pieces = plain_pieces(&first, id);
+        peek.step_by(Duration::ZERO);
+        let halfway = peek.step_by(Duration::from_millis(60));
+        let mut opacity = shading(id, if late { &first } else { &halfway });
+        assert!((opacity - if late { 0.0 } else { 0.5 }).abs() < 0.001);
+        let mut last = 60;
+        for ms in [65, 81, 97, 145, 215, 231, 247] {
+            DRAWS.set(ms >= 81 || !late);
+            let items = peek.step_by(Duration::from_millis(ms - last));
+            last = ms;
+            for item in &items {
+                if let MountItem::ViewStyle { id: layer, style } = item
+                    && *layer == id
+                {
+                    opacity = style.opacity;
+                }
+            }
+            if ms == 81 || ms == 215 {
+                assert!(!layers(&items).is_empty(), "a new placement at {ms} ms");
+            }
+            if ms >= 81 {
+                assert_eq!(
+                    opacity.to_bits(),
+                    0.0_f32.to_bits(),
+                    "at {ms} ms, late {late}"
+                );
+            }
+            assert!(pieces.iter().all(|id| peek.core.measure(*id).is_some()));
+        }
+        let halfway = peek.step_by(Duration::from_millis(60));
+        assert!((shading(id, &halfway) - 0.5).abs() < 0.001);
+        let shaded = peek.step_by(Duration::from_millis(60));
+        assert_eq!(shading(id, &shaded).to_bits(), 1.0_f32.to_bits());
+        assert!(pieces.iter().all(|id| peek.core.measure(*id).is_none()));
+    }
+}
+
+#[test]
 fn ready_during_travel_waits_two_frames_at_the_final_peek_or_chat_before_shading() {
     let mut rest = open();
     rest.visibility = Some(Visibility::Rest);

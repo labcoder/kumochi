@@ -611,8 +611,12 @@ fn shading(reveal: Reveal) -> (Signal<f32>, Signal<Option<Instant>>) {
     let landed = signal(None);
     let first = Cell::new(true);
     effect(move || {
-        if opacity.get_untracked() > 0.0 {
+        let amount = opacity.get_untracked();
+        if amount >= 1.0 {
             return;
+        }
+        if amount > 0.0 {
+            opacity.set(0.0);
         }
         let mounted = first.replace(false);
         landed.set(None);
