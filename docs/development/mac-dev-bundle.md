@@ -53,7 +53,7 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
 Keychain items and the Input Monitoring grant tile all ask it. `ProductIdentity::mac_speech` beside
 it is the one rule for which Mac builds may run the speech workers: an arm64 debug build of Dev,
-and a bundle only one made with [`--speech-libraries`](#dormant-speech-leaf-check).
+and a bundle only one made with [`--speech-libraries`](#speech-libraries-and-the-speech-leaf-check).
 The brain's start and the shell's Voice page both ask it, and each leaves out its own first-light
 and fixture builds.
 
@@ -67,7 +67,7 @@ has run yet, so whether macOS keeps the two signed apps' Keychain groups apart, 
 behave side by side, is unproved. Both start with the same default shortcut, so one press should
 reach both until one of them is changed. The menu bar item's tooltip names its edition.
 
-## Dormant speech leaf check
+## Speech libraries and the speech leaf check
 
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair and builds the shell and the brain
 with `kumochi-protocol/mac-speech-libraries`, which tells them the pair is there. Speech input and

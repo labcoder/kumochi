@@ -100,7 +100,7 @@ If something gets in the way:
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
 - Holding to talk works only in a debug build for Apple silicon made with the
-  [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), once you allow
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check), once you allow
   the microphone.
 - Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
   [speech libraries](../development/mac-dev-bundle.md#dormant-speech-leaf-check), on macOS 14 or later.

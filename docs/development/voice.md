@@ -1444,7 +1444,7 @@ drains work and drops the model and its files before replying.
 voice. Neither mode enables Hold to talk.
 
 The separate opt-in
-[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+[Dev fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
 can instead start with `Load`. Both path fields must be empty on every load: the worker
 chooses its sealed libraries and derives the disposable profile from the inherited lock

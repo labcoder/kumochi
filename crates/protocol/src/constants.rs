@@ -243,9 +243,10 @@ impl ProductIdentity {
 
     /// Whether a Mac build of this edition may run the speech workers: only an arm64 debug build
     /// of Dev, and a bundle only with the speech libraries in it (`mac-speech-libraries`). A
-    /// plain Cargo build starts no brain, so only tests ask it there. This is the one rule: the brain starts the workers by it and the shell offers
-    /// speech input by it. Each then leaves out its own builds without them, by its own features
-    /// (first light, the brain's fixtures), and the brain also needs macOS 14.
+    /// plain Cargo build starts no brain, so only tests ask it there. This is the one rule: the
+    /// brain starts the workers by it and the shell offers speech input by it. Each then leaves
+    /// out its own builds without them, by its own features (first light, the brain's fixtures),
+    /// and the brain also needs macOS 14.
     #[must_use]
     pub const fn mac_speech(self) -> bool {
         cfg!(all(

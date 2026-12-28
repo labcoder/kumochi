@@ -258,7 +258,7 @@ and earns a `LeafRole::Speech` seat (tag 1). Before checking the parent code, sp
 that the [helper's signing files](voice-natives.md#signed-mac-speech-package) are local.
 Only then can a seated worker serve its pipes. Neither leaf opens a log.
 
-The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
+The [optional Dev speech fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
