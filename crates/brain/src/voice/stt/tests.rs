@@ -1194,6 +1194,25 @@ fn a_failed_load_leaves_it_unloaded_until_asked_again() {
 }
 
 #[tokio::test]
+async fn a_model_file_that_misses_its_pin_is_reported_corrupt_and_nothing_stays_wanted() {
+    let (reports, mut heard) = Reports::new();
+    let (_sender, losses) = broadcast::channel(4);
+    let handle = SttHandle::spawn_with(reports, losses, |_, _| {
+        Err(SpeechError::Native(NativeError::Pin))
+    })
+    .expect("owner starts");
+    handle.load("models".into(), 1);
+    assert_eq!(
+        tokio::time::timeout(WAIT, heard.recv()).await.unwrap(),
+        Some(report(1, LoadEvent::Corrupt))
+    );
+    let state = handle.control.lock();
+    assert_eq!(state.want, None);
+    assert_eq!(state.current, None);
+    assert!(!state.ready);
+}
+
+#[tokio::test]
 async fn model_paths_speech_owner_reports_the_path_reason_after_release() {
     let (reports, mut heard) = Reports::new();
     let (_sender, losses) = broadcast::channel(4);

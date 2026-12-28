@@ -32,6 +32,8 @@ pub(crate) enum LoadEvent {
     Unavailable,
     /// The model path was refused before construction; no model remains held.
     ModelPath,
+    /// A model file didn't match its pin, so nothing read it; no model remains held.
+    Corrupt,
 }
 
 /// One ask's outcome, as an owner thread reports it.

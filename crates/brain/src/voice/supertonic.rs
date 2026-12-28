@@ -48,6 +48,7 @@ impl Worker for SpeechWorker {
                 tracing::warn!(?error, "Supertonic load refused");
                 match error {
                     SpeechError::Native(NativeError::ModelPath) => LoadEvent::ModelPath,
+                    SpeechError::Native(NativeError::Pin) => LoadEvent::Corrupt,
                     _ => LoadEvent::Failed,
                 }
             })

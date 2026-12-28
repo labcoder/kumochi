@@ -191,6 +191,27 @@ fn an_unsupported_platform_never_restarts_downloads() {
 }
 
 #[test]
+fn a_load_that_finds_a_changed_file_says_corrupt_and_keeps_the_part_installed() {
+    let mut installer = both_loading();
+    assert_eq!(
+        installer.reported(SpeechInput, report(1, LoadEvent::Corrupt)),
+        []
+    );
+    assert_eq!(
+        installer.view().speech_input,
+        failed(ErrorKey::VoiceCorrupt)
+    );
+    assert_eq!(
+        installer.reported(SpeechInput, report(1, LoadEvent::Loaded)),
+        []
+    );
+    assert_eq!(
+        installer.view().speech_input,
+        failed(ErrorKey::VoiceCorrupt)
+    );
+}
+
+#[test]
 fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
     for part in [SpeechInput, SpokenReplies] {
         let mut installer = fresh();
