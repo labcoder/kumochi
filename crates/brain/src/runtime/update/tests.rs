@@ -21,7 +21,7 @@ use crate::update::tests::{Reply, Server, answer, served, source};
 const QUIET: Duration = Duration::from_millis(300);
 /// The most a test waits, so a regression fails rather than hangs.
 const BOUND: Duration = Duration::from_secs(10);
-const DAY: Duration = Duration::from_secs(86_400);
+const DAY: Duration = Duration::from_hours(24);
 /// What the test brain's clock says.
 const NOW: u64 = 1_800_000_000;
 
@@ -47,19 +47,27 @@ fn told(frames: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ControlToShell> {
         .collect()
 }
 
-fn view(
-    automatic: bool,
-    checked: Option<u64>,
-    newer: Option<&str>,
-    check: UpdateCheck,
-) -> ControlToShell {
+/// What the shell is told while the switch is on.
+fn view(checked: Option<u64>, newer: Option<&str>, check: UpdateCheck) -> ControlToShell {
+    ControlToShell::Update(shown(checked, newer, check))
+}
+
+/// What the shell is told once the switch is off, before any answer.
+fn off() -> ControlToShell {
     ControlToShell::Update(UpdateView {
-        automatic,
+        automatic: false,
+        ..shown(None, None, UpdateCheck::Idle)
+    })
+}
+
+fn shown(checked: Option<u64>, newer: Option<&str>, check: UpdateCheck) -> UpdateView {
+    UpdateView {
+        automatic: true,
         checked,
         newer: newer.map(str::to_owned),
         check,
         page: "https://example.test/get".to_owned(),
-    })
+    }
 }
 
 /// Sends one settings change and lets its write settle.
@@ -78,8 +86,7 @@ async fn settle(brain: &mut Brain, link: &mut Link<'_, '_>) {
 
 /// Lets the brain act on its updates' next event, as its loops do.
 async fn step(brain: &mut Brain, link: &mut Link<'_, '_>) {
-    let automatic = brain.config.auto_update();
-    let checked = timeout(BOUND, brain.update.next(automatic))
+    let checked = timeout(BOUND, brain.update.next(&brain.config))
         .await
         .expect("an update event");
     brain.update_event(checked, Some(link)).expect("handled");
@@ -131,8 +138,9 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
         brain.config.update_state(),
         Some(NOW + 60),
     );
-    let left = later.due - Instant::now();
-    assert!(left <= DAY - Duration::from_secs(60) && left > DAY - BOUND - Duration::from_secs(60));
+    let passed = DAY.saturating_sub(later.due - Instant::now());
+    let minute = Duration::from_mins(1);
+    assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
     brain.close().await;
 }
 
@@ -155,10 +163,7 @@ async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
     let mut link = Link::new(&out, &queue, &ready, &mut tap);
 
     change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(false)).await;
-    assert_eq!(
-        told(&mut frames),
-        [view(false, None, None, UpdateCheck::Idle)]
-    );
+    assert_eq!(told(&mut frames), [off()]);
     change(&mut brain, &mut link, SettingsOp::CheckForUpdates).await;
     assert_eq!(
         told(&mut frames),
@@ -172,8 +177,8 @@ async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
     assert_eq!(
         told(&mut frames),
         [
-            view(true, None, None, UpdateCheck::Idle),
-            view(true, None, None, UpdateCheck::Running)
+            view(None, None, UpdateCheck::Idle),
+            view(None, None, UpdateCheck::Running)
         ]
     );
     timeout(BOUND, server.requests.recv())
@@ -188,10 +193,7 @@ async fn the_switch_off_asks_nothing_and_ends_a_check_that_is_asking() {
         .0
         .abort_handle();
     change(&mut brain, &mut link, SettingsOp::SetAutoUpdate(false)).await;
-    assert_eq!(
-        told(&mut frames),
-        [view(false, None, None, UpdateCheck::Idle)]
-    );
+    assert_eq!(told(&mut frames), [off()]);
     assert!(brain.update.check.is_none());
     timeout(BOUND, async {
         while !asking.is_finished() {
@@ -222,28 +224,32 @@ async fn only_a_pressed_check_says_that_it_got_no_answer() {
     assert_eq!(
         told(&mut frames),
         [
-            view(true, None, None, UpdateCheck::Running),
-            view(true, None, None, UpdateCheck::Idle)
+            view(None, None, UpdateCheck::Running),
+            view(None, None, UpdateCheck::Idle)
         ]
     );
     assert!(
         brain.update.due > Instant::now() + DAY - BOUND,
         "it waits a day"
     );
-    assert!(timeout(QUIET, brain.update.next(true)).await.is_err());
+    assert!(
+        timeout(QUIET, brain.update.next(&brain.config))
+            .await
+            .is_err()
+    );
 
     change(&mut brain, &mut link, SettingsOp::CheckForUpdates).await;
     step(&mut brain, &mut link).await;
     assert_eq!(
         told(&mut frames),
         [
-            view(true, None, None, UpdateCheck::Running),
-            view(true, None, None, UpdateCheck::Failed)
+            view(None, None, UpdateCheck::Running),
+            view(None, None, UpdateCheck::Failed)
         ]
     );
     brain.open(&mut link).expect("a shell connected");
     assert!(
-        told(&mut frames).contains(&view(true, None, None, UpdateCheck::Failed)),
+        told(&mut frames).contains(&view(None, None, UpdateCheck::Failed)),
         "a new shell hears where updates stand"
     );
     brain.close().await;
@@ -268,16 +274,16 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
 
     assert_eq!(
         pressed(&mut brain, &mut link, &mut frames).await,
-        view(true, Some(NOW), Some("9.0.0"), UpdateCheck::Idle)
+        view(Some(NOW), Some("9.0.0"), UpdateCheck::Idle)
     );
     assert_eq!(
         pressed(&mut brain, &mut link, &mut frames).await,
-        view(true, Some(NOW), Some("9.0.0"), UpdateCheck::Failed)
+        view(Some(NOW), Some("9.0.0"), UpdateCheck::Failed)
     );
     assert_eq!(brain.config.update_state(), (6, Some(NOW)));
     assert_eq!(
         pressed(&mut brain, &mut link, &mut frames).await,
-        view(true, Some(NOW), None, UpdateCheck::Idle)
+        view(Some(NOW), None, UpdateCheck::Idle)
     );
     assert_eq!(brain.config.update_state(), (7, Some(NOW)));
     brain.close().await;
@@ -313,7 +319,11 @@ async fn a_copy_that_does_not_update_itself_asks_nothing_and_has_no_switch() {
         );
     }
     assert!(brain.config.auto_update(), "nothing was saved");
-    assert!(timeout(QUIET, brain.update.next(true)).await.is_err());
+    assert!(
+        timeout(QUIET, brain.update.next(&brain.config))
+            .await
+            .is_err()
+    );
     assert!(brain.update.check.is_none());
     brain.close().await;
 }

@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::settings::{BRAIN, Change, Queued};
 use super::{Brain, Full, Link};
+use crate::config::Config;
 use crate::config::tuning::UpdateTuning;
 use crate::update::{CheckError, Source};
 
@@ -26,8 +27,8 @@ pub(super) struct Updates {
     tuning: UpdateTuning,
     /// When the next daily check is due.
     due: Instant,
-    /// The check asking now, and whether the person pressed for it.
-    check: Option<(JoinHandle<Result<Answer, CheckError>>, bool)>,
+    /// The check asking now, and who asked for it.
+    check: Option<(JoinHandle<Result<Answer, CheckError>>, Asked)>,
     /// The highest serial of an answer this profile accepted.
     serial: u64,
     /// When an answer was last read, in Unix seconds.
@@ -38,8 +39,16 @@ pub(super) struct Updates {
     failed: bool,
 }
 
-/// A check that ended, with whether the person pressed for it; `None` when the daily one is due.
-pub(super) type Checked = Option<(Result<Answer, CheckError>, bool)>;
+/// Who asked for a check: the day, or the person with Check for updates. Only the person's
+/// says when it got no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    Daily,
+    Pressed,
+}
+
+/// A check that ended, with who asked for it; `None` when the daily one is due.
+pub(super) type Checked = Option<(Result<Answer, CheckError>, Asked)>;
 
 impl Updates {
     /// `state` is the profile's serial and when it last read an answer; `now` is the wall clock.
@@ -72,11 +81,11 @@ impl Updates {
         }
     }
 
-    /// The check that ended, or the daily one coming due while `automatic` is on. Never in a
-    /// copy that doesn't update itself.
-    pub(super) async fn next(&mut self, automatic: bool) -> Checked {
+    /// The check that ended, or the daily one coming due while `config` has the switch on.
+    /// Never in a copy that doesn't update itself.
+    pub(super) async fn next(&mut self, config: &Config) -> Checked {
         let Some((check, _)) = &mut self.check else {
-            if self.source.is_none() || !automatic {
+            if self.source.is_none() || !config.auto_update() {
                 return std::future::pending().await;
             }
             tokio::time::sleep_until(self.due).await;
@@ -84,8 +93,8 @@ impl Updates {
         };
         // A check that panicked brought no answer either.
         let result = check.await.unwrap_or(Err(CheckError::Transport));
-        let (_, pressed) = self.check.take().expect("the check that ended");
-        Some((result, pressed))
+        let (_, asked) = self.check.take().expect("the check that ended");
+        Some((result, asked))
     }
 }
 
@@ -97,8 +106,8 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         match checked {
-            None => self.check_for_updates(false, link),
-            Some((result, pressed)) => self.update_checked(result, pressed, link),
+            None => self.check_for_updates(Asked::Daily, link),
+            Some((result, asked)) => self.update_checked(result, asked, link),
         }
     }
 
@@ -106,13 +115,16 @@ impl Brain {
     /// check is a whole `check_every` away.
     pub(super) fn check_for_updates(
         &mut self,
-        pressed: bool,
+        asked: Asked,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
+        let pressed = asked == Asked::Pressed;
         let update = &mut self.update;
         update.due = Instant::now() + update.tuning.check_every;
-        if let Some((_, was_pressed)) = &mut update.check {
-            *was_pressed |= pressed;
+        if let Some((_, was)) = &mut update.check {
+            if pressed {
+                *was = asked;
+            }
             return Ok(());
         }
         let Some(source) = update.source.clone() else {
@@ -120,7 +132,7 @@ impl Brain {
         };
         let (accepted, within) = (update.serial, update.tuning.answer);
         let check = tokio::spawn(async move { source.check(accepted, within).await });
-        update.check = Some((check, pressed));
+        update.check = Some((check, asked));
         update.failed &= !pressed;
         self.tell_update(link)
     }
@@ -128,7 +140,7 @@ impl Brain {
     fn update_checked(
         &mut self,
         result: Result<Answer, CheckError>,
-        pressed: bool,
+        asked: Asked,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         match result {
@@ -154,8 +166,8 @@ impl Brain {
             }
             // A daily check that fails says nothing and waits for the next one.
             Err(error) => {
-                tracing::warn!(%error, pressed, "the update check brought no answer");
-                self.update.failed |= pressed;
+                tracing::warn!(%error, ?asked, "the update check brought no answer");
+                self.update.failed |= asked == Asked::Pressed;
             }
         }
         self.tell_update(link.as_deref_mut())?;

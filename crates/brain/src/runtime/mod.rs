@@ -899,9 +899,8 @@ impl Brain {
         self.pump_settings_offline();
         loop {
             let send_due = self.next_send_deadline();
-            let automatic = self.config.auto_update();
             let input = tokio::select! {
-                checked = self.update.next(automatic) => {
+                checked = self.update.next(&self.config) => {
                     let applied = self.update_event(checked, None);
                     debug_assert!(applied.is_ok(), "applying without a shell can't fail");
                     continue;
@@ -1563,7 +1562,6 @@ impl Brain {
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
             let take_speech = self.late_speech.active() && !self.erase_fenced();
-            let automatic = self.config.auto_update();
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1622,7 +1620,7 @@ impl Brain {
                     }
                     continue;
                 }
-                checked = self.update.next(automatic) => {
+                checked = self.update.next(&self.config) => {
                     if self.update_event(checked, Some(&mut link)).is_err() {
                         return Ended::Lost;
                     }

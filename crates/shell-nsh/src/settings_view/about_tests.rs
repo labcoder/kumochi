@@ -255,7 +255,7 @@ impl Component for Updating {
         let updates = UPDATES.take().expect("the test's updates");
         spawn(async move {
             while let Ok(view) = updates.recv().await {
-                screen.update(|screen| screen.update = Some(view));
+                screen.update(|screen| screen.update = Some(view.into()));
             }
         });
         about::content(

@@ -194,7 +194,11 @@ fn updates(
     };
     let status = move || {
         let now = UtcDateTime::from_unix_timestamp(now_ms().div_euclid(1_000));
-        status_line(&update.get()?, now.ok()?, crate::platform::local_time)
+        status_line(
+            update.get().as_deref()?,
+            now.ok()?,
+            crate::platform::local_time,
+        )
     };
     let check_label = move || {
         SharedString::from(catalog().get(if failed() {
@@ -228,7 +232,7 @@ fn updates(
         .child(when(
             move || !automatic(),
             move || {
-                let page = update.get_untracked().map(|update| update.page);
+                let page = update.get_untracked().map(|update| update.page.clone());
                 action(
                     catalog().get(Text::AboutUpdateGet),
                     Kind::Link,

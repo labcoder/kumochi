@@ -88,7 +88,7 @@ pub(crate) struct Screen {
     pub(crate) grants: Arc<GrantsDisplay>,
     pub(crate) about: AboutDisplay,
     /// Where this copy stands with updates, when it updates itself.
-    pub(crate) update: Option<kumochi_protocol::message::UpdateView>,
+    pub(crate) update: Option<Arc<kumochi_protocol::message::UpdateView>>,
 }
 
 impl Default for Screen {

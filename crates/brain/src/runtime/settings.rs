@@ -464,7 +464,7 @@ impl Brain {
                 }
                 Change::User(SettingsOp::CheckForUpdates) => {
                     self.settled(epoch, Outcome::Accepted, link.as_deref_mut())?;
-                    self.check_for_updates(true, link.as_deref_mut())?;
+                    self.check_for_updates(super::update::Asked::Pressed, link.as_deref_mut())?;
                     continue;
                 }
                 Change::User(SettingsOp::ListLocalModels(address)) => {
