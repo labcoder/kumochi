@@ -23,7 +23,7 @@ pub(super) fn archive(
         &shell_exe,
         &brain_exe,
         &shell.join("Contents/Resources"),
-        false,
+        &[],
     )?;
     println!("installed core: {installed} bytes");
     let images = built.into_iter().map(|(name, path)| {

@@ -89,12 +89,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
-    let staged = stage(
-        &images,
-        root,
-        output,
-        shipped.args().contains(&WINDOWS_SPEECH),
-    )?;
+    let staged = stage(&images, root, output, shipped.args())?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -206,7 +201,7 @@ fn dumpbin() -> Result<PathBuf> {
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.
-fn stage(images: &Path, root: &Path, output: &Path, windows_speech: bool) -> Result<u64> {
+fn stage(images: &Path, root: &Path, output: &Path, build_args: &[&str]) -> Result<u64> {
     for (built, name) in IMAGES {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
@@ -223,7 +218,7 @@ fn stage(images: &Path, root: &Path, output: &Path, windows_speech: bool) -> Res
         &output.join(SHELL_EXE),
         &output.join(BRAIN_EXE),
         output,
-        windows_speech,
+        build_args,
     )
 }
 
@@ -518,7 +513,12 @@ mod tests {
             .iter()
             .map(|(source, _)| std::fs::metadata(root.join(source)).expect(source).len())
             .sum();
-        let installed = stage(&images, root, &output, true);
+        let installed = stage(
+            &images,
+            root,
+            &output,
+            &["--features", super::WINDOWS_SPEECH],
+        );
         let staged: u64 = std::fs::read_dir(&output)
             .expect("the output folder")
             .map(|entry| entry.expect("an entry").metadata().expect("its size").len())

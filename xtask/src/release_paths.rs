@@ -38,20 +38,20 @@ pub(crate) fn check(
     shell: &Path,
     brain: &Path,
     documents: &Path,
-    windows_speech: bool,
+    build_args: &[&str],
 ) -> Result<u64> {
     let mut installed = check_file(shell)? + check_file(brain)?;
     for (_, name) in DOCUMENTS {
         installed += check_file(&documents.join(name))?;
     }
-    checked_core_bytes(installed, windows_speech)
+    checked_core_bytes(installed, build_args)
 }
 
-fn checked_core_bytes(bytes: u64, windows_speech: bool) -> Result<u64> {
+fn checked_core_bytes(bytes: u64, build_args: &[&str]) -> Result<u64> {
     const LIMIT: u64 = 50_000_000;
     // Keep the core's headroom: with speech, Windows grew about 13.55 MB over the 47,375,560-byte dry run.
     const WINDOWS_SPEECH_BYTES: u64 = 14_000_000;
-    let limit = if windows_speech {
+    let limit = if build_args.contains(&crate::notices::WINDOWS_SPEECH) {
         LIMIT + WINDOWS_SPEECH_BYTES
     } else {
         LIMIT
@@ -98,20 +98,22 @@ mod tests {
     #[test]
     fn the_installed_core_must_be_under_50_million_bytes() {
         assert_eq!(
-            super::checked_core_bytes(49_999_999, false).unwrap(),
+            super::checked_core_bytes(49_999_999, &[]).unwrap(),
             49_999_999
         );
         for bytes in [50_000_000, 50_000_001] {
-            let error = super::checked_core_bytes(bytes, false).unwrap_err();
+            let error = super::checked_core_bytes(bytes, &[]).unwrap_err();
             assert!(error.to_string().contains(&bytes.to_string()));
         }
     }
 
     #[test]
     fn only_windows_speech_gets_room_for_the_linked_engine() {
-        assert!(checked_core_bytes(63_999_999, false).is_err());
-        assert_eq!(checked_core_bytes(63_999_999, true).unwrap(), 63_999_999);
-        assert!(checked_core_bytes(64_000_000, true).is_err());
+        let mac = ["--features", crate::notices::MAC_BETA_FEATURE];
+        let speech = ["--features", crate::notices::WINDOWS_SPEECH];
+        assert!(checked_core_bytes(50_000_000, &mac).is_err());
+        assert_eq!(checked_core_bytes(63_999_999, &speech).unwrap(), 63_999_999);
+        assert!(checked_core_bytes(64_000_000, &speech).is_err());
     }
 
     #[test]
@@ -142,13 +144,13 @@ mod tests {
             std::fs::write(root.join(name), b"notice").unwrap();
         }
         assert_eq!(
-            check(&exe, &exe, root.path(), false).unwrap(),
+            check(&exe, &exe, root.path(), &[]).unwrap(),
             14 + 6 * u64::try_from(DOCUMENTS.len()).unwrap()
         );
         let doc = DOCUMENTS[0].1;
         let path = home().unwrap().join("private-marker");
         std::fs::write(root.join(doc), path.as_os_str().as_encoded_bytes()).unwrap();
-        let error = check(&exe, &exe, root.path(), false).unwrap_err();
+        let error = check(&exe, &exe, root.path(), &[]).unwrap_err();
         assert_eq!(error.to_string(), format!("{doc}: home path matches: 1"));
     }
 }
