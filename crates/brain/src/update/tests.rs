@@ -556,10 +556,13 @@ async fn the_installer_runs_only_for_the_file_the_signed_offer_names() {
     );
 }
 
-/// A copy that has reached the version its offer names was installed from that file. It runs
-/// no installer and uses up the file's tries, with the switch on or off, so an older copy that
-/// a person puts back doesn't install the same file again, at a start or pressed. Without it
-/// that copy's first start would bring back the version the person just left.
+/// A copy of exactly the version its offer names is what that file installs. It runs no
+/// installer and uses up the file's tries, with the switch on or off and whether or not a try
+/// was counted before, so an older copy that a person puts back doesn't install the same file
+/// again, at a start or pressed. Without it that copy's first start would bring back the
+/// version the person just left. A copy above the offered version skipped that file and
+/// leaves its tries as they are: counted there, an older copy would be kept from a file
+/// nothing ever installed.
 #[tokio::test]
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
@@ -584,13 +587,27 @@ async fn a_file_that_was_installed_is_not_installed_again_by_an_older_copy() {
             let none = UpdateState::default();
             config.stage_update(&none).expect("staged")
         });
-        assert!(installed(&scratch, Install::Pressed).is_some(), "installed");
-        assert_eq!(tries(), Some((file.sha256.clone(), 1)));
-        // The same offer as the installed copy reads it: not a higher version than its own.
-        replace(&kept_offer, offer(1, "0.0.1", &file).as_bytes());
-        assert_eq!(installed(&scratch, Install::Start), None, "nothing newer");
-        assert_eq!(tries(), used_up, "with the switch {on}");
-        replace(&kept_offer, &older);
+        let own = super::running().to_string();
+        let mut counted = None;
+        for pressed in [false, true] {
+            if pressed {
+                assert!(installed(&scratch, Install::Pressed).is_some(), "installed");
+                counted = Some((file.sha256.clone(), 1));
+            }
+            // The offer as a copy above its version reads it, then as the installed copy does.
+            for (version, left) in [("0.0.1", &counted), (own.as_str(), &used_up)] {
+                replace(&kept_offer, offer(1, version, &file).as_bytes());
+                assert_eq!(installed(&scratch, Install::Start), None, "{version}");
+                assert_eq!(tries(), *left, "{version}, switch {on}, pressed {pressed}");
+            }
+            replace(&kept_offer, &older);
+            if !pressed {
+                keep(&scratch, |config| {
+                    let none = UpdateState::default();
+                    config.stage_update(&none).expect("staged")
+                });
+            }
+        }
         for asked in [Install::Start, Install::Pressed] {
             assert_eq!(installed(&scratch, asked), None, "an older copy, {asked:?}");
         }

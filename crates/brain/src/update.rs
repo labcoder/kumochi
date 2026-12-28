@@ -318,9 +318,10 @@ fn whole(file: &File, path: &Path) -> Option<platform::ModelFiles> {
 /// installer that keeps ending badly can't be run at every start.
 /// A press whose installer didn't run leaves [`PRESSED`], which the next start takes instead
 /// of installing: that start only opens Kumochi again, and the other try is a later start's.
-/// A copy that has reached the version its offer names was installed from that file, so it
-/// uses up the file's tries, whatever the switch says: an older copy a person puts back then
-/// doesn't install the same file again by itself.
+/// A copy of exactly the version its offer names is what that file installs, so it uses up
+/// the file's tries, whatever the switch says: an older copy a person puts back then doesn't
+/// install the same file again by itself. A copy above that version skipped the file, and
+/// counts nothing.
 pub(crate) fn install(
     config: &Config,
     profile: &platform::SessionLock,
@@ -337,8 +338,10 @@ pub(crate) fn install(
     let Some(answer) = signed_offer(&folder, state.serial) else {
         return false;
     };
-    let Some(file) = answer.newer(&running(), &system()) else {
-        let installed = answer.files.get(&system());
+    let own = running();
+    let Some(file) = answer.newer(&own, &system()) else {
+        let same = answer.version.cmp_precedence(&own).is_eq();
+        let installed = answer.files.get(&system()).filter(|_| same);
         let spent = installed.map(|file| (file.sha256.clone(), constants::UPDATE_INSTALL_TRIES));
         if spent.is_some() && state.tried != spent {
             state.tried = spent;
