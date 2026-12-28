@@ -644,8 +644,8 @@ impl Component for EmptyApp {
                 Next::ReadKeptWindow => reopen_left_window(&poster),
                 Next::KeepWindow(true) => keep_window(),
                 Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
-                Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
-                    Os::tray_menu(ticket, at, escape, root, &poster);
+                Next::Tray(shell::tray::Ask::Menu(ticket, at, shows)) => {
+                    Os::tray_menu(ticket, at, shows, root, &poster);
                 }
                 Next::TrayGiveBack => drop(run_on_main_thread(Os::tray_give_back)),
                 Next::Tray(ask) => quit_question.ask(ask),

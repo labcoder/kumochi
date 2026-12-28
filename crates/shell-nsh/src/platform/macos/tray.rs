@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
-use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
 use nsh_core::ImageSource;
 use nsh_core::desktop::TrayAnchor;
@@ -19,7 +18,7 @@ use kumochi_shell_core::platform::host::HostId;
 
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::seat::Perched;
-use crate::platform::shell::tray::{Reply, Ticket};
+use crate::platform::shell::tray::{MenuShows, Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
 
 static TRAY_ICON: LazyLock<ImageSource> = LazyLock::new(|| {
@@ -89,7 +88,7 @@ pub(super) fn placed(position: usize) {
 pub(super) fn menu(
     ticket: Ticket,
     anchor: TrayAnchor,
-    escape: Option<(Escape, u64)>,
+    shows: MenuShows,
     root: Owner,
     natives: &Sender<NativeEvent>,
 ) {
@@ -104,9 +103,9 @@ pub(super) fn menu(
     let chosen = Rc::new(Cell::new(None));
     let choose = |label: &str, pick| {
         let chosen = Rc::clone(&chosen);
-        MenuItem::new(label).on_select(move || chosen.set(picked(pick, now.retry, escape)))
+        MenuItem::new(label).on_select(move || chosen.set(picked(pick, now.retry, shows.escape)))
     };
-    let items = rows(&Labels::english().menu(now.position, now.retry, escape))
+    let items = rows(&Labels::english().menu(now.position, now.retry, shows))
         .into_iter()
         .map(|row| item(row, choose))
         .collect();
@@ -181,6 +180,7 @@ fn rows<'a>(menu: &TrayMenu<'a>) -> Vec<Row<'a>> {
     });
     rows.push(Row::Separator);
     rows.extend(last);
+    rows.extend(menu.update.map(|label| item(label, TrayPick::Update)));
     rows.push(item(menu.quit, TrayPick::Quit));
     rows
 }
@@ -278,11 +278,11 @@ impl crate::platform::Dock for super::Mac {
     fn tray_menu(
         ticket: Ticket,
         at: TrayAnchor,
-        escape: Option<(Escape, u64)>,
+        shows: MenuShows,
         root: Owner,
         natives: &Sender<NativeEvent>,
     ) {
-        menu(ticket, at, escape, root, natives);
+        menu(ticket, at, shows, root, natives);
     }
 
     /// Drops `reports`, so the root's cleanup writer ends at once: the Mac's dock frees nothing
@@ -302,6 +302,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_channel::Receiver;
+    use kumochi_shell_core::escape::Escape;
     use nsh_core::desktop::{DesktopCommand, MenuItem};
     use nsh_core::element::{
         Component, Environment, IntoElement, NoEvent, Root, Scope, effect, view,
@@ -343,6 +344,7 @@ mod tests {
             positions: labels,
             escape: None,
             retry,
+            update: None,
             quit: "Quit",
             position: 4,
             retry_enabled: retry.is_some(),
@@ -369,6 +371,23 @@ mod tests {
                 item("Settings", TrayPick::Settings),
                 fifth_checked(),
                 Row::Separator,
+                item("Quit", TrayPick::Quit),
+            ]
+        );
+    }
+
+    #[test]
+    fn restart_to_update_sits_right_above_quit() {
+        let labels: [String; 9] = std::array::from_fn(|index| format!("P{index}"));
+        let rows = rows(&TrayMenu {
+            update: Some("Restart to update"),
+            ..menu(&labels, None)
+        });
+        assert_eq!(
+            rows[rows.len() - 3..],
+            [
+                Row::Separator,
+                item("Restart to update", TrayPick::Update),
                 item("Quit", TrayPick::Quit),
             ]
         );
@@ -438,8 +457,8 @@ mod tests {
             let root = Owner::current();
             let told = natives.clone();
             spawn(async move {
-                while let Ok((ticket, at, escape)) = asks.recv().await {
-                    super::menu(ticket, at, escape, root, &told);
+                while let Ok((ticket, at, shows)) = asks.recv().await {
+                    super::menu(ticket, at, shows, root, &told);
                 }
             });
             effect(move || tooltip("Kumochi".to_owned(), &natives));
@@ -447,7 +466,7 @@ mod tests {
         }
     }
 
-    type Request = (Ticket, TrayAnchor, Option<(Escape, u64)>);
+    type Request = (Ticket, TrayAnchor, MenuShows);
 
     thread_local! {
         static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
@@ -583,7 +602,8 @@ mod tests {
             }
         );
 
-        ask.try_send((Ticket::new(1), anchor, None)).expect("asked");
+        ask.try_send((Ticket::new(1), anchor, MenuShows::default()))
+            .expect("asked");
         let items = popup(&mut core, anchor);
         let MenuItem::Action(retry) = &items[0] else {
             panic!("Retry leads: {items:?}");
@@ -616,7 +636,8 @@ mod tests {
             (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
         ));
 
-        ask.try_send((Ticket::new(2), anchor, None)).expect("asked");
+        ask.try_send((Ticket::new(2), anchor, MenuShows::default()))
+            .expect("asked");
         core.run_component_tasks();
         assert!(core.commit().is_some(), "the second menu opens");
         core.run_component_tasks();
@@ -628,7 +649,11 @@ mod tests {
 
         let ticket = Ticket::new(3);
         let escape = Some((Escape::Stop, 1));
-        ask.try_send((ticket, anchor, escape)).expect("asked");
+        let shows = MenuShows {
+            escape,
+            update: false,
+        };
+        ask.try_send((ticket, anchor, shows)).expect("asked");
         let items = popup(&mut core, anchor);
         stop_spares_a_hold_recognized_after_selection(&mut core, &heard, ticket, &items);
     }

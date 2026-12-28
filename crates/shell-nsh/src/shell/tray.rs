@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ControlToBrain, DEFAULT_WARN_ON_WORKING_QUIT};
+use kumochi_protocol::message::{ControlToBrain, DEFAULT_WARN_ON_WORKING_QUIT, UpdateView};
 use kumochi_shell_core::escape::{Escape, Panel};
 use kumochi_shell_core::presence::wanted::Event as SurfaceEvent;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
@@ -48,10 +48,19 @@ pub(crate) enum Reply {
     QuestionUnproved(Ticket),
 }
 
+/// What the tray's menu shows only for now, as the pump knows it when it asks for the menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuShows {
+    /// The peek's Esc control to mirror, while it shows.
+    pub(crate) escape: Option<(Escape, u64)>,
+    /// Restart to update, while a newer version can be installed.
+    pub(crate) update: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// The menu at the clicked anchor, mirroring the peek's Esc control while it shows.
-    Menu(Ticket, TrayAnchor, Option<(Escape, u64)>),
+    Menu(Ticket, TrayAnchor, MenuShows),
     Question(Ticket),
     /// Restart to update's question, always asked, and whether a task works as it is.
     UpdateQuestion(Ticket, bool),
@@ -363,9 +372,12 @@ impl Shell {
             _ if self.capture.has_published_capture(now) => {}
             Flow::WaitingForMenu(at) => {
                 self.tray.pending = Some((ticket, Flow::Menu));
-                let escape = self.escape_control(now);
+                let shows = MenuShows {
+                    escape: self.escape_control(now),
+                    update: self.prefs.update().is_some_and(UpdateView::installs),
+                };
                 self.owed
-                    .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, escape))));
+                    .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, shows))));
             }
             Flow::Quit(Question::Waiting) => {
                 let working = self.attention.working().is_some();
@@ -471,6 +483,13 @@ impl Shell {
                 None
             }
             Pick::Retry(_) => None,
+            Pick::Update => {
+                // Asked again here: the menu may have stayed open past the last try.
+                if self.prefs.update().is_some_and(UpdateView::installs) {
+                    self.ask_restart_to_update();
+                }
+                None
+            }
             Pick::Quit => {
                 self.ask_tray_quit();
                 None

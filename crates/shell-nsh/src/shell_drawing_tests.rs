@@ -4510,8 +4510,8 @@ fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
         .owed
         .drain(..)
         .filter_map(|owed| match owed {
-            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => {
-                Some((ticket, escape.map(|(shown, _)| shown)))
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, shows))) => {
+                Some((ticket, shows.escape.map(|(shown, _)| shown)))
             }
             _ => None,
         })

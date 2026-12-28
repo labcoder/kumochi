@@ -301,7 +301,8 @@ sequenceDiagram
   Kumochi quits whatever is chosen. The repairing Setup copies the mixed pair over the one
   kept before. So `--install-update`, `now` and 81 never change, and neither do `--check`,
   82 and `--after-update`, which a later version's Setup gives this version's programs.
-- **Restart to update** (About) asks first, every time and whatever Quit's own warning is set
+- **Restart to update** (About, and the tray menu right above Quit, both only while
+  `UpdateView::installs`) asks first, every time and whatever Quit's own warning is set
   to: a message that isn't sent won't be kept, and a task that works stops. On Restart it
   sends `ControlToBrain::RestartToUpdate` and then quits as Quit does. The brain keeps the
   request for the Quit that follows on that connection, also when it reads it only as the
@@ -313,8 +314,7 @@ sequenceDiagram
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
   the second, when Restart to update is no longer offered.
-- **Not built yet:** the tray's Restart to update line, going back to `Kumochi.previous`, and
-  all of it on the Mac.
+- **Not built yet:** going back to `Kumochi.previous`, and all of it on the Mac.
 
 ## What a release owes the copies before it
 

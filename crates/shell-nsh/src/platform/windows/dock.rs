@@ -30,7 +30,7 @@ use kumochi_shell_core::platform::host::HostId;
 
 use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::seat::Perched;
-use crate::platform::shell::tray::Ticket as TrayTicket;
+use crate::platform::shell::tray::{MenuShows, Ticket as TrayTicket};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
@@ -662,17 +662,13 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
 }
 
 /// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
-pub(super) fn tray_menu(
-    ticket: TrayTicket,
-    at: [i32; 2],
-    escape: Option<(Escape, u64)>,
-) -> Option<bool> {
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2], shows: MenuShows) -> Option<bool> {
     if busy() {
         return None;
     }
     let held = DOCK.take();
     let armed = held.as_ref().is_some_and(|ui| {
-        !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at, escape)
+        !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at, shows)
     });
     DOCK.set(held);
     Some(armed)
@@ -821,11 +817,11 @@ impl crate::platform::Dock for super::Windows {
     fn tray_menu(
         ticket: TrayTicket,
         at: [i32; 2],
-        escape: Option<(Escape, u64)>,
+        shows: MenuShows,
         root: nsh_core::element::Owner,
         natives: &Sender<NativeEvent>,
     ) {
-        super::tray::ask_menu(ticket, at, escape, root, natives);
+        super::tray::ask_menu(ticket, at, shows, root, natives);
     }
 
     fn tray_give_back() {
@@ -2185,7 +2181,7 @@ pub(super) mod tests {
             taskbar_created(proxy);
             assert_eq!(offer(Some(1)), None, "the turn holds the dock");
             assert_eq!(
-                tray_menu(TrayTicket::new(1), [0, 0], None),
+                tray_menu(TrayTicket::new(1), [0, 0], MenuShows::default()),
                 None,
                 "a menu asked inside the turn asks again after it"
             );

@@ -21,6 +21,16 @@ pub struct UpdateView {
     pub tried: u8,
 }
 
+impl UpdateView {
+    /// Whether Restart to update is offered: a newer version is here whole, and its installer
+    /// may still be started.
+    #[must_use]
+    pub fn installs(&self) -> bool {
+        let ready = self.newer.is_some() && self.download == UpdateDownload::Ready;
+        ready && self.tried < crate::constants::UPDATE_INSTALL_TRIES
+    }
+}
+
 /// A check for a newer version.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateCheck {

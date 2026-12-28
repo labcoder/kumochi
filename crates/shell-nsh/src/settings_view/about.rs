@@ -206,12 +206,7 @@ fn updates(
     let help = caption(strings.with_app(Text::AboutUpdateSwitchHelp));
     // Restart to update takes Check for updates' place while a newer version is here and its
     // installer may still be started.
-    let installs = move || {
-        update.get().is_some_and(|update| {
-            let ready = update.newer.is_some() && update.download == UpdateDownload::Ready;
-            ready && update.tried < UPDATE_INSTALL_TRIES
-        })
-    };
+    let installs = move || update.get().is_some_and(|update| update.installs());
     let (check, restart, flip) = (press.clone(), press.clone(), press);
     view()
         .w_full()

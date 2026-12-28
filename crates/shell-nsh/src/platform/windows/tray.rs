@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::binding;
-use crate::platform::shell::tray::{Reply, Ticket};
+use crate::platform::shell::tray::{MenuShows, Reply, Ticket};
 use crate::platform::shell::{NativeEvent, Pick};
 use crate::platform::tray_menu::{Labels, picked};
 
@@ -31,18 +31,18 @@ const ON_DARK: u16 = 2;
 const ON_LIGHT: u16 = 3;
 
 /// A queued menu: its ticket, its point and the peek's Esc control to mirror.
-type Queued = (Ticket, [i32; 2], Option<(Escape, u64)>);
+type Queued = (Ticket, [i32; 2], MenuShows);
 
 pub(super) fn ask_menu(
     ticket: Ticket,
     at: [i32; 2],
-    escape: Option<(Escape, u64)>,
+    shows: MenuShows,
     root: Owner,
     natives: &Sender<NativeEvent>,
 ) {
     let natives = natives.clone();
     super::ask(
-        move || super::dock::tray_menu(ticket, at, escape),
+        move || super::dock::tray_menu(ticket, at, shows),
         None,
         root,
         move |armed| {
@@ -171,7 +171,7 @@ impl TrayState {
         proxy: HWND,
         ticket: Ticket,
         at: [i32; 2],
-        escape: Option<(Escape, u64)>,
+        shows: MenuShows,
     ) -> bool {
         if self.tray.get().is_none() || self.lost.get() || self.pending.get().is_some() {
             return false;
@@ -180,7 +180,7 @@ impl TrayState {
         if unsafe { SetTimer(Some(proxy), MENU_TIMER, 10, None) } == 0 {
             return false;
         }
-        self.pending.set(Some((ticket, at, escape)));
+        self.pending.set(Some((ticket, at, shows)));
         true
     }
 
@@ -195,10 +195,10 @@ impl TrayState {
     ) -> Option<LRESULT> {
         if message == WM_TIMER && wparam.0 == MENU_TIMER {
             if !super::dock::busy()
-                && let Some((ticket, at, escape)) = self.pending.take()
+                && let Some((ticket, at, shows)) = self.pending.take()
             {
                 stop_timer(proxy);
-                let pick = self.show_menu(at, escape, destroyed);
+                let pick = self.show_menu(at, shows, destroyed);
                 binding::tell(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)));
             }
             return Some(LRESULT(0));
@@ -231,25 +231,20 @@ impl TrayState {
         }
     }
 
-    fn show_menu(
-        &self,
-        at: [i32; 2],
-        escape: Option<(Escape, u64)>,
-        destroyed: &Cell<bool>,
-    ) -> Option<Pick> {
+    fn show_menu(&self, at: [i32; 2], shows: MenuShows, destroyed: &Cell<bool>) -> Option<Pick> {
         let tray = self.tray.get()?;
         let offer = self.retry.get();
-        if let Ok(pick) = super::typing::tray_menu(tray, &self.menu(escape), at, destroyed) {
-            pick.and_then(|pick| picked(pick, offer, escape))
+        if let Ok(pick) = super::typing::tray_menu(tray, &self.menu(shows), at, destroyed) {
+            pick.and_then(|pick| picked(pick, offer, shows.escape))
         } else {
             binding::tell(NativeEvent::Noted("the tray menu failed"));
             None
         }
     }
 
-    fn menu(&self, escape: Option<(Escape, u64)>) -> TrayMenu<'_> {
+    fn menu(&self, shows: MenuShows) -> TrayMenu<'_> {
         self.labels
-            .menu(self.position.get(), self.retry.get(), escape)
+            .menu(self.position.get(), self.retry.get(), shows)
     }
 
     fn lose(&self, note: &'static str) {

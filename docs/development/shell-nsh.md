@@ -388,7 +388,8 @@ from the root's mount, while the link is still starting.
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
-  disabled Retry and Quit.
+  disabled Retry, Restart to update while a newer version can be installed
+  ([updates.md](updates.md#the-install)), and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
