@@ -41,6 +41,7 @@ pub enum NativeError {
     /// A module the native libraries import is already loaded from another folder.
     #[error("a module the native libraries import is already loaded from another folder")]
     Conflict,
+    // Keep these two retired DLL errors so later wire tags stay put.
     /// A system library the native libraries need is missing.
     #[error("a system library the native libraries need is missing")]
     Dependency,
@@ -164,16 +165,16 @@ impl SpeechUse {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum SpeechRequest {
-    /// Load and warm Parakeet. Windows supplies paths; a Mac leaf requires both empty.
-    Load { natives: PathBuf, models: PathBuf },
+    /// Load and warm Parakeet. A Mac leaf resolves the model folder itself and requires an empty path.
+    Load { models: PathBuf },
     /// Transcribe mono 16-bit little-endian PCM at `rate`.
     Decode { rate: u32, pcm: Vec<u8> },
-    /// Drop the model. On Mac the libraries stay resident.
+    /// Drop the model.
     Unload,
     #[cfg(debug_assertions)]
     Fault(SpeechFault),
     /// As `Load`, but Supertonic's voice instead: a worker holds one model.
-    LoadVoice { natives: PathBuf, models: PathBuf },
+    LoadVoice { models: PathBuf },
     /// Speak `text` whole.
     Speak {
         text: String,
@@ -281,20 +282,14 @@ mod tests {
         }
         let path = std::path::PathBuf::new;
         let requests = [
-            SpeechRequest::Load {
-                natives: path(),
-                models: path(),
-            },
+            SpeechRequest::Load { models: path() },
             SpeechRequest::Decode {
                 rate: 0,
                 pcm: Vec::new(),
             },
             SpeechRequest::Unload,
             SpeechRequest::Fault(super::SpeechFault::Hang),
-            SpeechRequest::LoadVoice {
-                natives: path(),
-                models: path(),
-            },
+            SpeechRequest::LoadVoice { models: path() },
             SpeechRequest::Speak {
                 text: String::new(),
                 language: SpokenLanguage::Spanish,
@@ -325,7 +320,6 @@ mod tests {
     #[test]
     fn debug_shows_no_audio_text_or_paths() {
         let request = SpeechRequest::Load {
-            natives: "C:\\private\\natives".into(),
             models: "C:\\private\\models".into(),
         };
         assert_eq!(format!("{request:?}"), "SpeechRequest(***)");

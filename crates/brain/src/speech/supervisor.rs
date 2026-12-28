@@ -35,7 +35,7 @@ impl Kind for Speech {
 /// native work.
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
-    /// Staging, loading and the warm-up.
+    /// Checking the model files, loading and the warm-up.
     pub load: Duration,
     /// A decode's fixed part.
     pub decode: Duration,
@@ -43,7 +43,7 @@ pub struct Deadlines {
     pub decode_per_mille: u32,
     /// Speaking one piece of text, after the one before it.
     pub speak: Duration,
-    /// Freeing the model and, on Windows, the natives.
+    /// Freeing the model.
     pub unload: Duration,
 }
 
@@ -148,42 +148,39 @@ impl SpeechHandle {
         )
     }
 
-    /// Loads Parakeet. Only Windows stages the natives and uses the supplied paths.
+    /// Loads Parakeet. Only Windows uses the supplied model folder.
     /// Returns the generation of the worker that holds the model, which its loss names.
     ///
     /// # Errors
     /// Returns `Input` for the wrong kind of worker, `WorkerLost`, `ExitUnconfirmed`,
     /// or the native failure.
-    pub async fn load(&self, natives: PathBuf, models: PathBuf) -> Result<Generation, SpeechError> {
-        self.load_model(SpeechUse::Input, natives, models, None)
-            .await
+    pub async fn load(&self, models: PathBuf) -> Result<Generation, SpeechError> {
+        self.load_model(SpeechUse::Input, models, None).await
     }
 
     pub(crate) async fn load_tracked(
         &self,
-        natives: PathBuf,
         models: PathBuf,
         dispatch: watch::Sender<Dispatch>,
     ) -> Result<Generation, SpeechError> {
-        self.load_model(SpeechUse::Input, natives, models, Some(dispatch))
+        self.load_model(SpeechUse::Input, models, Some(dispatch))
             .await
     }
 
     async fn load_model(
         &self,
         purpose: SpeechUse,
-        natives: PathBuf,
         models: PathBuf,
         dispatch: Option<watch::Sender<Dispatch>>,
     ) -> Result<Generation, SpeechError> {
-        let (natives, models) = match self.fixed {
+        let models = match self.fixed {
             Some(bound) if bound != purpose => return Err(SpeechError::Input),
-            Some(_) => (PathBuf::new(), PathBuf::new()),
-            None => (natives, models),
+            Some(_) => PathBuf::new(),
+            None => models,
         };
         let request = match purpose {
-            SpeechUse::Input => SpeechRequest::Load { natives, models },
-            SpeechUse::Voice => SpeechRequest::LoadVoice { natives, models },
+            SpeechUse::Input => SpeechRequest::Load { models },
+            SpeechUse::Voice => SpeechRequest::LoadVoice { models },
         };
         let until = Instant::now() + self.deadlines.load;
         loaded(
@@ -223,13 +220,8 @@ impl SpeechHandle {
     ///
     /// # Errors
     /// As [`Self::load`].
-    pub async fn load_voice(
-        &self,
-        natives: PathBuf,
-        models: PathBuf,
-    ) -> Result<Generation, SpeechError> {
-        self.load_model(SpeechUse::Voice, natives, models, None)
-            .await
+    pub async fn load_voice(&self, models: PathBuf) -> Result<Generation, SpeechError> {
+        self.load_model(SpeechUse::Voice, models, None).await
     }
 
     /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked, and the request
@@ -270,7 +262,7 @@ impl SpeechHandle {
         }
     }
 
-    /// Drops the model and the natives in the worker.
+    /// Drops the model in the worker.
     ///
     /// # Errors
     /// A failure does not prove the model has been freed.

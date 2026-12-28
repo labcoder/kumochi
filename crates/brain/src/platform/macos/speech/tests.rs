@@ -53,11 +53,11 @@ fn frame(id: u64, request: &SpeechRequest) -> Vec<u8> {
     bytes
 }
 
-fn load(kind: SpeechUse, natives: &str, models: &str) -> SpeechRequest {
-    let (natives, models) = (natives.into(), models.into());
+fn load(kind: SpeechUse, models: &str) -> SpeechRequest {
+    let models = models.into();
     match kind {
-        SpeechUse::Input => SpeechRequest::Load { natives, models },
-        SpeechUse::Voice => SpeechRequest::LoadVoice { natives, models },
+        SpeechUse::Input => SpeechRequest::Load { models },
+        SpeechUse::Voice => SpeechRequest::LoadVoice { models },
     }
 }
 
@@ -69,7 +69,7 @@ fn a_replaced_lock_refuses_the_first_load_before_opening_the_package() {
     fs::rename(&path, support.join("moved")).unwrap();
     File::create_new(&path).unwrap();
     let mut bytes = frame(1, &SpeechRequest::Unload);
-    bytes.extend(frame(2, &load(SpeechUse::Input, "", "")));
+    bytes.extend(frame(2, &load(SpeechUse::Input, "")));
     bytes.extend(frame(3, &SpeechRequest::Unload));
     let output = Mutex::new(Vec::new());
     let result = requests(
@@ -93,15 +93,13 @@ fn a_replaced_lock_refuses_the_first_load_before_opening_the_package() {
 #[test]
 fn neither_paths_nor_faults_can_reach_the_loader() {
     for request in [
-        load(SpeechUse::Input, "other", ""),
-        load(SpeechUse::Input, "", "other"),
-        load(SpeechUse::Voice, "other", ""),
-        load(SpeechUse::Voice, "", "other"),
+        load(SpeechUse::Input, "other"),
+        load(SpeechUse::Voice, "other"),
         #[cfg(debug_assertions)]
         SpeechRequest::Fault(crate::speech::SpeechFault::Crash),
     ] {
         let mut bytes = frame(1, &request);
-        bytes.extend(frame(2, &load(SpeechUse::Input, "", "")));
+        bytes.extend(frame(2, &load(SpeechUse::Input, "")));
         let output = Mutex::new(Vec::new());
         let result = requests(
             &mut bytes.as_slice(),
@@ -125,13 +123,13 @@ fn a_failed_first_load_binds_the_leaf_even_after_unload_but_permits_a_retry() {
     ] {
         for unload in [false, true] {
             let mut bytes = frame(1, &SpeechRequest::Unload);
-            bytes.extend(frame(2, &load(first, "", "")));
+            bytes.extend(frame(2, &load(first, "")));
             if unload {
                 bytes.extend(frame(3, &SpeechRequest::Unload));
             }
-            bytes.extend(frame(4, &load(first, "", "")));
-            bytes.extend(frame(5, &load(other, "", "")));
-            bytes.extend(frame(6, &load(first, "", "")));
+            bytes.extend(frame(4, &load(first, "")));
+            bytes.extend(frame(5, &load(other, "")));
+            bytes.extend(frame(6, &load(first, "")));
             let mut attempts = Vec::new();
             let output = Mutex::new(Vec::new());
             let failure = SpeechReply::Failed(NativeError::Missing);

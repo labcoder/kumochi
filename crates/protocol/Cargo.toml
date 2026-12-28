@@ -16,6 +16,7 @@ mac-bundle-dev = []
 mac-bundle-release = []
 # The bundle carries the two speech libraries: `mac-bundle --speech-libraries` sets it.
 mac-speech-libraries = []
+windows-speech = []
 
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }

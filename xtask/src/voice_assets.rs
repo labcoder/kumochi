@@ -1,4 +1,4 @@
-//! `cargo xtask voice-assets link <models> <natives>`: checks the voice files already on a dev
+//! `cargo xtask voice-assets link <models>`: checks the voice files already on a dev
 //! machine against the manifest and copies them where a dev build looks, so nothing downloads
 //! twice. It never downloads.
 
@@ -9,11 +9,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     DATA_DIR, HONOURS_APPDATA_OVERRIDE, LOCAL_APPDATA_OVERRIDE, ROAMING_APPDATA_OVERRIDE,
 };
-use kumochi_protocol::voice::{MODEL_FILES, MODELS_DIR, ModelFile, NATIVE_FILES, VoicePart};
+use kumochi_protocol::voice::{MODEL_FILES, MODELS_DIR, ModelFile, VoicePart};
 
 use crate::platform::gate_capture::{file_sha256, sha256_through};
 
-const USAGE: &str = "usage: cargo xtask voice-assets link <models-dir> <natives-dir>";
+const USAGE: &str = "usage: cargo xtask voice-assets link <models-dir>";
 
 /// Where each model file sits in S5's `models` folder on the reference machine, by part and
 /// manifest name.
@@ -61,28 +61,11 @@ const S5_LAYOUT: &[(VoicePart, &str, &str)] = &[
 ];
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let (Some("link"), Some(models), Some(natives), None) = (
-        args.next().as_deref(),
-        args.next(),
-        args.next(),
-        args.next(),
-    ) else {
+    let (Some("link"), Some(models), None) = (args.next().as_deref(), args.next(), args.next())
+    else {
         bail!(USAGE);
     };
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .context("xtask sits inside the workspace")?;
-    let bins = [
-        workspace.join("target").join("debug"),
-        workspace.join("target").join("release"),
-    ];
-    let linked = link(
-        Path::new(&models),
-        Path::new(&natives),
-        &models_root()?,
-        &bins,
-    )?;
-    for path in linked {
+    for path in link(Path::new(&models), &models_root()?)? {
         println!("{}", path.display());
     }
     Ok(())
@@ -129,14 +112,8 @@ struct Placement<'a> {
 
 /// Verifies every source, then every existing destination, before copying anything, so a bad
 /// source or a conflicting destination changes nothing. Returns the destinations.
-fn link(
-    models: &Path,
-    natives: &Path,
-    models_root: &Path,
-    bins: &[PathBuf],
-) -> Result<Vec<PathBuf>> {
+fn link(models: &Path, models_root: &Path) -> Result<Vec<PathBuf>> {
     let mut plan = Vec::new();
-    // The dormant parts have no S5 copy, and the GPU part's natives come out of its own archive.
     for file in MODEL_FILES
         .iter()
         .filter(|file| matches!(file.part, VoicePart::SpeechInput | VoicePart::SpokenReplies))
@@ -149,18 +126,6 @@ fn link(
             bytes: file.bytes,
             sha256: file.sha256,
         });
-    }
-    for file in NATIVE_FILES {
-        let source = natives.join(file.name);
-        verify(&source, file.bytes, file.sha256)?;
-        for bin in bins {
-            plan.push(Placement {
-                source: source.clone(),
-                dest: bin.join(file.name),
-                bytes: file.bytes,
-                sha256: file.sha256,
-            });
-        }
     }
     install(&plan)?;
     Ok(plan.into_iter().map(|placement| placement.dest).collect())
@@ -215,7 +180,7 @@ fn install(plan: &[Placement<'_>]) -> Result<()> {
 }
 
 // shortcut: no junction, symlink or file-identity checks on the destination folders, which are the
-// developer's own %LOCALAPPDATA%, target folders and a gate run's own folders; add them if this
+// developer's own %LOCALAPPDATA% and a gate run's own folders; add them if this
 // ever writes elsewhere.
 /// Copies the source to a temporary file beside the destination, verifying the bytes as they are
 /// written, then links the final name to it. A hardlink to the source would share its ACL, which
@@ -491,14 +456,11 @@ mod tests {
     fn a_bad_source_links_nothing() {
         let dir = scratch("link");
         let models = dir.join("models");
-        let natives = dir.join("natives");
         let models_root = dir.join("dest");
-        let error =
-            link(&models, &natives, &models_root, &[dir.join("bin")]).expect_err("no sources");
+        let error = link(&models, &models_root).expect_err("no sources");
         let diagnostic = error.to_string();
         assert!(
-            diagnostic.contains(&models.display().to_string())
-                || diagnostic.contains(&natives.display().to_string()),
+            diagnostic.contains(&models.display().to_string()),
             "{diagnostic}"
         );
         assert!(!models_root.exists(), "nothing was created");

@@ -1,6 +1,4 @@
 sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
-The Source archive above is for the two Windows development DLLs only. Kumochi
-builds its static Windows CPU libraries from source, not from that archive.
 See xtask/src/voice_engine/engine.lock in the corresponding Kumochi source for
 the archive URLs and SHA-256 hashes, and ops.config for the CPU operator list.
 https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.1

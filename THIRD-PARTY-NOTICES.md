@@ -251,7 +251,7 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 
 ## CPU speech libraries
 
-Kumochi builds the static Windows libraries from [pinned sources](https://github.com/labcoder/kumochi/blob/32a332a10fa576381ed1520b41656304e8bddb0c/xtask/src/voice_engine/engine.lock).
+Kumochi builds the static Windows libraries from [pinned sources](https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock).
 The [Mac libraries](assets/licenses/voice-native-runtime-mac.txt) share the upstream
 credits below and have their own build and additional notices.
 

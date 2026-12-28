@@ -212,7 +212,7 @@ pub fn check(scratch: &Path, exchange: Check) -> Result<Duration, ParentBoundErr
 async fn round_trip(speech: &SpeechHandle) -> Result<(), SpeechError> {
     static SILENCE: [i16; 16_000] = [0; 16_000];
     for _ in 0..2 {
-        let generation = speech.load(PathBuf::new(), PathBuf::new()).await?;
+        let generation = speech.load(PathBuf::new()).await?;
         if generation != Generation(0) {
             return Err(SpeechError::WorkerLost);
         }
@@ -384,8 +384,9 @@ mod tests {
         let play = async {
             for _ in 0..2 {
                 let (load, answer) = requests.recv().await.unwrap();
-                assert!(matches!(load, SpeechRequest::Load { natives, models } if
-                    natives.as_os_str().is_empty() && models.as_os_str().is_empty()));
+                assert!(
+                    matches!(load, SpeechRequest::Load { models } if models.as_os_str().is_empty())
+                );
                 answer
                     .send(Ok((SpeechReply::Loaded, Generation(0))))
                     .unwrap();

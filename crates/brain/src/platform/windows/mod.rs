@@ -41,16 +41,14 @@ pub(crate) use folders::account_config_dir;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
 pub use fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 pub(crate) use fs::{
-    confirm_file, create_new_file, entry_is_file, flush_file, is_held, len, link_file,
-    publish_file, remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
 };
 #[cfg(target_arch = "x86_64")]
 pub(crate) use kumochi_process::own_process_limit;
 pub use kumochi_process::system_env;
 pub use kumochi_process::{Helper, Job};
-pub(super) use library::{
-    Library, RawExport, missing_dependency, modules, open_locked, system_dir,
-};
+pub(super) use library::{Library, RawExport, missing_dependency, modules, system_dir};
 pub(crate) use memory::{free_card_memory, installed_memory};
 #[cfg(test)]
 pub(crate) use pipe::test_pair;

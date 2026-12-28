@@ -2,14 +2,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::notices::SHIPPED_PACKAGES;
+use crate::notices::{SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
     ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP,
     UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
-use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
+use kumochi_protocol::voice::VoicePart;
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NSIS_VERSION: &[u8] = b"v3.13";
@@ -23,6 +23,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask lives inside the workspace")?;
+    crate::voice_engine::run(std::iter::once("verify".to_owned())).context(
+        "run cargo xtask voice-engine build in the x64 developer prompt before packaging",
+    )?;
     let version = Command::new("makensis.exe")
         .arg("/VERSION")
         .output()
@@ -42,21 +45,15 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     println!("{}:", output.display());
     println!("  Setup download     {:>11} bytes", sizes.setup);
     println!("  installed core     {:>11} bytes", sizes.installed);
-    println!(
-        "  voice-input add-on {:>11} bytes",
-        sizes.voice_natives + sizes.voice_models
-    );
-    println!("    natives          {:>11} bytes", sizes.voice_natives);
-    println!("    models           {:>11} bytes", sizes.voice_models);
+    println!("  voice-input model  {:>11} bytes", sizes.voice_models);
     Ok(())
 }
 
 /// What a package costs a user, in bytes: the Setup they download, the files it copies, and the
-/// pinned natives and models speech input adds, which Setup doesn't carry.
+/// pinned speech input model, which Setup doesn't carry.
 struct Sizes {
     setup: u64,
     installed: u64,
-    voice_natives: u64,
     voice_models: u64,
 }
 
@@ -76,7 +73,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
             .into_iter()
             .flat_map(|name| ["--package", name]),
     );
-    args.push("--bins");
+    args.extend(["--bins", "--features", WINDOWS_SPEECH]);
     let shipped = crate::check_core::shipped::Shipped::check(root, args)?;
     let cache = root.join("target/package-windows-build");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -92,7 +89,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
-    let staged = stage(&images, root, output)?;
+    let staged = stage(&images, root, output, shipped.args())?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -143,7 +140,6 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     Ok(Sizes {
         setup: fs::metadata(output.join(installer))?.len(),
         installed: staged,
-        voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
         voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
     })
 }
@@ -205,7 +201,7 @@ fn dumpbin() -> Result<PathBuf> {
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.
-fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
+fn stage(images: &Path, root: &Path, output: &Path, build_args: &[&str]) -> Result<u64> {
     for (built, name) in IMAGES {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
@@ -218,7 +214,12 @@ fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
         fs::copy(root.join(source), output.join(shipped))
             .with_context(|| format!("staging {source}"))?;
     }
-    crate::release_paths::check(&output.join(SHELL_EXE), &output.join(BRAIN_EXE), output)
+    crate::release_paths::check(
+        &output.join(SHELL_EXE),
+        &output.join(BRAIN_EXE),
+        output,
+        build_args,
+    )
 }
 
 /// The app's icon as the `.ico` NSIS takes: a directory of sizes, then each PNG as it is.
@@ -512,7 +513,12 @@ mod tests {
             .iter()
             .map(|(source, _)| std::fs::metadata(root.join(source)).expect(source).len())
             .sum();
-        let installed = stage(&images, root, &output);
+        let installed = stage(
+            &images,
+            root,
+            &output,
+            &["--features", super::WINDOWS_SPEECH],
+        );
         let staged: u64 = std::fs::read_dir(&output)
             .expect("the output folder")
             .map(|entry| entry.expect("an entry").metadata().expect("its size").len())

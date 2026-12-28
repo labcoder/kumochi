@@ -116,7 +116,7 @@ pub fn save_panic(
 /// Opens the file at `path` for reading, refusing writers and deleters while it's open, and
 /// checks it like a held folder, and also against anyone untrusted appending. Its parent must be
 /// held.
-pub fn hold_file(path: &Path) -> Result<File, Untrusted> {
+pub(super) fn hold_file(path: &Path) -> Result<File, Untrusted> {
     open_checked(path, Kind::File, &Trusted::new()?)
 }
 

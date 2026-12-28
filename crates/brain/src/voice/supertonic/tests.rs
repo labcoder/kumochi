@@ -50,10 +50,7 @@ pub(crate) fn resident() -> (
         rate: RATE,
         ask: 11,
         ended: speech.ended(),
-        voice: SpeechWorker {
-            speech,
-            natives: PathBuf::new(),
-        },
+        voice: speech,
         loaded: Generation(0),
         admission: Mutex::default(),
         card: None,
@@ -125,17 +122,13 @@ async fn a_refused_load_says_whether_a_file_or_its_path_was_refused() {
         (NativeError::Create, LoadEvent::Failed),
     ] {
         let (speech, mut requests) = SpeechHandle::detached();
-        let worker = SpeechWorker {
-            speech,
-            natives: PathBuf::new(),
-        };
         let answer = async {
             let (_, answer) = requests.recv().await.expect("the load");
             answer
                 .send(Ok((SpeechReply::Failed(refusal), Generation(0))))
                 .ok();
         };
-        let exchange = async { tokio::join!(worker.load(PathBuf::new()), answer) };
+        let exchange = async { tokio::join!(Worker::load(&speech, PathBuf::new()), answer) };
         let (loaded, ()) = timeout(WAIT, exchange).await.expect("an answer in time");
         assert_eq!(loaded, Err(event), "{event:?}");
     }

@@ -186,6 +186,8 @@ mod tests {
             "--package",
             "kumochi-brain",
             "--bins",
+            "--features",
+            crate::notices::WINDOWS_SPEECH,
         ];
         Shipped::check(root, bins.clone()).expect("NativeShell's bins pass");
         for selector in ["--all-targets", "--tests", "--test=hosting", "--examples"] {

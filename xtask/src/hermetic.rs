@@ -193,6 +193,10 @@ pub(crate) fn build(
         "--features",
         "kumochi-protocol/gate-identity",
     ]);
+    if kumochi_protocol::voice::WINDOWS_SPEECH && packages.contains(&crate::notices::BRAIN_PACKAGE)
+    {
+        cargo.args(["--features", crate::notices::WINDOWS_SPEECH]);
+    }
     for package in packages {
         cargo.args(["--package", package]);
     }

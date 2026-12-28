@@ -205,7 +205,5 @@ fn pinned_arm64_speech_abi_loads_from_a_private_stage() {
     let sherpa =
         ManuallyDrop::new(Library::load(&sherpa_path).expect("load the private sherpa copy"));
     assert_image(&sherpa, c"SherpaOnnxGetVersionStr", &sherpa_path);
-    Fns::resolve(&sherpa)
-        .and_then(|fns| fns.check_release())
-        .expect("the shared pinned speech ABI");
+    Fns::resolve(&sherpa).expect("the shared pinned speech ABI");
 }

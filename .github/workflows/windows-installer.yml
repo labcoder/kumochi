@@ -47,11 +47,16 @@ jobs:
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
       - uses: ./.github/actions/voice-engine
       - name: Build Setup
-        if: ${{ !inputs.unsigned }}
-        run: cargo xtask package-windows "$env:RUNNER_TEMP\package"
-      - name: Rehearse the unsigned release
-        if: inputs.unsigned
-        run: cargo xtask release --dry-run "$env:RUNNER_TEMP\release"
+        shell: cmd
+        env:
+          UNSIGNED: ${{ inputs.unsigned }}
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+          if "%UNSIGNED%"=="true" (
+            cargo xtask release --dry-run "%RUNNER_TEMP%\release" || exit /b 1
+          ) else (
+            cargo xtask package-windows "%RUNNER_TEMP%\package" || exit /b 1
+          )
       - name: Install, start and uninstall
         env:
           PACKAGE_DIR: ${{ inputs.unsigned && 'release\package' || 'package' }}

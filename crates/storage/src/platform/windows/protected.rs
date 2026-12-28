@@ -789,10 +789,12 @@ impl Security {
         })
     }
 
-    /// The owner and DACL `sddl` describes, for tests to judge without a file.
+    /// The owner, DACL and label `sddl` describes, for tests to judge without a file.
     #[cfg(test)]
     fn parse(sddl: &str) -> Self {
-        use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+        use windows_sys::Win32::Security::{
+            GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSecurityDescriptorSacl,
+        };
         let descriptor = Descriptor::new(sddl).expect("the SDDL parses");
         let (mut owner, mut defaulted) = (std::ptr::null_mut(), 0);
         // SAFETY: the descriptor is live and both outputs are writable locals.
@@ -810,10 +812,21 @@ impl Security {
             )
         };
         assert!(read != 0 && present != 0, "the DACL reads");
+        let mut sacl = std::ptr::null_mut();
+        // SAFETY: the descriptor is live and every output is a writable local.
+        let read = unsafe {
+            GetSecurityDescriptorSacl(
+                descriptor.0,
+                &raw mut present,
+                &raw mut sacl,
+                &raw mut defaulted,
+            )
+        };
+        assert_ne!(read, 0, "the SACL reads");
         Self {
             owner,
             dacl,
-            sacl: std::ptr::null(),
+            sacl,
             descriptor,
         }
     }
@@ -1118,5 +1131,17 @@ mod tests {
         assert_eq!(judged("SY"), Ok(()));
         assert_eq!(judged("BA"), Ok(()));
         assert_eq!(judged("S-1-5-21-1-2-3-1002"), Err(Untrusted::Unsafe));
+    }
+
+    #[test]
+    fn a_folder_label_must_block_writes_from_below_medium() {
+        let trusted = Trusted::new().expect("the set");
+        let judged = |label: &str| {
+            let security = Security::parse(&format!("O:SYD:P(A;;FA;;;SY)S:{label}"));
+            trusted_security(&security, Kind::Folder, &trusted)
+        };
+        assert_eq!(judged("(ML;;NW;;;LW)"), Err(Untrusted::Unsafe));
+        assert_eq!(judged("(ML;;NR;;;ME)"), Err(Untrusted::Unsafe));
+        assert_eq!(judged("(ML;;NW;;;ME)"), Ok(()));
     }
 }

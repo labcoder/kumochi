@@ -73,7 +73,7 @@ pub(crate) fn require_mode(mode: Mode) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) use crate::speech::staged::serve as serve_speech;
+pub(crate) use crate::speech::windows::serve as serve_speech;
 
 #[cfg(not(windows))]
 pub(crate) fn serve_speech() -> Result<(), kumochi_protocol::frame::FrameError> {

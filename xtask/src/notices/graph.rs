@@ -5,11 +5,11 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
-use super::{MAC_BETA_FEATURE, SHIPPED_PACKAGES};
+use super::{MAC_BETA_FEATURE, SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use crate::check_core::{MAC, WINDOWS};
 
 pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
-    let targets = [(WINDOWS, None), (MAC, Some(MAC_BETA_FEATURE))];
+    let targets = [(WINDOWS, WINDOWS_SPEECH), (MAC, MAC_BETA_FEATURE)];
     let [windows, mac] = targets.map(|(target, feature)| metadata(root, target, feature));
     let (windows, mac) = (windows?, mac?);
     let mut union: BTreeMap<_, Value> = BTreeMap::new();
@@ -34,7 +34,7 @@ pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
     Ok(union.into_values().collect())
 }
 
-fn metadata(root: &Path, target: &str, feature: Option<&str>) -> Result<Value> {
+fn metadata(root: &Path, target: &str, feature: &str) -> Result<Value> {
     let metadata = cargo(
         root,
         [
@@ -44,9 +44,9 @@ fn metadata(root: &Path, target: &str, feature: Option<&str>) -> Result<Value> {
             "1",
             "--filter-platform",
             target,
-        ]
-        .into_iter()
-        .chain(feature.into_iter().flat_map(|name| ["--features", name])),
+            "--features",
+            feature,
+        ],
     )?;
     serde_json::from_str(&metadata).with_context(|| format!("reading metadata for {target}"))
 }
@@ -54,7 +54,7 @@ fn metadata(root: &Path, target: &str, feature: Option<&str>) -> Result<Value> {
 fn target_packages(
     root: &Path,
     target: &str,
-    feature: Option<&str>,
+    feature: &str,
     metadata: &Value,
     host_metadata: &Value,
 ) -> Result<Vec<Value>> {
@@ -64,7 +64,7 @@ fn target_packages(
             ["tree", "--locked", "--target", target]
                 .into_iter()
                 .chain(SHIPPED_PACKAGES.into_iter().flat_map(|name| ["-p", name]))
-                .chain(feature.into_iter().flat_map(|name| ["--features", name]))
+                .chain(["--features", feature])
                 .chain(["--edges", edges, "--prefix", "none", "--format", "{p}"]),
         )
     };

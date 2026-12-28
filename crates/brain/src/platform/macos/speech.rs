@@ -72,9 +72,9 @@ fn requests<R: Read, W: Write + Send>(
     let mut bound = None;
     let mut next = worker::read(input)?;
     while let Some((id, request)) = next {
-        let (purpose, natives, models) = match request {
-            SpeechRequest::Load { natives, models } => (SpeechUse::Input, natives, models),
-            SpeechRequest::LoadVoice { natives, models } => (SpeechUse::Voice, natives, models),
+        let (purpose, models) = match request {
+            SpeechRequest::Load { models } => (SpeechUse::Input, models),
+            SpeechRequest::LoadVoice { models } => (SpeechUse::Voice, models),
             SpeechRequest::Decode { .. } | SpeechRequest::Speak { .. } => {
                 worker::send(output, id, &SpeechReply::NotLoaded)?;
                 next = worker::read(input)?;
@@ -90,10 +90,7 @@ fn requests<R: Read, W: Write + Send>(
                 return Err(io::Error::from(io::ErrorKind::InvalidData).into());
             }
         };
-        if !natives.as_os_str().is_empty()
-            || !models.as_os_str().is_empty()
-            || *bound.get_or_insert(purpose) != purpose
-        {
+        if !models.as_os_str().is_empty() || *bound.get_or_insert(purpose) != purpose {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
         let root = root.as_ref().map_err(|e| io::Error::from(e.kind()))?;

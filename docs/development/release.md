@@ -90,17 +90,22 @@ Optimizations can inline or remove frames, and not every address has a source li
 
 ## Windows installer
 
+Build the kit and package from a checkout outside your user folder: the kit's source paths
+stay in the program, and the path check refuses paths under your user folder.
+
 On Windows, unpack the [NSIS 3.13 portable ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download)
-and put its `makensis.exe` on `PATH`. Use a shell with the normal Rust/MSVC build
-tools (Git Bash's `link.exe` must not shadow the MSVC linker). From the workspace, run:
+and put its `makensis.exe` on `PATH`. In the [x64 developer prompt for the speech
+kit](voice-natives.md#building-the-static-windows-cpu-kit), run:
 
 ```console
+cargo xtask voice-engine build
 cargo xtask package-windows target/package
 ```
 
-Use a new directory with an existing parent. The task builds the locked x64 MSVC
-release shell and brain together, checks their release identity without running
-them, then stages `kumochi.exe`, `kumochid.exe` and the license files in `constants::DOCUMENTS`.
+Use a new directory with an existing parent. Packaging and the dry run recheck the kit
+offline before building. They build the locked x64 MSVC release shell and brain together
+with `kumochi-brain/windows-speech`, check their release identity without running
+them, then stage `kumochi.exe`, `kumochid.exe` and the license files in `constants::DOCUMENTS`.
 Before making `Kumochi-Setup.exe`, it uses Visual Studio Installer's `vswhere` to find
 `dumpbin /imports` and lists each program's normal and delay-loaded DLLs. Packaging refuses
 imports of VCRUNTIME, MSVCP, UCRT or its `api-ms-win-crt-*` forwarders.
@@ -109,13 +114,13 @@ failed command can leave an incomplete output directory; it never reuses one.
 
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
 installed core (every file Setup copies; its uninstaller and install record come on top), and
-the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
-ONNX Runtime pair) and its Parakeet models. Packaging stops before compiling Setup if the
-installed core reaches **50,000,000 bytes**. The download targets (about 15 MB for the beta
+the Parakeet model files Setup doesn't carry. Packaging stops before compiling Setup if the
+installed core reaches **50,000,000 bytes**, plus **14,000,000 bytes** only for the engine
+linked with `windows-speech`. The download targets (about 15 MB for the beta
 and, long-term, smaller than comparable desktop assistants) don't block packaging.
 
 The first NativeShell build, before the size check, was 20,727,539 bytes to download and
-52,922,734 installed. The voice-input natives would add 21,061,632 bytes. Setup is one solid
+52,922,734 installed. Setup is one solid
 bzip2 block: on the last GPUI release
 measured that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
 install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
@@ -281,7 +286,7 @@ complete audit of the linked product. Before any distribution, packaging must au
 the actual linked installer and bundled files and close any remaining notice gaps.
 
 Both closures start at `kumochi-shell-nsh` and `kumochi-brain`, the same roots used by
-packaging. The Windows x64 installer uses their default features; the Apple silicon
+packaging. The Windows x64 installer adds `kumochi-brain/windows-speech`; the Apple silicon
 beta adds `kumochi-protocol/mac-bundle-release`, not the Dev bundle's extra features.
 Locked, target-filtered Cargo metadata supplies package identities and license paths.
 `cargo tree --edges normal` with each package and target selection supplies the

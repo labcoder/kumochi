@@ -215,7 +215,7 @@ async fn the_load_wrapper_retires_unusable_replies_without_an_stt_cleanup_reques
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
         };
-        let request = speech.load(PathBuf::from("natives"), PathBuf::from("models"));
+        let request = speech.load(PathBuf::from("models"));
         let answer = async {
             let (id, request) = rig.next().await;
             assert!(matches!(request, SpeechRequest::Load { .. }));
@@ -248,13 +248,8 @@ async fn invalid_load_terminals_cause_real_retirement_and_one_delete_only_after_
                 deadlines: DEADLINES,
             };
             let (reports, mut observed) = Reports::new();
-            let owner = SttHandle::spawn(
-                tokio::runtime::Handle::current(),
-                speech,
-                PathBuf::from("natives"),
-                reports,
-            )
-            .expect("owner starts");
+            let owner = SttHandle::spawn(tokio::runtime::Handle::current(), speech, reports)
+                .expect("owner starts");
             let (mut installer, _) = Installer::start(
                 [
                     Durable::Installed,
@@ -416,7 +411,7 @@ async fn timely_valid_load_and_owned_unload_do_not_retire_the_worker() {
         inner: rig.handle.clone(),
         deadlines: DEADLINES,
     };
-    let request = speech.load(PathBuf::from("natives"), PathBuf::from("models"));
+    let request = speech.load(PathBuf::from("models"));
     let answer = async {
         let (id, request) = rig.next().await;
         assert!(matches!(request, SpeechRequest::Load { .. }));
@@ -433,7 +428,7 @@ async fn timely_valid_load_and_owned_unload_do_not_retire_the_worker() {
     let (unloaded, ()) = tokio::join!(request, answer);
     assert_eq!(unloaded, Ok(Generation(0)));
     assert_eq!(rig.terminations.load(Ordering::Relaxed), 0);
-    let request = speech.load(PathBuf::from("natives"), PathBuf::from("models"));
+    let request = speech.load(PathBuf::from("models"));
     let answer = async {
         let (id, request) = rig.next().await;
         assert!(matches!(request, SpeechRequest::Load { .. }));
