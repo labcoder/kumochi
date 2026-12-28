@@ -116,6 +116,7 @@ fn shown(checked: Option<u64>, newer: Option<&str>, check: UpdateCheck) -> Updat
         check,
         download: UpdateDownload::None,
         page: "https://example.test/get".to_owned(),
+        tried: 0,
     }
 }
 
@@ -515,10 +516,13 @@ async fn ended(task: &tokio::task::AbortHandle) {
 }
 
 /// A newer version an answer offers is fetched while the shell hears how far it is, and is kept
-/// once it is what the answer named. A copy that starts again knows of it, so it doesn't wait
-/// out the day: its first check finds the file whole and asks for no byte of it again. Without
-/// the fetch in `update_checked` nothing is downloaded; without `state.newer` in `Updates::new`
-/// the restarted copy says nothing for a day.
+/// once it is what the answer named. A copy that starts again says at once that it is ready,
+/// from the signed offer kept beside it, and doesn't wait out the day: its first check finds
+/// the file whole and asks for no byte of it again. The shell hears how often its install was
+/// tried, and an answer with nothing newer removes the file. Without the fetch in
+/// `update_checked` nothing is downloaded; without `kept` in `Updates::new` the restarted copy
+/// offers no Restart to update until its first check, and never with the switch off; without
+/// the clearing every installed version would leave its download behind.
 #[tokio::test]
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
@@ -553,7 +557,11 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         "a known newer version doesn't wait out the day"
     );
     brain.open(&mut link).expect("a shell connected");
-    assert!(told(&mut frames).contains(&known()), "ready before a check");
+    let ready_now = with(known(), UpdateDownload::Ready);
+    assert!(
+        told(&mut frames).contains(&ready_now),
+        "ready before a check"
+    );
     // The check comes due and brings the same answer.
     step(&mut brain, &mut link).await;
     step(&mut brain, &mut link).await;
@@ -565,6 +573,44 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         )
     );
     assert_eq!(server.accepted.load(Ordering::SeqCst), 3, "the file once");
+
+    let sha256 = brain.update.offer.as_ref().expect("offered").sha256.clone();
+    for (of, tried) in [(sha256, 2), ("another file".to_owned(), 0)] {
+        brain.update.state.tried = Some((of, 2));
+        brain.tell_update(Some(&mut link)).expect("told");
+        let Some(ControlToShell::Update(view)) = told(&mut frames).pop() else {
+            panic!("no view");
+        };
+        assert_eq!(view.tried, tried, "tries count for the file that is here");
+    }
+    brain
+        .update_event(brought(5, "0.0.1", None), Some(&mut link))
+        .expect("handled");
+    assert!(!whole.exists(), "nothing newer: the download goes");
+    brain.close().await;
+}
+
+/// Restart to update is kept for the Quit that follows, also when it is read only as the
+/// connection ends, and only in a copy that updates itself. Without the test in
+/// `control_offline` a press right before Quit would end as a plain Quit.
+#[tokio::test]
+async fn restart_to_update_is_kept_for_the_quit_that_follows() {
+    use kumochi_protocol::message::ControlToBrain;
+
+    let scratch = Scratch::new("update-restart");
+    let mut tap = crate::tap::Tap::from_env();
+    let mut brain = test_support::brain(&scratch, "");
+    brain.control_offline(ControlToBrain::RestartToUpdate, 1, &mut tap);
+    assert!(
+        !brain.restarts_to_update(),
+        "this copy doesn't update itself"
+    );
+    let closed = source(&Server::start(vec![]));
+    let mut brain = updating(&scratch, closed, DAY);
+    brain.control_offline(ControlToBrain::Pong, 1, &mut tap);
+    assert!(!brain.restarts_to_update(), "nobody asked");
+    brain.control_offline(ControlToBrain::RestartToUpdate, 1, &mut tap);
+    assert!(brain.restarts_to_update());
     brain.close().await;
 }
 

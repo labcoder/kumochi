@@ -28,10 +28,6 @@ use crate::voice::download::{DownloadError, Downloader, Progress, Wanted, hash_m
 /// The most redirects one check follows.
 const MAX_REDIRECTS: usize = 5;
 
-/// How many times the installer is started for one file. The design's count, not a tuning key:
-/// About's texts say "the next time" after the first and "the next version" after the second.
-pub(crate) const MAX_TRIES: u8 = 2;
-
 /// The folder in the profile's data that holds a newer version until it is installed: the file
 /// is [`platform::UPDATE_FILE`] in a folder named by its SHA-256, so what is there is always
 /// part of the file the name says.
@@ -63,7 +59,7 @@ fn hold(folder: &Path) -> Result<Vec<std::fs::File>, platform::Untrusted> {
 /// `folder` is checked and held first, as a download's own folder is, so nothing is listed or
 /// removed through a link; one that is missing or refused is left to the download. Only folders
 /// named by a SHA-256 go: anything else there isn't a download's.
-fn clear_others(folder: &Path, keep: &str) -> usize {
+pub(crate) fn clear_others(folder: &Path, keep: &str) -> usize {
     let Ok(_held) = hold(folder) else {
         return 0;
     };
@@ -262,13 +258,10 @@ impl Source {
     }
 }
 
-/// The newer version's file in `folder`, held open so that nothing changes it before it runs,
-/// with what the offer says of it and where it is. None unless the signed offer kept beside it
-/// still stands for a profile that has accepted answers up to serial `accepted`: one of this
-/// edition's keys signed it, it isn't older than that, its version is higher than this copy's,
-/// and the file has the size and SHA-256 it names, read from the handle this returns.
-fn ready(folder: &Path, accepted: u64) -> Option<(File, PathBuf, std::fs::File)> {
-    let _held = hold(folder).ok()?;
+/// The signed offer kept in `folder`, which the caller holds, when it still stands for a profile
+/// that has accepted answers up to serial `accepted`: its version, the file it names for this
+/// computer, and where that file is kept.
+fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
     let mut signed = Vec::new();
     let most = u64::try_from(MAX_BYTES).ok()? + 1;
     let offer = std::fs::File::open(folder.join(OFFER)).ok()?;
@@ -276,7 +269,23 @@ fn ready(folder: &Path, accepted: u64) -> Option<(File, PathBuf, std::fs::File)>
     let answer = Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()?;
     let file = answer.newer(&running(), &system())?.clone();
     let path = folder.join(&file.sha256).join(platform::UPDATE_FILE);
-    let mut held = platform::model_file(&path).ok()?;
+    Some((answer.version, file, path))
+}
+
+/// The newer version an earlier run left whole in `folder`, for a brain to say so from its
+/// start: what the signed offer names, when a file of that size is where a download is put
+/// only once it passed its check. Nothing is hashed here; an install checks it all again.
+pub(crate) fn kept(folder: &Path, accepted: u64) -> Option<(Version, File)> {
+    let _held = hold(folder).ok()?;
+    let (version, file, path) = offered(folder, accepted)?;
+    let whole = std::fs::symlink_metadata(path).ok()?;
+    (whole.is_file() && whole.len() == file.size).then_some((version, file))
+}
+
+/// Opens `file`, the download kept at `path`, so that nothing changes it before it runs: none
+/// unless it has the size and SHA-256 the signed offer names, read from the handle this returns.
+fn whole(file: &File, path: &Path) -> Option<std::fs::File> {
+    let mut held = platform::model_file(path).ok()?;
     let (mut hash, mut size, mut chunk) = (Sha256::new(), 0, vec![0; 64 * 1024]);
     loop {
         let read = held.read(&mut chunk).ok()?;
@@ -286,15 +295,16 @@ fn ready(folder: &Path, accepted: u64) -> Option<(File, PathBuf, std::fs::File)>
         hash.update(&chunk[..read]);
         size += u64::try_from(read).ok()?;
     }
-    (size == file.size && hash_matches(hash, &file.sha256)).then_some((file, path, held))
+    (size == file.size && hash_matches(hash, &file.sha256)).then_some(held)
 }
 
 /// Starts the installer for the newer version `profile` holds, with `run`, which is given the
 /// file and the handle that holds it: true once it runs. This is the moment of use, so
 /// everything is asked again here: the switch unless the person pressed Restart to update, the
-/// signed offer and the file's size and SHA-256 ([`ready`]). A file whose installer was
-/// started [`MAX_TRIES`] times already is left for the next version, and each start is counted
-/// before it runs, so an installer that keeps ending badly can't be run at every start.
+/// signed offer ([`offered`]) and the file's size and SHA-256 ([`whole`]). A file whose
+/// installer was started [`constants::UPDATE_INSTALL_TRIES`] times already is left for the
+/// next version, before a byte of it is read, and each start is counted before it runs, so an
+/// installer that keeps ending badly can't be run at every start.
 pub(crate) fn install(
     config: &Config,
     profile: &platform::SessionLock,
@@ -304,15 +314,21 @@ pub(crate) fn install(
     if asked == Install::Start && !config.auto_update() {
         return false;
     }
-    let mut state = config.update_state();
-    let Some((file, path, held)) = ready(&profile.data_dir().join(FOLDER), state.serial) else {
+    let (mut state, folder) = (config.update_state(), profile.data_dir().join(FOLDER));
+    let Ok(_held) = hold(&folder) else {
+        return false;
+    };
+    let Some((_, file, path)) = offered(&folder, state.serial) else {
         return false;
     };
     let before = state.tried.take().filter(|(of, _)| *of == file.sha256);
     let count = before.map_or(0, |(_, count)| count);
-    if count >= MAX_TRIES {
+    if count >= constants::UPDATE_INSTALL_TRIES {
         return false;
     }
+    let Some(held) = whole(&file, &path) else {
+        return false;
+    };
     state.tried = Some((file.sha256, count + 1));
     let counted = config
         .stage_update(&state)

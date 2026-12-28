@@ -173,7 +173,7 @@ pub fn spawn(_: &Launch<'_>) -> io::Result<Spawned> {
 ///
 /// # Errors
 /// Returns `Unsupported` without creating a process.
-pub fn launch_detached(_: &Path, _: &[(&str, &str)]) -> io::Result<Child> {
+pub fn launch_detached(_: &Path, _: &[&str], _: &[(&str, &str)]) -> io::Result<Child> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -230,7 +230,9 @@ mod tests {
             io::ErrorKind::Unsupported
         );
         assert_eq!(
-            launch_detached(path, &[]).expect_err("no shell").kind(),
+            launch_detached(path, &[], &[])
+                .expect_err("no shell")
+                .kind(),
             io::ErrorKind::Unsupported
         );
         assert_eq!(

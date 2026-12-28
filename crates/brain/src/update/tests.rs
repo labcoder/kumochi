@@ -12,9 +12,10 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use url::Url;
 
+use kumochi_protocol::constants::UPDATE_INSTALL_TRIES as MAX_TRIES;
 use kumochi_protocol::update::Install;
 
-use super::{CheckError, FOLDER, MAX_TRIES, OFFER, Source, install, system};
+use super::{CheckError, FOLDER, OFFER, Source, install, system};
 use crate::config::UpdateState;
 use crate::platform::UPDATE_FILE;
 use crate::test_support::Scratch;

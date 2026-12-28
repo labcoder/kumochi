@@ -177,6 +177,65 @@ fn idle_and_ordinary_chat_quit_without_the_working_question() {
     }
 }
 
+/// About's Restart to update tells the brain, which then starts the shell that installs, and
+/// quits. While a task works it asks its own question first, also with Quit's warning switched
+/// off: Later tells no one and quits nothing, and a Quit asked after it is a plain one. Without
+/// the telling in `accept_tray_quit` Kumochi would quit and not open again; without the reset in
+/// `ask_tray_quit` a later Quit would restart.
+#[test]
+fn restart_to_update_tells_the_brain_then_quits_and_asks_first_while_a_task_works() {
+    use super::erase_tests::sent;
+
+    let now = Instant::now();
+    let restart = |shell: &mut Shell| {
+        let press = GeneralPress::RestartToUpdate;
+        let press = SettingsPress::General {
+            generation: 1,
+            press,
+        };
+        shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+    };
+    let (mut shell, heard) = active_panel(now);
+    restart(&mut shell);
+    assert_eq!(sent(&heard), [ControlToBrain::RestartToUpdate]);
+    assert!(shell.quit);
+    assert_eq!(asks(&mut shell), []);
+
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    saved_choice(&mut shell, 1, Update::Answer);
+    shell.owed.clear();
+    restart(&mut shell);
+    let [Ask::UpdateQuestion(later)] = asks(&mut shell)[..] else {
+        panic!("a working task asks before the restart");
+    };
+    answer(&mut shell, later, Decision::Cancel, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(later)), now);
+    assert!(!shell.quit);
+    restart(&mut shell);
+    let [.., Ask::UpdateQuestion(ticket)] = asks(&mut shell)[..] else {
+        panic!("asked again");
+    };
+    assert_eq!(sent(&heard), [], "Later tells no one");
+    answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
+    assert_eq!(sent(&heard), [ControlToBrain::RestartToUpdate]);
+    assert!(shell.quit);
+
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    restart(&mut shell);
+    let [Ask::UpdateQuestion(later)] = asks(&mut shell)[..] else {
+        panic!("a working task asks before the restart");
+    };
+    answer(&mut shell, later, Decision::Cancel, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(later)), now);
+    shell.owed.clear();
+    let plain = question(&mut shell, now);
+    answer(&mut shell, plain, Decision::Quit { suppress: false }, now);
+    assert!(shell.quit);
+    assert_eq!(sent(&heard), [], "a Quit after Later is a plain one");
+}
+
 #[test]
 fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     let now = Instant::now();

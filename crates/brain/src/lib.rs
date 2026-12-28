@@ -1136,24 +1136,24 @@ async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> 
     Some(delay)
 }
 
-/// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,
-/// once the runtime is gone.
+/// A fresh shell an erase that may be recorded owes, or Restart to update, which gives it the
+/// flag to install first: `main` starts it as the brain's last act, once the runtime is gone.
 #[derive(Debug)]
-pub struct Restart(PathBuf);
+pub struct Restart(PathBuf, &'static [&'static str]);
 
 impl Restart {
     /// Starts the shell beside this brain, with the budget handoff a relaunch uses.
     pub fn launch(self) {
-        if let Err(error) = launch_shell(&self.0) {
-            tracing::error!(%error, "can't start a fresh shell after the erase");
+        if let Err(error) = launch_shell(&self.0, self.1) {
+            tracing::error!(%error, "can't start a fresh shell");
         }
     }
 }
 
-/// Starts `shell` detached, handing on a spent live-test budget.
-fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
+/// Starts `shell` detached with `args`, handing on a spent live-test budget.
+fn launch_shell(shell: &std::path::Path, args: &[&str]) -> io::Result<std::process::Child> {
     let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
-    platform::launch_detached(shell, budgets)
+    platform::launch_detached(shell, args, budgets)
 }
 
 /// Relaunches the shell after `delay`, then reports its exit code on `exited` when it ends, so a
@@ -1166,7 +1166,7 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<Optio
         tracing::debug!("a shell connected during the backoff; not relaunching");
         return;
     }
-    let mut child = match launch_shell(&shell) {
+    let mut child = match launch_shell(&shell, &[]) {
         Ok(child) => child,
         Err(error) => {
             tracing::error!(%error, "can't relaunch the shell");

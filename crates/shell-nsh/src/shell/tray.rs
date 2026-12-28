@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
+use kumochi_protocol::message::{ControlToBrain, DEFAULT_WARN_ON_WORKING_QUIT};
 use kumochi_shell_core::escape::{Escape, Panel};
 use kumochi_shell_core::presence::wanted::Event as SurfaceEvent;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
@@ -53,6 +53,8 @@ pub(crate) enum Ask {
     /// The menu at the clicked anchor, mirroring the peek's Esc control while it shows.
     Menu(Ticket, TrayAnchor, Option<(Escape, u64)>),
     Question(Ticket),
+    /// Restart to update's question, asked while a task works.
+    UpdateQuestion(Ticket),
     Saving(Ticket),
     SaveFailed(Ticket),
     Dismiss(Ticket),
@@ -82,6 +84,8 @@ pub(super) struct Tray {
     serial: u64,
     pending: Option<(Ticket, Flow)>,
     unproved: bool,
+    /// The quit being asked for is Restart to update.
+    update: bool,
 }
 
 impl Tray {
@@ -140,12 +144,28 @@ impl Shell {
             Some((_, Flow::WaitingForMenu(_))) => self.tray.pending = None,
             None => {}
         }
+        self.tray.update = false;
         if self.attention.working().is_some() && self.warn_on_working_quit() {
             if self.tray.start(Flow::Quit(Question::Waiting)) {
                 self.capture.revoke();
             }
         } else {
             self.accept_tray_quit();
+        }
+    }
+
+    /// About's Restart to update: the Quit that ends with the brain starting a fresh shell,
+    /// which installs first. It is asked while a task works, whatever Quit's own warning is
+    /// set to, and not at all while the tray's menu or a question is up.
+    pub(super) fn ask_restart_to_update(&mut self) {
+        if self.quitting_or_restarting() || self.tray.pending.is_some() {
+            return;
+        }
+        self.tray.update = true;
+        if self.attention.working().is_none() {
+            self.accept_tray_quit();
+        } else if self.tray.start(Flow::Quit(Question::Waiting)) {
+            self.capture.revoke();
         }
     }
 
@@ -355,8 +375,12 @@ impl Shell {
             Flow::Quit(Question::Waiting) => {
                 if self.attention.working().is_some() {
                     self.tray.pending = Some((ticket, Flow::Quit(Question::Open)));
-                    self.owed
-                        .push(Owed::Next(Next::Tray(Ask::Question(ticket))));
+                    let ask = if self.tray.update {
+                        Ask::UpdateQuestion(ticket)
+                    } else {
+                        Ask::Question(ticket)
+                    };
+                    self.owed.push(Owed::Next(Next::Tray(ask)));
                 } else {
                     self.accept_tray_quit();
                 }
@@ -373,7 +397,16 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
         }
-        if !self.quitting_or_restarting() {
+        // Restart to update is a Quit only once the brain was told: an untold brain would
+        // just quit, and nothing would open again.
+        let told = !std::mem::take(&mut self.tray.update)
+            || self.session.as_ref().is_some_and(|session| {
+                session.open()
+                    && self
+                        .link
+                        .send_control(session, ControlToBrain::RestartToUpdate)
+            });
+        if told && !self.quitting_or_restarting() {
             let act = self.ask_quit();
             self.owed.extend(act.map(Owed::Act));
         }

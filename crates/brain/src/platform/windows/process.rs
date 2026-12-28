@@ -17,8 +17,12 @@ use windows_sys::Win32::System::Threading::{
 ///
 /// # Errors
 /// Fails when the process can't be created.
-pub fn launch_detached(exe: &Path, env: &[(&str, &str)]) -> io::Result<Child> {
-    spawn_detached(|| detached_command(exe, env))
+pub fn launch_detached(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> io::Result<Child> {
+    spawn_detached(|| {
+        let mut command = detached_command(exe, env);
+        command.args(args);
+        command
+    })
 }
 
 /// Starts the installer at `setup` to update the copy this brain runs from, outside the brain

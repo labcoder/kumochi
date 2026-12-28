@@ -110,6 +110,7 @@ impl Tapped for ControlToBrain {
             Self::HoldApp { .. } => "HoldApp",
             Self::StopSpeech { .. } => "StopSpeech",
             Self::Ollama(_) => "Ollama",
+            Self::RestartToUpdate => "RestartToUpdate",
         }
     }
 
@@ -157,6 +158,7 @@ impl Tapped for ControlToBrain {
                 | Self::ClearScenes { scene_ids: _ }
                 | Self::WithdrawAttached { turn: _ }
                 | Self::StopSpeech { run: _ }
+                | Self::RestartToUpdate
         )
     }
 }

@@ -28,6 +28,10 @@ quit-working = Kumo is still working on a task. Quitting stops it, and the task 
 quit-suppress = Don't show this again
 quit-cancel = Cancel
 quit-save-failed = Couldn't save the preference. You can still quit.
+update-question = Restart { $app } to update?
+update-working = Kumo is still working on a task. Restarting stops it, and the task shows as Interrupted. You can ask Kumo to carry on once it's back.
+update-later = Later
+update-restart = Restart
 action-chat = Chat…
 
 # Dock
@@ -725,6 +729,10 @@ about-update-downloading = Downloading { $version } · { $percent }%
 about-update-ready = { $app } { $version } is ready
 about-update-ready-help = It installs the next time { $app } starts.
 about-update-ready-off-help = Updates are off, so it installs only when you choose.
+about-update-restart = Restart to update
+about-update-install-failed = { $app } couldn't install { $version }. You're still on { $current }, and nothing of yours was changed.
+about-update-install-again = It tries again the next time { $app } starts.
+about-update-install-waits = It will wait for the next version.
 about-update-cut = The download didn't finish. { $app } will try again tomorrow.
 about-update-refused = The update didn't pass its check. { $version } wasn't installed. You're still on { $current }.
 about-update-no-space = There isn't enough room on this disk to update. Free up some space; { $app } tries again the next time it starts.

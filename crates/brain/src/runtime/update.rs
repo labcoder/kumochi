@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ControlToShell, UpdateCheck, UpdateDownload, UpdateView};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, UpdateCheck, UpdateDownload, UpdateView,
+};
 use kumochi_protocol::update::{Answer, File, Version};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -52,6 +54,8 @@ pub(super) struct Updates {
     download: Option<Download>,
     /// Where it stands once nothing is on its way.
     file: UpdateDownload,
+    /// The person chose Restart to update: the Quit that follows ends with a fresh shell.
+    restart: bool,
 }
 
 impl std::fmt::Debug for Updates {
@@ -100,7 +104,8 @@ impl Updates {
     /// first check waits `first_check`, and longer while the last answer is under a
     /// `check_every` old, unless a newer version is known and still to fetch or install. A last
     /// answer in the future, left by a clock that was wrong, counts as none and isn't shown. A
-    /// kept version this copy has reached since is forgotten.
+    /// kept version this copy has reached since is forgotten, and one an earlier run downloaded
+    /// whole is ready from the start.
     pub(super) fn new(
         source: Option<Source>,
         tuning: UpdateTuning,
@@ -111,6 +116,16 @@ impl Updates {
         state.newer = state
             .newer
             .filter(|newer| newer.cmp_precedence(&running()).is_gt());
+        let kept = source
+            .as_ref()
+            .and_then(|_| crate::update::kept(&folder, state.serial));
+        let (offer, file) = match kept {
+            Some((version, file)) => {
+                state.newer = Some(version);
+                (Some(file), UpdateDownload::Ready)
+            }
+            None => (None, UpdateDownload::None),
+        };
         let now = clock.unix_seconds();
         state.checked = state
             .checked
@@ -133,9 +148,10 @@ impl Updates {
             check: None,
             state,
             failed: false,
-            offer: None,
+            offer,
             download: None,
-            file: UpdateDownload::None,
+            file,
+            restart: false,
         };
         updates.wait(wait);
         updates
@@ -304,9 +320,11 @@ impl Brain {
                 }
                 update.state = state.clone();
                 update.failed = false;
-                // A check runs only while the switch is on, so the file may be fetched.
-                if let Some(file) = offered {
-                    update.fetch(file, signed);
+                // A check runs only while the switch is on, so the file may be fetched. With
+                // nothing newer, what the installed version's download left goes.
+                match offered {
+                    Some(file) => update.fetch(file, signed),
+                    None => drop(crate::update::clear_others(&update.folder, "")),
                 }
                 self.settings_ops.push_back(Queued {
                     change: Change::Update(state),
@@ -368,6 +386,19 @@ impl Brain {
         self.update_view()
     }
 
+    /// Whether `message` is the person's Restart to update, which a copy that updates itself
+    /// keeps for the Quit that follows.
+    pub(super) fn restart_to_update(&mut self, message: &ControlToBrain) -> bool {
+        let asked = *message == ControlToBrain::RestartToUpdate;
+        self.update.restart |= asked && self.update.source.is_some();
+        asked
+    }
+
+    /// The person chose Restart to update on the connection that ended.
+    pub(crate) fn restarts_to_update(&self) -> bool {
+        self.update.restart
+    }
+
     /// Tells the shell where this copy stands, when it updates itself.
     pub(super) fn tell_update(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
         match (link, self.update_view()) {
@@ -392,6 +423,10 @@ impl Brain {
                 UpdateDownload::Fetching(download.percent())
             }),
             page: source.page.to_owned(),
+            tried: match (&update.offer, &update.state.tried) {
+                (Some(file), Some((of, count))) if file.sha256 == *of => *count,
+                _ => 0,
+            },
         }))
     }
 }

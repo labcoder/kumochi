@@ -321,6 +321,7 @@ fn about_shows_updates_only_where_the_copy_updates_itself() {
             check,
             download: kumochi_protocol::message::UpdateDownload::None,
             page: "https://example.test/get".to_owned(),
+            tried: 0,
         };
         views.try_send(view).expect("the page listens");
         page.settle()
@@ -372,6 +373,49 @@ fn about_shows_updates_only_where_the_copy_updates_itself() {
             GeneralPress::CheckForUpdates,
             GeneralPress::AutoUpdate(false),
             GeneralPress::AutoUpdate(true),
+        ]
+    );
+}
+
+/// A newer version that is here offers Restart to update in Check for updates' place, with the
+/// switch on or off, until its installer was started as often as it may be. Without `installs`
+/// a version that waits for the next one would still offer a restart that installs nothing.
+#[test]
+fn about_offers_restart_to_update_while_a_newer_version_can_be_installed() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
+
+    let (views, updates) = async_channel::unbounded();
+    UPDATES.set(Some(updates));
+    let (mut page, _) = Page::mount(&LIVE(), &Root::of::<Updating>());
+    let (restart, check) = ("Restart to update", "Check for updates");
+    let mut told = |automatic, download, tried| {
+        let view = UpdateView {
+            automatic,
+            checked: None,
+            newer: Some("9.0.0".to_owned()),
+            check: UpdateCheck::Idle,
+            download,
+            page: String::new(),
+            tried,
+        };
+        views.try_send(view).expect("the page listens");
+        // What this view mounted.
+        let items = page.settle();
+        if shows(&items, restart) {
+            page.press(button(&page, &items, restart));
+        }
+        (shows(&items, restart), shows(&items, check))
+    };
+    let ready = UpdateDownload::Ready;
+    assert_eq!(told(true, UpdateDownload::Fetching(9), 0), (false, true));
+    assert_eq!(told(true, ready, 0), (true, false));
+    assert_eq!(told(true, ready, 2), (false, true), "it waits");
+    assert_eq!(told(false, ready, 1), (true, false), "the switch is off");
+    assert_eq!(
+        UPDATE_PRESSES.take(),
+        [
+            super::GeneralPress::RestartToUpdate,
+            super::GeneralPress::RestartToUpdate
         ]
     );
 }

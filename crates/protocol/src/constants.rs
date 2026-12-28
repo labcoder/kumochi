@@ -568,6 +568,10 @@ pub const UPDATE_SETUP: &str = "Setup.exe";
 /// The name the Mac's download is kept under: the zipped app.
 pub const UPDATE_ARCHIVE: &str = "app.zip";
 
+/// How many times the installer is started for one download: About says "the next time" after
+/// the first and "the next version" after the second, so this isn't a tuning key.
+pub const UPDATE_INSTALL_TRIES: u8 = 2;
+
 /// The brain's argument that installs the newer version this profile holds and exits, for the
 /// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
 /// Restart to update, so the switch isn't asked.
