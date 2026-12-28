@@ -60,7 +60,7 @@ impl Segmenter {
 
     /// Advances past text that already has its own speech decision.
     pub(crate) fn skip(&mut self, bytes: usize) -> Range<usize> {
-        debug_assert!(self.pending.is_empty());
+        debug_assert_eq!(self.pending.len(), 0, "flush before skipping reply text");
         let start = self.start;
         self.start += bytes;
         start..self.start

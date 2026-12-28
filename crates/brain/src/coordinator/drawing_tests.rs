@@ -1,8 +1,8 @@
 use kumochi_protocol::{
     frame::{self, Pipe},
     message::{
-        ControlToShell, DataToShell, OutputGeneration, Phase, SceneCuts, SceneId, SegmentId,
-        SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, ThreadId,
+        ControlToShell, DataToShell, OutputGeneration, PageEventKind, Phase, SceneCuts, SceneId,
+        SegmentId, SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, ThreadId,
     },
 };
 use serde_json::json;
@@ -313,42 +313,7 @@ fn draw_only_answer_text(plays: Option<bool>) {
             segment: promise.segment,
             output: promise.output_generation,
         };
-        effects.extend(
-            core.handle(Input::SpeechDecision(key, SpeechDecision::Allow))
-                .expect("the shell asks to hear the step"),
-        );
-        let tts = |core: &mut Coordinator, made| {
-            core.handle(Input::Tts {
-                run: R,
-                segment: key.segment,
-                made,
-            })
-            .expect("current synthesis")
-        };
-        let samples = if plays {
-            effects.extend(tts(&mut core, Synthesized::Audio(vec![3; 5])));
-            effects.extend(tts(&mut core, Synthesized::Done));
-            5
-        } else {
-            effects.extend(tts(&mut core, Synthesized::Failed { run: false }));
-            0
-        };
-        assert!(effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Data(DataToShell::SpeechPcm(pcm)) if pcm.segment == key.segment
-                && pcm.last == Some(samples)
-        )));
-        effects.extend(
-            core.handle(Input::SpeechRetired(SpeechRetirement {
-                run: R,
-                output: key.output,
-                segment: key.segment,
-                retired: samples,
-                heard: samples,
-                final_segment: true,
-            }))
-            .expect("the shell retires the step's audio"),
-        );
+        let samples = retire_drawing_sentence(&mut core, key, plays, &mut effects);
         assert_eq!(
             range,
             Some((key.segment, u32::try_from(LINE.len()).unwrap()))
@@ -366,6 +331,68 @@ fn draw_only_answer_text(plays: Option<bool>) {
         assert_eq!((speech, range), (None, None));
     }
     effects.extend(finish(&mut core, Finish::Completed));
+    let live: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::AssistantText { run: R, delta }) => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(live, [LINE]);
+    assert_eq!(save_draw_only_reply(&mut store, &effects), [LINE]);
+}
+
+fn retire_drawing_sentence(
+    core: &mut Coordinator,
+    key: SpeechDispatch,
+    plays: bool,
+    effects: &mut Vec<Effect>,
+) -> u32 {
+    effects.extend(
+        core.handle(Input::SpeechDecision(key, SpeechDecision::Allow))
+            .expect("the shell asks to hear the step"),
+    );
+    let mut tts = |made| {
+        effects.extend(
+            core.handle(Input::Tts {
+                run: R,
+                segment: key.segment,
+                made,
+            })
+            .expect("current synthesis"),
+        );
+    };
+    let samples = if plays {
+        tts(Synthesized::Audio(vec![3; 5]));
+        tts(Synthesized::Done);
+        5
+    } else {
+        tts(Synthesized::Failed { run: false });
+        0
+    };
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Data(DataToShell::SpeechPcm(pcm)) if pcm.segment == key.segment
+                && pcm.last == Some(samples)
+        )),
+        "the speaker gets a terminal with the right sample count"
+    );
+    effects.extend(
+        core.handle(Input::SpeechRetired(SpeechRetirement {
+            run: R,
+            output: key.output,
+            segment: key.segment,
+            retired: samples,
+            heard: samples,
+            final_segment: true,
+        }))
+        .expect("the shell retires the step's audio"),
+    );
+    samples
+}
+
+fn save_draw_only_reply(store: &mut Store, effects: &[Effect]) -> Vec<String> {
     let text = effects
         .iter()
         .find_map(|effect| match effect {
@@ -391,15 +418,10 @@ fn draw_only_answer_text(plays: Option<bool>) {
         .pages()
         .events_page(T, None, 20)
         .expect("read the answer");
-    let saved: Vec<_> = page.iter().filter(|event| event.text == LINE).collect();
-    let live: Vec<_> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Data(DataToShell::AssistantText { run: R, delta }) => Some(delta.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!((live.as_slice(), saved.len()), (&[LINE][..], 1));
+    page.into_iter()
+        .filter(|event| event.kind == PageEventKind::AssistantText)
+        .map(|event| event.text)
+        .collect()
 }
 
 #[derive(Clone, Copy)]
