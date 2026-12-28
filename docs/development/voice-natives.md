@@ -10,9 +10,9 @@ what this page records.
 This is a build check, not yet the app's runtime. No model, microphone, separate runtime
 install or published library bundle is involved. Mac keeps its signed libraries.
 
-In an **x64 Native Tools** prompt for Visual Studio 2026 (MSVC 14.5x, SDK 10.0.26100.0),
-use a short checkout path. Have CMake 4, Ninja, Python 3.12–3.14 and Git's `patch.exe`
-on `PATH`, and allow 10 GB free. Use Windows' own `curl.exe` and `tar.exe`.
+Use Visual Studio 2026 (MSVC 14.5x). If the **x64 Native Tools** prompt picks a newer
+SDK, run `vcvars64.bat 10.0.26100.0` from `VC\Auxiliary\Build` in a fresh command prompt.
+Use a short checkout path, 10 GB free and CMake 4, Ninja and Python 3.12–3.15 on `PATH`.
 
 ```text
 cargo xtask voice-engine build
@@ -33,11 +33,10 @@ ORT dependency mirror gives unused URLs empty files so an unexpected dependency 
 its upstream hash check instead of downloading. Sherpa uses local source overrides.
 Both use `/MT`; no native source edits are carried.
 
-Changes to the recipe run a separate Windows CI job. Main's CI and the installer workflow
-share the same action. Only main saves a kit; there are no fallback keys. The reviewed
-inputs and library names come from the checkout. The generated hashes detect a stale
-or damaged kit; they don't authenticate a cache from an untrusted writer. Never supply
-a kit from a pull request to a release. The kit isn't in Setup.
+Windows CI and the installer share a cache keyed by recipe and MSVC toolset version.
+Branches can reuse main's kit. Only main saves, with no fallback keys. The receipt checks
+the exact `VCToolsVersion`, recipe hashes and library bytes, not the cache writer's
+identity. Never supply a pull request's kit to a release. The kit isn't in Setup.
 
 For a security update, review the archive, its upstream pins and patches, change the lock,
 and build clean. Recheck the library inventory, credits and corresponding sources, then

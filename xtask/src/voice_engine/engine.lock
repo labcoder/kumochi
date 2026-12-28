@@ -30,7 +30,6 @@ simple-sentencepiece = [355335, "1748a822060a35baa9f6609f84efc8eb54dc0e74b9ece3d
 [mirror]
 abseil_cpp = [3194036, "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff", "https://codeload.github.com/abseil/abseil-cpp/zip/refs/tags/20250814.0"]
 date = [941286, "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f", "https://codeload.github.com/HowardHinnant/date/zip/refs/tags/v3.0.1"]
-dlpack = [228363, "14e8b3f03ab7461f56b3fa7ffd4acfb6e6a65f895dc4b50548cab259229afcbd", "https://codeload.github.com/dmlc/dlpack/zip/5c210da409e7f1e51ddf445134a4376fdbd70d7d"]
 eigen = [4075744, "6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0", "https://codeload.github.com/eigen-mirror/eigen/zip/1d8b82b0740839c0de7f1242a3585e3390ff5f33"]
 flatbuffers = [3209602, "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1", "https://codeload.github.com/google/flatbuffers/zip/refs/tags/v23.5.26"]
 json = [8489998, "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069", "https://codeload.github.com/nlohmann/json/zip/refs/tags/v3.11.3"]

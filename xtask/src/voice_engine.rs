@@ -46,7 +46,7 @@ impl Recipe {
     }
 
     fn receipt(&self, kit: &Path) -> Result<String> {
-        let mut receipt = String::new();
+        let mut receipt = format!("VCToolsVersion={}\n", self.msvc);
         for input in [
             LOCK,
             OPS,
@@ -175,15 +175,17 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         (Some("verify"), None) => Action::Verify,
         _ => bail!("expected voice-engine build or voice-engine verify"),
     };
-    let recipe: Recipe = toml::from_str(LOCK)?;
+    let lock: Recipe = toml::from_str(LOCK)?;
+    let msvc = env::var("VCToolsVersion").context("missing MSVC developer environment")?;
     ensure!(
         env::var("VSCMD_ARG_TGT_ARCH").as_deref() == Ok("x64")
-            && env::var("VCToolsVersion").is_ok_and(|v| v.starts_with(&recipe.msvc))
-            && env::var("WindowsSDKVersion").is_ok_and(|v| v.trim_end_matches('\\') == recipe.sdk),
+            && msvc.starts_with(&lock.msvc)
+            && env::var("WindowsSDKVersion").is_ok_and(|v| v.trim_end_matches('\\') == lock.sdk),
         "use an x64 MSVC {}x developer prompt with SDK {}",
-        recipe.msvc,
-        recipe.sdk
+        lock.msvc,
+        lock.sdk
     );
+    let recipe = Recipe { msvc, ..lock };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("workspace")?
@@ -197,9 +199,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     fs::create_dir(&work.dir)
         .context("speech build busy; remove abandoned work only after it stops")?;
     let result = work.prepare(&recipe, &root, action);
-    job.end_others(Duration::from_secs(10))?;
-    fs::remove_dir_all(&work.dir)?;
-    result?;
+    let cleanup = job
+        .end_others(Duration::from_secs(10))
+        .and_then(|()| fs::remove_dir_all(&work.dir).context("removing speech work folder"));
+    result.and(cleanup)?;
     println!(
         "Verified {} static Windows CPU speech libraries",
         recipe.libraries().count()
@@ -233,7 +236,8 @@ mod tests {
 
     #[test]
     fn the_kit_must_match_the_recipe_and_every_recorded_byte() -> Result<()> {
-        let recipe: Recipe = toml::from_str(LOCK)?;
+        let mut recipe: Recipe = toml::from_str(LOCK)?;
+        recipe.msvc = "14.50.35717".into();
         let kit = crate::scratch::dir("voice-kit");
         for (_, name) in recipe.libraries() {
             fs::File::create_new(kit.join(&name))?.write_all(name.as_bytes())?;
@@ -242,6 +246,9 @@ mod tests {
         let receipt = recipe.receipt(&kit)?;
         fs::write(kit.join(RECEIPT), &receipt)?;
         recipe.verify(&kit)?;
+        recipe.msvc = "14.52.37025".into();
+        ensure!(recipe.verify(&kit).is_err(), "different MSVC accepted");
+        recipe.msvc = "14.50.35717".into();
         fs::write(kit.join(RECEIPT), format!("stale\n{receipt}"))?;
         ensure!(recipe.verify(&kit).is_err(), "stale receipt accepted");
         fs::write(kit.join(RECEIPT), receipt)?;
