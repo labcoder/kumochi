@@ -566,6 +566,74 @@ fn a_running_sweep_holds_the_lent_profile_past_pair_eof() {
     drop(start().unwrap());
 }
 
+/// The root starts the screen worker through the helpers' gate once the edition's lock frees, and
+/// the pair that was served meanwhile hears the screen holds answered again; until then they are
+/// unsupported. A Quit ends the worker. Mutation: the root starts no screen worker.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_screen_worker_the_root_starts_late_is_offered_on_the_pair_and_ends_at_quit() {
+    use kumochi_protocol::message::{ScreenHolds, ScreenOff};
+
+    use super::super::process::helpers_tests::{ADMIT, fixture as leaf};
+
+    let (scratch, lock, image) = leaf("pair-late-screen", &format!("{ADMIT}exec /bin/sleep 30\n"));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .expect("the lock file")
+    };
+    let busy = open();
+    busy.try_lock().expect("a free lock");
+    let launch = crate::platform::LeafLaunch::fixture();
+    let gate = HelpersGate::open(admitting(open(), image, launch), SHORT).expect("the gate");
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let script = Script {
+        helpers: Some(gate),
+        ..Script::default()
+    };
+    let holds = |frame: &ControlToShell| matches!(frame, ControlToShell::ScreenHolds(_));
+    let ((ran, stages), (before, after)) = bounded(async {
+        tokio::join!(
+            run_on_fixtures(
+                &scratch,
+                pair,
+                &shell,
+                by(),
+                item.clone(),
+                custody(),
+                script
+            ),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                let before = greeter.control_until(scenes).await;
+                busy.unlock().expect("the lock frees");
+                let after = greeter.control_until(holds).await;
+                greeter.quit().await;
+                (before, after)
+            }
+        )
+    })
+    .await;
+    let unsupported = ControlToShell::ScreenHolds(ScreenHolds::Off(ScreenOff::Unsupported));
+    let before: Vec<_> = before.into_iter().filter(holds).collect();
+    assert_eq!(
+        before.as_slice(),
+        std::slice::from_ref(&unsupported),
+        "no worker while the lock is busy"
+    );
+    assert!(after.last().is_some_and(|frame| *frame != unsupported));
+    assert_eq!(ran, Ok(()));
+    assert_eq!(stages, STAGES);
+}
+
 #[tokio::test]
 async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly() {
     use kumochi_protocol::message::{

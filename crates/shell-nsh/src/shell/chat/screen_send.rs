@@ -246,8 +246,7 @@ impl Shell {
         // A permission is named only where granting it would help, and only by a read that said
         // off: unread or failed, the worker's own check decides at the send.
         if takes {
-            let recording = self.grants.row(Grant::Screen);
-            if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
+            if self.recording_off() {
                 return Some(Err(ScreenWhy::Recording));
             }
             if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {

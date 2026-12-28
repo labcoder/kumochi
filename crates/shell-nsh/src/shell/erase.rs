@@ -356,9 +356,10 @@ impl Shell {
     fn privacy_display(&self) -> PrivacyDisplay {
         let runs = self.chat.runs();
         PrivacyDisplay {
-            screen_hold_wired: self.screen_hold_wired(),
+            screen_hold_wired: self.screen_hold_wired() && self.voice_models.speech_input,
             screen_recipient: self
                 .current_offer()
+                .filter(|_| self.screen_hold_shows())
                 .and_then(|_| Some(runs.screen_holds()?.for_hold().ok()?.model.clone())),
             folder_failed: self.folder_failed,
             ..PrivacyDisplay::new(&self.prefs, &runs, self.clear_said)

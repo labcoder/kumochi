@@ -39,7 +39,7 @@ Settings.
 - **Open folder** shows the files Kumochi saved.
 - **Your data**: [Clear Kumo's chat](accounts.md#clear-kumos-chat) and
   [Delete everything](accounts.md#delete-everything).
-- On a Mac, **Input Monitoring** and **Other apps** permissions. Kumochi doesn't use other apps yet,
+- On a Mac, **Microphone**, **Screen Recording**, **Input Monitoring** and **Other apps** permissions. Kumochi doesn't use other apps yet,
   so that one can stay off.
 
 ## About

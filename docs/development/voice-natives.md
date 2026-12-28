@@ -99,7 +99,8 @@ the size and SHA-256 check a pin passes through a held handle before it loads. s
 its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
 from is each platform's load policy: Windows stages the pins and checks the import closure
 (`platform/sherpa/staging.rs`); the Mac worker and its headless Dev fixture check the same
-signed package (`platform/macos/speech_package.rs`). Mac speech input stays off.
+signed package (`platform/macos/speech_package.rs`). Mac speech input runs only where
+[its worker is admitted](voice.md#the-speech-worker).
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac

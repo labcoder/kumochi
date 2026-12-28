@@ -107,6 +107,7 @@ impl Watch for Mac {
     }
 
     const INPUT_COUNTER: Option<fn() -> i64> = Some(input_counter);
+    const RELEASE_COUNTER: Option<fn() -> i64> = Self::INPUT_COUNTER;
 
     fn cursor() -> Option<PhysicalPoint> {
         desktop::cursor()

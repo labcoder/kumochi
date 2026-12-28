@@ -700,10 +700,10 @@ pub(crate) use windows::{SpawnEdge, observe_next_spawn};
 #[cfg(windows)]
 pub(crate) use windows::{profile_dir, user_folders};
 
-/// Whether this platform captures a display for a hold. No platform but Windows does yet.
-// shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.
+/// Whether this platform captures a display for a hold: Windows does, and the Mac through
+/// `ScreenCaptureKit`.
 #[cfg(not(windows))]
-pub(crate) const DISPLAY_CAPTURE: bool = false;
+pub(crate) const DISPLAY_CAPTURE: bool = cfg!(target_os = "macos");
 
 const MAC_SPEECH: SpeechMode = SpeechMode::Leaf;
 

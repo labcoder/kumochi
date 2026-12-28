@@ -33,7 +33,7 @@ const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
 const HERE: &str = "platform::unix::process::helpers_tests::";
 const LEAF_PID: &str = "leaf.pid";
 const RETRY: Duration = Duration::from_millis(20);
-const ADMIT: &str = concat!(
+pub(in crate::platform::unix) const ADMIT: &str = concat!(
     "printf '\\0010123456789abcdef' >&3\n",
     "/bin/dd bs=1 count=122 <&3 >/dev/null 2>/dev/null || exit 1\n",
     "printf '\\003' >&3\n",
@@ -43,7 +43,7 @@ const ADMIT: &str = concat!(
 /// once: macOS checks a new executable the first time it runs, one at a time across the whole Mac,
 /// and on a busy one that can outlast a test's deadline. A shipped leaf runs its brain's own image,
 /// which has passed.
-fn fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
+pub(in crate::platform::unix) fn fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
     let scratch = Scratch::new(label);
     std::fs::create_dir_all(scratch.dir()).expect("scratch");
     let lock = scratch.dir().join("edition.helpers.lock");

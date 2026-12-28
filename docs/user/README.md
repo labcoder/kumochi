@@ -26,9 +26,10 @@ It starts with **Language** (English), then Kumo's greeting and **Your name**. B
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
 sign in with ChatGPT or Claude Code, add an Anthropic API key, or continue without one; a sign-in you start there keeps
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.
-On Mac, **Permissions** shows whether Input Monitoring is allowed so the talk shortcut can
-work while you're in another app. You can **Continue** without allowing it and come back to
-the grant in Settings. On Windows, microphone privacy stays on **Voice**.
+On Mac, **Permissions** shows whether the microphone, Input Monitoring and Screen Recording are
+allowed: Input Monitoring so the talk shortcut can work while you're in another app, Screen
+Recording so a hold or a message can include a screenshot. You can **Continue** without allowing
+them and come back to them in Settings. On Windows, microphone privacy stays on **Voice**.
 **Voice** lets you choose how
 you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
@@ -102,12 +103,12 @@ Kumochi requires macOS 14 or later on Apple silicon.
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
 - Holding to talk works only in a debug build for Apple silicon made with the
-  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check), once you allow
-  the microphone.
+  [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
+  on macOS 14 or later, once you allow the microphone.
 - Kumo speaks Spanish, French and Portuguese only in a debug build for Apple silicon made with the
   [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check),
   on macOS 14 or later.
-- Not yet: screenshots, attaching images and Claude Code.
+- Not yet: attaching images and Claude Code.
 
 ### Remove Kumochi from a Mac
 

@@ -439,6 +439,7 @@ fn unread_with(
     // The host's display is placed once its drawings are in place, as the root reports it.
     shell.native(NativeEvent::Display(Changed::default()), now);
     shell.counter = Some(counter);
+    shell.voice_models.speech_input = true;
     shell.link.output().begin_quiet(1);
     let [voice, settings, models] = ready_on(1);
     let on = LinkEvent::ScreenHolds {
@@ -4765,6 +4766,29 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     assert!(!typed.checked(), "the check was used");
 }
 
+/// A build that can't hear says no hold can send a screenshot, and still sends a typed message's.
+/// Mutation: ask for speech input in `screen_hold_wired`.
+#[test]
+fn a_build_that_cant_hear_still_sends_a_typed_screenshot() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.shell.voice_models.speech_input = false;
+    typed.shell.erase_screen();
+    let strings = crate::words::catalog();
+    let help = typed.shell.screen.privacy.screen_help(&strings);
+    assert_eq!(help, strings.get(Text::ShowScreenSaveOnly));
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert!(
+        matches!(
+            typed.turns().as_slice(),
+            [DataToBrain::TextSubmit { screen: ScreenChoice::Screen(_), text, .. }] if text == WORDS
+        ),
+        "one pictured turn"
+    );
+}
+
 /// An image that comes while a pictured send waits for its cover takes that send back, as Esc
 /// does: nothing goes, and the words and the image stay. Mutation: let only Esc end a cover.
 #[test]
@@ -4822,6 +4846,36 @@ fn a_press_sends_only_the_screen_its_box_showed() {
             ..
         }]
     ));
+}
+
+/// Privacy says a hold could send a screenshot to a named model only while Screen Recording's
+/// row didn't read off; the hold itself still asks, so its own line can name the permission.
+/// Mutation: name the recipient whatever the row read.
+#[test]
+fn privacy_names_no_screen_recipient_while_screen_recording_reads_off() {
+    use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+    use crate::platform::GrantReport;
+
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    let dock = DockGeometry::new(Position::Center, [0, 0, 2560, 1440], 1.0, None).unwrap();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.grants = Grants::new(&[Grant::Screen]);
+    let strings = crate::words::catalog();
+    for (access, named) in [(Access::Off, false), (Access::On, true)] {
+        let [Effect::Read(_, read)] = shell.grants.refresh(&[Grant::Screen])[..] else {
+            panic!("one read");
+        };
+        let offer = Offer::Prompt;
+        let seen = Some(Seen { access, offer });
+        shell.grant_told(GrantReport::Read(Grant::Screen, read, seen));
+        shell.erase_screen();
+        let help = shell.screen.privacy.screen_help(&strings);
+        assert_eq!(help.contains("Luna"), named, "{access:?}: {help}");
+        assert!(shell.current_offer().is_some(), "the hold still asks");
+    }
 }
 
 /// The button ticks only the offer it was drawn for, and is off with its reason otherwise; with
