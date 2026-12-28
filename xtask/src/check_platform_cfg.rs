@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
@@ -61,9 +60,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         "remove stale entries from {BASELINE}; see cargo xtask check-platform-cfg --list"
     );
     if let Some(base) = base {
-        let tree = git(root, &["ls-tree", &base, "--", BASELINE])?;
+        let tree = crate::git(root, &["ls-tree", &base, "--", BASELINE])?;
         if !tree.is_empty() {
-            let previous = git(root, &["show", &format!("{base}:{BASELINE}")])?;
+            let previous = crate::git(root, &["show", &format!("{base}:{BASELINE}")])?;
             let grown = excess(&expected, &counts(&previous));
             ensure!(grown.is_empty(), "{BASELINE} can only shrink: {grown:?}");
         }
@@ -71,17 +70,6 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let total: usize = actual.values().sum();
     println!("plain OS cfg: {total} existing sites outside platform modules");
     Ok(())
-}
-
-fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git").args(args).current_dir(root).output()?;
-    ensure!(
-        output.status.success(),
-        "git {} failed: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    String::from_utf8(output.stdout).context("git output must be UTF-8")
 }
 
 fn counts(baseline: &str) -> BTreeMap<&str, usize> {
