@@ -201,6 +201,14 @@ fn a_load_that_finds_a_changed_file_says_corrupt_and_keeps_the_part_installed() 
         installer.view().speech_input,
         failed(ErrorKey::VoiceCorrupt)
     );
+    assert_eq!(
+        installer.reported(SpeechInput, report(1, LoadEvent::Loaded)),
+        []
+    );
+    assert_eq!(
+        installer.view().speech_input,
+        failed(ErrorKey::VoiceCorrupt)
+    );
 }
 
 #[test]
