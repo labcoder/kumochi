@@ -825,6 +825,13 @@ fn phonon_loads_only_manifest_files() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_voice_keeps_no_packed_weights() {
+    assert_eq!(super::phonon::pool(), Ok(()));
+    assert_eq!(xn_gemm::packed_cache::budget_bytes(), 0);
+}
+
 /// Speaks to nobody: no sound, window or network. `PHONON_MODELS` names a folder holding the pinned
 /// files, read-only, which it copies to its own scratch.
 #[test]

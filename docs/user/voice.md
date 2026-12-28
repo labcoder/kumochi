@@ -75,7 +75,7 @@ too:
 applies from the next answer. Until the voice for the chosen language is installed, answers stay as
 text: English needs **Talking back**, and the other three need this one. This voice takes longer to
 start than the English one, so an answer's words often show before you hear them.
-On Windows, each drawing step shows as Kumo says its sentence, in every voice language.
+Each drawing step shows as Kumo says its sentence, in every voice language.
 
 Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
 someone without their consent. Read it under **Settings → About → Licenses and notices**.
