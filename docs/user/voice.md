@@ -75,8 +75,10 @@ French or Brazilian Portuguese too:
 
 **Voice language** changes the voice, not the words, so pick the language your answers are in. It
 applies from the next answer. Until the voice for the chosen language is installed, answers stay as
-text: English needs **Talking back**, and the other three need this one. This voice takes longer to
-start than the English one, so an answer's words often show before you hear them.
+text: English needs **Talking back**, and the other three need this one. If Kumochi can't offer this
+voice, **Voice language** isn't shown and answers use the English voice, even if you saved another
+language; your choice stays saved for when it can. This voice takes longer to start than the English
+one, so an answer's words often show before you hear them.
 Each drawing step shows as Kumo says its sentence, in every voice language.
 
 Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
