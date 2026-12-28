@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{DISPLAY_NAME, REPORTS_ENABLED, SUPPORT_ADDRESS};
+use kumochi_protocol::constants::{DISPLAY_NAME, SUPPORT_ADDRESS};
 use kumochi_shell_core::presence::geometry::peek::KUMO_UNITS;
 use kumochi_shell_core::presence::navigation::Section;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
@@ -243,7 +243,7 @@ fn shows(items: &[MountItem], words: &str) -> bool {
 }
 
 #[test]
-fn only_a_live_mailbox_offers_any_part_of_reporting() {
+fn about_offers_every_part_of_reporting() {
     let (_, items) = Page::open(&LIVE());
     for text in [
         "Report a problem",
@@ -252,7 +252,7 @@ fn only_a_live_mailbox_offers_any_part_of_reporting() {
         "Copy details",
         "Open folder",
     ] {
-        assert_eq!(shows(&items, text), REPORTS_ENABLED, "{text}");
+        assert!(shows(&items, text), "{text}");
     }
 }
 
