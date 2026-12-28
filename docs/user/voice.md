@@ -1,7 +1,8 @@
 # Voice
 
 Voice runs on your computer: you hold the [shortcut](shortcut.md) to talk, and Kumo can read his
-answers aloud. Only your words go to the model, as text.
+answers aloud. Your voice stays on your computer: your words go to the model as text, with a
+screenshot of your screen if [that setting](screen.md#when-you-hold-to-talk) is on.
 
 **Not yet on Windows:** a copy installed with Setup can't run speech input (holding to talk) or
 replies in Spanish, French and Portuguese, so don't press **Install** for those, even though
