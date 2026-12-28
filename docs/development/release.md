@@ -34,10 +34,37 @@ After all checks pass, it verifies the checksum again and uploads `package/Kumoc
 and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
 can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
 
-The workflow has read-only repository access, uses no signing secrets and makes no release
+The Unsigned choice has read-only repository access, uses no signing secrets and makes no release
 or tag. Both Release and **Windows installer (manual)** (`windows-installer-manual.yml`)
 upload the installer check's test pictures separately. The manual check uploads
 nothing else.
+
+## Stage a signed draft
+
+Run **CI** and **macOS** on the candidate `main` commit first. Choose **Signed**
+with public notes and approve `release-signing` within 45 minutes. Missing protection
+or signing inputs stop both builds. Use `x.y.z` or `x.y.z-beta.n` in `Cargo.toml`.
+This choice never publishes a release, tag or update.
+
+Windows waits for the protected Mac setup check. It builds the speech kit without
+the shared cache, hashes Setup and matching symbols before testing, then hands off
+only these unsigned files as a one-day public artifact, separate from the test
+pictures. A Linux job with no checkout compares them with both build hashes before
+staging them in this run's draft.
+
+Mac checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
+before extraction and both library pins before signing. It [notarizes the app and
+DMG](mac-dev-bundle.md#notarization), and signs the update for the uploaded Setup
+and the stapled-app ZIP (at most 200 MiB). Reviewed model IDs are in
+`.github/release-models.txt`, one per line. The serial is a million times the run
+number plus a thousand times the attempt. Never reuse one.
+
+Only the protected Mac job runs project code with repository write access. Checkout
+does not save credentials. Only the upload step receives the token in its environment.
+That narrows exposure, not access: actions can read `github.token` and build code
+can leave a process running. No signed file goes through Actions artifacts.
+On a partial upload, rerun failed jobs at the same commit. Each uploader replaces
+only its own assets in the still-unpublished draft for this run.
 
 ## Private symbols
 

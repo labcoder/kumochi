@@ -1,6 +1,7 @@
 //! Notarizing a `--beta` bundle and its disk image. The task passes notarytool only the
 //! keychain profile's name, never the credentials.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -31,11 +32,23 @@ pub(super) fn profile() -> String {
     format!("{}-notary", ProductIdentity::RELEASE.object_prefix)
 }
 
+fn notarytool(args: &[&str], keychain: Option<&OsStr>) -> Command {
+    let mut tool = Command::new("/usr/bin/xcrun");
+    tool.args(args);
+    if let Some(path) = keychain {
+        tool.arg("--keychain").arg(path);
+    }
+    tool
+}
+
 /// Check that Apple accepts the profile's credentials before building.
 pub(super) fn check(profile: &str) -> Result<()> {
-    let mut history = Command::new("/usr/bin/xcrun");
-    history.args(history_args(profile));
+    let mut history = notarytool(&history_args(profile), hosted_keychain().as_deref());
     readiness(&output("notarytool", &mut history, None, CHECK_WAIT)?)
+}
+
+fn hosted_keychain() -> Option<std::ffi::OsString> {
+    std::env::var_os("KUMOCHI_NOTARY_KEYCHAIN")
 }
 
 fn history_args(profile: &str) -> [&str; 6] {
@@ -79,8 +92,8 @@ pub(super) fn package(app: &Path, out: &Path, profile: &str, identity: &str) -> 
         identity,
         disk_image::build,
         |file| {
-            let mut submit = Command::new("/usr/bin/xcrun");
-            submit.args(submit_args(profile)).arg(file);
+            let mut submit = notarytool(&submit_args(profile), hosted_keychain().as_deref());
+            submit.arg(file);
             accepted(
                 &output("notarytool", &mut submit, None, NOTARY_WAIT)?,
                 profile,
@@ -290,6 +303,20 @@ mod tests {
     /// denied.
     const NO_PROFILE: &str = "Error: No Keychain password item found for profile: kumochi-notary\n\n\
         Run 'notarytool store-credentials' to create another credential profile.\n";
+
+    #[test]
+    fn both_notary_calls_use_the_hosted_jobs_temporary_keychain_only_when_given() {
+        let profile = "kumochi-notary";
+        for args in [&history_args(profile)[..], &submit_args(profile)[..]] {
+            assert!(notarytool(args, None).get_args().eq(args.iter().copied()));
+            let hosted = notarytool(args, Some(OsStr::new("private keychain")));
+            let expected = args
+                .iter()
+                .copied()
+                .chain(["--keychain", "private keychain"]);
+            assert!(hosted.get_args().eq(expected));
+        }
+    }
 
     #[test]
     fn the_profile_is_the_products_and_notarytool_gets_only_its_name() {

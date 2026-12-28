@@ -69,7 +69,9 @@ const SPEECH_LIBRARIES: &str = "kumochi-protocol/mac-speech-libraries";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta
+    "  mac-bundle --prepare-beta
+                    Compile the beta with speech before importing signing credentials. Do not package or launch.
+  mac-bundle [--beta
               | [--first-light] [--live-budget=<count>]
               | [--speech-leaf-fixture] [--speech-libraries <dir>]]
              --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
@@ -210,6 +212,15 @@ fn load_profile(file: &Path, name: &str) -> Result<Profile> {
 }
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--prepare-beta").is_some() {
+        ensure!(
+            args.next().is_none(),
+            "--prepare-beta takes no other options"
+        );
+        build(Some(SPEECH_LIBRARIES), Mode::Beta)?;
+        return Ok(());
+    }
     let args = parse(args)?;
     let (product, ids) = args.mode.edition();
     let [shell, brain] = roles(

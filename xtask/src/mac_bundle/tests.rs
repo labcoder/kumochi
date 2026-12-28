@@ -70,6 +70,13 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
 }
 
 #[test]
+fn beta_preparation_does_not_accept_signing_options() {
+    let args = ["--prepare-beta", "--identity", SHA1].map(str::to_owned);
+    let error = run(args.into_iter()).unwrap_err();
+    assert_eq!(error.to_string(), "--prepare-beta takes no other options");
+}
+
+#[test]
 fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
     let lower = SHA1.to_ascii_lowercase();
     let full = [

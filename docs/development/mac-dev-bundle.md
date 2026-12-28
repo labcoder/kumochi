@@ -263,8 +263,8 @@ flowchart LR
   `--out`, with `.symbols` added to its name. It also checks the signed programs
   and license documents for [local source paths](release.md#source-paths-in-shipped-files).
   All three programs must be arm64. Together with the documents they must total less
-  than 50,000,000 bytes, excluding speech libraries. Keep the symbols on the
-  release machine. See [Private symbols](release.md#private-symbols).
+  than 50,000,000 bytes, excluding speech libraries. Keep local symbols private;
+  only the [matching hosted archive](release.md#private-symbols) may accompany a release.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
@@ -360,8 +360,12 @@ exclusive use and remove only this edition's verified container, without followi
 `--beta` always notarizes. It requires notarytool's keychain
 profile `kumochi-notary` (the product's `constants::ProductIdentity::RELEASE` prefix and
 `-notary`: the credentials are the team's, not an edition's). The task never reads the notary
-credentials: nothing comes from a file, the environment or the command line, and the only thing
-it passes notarytool is the profile's name. The Mac's owner adds the profile once, typing the
+credentials. On the hosted signing job, `cargo xtask mac-bundle --prepare-beta` first
+compiles the speech-enabled beta without packaging or launching it. After credential
+import the normal bundle command asks Cargo for the same targets again, so it can
+reuse unchanged outputs without skipping any checks. It passes notarytool the profile
+name and `--keychain` with the temporary keychain path from `KUMOCHI_NOTARY_KEYCHAIN`.
+Leave it unset locally. The Mac's owner adds the profile once, typing the
 app-specific password into notarytool's own prompt:
 
 ```sh
