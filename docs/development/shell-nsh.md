@@ -1404,7 +1404,8 @@ flowchart LR
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
   with the peek's card, Kumo's square above the card, and the docked panel's rectangle while the
   overlay draws an open panel's glass. A shown drawing keeps its stage while it still fits, so a
-  panel closing doesn't move it. A drag preview moves nothing, and `DockPlaced(None)` keeps the
+  panel closing doesn't move it. It takes the best stage again when the dock's place or the
+  overlay's own rectangle changes, though drawings may lie under the overlay. A drag preview moves nothing, and `DockPlaced(None)` keeps the
   last stage. A frame of the current session places first, so a new drawing
   takes the best stage, and `connected` forgets the last stage, so recovered drawings take it too.
 - **Scale.** The stage is in logical pixels of the primary work area at the dock's scale; the host
