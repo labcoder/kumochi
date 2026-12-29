@@ -823,7 +823,7 @@ fn an_expired_attempt_starts_no_brain() {
         AudioSession::Legacy,
         None,
         Instant::now(),
-        |_| panic!("no metrics for an expired attempt"),
+        || panic!("no metrics for an expired attempt"),
         None,
         kumochi_protocol::constants::StartMode::Normal.into(),
     );
@@ -846,7 +846,7 @@ fn a_shell_without_the_entitlement_starts_no_brain() {
         AudioSession::Legacy,
         None,
         Instant::now() + BOUND,
-        |_| panic!("no metrics for a shell that isn't admitted"),
+        || panic!("no metrics for a shell that isn't admitted"),
         None,
         kumochi_protocol::constants::StartMode::Normal.into(),
     );
@@ -1091,7 +1091,7 @@ fn after_spawn_hardened(
         AudioSession::Legacy,
         None,
         deadline,
-        |_| DrawingText::default(),
+        DrawingText::default(),
         harden,
         || Ok(ReadyAccess::Ordinary),
         |into| {
@@ -1155,7 +1155,7 @@ fn after_ready_in_order(
         AudioSession::Legacy,
         None,
         by(),
-        |_| DrawingText::default(),
+        DrawingText::default(),
         || {
             order.borrow_mut().push("harden");
             Ok(())
@@ -1268,7 +1268,7 @@ fn attempt_with_first_touch(
         AudioSession::Legacy,
         None,
         by,
-        |_| DrawingText::default(),
+        DrawingText::default(),
         || Ok(()),
         first_touch,
         |into| {
@@ -1293,7 +1293,7 @@ fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
         AudioSession::Legacy,
         None,
         deadline,
-        |_| DrawingText::default(),
+        DrawingText::default(),
         || Ok(()),
         || {
             touched.set(true);
@@ -1319,7 +1319,7 @@ fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
         AudioSession::Legacy,
         None,
         by(),
-        |_| DrawingText::default(),
+        DrawingText::default(),
         || Ok(()),
         || {
             ended.set(true);
@@ -1368,7 +1368,7 @@ fn core_dumps_entry() {
         AudioSession::Legacy,
         None,
         by(),
-        |_| DrawingText::default(),
+        DrawingText::default(),
         || {
             hardened.set(true);
             limit_core_dumps()

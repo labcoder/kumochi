@@ -11,7 +11,7 @@ use std::time::Instant;
 use async_channel::{Receiver, RecvError, TryRecvError};
 use kumochi_protocol::message::Narration;
 use kumochi_render::Event as StageEvent;
-use kumochi_shell_core::link::{DrawingText, LinkEvent, LinkHandle, batch};
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, TextSample, batch};
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::settings::VoiceModels;
@@ -517,7 +517,7 @@ pub(crate) fn narration(models: VoiceModels, draws: bool) -> Narration {
 /// when it doesn't. `None` when either can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started(
-    profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+    profiles: Option<impl FnMut(Instant) -> TextSample + Send + 'static>,
     live_budget: Option<u32>,
 ) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
@@ -532,7 +532,7 @@ pub(crate) fn started(
             let sample = move |now| {
                 profiles
                     .as_mut()
-                    .map_or_else(DrawingText::default, |p| p(now))
+                    .map_or_else(TextSample::default, |p| p(now))
             };
             start.spawn(sample).map(|()| link)
         })

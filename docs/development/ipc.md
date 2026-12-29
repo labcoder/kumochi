@@ -2,7 +2,9 @@
 
 The shell link resolves the sibling brain executable at preparation. On its background thread,
 `platform::connect` picks the route; on Windows the detached route (`connect_brain`) tries the
-control pipe before starting the detached brain.
+control pipe before starting the detached brain. While a drawing sample is pending, it checks
+for a missing pipe with `WaitNamedPipeW` without taking a connection. Only a missing pipe can
+start the detached brain early; every other result leaves the decision to the ordinary open.
 A missing pipe can start the brain once, and a build mismatch lets it try starting again after
 that server exits. A busy pipe is retried and a foreign server is refused. The connector checks
 the server image before sending a greeting on either leg, opens the data leg only after Welcome,
@@ -12,6 +14,10 @@ timeouts restored. Those writes are not an acknowledgement that the brain accept
 error taxonomy and the table that turns a brain's exit code into a refusal. Each launch route has
 its own module beside it: `connect/detached.rs` (the named pipes above), `connect/gate.rs` (the
 Windows scoped gate) and `connect/pair.rs` (the macOS child over its socket pairs).
+The link starts the [drawing sample](shell-nsh.md) before launch. Windows settles it before
+opening a named pipe. The Mac must create the socket pairs to start the child, so it settles
+the sample after spawn but before reading READY. Losing the UI during that wait cancels
+the handshake and settles any owned child through the same failure path as a refused attempt.
 The link retains parked Quit, reconnect state, and the decision to publish Connected. On Linux,
 link preparation still reports Unsupported without opening a transport or starting a process.
 

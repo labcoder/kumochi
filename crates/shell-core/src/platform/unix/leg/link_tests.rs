@@ -351,7 +351,7 @@ fn attempt_with(
         audio(child),
         None,
         by,
-        |_| DrawingText::default(),
+        || Some(DrawingText::default()),
     )
 }
 
@@ -649,7 +649,7 @@ fn a_quit_during_a_failed_spawn_tells_a_pending_spawn_from_none() {
                 AudioSession::Legacy,
                 None,
                 by,
-                |_| DrawingText::default(),
+                || Some(DrawingText::default()),
             )
             .map(|(connection, owner)| (connection, Some(owner)))
         });
@@ -795,7 +795,7 @@ fn a_quit_parked_before_the_queued_writers_start_is_clean_on_its_own_receipt() {
             AudioSession::QueuedRequired,
             None,
             by,
-            |_| DrawingText::default(),
+            || Some(DrawingText::default()),
         )
         .map(|(connection, owner)| (connection, Some(owner)))
     });
@@ -976,6 +976,37 @@ fn quit_while_the_brain_hasnt_said_ready_retires_its_child_well_before_the_deadl
         link.quit_end(),
         ended(None, QuitOutcome::Reaped(Exit::Signal(9)))
     );
+}
+
+#[test]
+fn a_dropped_window_during_the_sample_reaps_the_started_child_without_waiting_for_ready() {
+    let child = Child::default();
+    let word = Arc::new(SpawnWord::default());
+    let result = connect_pair_with(
+        |_| {
+            let owner = owned(&child, &word).map_err(NotStarted::Refused)?;
+            Ok((owner, brain(&child, Then::NoReady)))
+        },
+        || panic!("no READY"),
+        || panic!("no first touch"),
+        |_| panic!("no item read"),
+        Channel::Dev,
+        audio(&child),
+        None,
+        Instant::now() + BOUND,
+        || {
+            assert_eq!(child.script().spawns, 1, "cold start overlaps the sample");
+            None
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(Failed {
+            error: LinkError::Quitting,
+            child: Some(Unconnected::Settled(Settled::Reaped(Exit::Signal(9)))),
+        })
+    ));
+    assert!(word.claim(), "the reap freed the claim");
 }
 
 #[test]
@@ -1294,7 +1325,7 @@ fn a_link_that_doesnt_relaunch_ends_on_a_refused_first_touch_with_its_kind() {
                     AudioSession::Legacy,
                     None,
                     by,
-                    |_| DrawingText::default(),
+                    || Some(DrawingText::default()),
                 )
                 .map(|(connection, owner)| (connection, Some(owner)))
             },
@@ -1423,7 +1454,7 @@ fn a_link_that_doesnt_relaunch_keeps_a_refused_first_touch_when_quit_comes_after
                     AudioSession::Legacy,
                     None,
                     by,
-                    |_| DrawingText::default(),
+                    || Some(DrawingText::default()),
                 )
                 .map(|(connection, owner)| (connection, Some(owner)))
             },

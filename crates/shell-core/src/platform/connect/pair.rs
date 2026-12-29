@@ -51,7 +51,7 @@ pub(crate) fn connect_pair(
     audio: AudioSession,
     repair_of: Option<IssueSession>,
     deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
+    settle_text: impl FnOnce() -> Option<DrawingText>,
     at_ready: Option<&AtReady>,
     start: ParentBoundStart,
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
@@ -68,7 +68,7 @@ pub(crate) fn connect_pair(
         audio,
         repair_of,
         deadline,
-        text_metrics,
+        settle_text,
     )
 }
 
@@ -102,7 +102,7 @@ pub(in crate::platform) fn connect_pair_with(
     audio: AudioSession,
     repair_of: Option<IssueSession>,
     deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
+    settle_text: impl FnOnce() -> Option<DrawingText>,
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
     use crate::platform::child::Unconnected;
     let (owner, ends) = start(deadline).map_err(|error| {
@@ -130,6 +130,7 @@ pub(in crate::platform) fn connect_pair_with(
                     shut_down(&ends);
                 }
             });
+            let drawing = settle_text().ok_or(LinkError::Quitting)?;
             check_attempt(Some(deadline))?;
             after_ready(
                 ends,
@@ -137,7 +138,7 @@ pub(in crate::platform) fn connect_pair_with(
                 audio,
                 repair_of,
                 deadline,
-                text_metrics,
+                drawing,
                 harden,
                 at_ready,
                 read_item,
@@ -206,7 +207,7 @@ pub(in crate::platform) fn after_ready(
     audio: AudioSession,
     repair_of: Option<IssueSession>,
     deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
+    drawing: DrawingText,
     harden: impl FnOnce() -> std::io::Result<()>,
     at_ready: impl FnOnce() -> Result<ReadyAccess, FirstTouchError>,
     read_item: impl FnOnce(
@@ -247,14 +248,7 @@ pub(in crate::platform) fn after_ready(
     in_custody()?;
     read.map_err(LinkError::Item)?;
     over_pair(
-        ends,
-        secret,
-        channel,
-        audio,
-        repair_of,
-        deadline,
-        text_metrics(deadline),
-        access,
+        ends, secret, channel, audio, repair_of, deadline, drawing, access,
     )
 }
 

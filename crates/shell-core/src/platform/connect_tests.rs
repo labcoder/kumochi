@@ -56,12 +56,16 @@ fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
     );
     let brain = std::env::current_exe().unwrap();
 
-    let (server, client) = super::super::test_pair(&name).unwrap();
+    let server = crate::platform::windows::pipe::test_server(&name).unwrap();
+    assert!(!PipeClient::missing(&name));
+    let client = PipeClient::open(&name).expect("checking for a cold start didn't take the pipe");
+    assert!(!PipeClient::missing(&name), "a busy pipe still exists");
     assert!(matches!(
         open(&name, &brain, None),
         Err(LinkError::PipeBusy)
     ));
     drop((client, server));
+    assert!(PipeClient::missing(&name));
     assert!(matches!(open(&name, &brain, None), Err(LinkError::NoBrain)));
 
     let launches = std::cell::Cell::new(0);
@@ -93,6 +97,19 @@ fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
     assert!(matches!(result, Err(LinkError::NotOurBrain)));
     assert_eq!(launches.get(), 2);
     assert!(outcomes.next().is_none());
+}
+
+#[test]
+fn dropping_the_window_during_a_cold_launch_stops_before_another_open() {
+    let mut outcomes = [LinkError::NoBrain, LinkError::Quitting].into_iter();
+    let result = connect_with(
+        Instant::now() + Duration::from_secs(5),
+        || false,
+        |_| panic!("not quitting"),
+        |_| Err(outcomes.next().expect("no retry after window loss")),
+        || Ok(|| panic!("no exit poll after window loss")),
+    );
+    assert!(matches!(result, Err(LinkError::Quitting)));
 }
 
 /// A power cut between an install's two renames leaves a new shell beside an old brain. Two

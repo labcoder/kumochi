@@ -1,6 +1,7 @@
 //! The detached route: finds the brain's named pipes, or starts the brain once and retries until
 //! the deadline. Windows serves it; other non-macOS systems reach the unsupported pipe.
 
+use std::cell::LazyCell;
 use std::path::Path;
 use std::thread;
 use std::time::Instant;
@@ -14,7 +15,7 @@ use super::{
     check_attempt, handshake_pair, welcome, write_control_hello,
 };
 use crate::credential;
-use crate::link::DrawingText;
+use crate::link::{DrawingText, TextWait};
 use crate::platform::{PipeClient, launch_detached};
 
 /// `ERROR_PIPE_BUSY`: the pipe exists but another client holds it.
@@ -34,16 +35,21 @@ pub(crate) fn connect_brain(
     deadline: Instant,
     quitting: impl Fn() -> bool,
     quit_parked: impl Fn(&PipeClient),
-    mut text_metrics: impl FnMut(Instant) -> DrawingText,
+    text: TextWait<'_>,
 ) -> Result<Connection, LinkError> {
+    let mut missing =
+        text.sample.pending.is_some() && PipeClient::missing(&Pipe::Control.name(session));
+    let drawing = LazyCell::new(|| text.settle());
     connect_with(
         deadline,
         quitting,
         quit_parked,
         |attempt| {
-            handshake(brain, session, audio, repair_of, attempt, || {
-                text_metrics(deadline)
-            })
+            if std::mem::take(&mut missing) {
+                return Err(LinkError::NoBrain);
+            }
+            let drawing = drawing.as_ref().ok_or(LinkError::Quitting)?;
+            handshake(brain, session, audio, repair_of, attempt, drawing)
         },
         || {
             launch_detached(brain).map(|mut child| {
@@ -102,7 +108,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
                 }
                 LinkError::BuildMismatch
             }
-            Err(error @ LinkError::NotOurBrain) => {
+            Err(error @ (LinkError::NotOurBrain | LinkError::Quitting)) => {
                 return Err(error);
             }
             Err(error) => error,
@@ -137,7 +143,7 @@ fn handshake(
     audio: AudioSession,
     repair_of: Option<IssueSession>,
     attempt: Option<Instant>,
-    text_metrics: impl FnOnce() -> DrawingText,
+    drawing: &DrawingText,
 ) -> Result<Connection, LinkError> {
     let open_control = || {
         let control = open_for(
@@ -161,7 +167,7 @@ fn handshake(
         audio,
         repair_of,
         attempt,
-        text_metrics(),
+        drawing.clone(),
         || open(&Pipe::Data.name(session), brain, attempt),
         open_control,
     )
