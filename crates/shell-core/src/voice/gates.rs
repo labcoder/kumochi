@@ -125,28 +125,11 @@ pub struct Gates {
     on: Rc<Cell<bool>>,
     /// The offer presence published last, and how many changes it has published.
     offer: Rc<Cell<(Option<Offer>, u64)>>,
-    /// Undecided Esc deliveries and refused stops' session ends: no gate retires while one is.
-    held_back: Rc<Cell<usize>>,
     /// The count of explicit inputs that may cut speech: the fresher of a hold and a question wins.
     inputs: Rc<Cell<u64>>,
     cutting: CutView,
     poke: Sender<()>,
     pokes: Receiver<()>,
-}
-
-/// A hold on every retirement: an Esc delivery's until its decision is applied, or a refused
-/// stop's until its session end has run.
-/// It keeps only the count it adds to and the dispatcher's wake.
-pub struct HoldBack {
-    held_back: Rc<Cell<usize>>,
-    poke: Sender<()>,
-}
-
-impl Drop for HoldBack {
-    fn drop(&mut self) {
-        self.held_back.set(self.held_back.get().saturating_sub(1));
-        let _woken = self.poke.try_send(());
-    }
 }
 
 /// The raw chord reads the presentation, drain and screen offer together without waiting.
@@ -201,7 +184,6 @@ impl Default for Gates {
             list: Rc::default(),
             on: Rc::default(),
             offer: Rc::default(),
-            held_back: Rc::default(),
             inputs: Rc::default(),
             cutting: CutView::default(),
             poke,
@@ -254,15 +236,6 @@ impl Gates {
             .and_then(|gate| gate.offer)
     }
 
-    /// Holds every retirement until the returned hold is dropped.
-    pub fn hold_back(&self) -> Rc<HoldBack> {
-        self.held_back.set(self.held_back.get() + 1);
-        Rc::new(HoldBack {
-            held_back: Rc::clone(&self.held_back),
-            poke: self.poke.clone(),
-        })
-    }
-
     /// Wakes the dispatcher; a full channel already holds a wake.
     pub fn poke(&self) {
         let _woken = self.poke.try_send(());
@@ -307,11 +280,6 @@ impl Gates {
     /// Whether hold-to-talk can take a hold.
     pub fn on(&self) -> bool {
         self.on.get()
-    }
-
-    /// Whether an Esc delivery or a refused stop's session end holds every retirement back.
-    pub fn held_back(&self) -> bool {
-        self.held_back.get() > 0
     }
 
     /// Steps every gate, keeping those `step` returns true for. The list stays borrowed, so

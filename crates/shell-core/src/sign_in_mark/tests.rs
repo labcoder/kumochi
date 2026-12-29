@@ -82,15 +82,11 @@ fn an_owed_cancel_goes_at_the_next_wait_and_survives_until_sent() {
 }
 
 #[test]
-fn an_owed_cancel_is_dropped_by_a_new_connection_with_no_wait_or_by_the_user() {
+fn an_owed_cancel_is_dropped_by_a_new_connection_with_no_wait_or_by_a_failure() {
     let mut gone = open(1);
     gone.take();
     assert_eq!(gone.view(2, Shows::Other), Seen::Nothing);
     assert_eq!(gone, SignInMark::Settled);
-    let mut steered = open(1);
-    steered.take();
-    steered.superseded();
-    assert_eq!(steered, SignInMark::Settled);
     let mut failed = open(1);
     failed.take();
     failed.failed();
@@ -140,32 +136,5 @@ fn the_finish_hands_a_waiting_sign_in_over_and_keeps_an_owed_cancel() {
     let mut owed = open(1);
     owed.take();
     owed.hand_over();
-    assert_eq!(owed, SignInMark::CancelOwed { generation: 1 });
-    let mut kept = open(1);
-    kept.superseded();
-    assert_eq!(
-        kept,
-        SignInMark::Open {
-            generation: 1,
-            shown: false
-        },
-        "only an owed cancel is the user's to drop"
-    );
-}
-
-#[test]
-fn only_a_settled_mark_adopts_a_waiting_sign_in() {
-    let mut mark = SignInMark::default();
-    mark.adopt(3);
-    assert_eq!(
-        mark,
-        SignInMark::Open {
-            generation: 3,
-            shown: true
-        }
-    );
-    let mut owed = open(1);
-    owed.take();
-    owed.adopt(3);
     assert_eq!(owed, SignInMark::CancelOwed { generation: 1 });
 }
