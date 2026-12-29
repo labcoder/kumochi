@@ -180,6 +180,8 @@ copy, waits up to 15 s at step 3 instead of asking, runs the staged `kumochi.exe
 `--check` before step 4 and goes on only if both exit with 82 within 30 s, copies the pair it is about to
 replace into `Kumochi.previous`, puts the kept shell back if step 4 stops partway, and starts
 `kumochi.exe --after-update` when it ends, well or badly, once the shell that asked has gone.
+After an update that went through it first runs the new `kumochid.exe --install-update`, which
+installs nothing and counts the file as installed ([updates.md](updates.md#the-install)).
 
 If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
 its record and folder away; the record stays while something holds a staged file, so the next Setup can

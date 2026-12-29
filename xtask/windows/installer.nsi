@@ -328,8 +328,15 @@ Function Reopen
   reopened:
 FunctionEnd
 
-; Runs when the person leaves the done page, and at the end of a silent Setup.
+; Runs when the person leaves the done page, and at the end of a silent Setup. An update that
+; went through first uses up its file's tries, before Kumochi opens: the new brain's own
+; one-shot finds its offer no longer newer, installs nothing and counts the file as installed,
+; so an older copy a person puts back doesn't install it again (docs/development/updates.md).
 Function .onInstSuccess
+  StrCmp $Update 1 0 counted
+    nsExec::Exec /TIMEOUT=${CHECK_LIMIT} '"$INSTDIR\${BRAIN_EXE}" ${UPDATE_INSTALL_ARG}'
+    Pop $0
+  counted:
   Call Reopen
   StrCmp $OpenBox "" silent
   SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0

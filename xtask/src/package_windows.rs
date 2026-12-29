@@ -8,7 +8,7 @@ use kumochi_protocol::constants::{
     BRAIN_EXE, CHECK_ARG, CHECK_OK, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION,
     NSH_SHELL_EXE, ProductIdentity, SETUP_UPDATE_FLAG, SHELL_AFTER_UPDATE, SHELL_EXE,
     UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP, UNINSTALL_OPEN,
-    UNINSTALL_OTHERS, UNINSTALL_OWED,
+    UNINSTALL_OTHERS, UNINSTALL_OWED, UPDATE_INSTALL_ARG,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -126,6 +126,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DSHELL_AFTER_UPDATE={SHELL_AFTER_UPDATE}"))
         .arg(format!("/DCHECK_ARG={CHECK_ARG}"))
         .arg(format!("/DCHECK_OK={CHECK_OK}"))
+        .arg(format!("/DUPDATE_INSTALL_ARG={UPDATE_INSTALL_ARG}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -465,7 +466,7 @@ mod tests {
         let starts: Vec<_> = (0..lines.len())
             .filter(|&at| lines[at].starts_with("Exec") || lines[at].starts_with("nsExec"))
             .collect();
-        let [check, reopen, exec] = starts[..] else {
+        let [check, reopen, counted, exec] = starts[..] else {
             panic!("Setup starts {} programs", starts.len());
         };
         // A check has a time limit, and anything but its own answer stops the update.
@@ -491,10 +492,21 @@ mod tests {
             ]
         );
         assert!(begins < reopen && lines[begins..reopen].contains(&"Goto closed"));
+        // An update that went through runs the new brain's one-shot before Kumochi opens again,
+        // so its file's tries are used up even if the new shell never starts. No other Setup does.
         assert_eq!(
-            lines[exec - 5..=exec],
+            lines[counted - 2..=counted + 2],
             [
                 "Function .onInstSuccess",
+                "StrCmp $Update 1 0 counted",
+                r#"nsExec::Exec /TIMEOUT=${CHECK_LIMIT} '"$INSTDIR\${BRAIN_EXE}" ${UPDATE_INSTALL_ARG}'"#,
+                "Pop $0",
+                "counted:",
+            ]
+        );
+        assert_eq!(
+            lines[exec - 4..=exec],
+            [
                 "Call Reopen",
                 r#"StrCmp $OpenBox "" silent"#,
                 "SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0",

@@ -89,7 +89,8 @@ writes nothing into it (SQLite may leave its empty log beside it); anything else
 `--install-update`, with `now` after it when the person pressed Restart to update, exits with 81
 (`UPDATE_INSTALLING`) once it has started Setup for a downloaded version that passed every check
 again, or on the Mac has put that version's app in the old one's place itself, and with 0 when
-it did neither: also while an erase is owed or another install holds `updates/install.lock`.
+it did neither: also while an erase is owed or another install holds `updates/install.lock`,
+and in a copy that has reached the offered version, which only counts the file as installed.
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is

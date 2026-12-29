@@ -269,9 +269,10 @@ sequenceDiagram
   `updates/install.lock` for itself alone and hands it to Setup as its input. Setup takes
   the handle out of what its own children inherit, so neither check nor the Kumochi it opens
   again has it, and the lock is held exactly as long as Setup lives, also if Setup crashes
-  or is ended while a check hangs. While it is held a second one-shot counts nothing and
+  or is ended while a check hangs. While it is held a second one-shot counts no try and
   starts nothing, a start ends quietly, and the brain's uninstall stops as it does for an
-  open Kumochi.
+  open Kumochi. Only the new brain's one-shot that Setup runs at its end writes a count
+  while the lock is held: it counts its own file as installed, below.
 - **Setup's update mode** (`/UPDATE`) makes no new copy: without this copy's install record
   it stops. It waits up to 15 s for both programs to close, then runs the staged shell and
   the staged brain with `--check`, and each must exit with 82 (`CHECK_OK`) within 30 s. The
@@ -317,6 +318,20 @@ sequenceDiagram
   the one-shot leaves the empty file `updates/pressed` before a pressed installer runs and
   removes it once that ran. A start that finds it removes it and installs nothing by itself,
   so one press never uses both tries in a row, and the other try is a later start's.
+- **A file that was installed isn't installed again by itself.** A copy of exactly the
+  version its offer names is what that file installs, so its one-shot installs nothing and
+  uses up the file's tries, with the switch on or off, and also when the person installed
+  that version by hand. A copy above the offered version skipped that file and counts
+  nothing. On Windows Setup runs the new brain's one-shot once after an update that went
+  through, before it opens Kumochi; on the Mac the new app's first start does. The count
+  stays while an answer names that file, also in the copy it installed. So when a person
+  puts the version before it back by hand, that copy doesn't bring the newer one back at its
+  first start: About says it will wait for the next version, and installing the newer one
+  again is the person's to do by hand.
+- **That count is best effort.** Kumochi opens all the same when the one-shot Setup runs is
+  ended at its 30 s, can't take the profile or can't save the count, and nothing makes up
+  for it later. The version before it, put back by hand, may then install the file once
+  more, with the try that was left.
 - **What About says** when a try left this copy as it is: "Kumochi couldn't install 1.1.0.
   You're still on 1.0.0, and nothing of yours was changed.", then "It tries again the next
   time Kumochi starts." after the first try and "It will wait for the next version." after
@@ -399,6 +414,9 @@ sequenceDiagram
   and opens Kumochi again.
 - **Another account's Kumochi** that runs from the same app while it is replaced keeps
   running the old one, and must quit and open again to use the new one.
+- **A new app whose shell can't begin its start** never runs the one-shot that counts its
+  file as installed. A version before it that a person puts back by hand then installs that
+  file once more, as its second try, and stops there.
 
 ## What a release owes the copies before it
 
