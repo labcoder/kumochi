@@ -53,8 +53,8 @@ fn sealed_rule(signer: AppleSigner, id: &str) -> String {
 
 /// The running worker's and parent's rule: that chain, the helper's team, identifier and hash.
 fn live_rule(signer: AppleSigner, team: &str, id: &str, hash: &[u8; 20]) -> Option<String> {
-    let signed = signer.requirement(team, id)?;
-    Some(format!(r#"{signed} and cdhash H"{}""#, hex(hash)))
+    let rule = signer.requirement(team, id)?;
+    Some(format!(r#"{rule} and cdhash H"{}""#, hex(hash)))
 }
 
 fn sealed(app: &Path, requirement: &SecRequirement) -> Option<SigningInfo> {
