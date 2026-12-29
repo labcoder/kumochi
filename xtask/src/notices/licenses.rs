@@ -107,11 +107,21 @@ impl Policy {
             .collect())
     }
 
-    pub(super) fn asset(&self, name: &str, expression: &str) -> Result<()> {
+    pub(super) fn asset(&self, name: &str, expression: &str, archive: Option<&str>) -> Result<()> {
         let expression = Expression::parse(expression).context("invalid asset license")?;
         ensure!(
             expression.evaluate(|req| {
                 self.allow.iter().any(|allowed| allowed.satisfies(req))
+                    || matches!(
+                        (name, req.to_string().as_str(), archive),
+                        (
+                            "llama-cpp-vulkan",
+                            "MIT-0" | "Unlicense" | "LicenseRef-Igor-Pavlov-SHA256-Public-Domain",
+                            Some(
+                                "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
+                            )
+                        )
+                    )
                     || matches!(
                         (name, req.to_string().as_str()),
                         ("parakeet", "CC-BY-4.0")
@@ -562,7 +572,7 @@ mod tests {
     fn expression_selection_obeys_or_and_named_exceptions_and_asset_decisions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();
-        let available = ["MIT", "Apache-2.0", "BSD-2-Clause", "0BSD"].map(str::to_owned);
+        let available = ["MIT", "Apache-2.0", "BSD-2-Clause", "CC0-1.0"].map(str::to_owned);
         let choose = |name, expression| policy.choose(name, expression, Some(&available));
         let either = choose("dual", "MIT OR Apache-2.0").unwrap();
         assert!(
@@ -572,14 +582,16 @@ mod tests {
         let mut both = choose("both", "MIT AND BSD-2-Clause").unwrap();
         both.sort_unstable();
         assert_eq!(both, ["BSD-2-Clause", "MIT"]);
-        assert_eq!(choose("enum-iterator", "0BSD").unwrap(), vec!["0BSD"]);
-        for expression in ["0BSD", "MIT AND GPL-3.0-only", "", "MIT OR"] {
+        assert_eq!(choose("hexf-parse", "CC0-1.0").unwrap(), vec!["CC0-1.0"]);
+        for expression in ["CC0-1.0", "MIT AND GPL-3.0-only", "", "MIT OR"] {
             assert!(choose("other", expression).is_err(), "{expression:?}");
         }
-        assert!(policy.asset("parakeet", "CC-BY-4.0").is_ok());
+        assert!(policy.asset("parakeet", "CC-BY-4.0", None).is_ok());
         for runtime in ["voice-native-runtime", "voice-native-runtime-mac"] {
             assert!(
-                policy.asset(runtime, "MIT AND BSL-1.0 AND MPL-2.0").is_ok(),
+                policy
+                    .asset(runtime, "MIT AND BSL-1.0 AND MPL-2.0", None)
+                    .is_ok(),
                 "{runtime}"
             );
         }
@@ -589,7 +601,7 @@ mod tests {
             ("other", "MIT AND OFL-1.1"),
         ] {
             assert!(
-                policy.asset(name, expression).is_err(),
+                policy.asset(name, expression, None).is_err(),
                 "{name}: {expression}"
             );
         }

@@ -57,7 +57,7 @@ flowchart TD
 strictly increasing nonzero gesture. The gate is cheaply cloneable for the native
 gesture reducer. `release(gesture)` closes collection for normal finalization;
 `cancel(gesture)` and `cancel_current()` discard. Cancellation upgrades release,
-never the reverse. The native reducer must close this gate before deferring GPUI
+never the reverse. The native reducer must close this gate before deferring UI
 effects. The link worker separately closes the shared `Arc<AtomicBool>` session
 permit on either pipe ending; restoring that bool cannot resurrect a cancelled
 generation.
@@ -163,7 +163,7 @@ Losing foreground alone does not cancel a global gesture.
 ## Bounds and privacy
 
 The worker and its independent reaper check a monotonic 60-second cap even when no
-audio buffers arrive, without GPUI or Brain progress. Preparation has the approved
+audio buffers arrive, without UI or brain progress. Preparation has the approved
 `HOLD_START_TIMEOUT_MS` (10-second) bound starting at admitted `start`, continuing
 through matching running/UI acceptance. A stalled native call cannot keep that
 authority alive: the reaper closes the gate independently, but still requires

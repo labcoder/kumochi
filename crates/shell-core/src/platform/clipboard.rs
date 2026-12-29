@@ -135,7 +135,7 @@ impl KeyClipboardRead {
 
     #[cfg(target_os = "macos")]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
-        // A GPUI build that unifies the feature still lacks the admitted Dev first-light build.
+        // Another build that unifies the feature still isn't the admitted Dev first-light build.
         if !key_paste_admitted() {
             return Err(ClipboardRefusal::Unsupported);
         }

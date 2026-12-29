@@ -603,6 +603,27 @@ mod tests {
     use super::*;
     use crate::limits::MAX_COMPOSED_SCALE;
 
+    /// lyon's debug build prints every point it fills while `LYON_FORCE_LOGGING` is set, so the
+    /// workspace builds it without debug assertions. The child fills a shape with it set.
+    #[test]
+    fn lyon_logging_is_compiled_out() {
+        const NAME: &str = "display::tests::lyon_logging_is_compiled_out";
+        if std::env::var_os("LYON_FORCE_LOGGING").is_some() {
+            let shape = points(&[[4_321.25, 0.0], [4_331.25, 0.0], [4_331.25, 10.0]]);
+            assert_eq!(fill_units(&shape, FILL_VERTEX_LIMIT), 3);
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", NAME, "--nocapture"])
+            .env("LYON_FORCE_LOGGING", "1")
+            .output()
+            .expect("the child runs");
+        let printed = String::from_utf8_lossy(&[child.stdout, child.stderr].concat()).into_owned();
+        assert!(child.status.success(), "the child fills the shape");
+        assert!(printed.contains("1 passed"), "the child ran this test");
+        assert!(!printed.contains("4321"), "lyon printed a point");
+    }
+
     /// A cap of 512 in each budget, so the boundary fixtures below stay hand-countable whatever
     /// the global limits are.
     const CAP_512: PaintWork = PaintWork {

@@ -204,8 +204,8 @@ impl Shaper {
         ascent * size + descent * size
     }
 
-    /// Whether the system's cascade gives every character of `text` a font in `weight`, as
-    /// GPUI's shaping finds a glyph for each: Core Text draws a missing one in its last-resort
+    /// Whether the system's cascade gives every character of `text` a font in
+    /// `weight`: Core Text draws a missing one in its last-resort
     /// face without saying so. An empty text has no glyph, so it isn't covered.
     pub(crate) fn covers(&self, text: &[u16], weight: Weight) -> bool {
         if text.is_empty() {

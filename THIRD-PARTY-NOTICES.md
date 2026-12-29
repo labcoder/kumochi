@@ -8,6 +8,10 @@ statically. The Windows CPU speech libraries also use the static C++ runtime.
 to code from the Visual C++ build tools and Windows SDK. Kumochi does not bundle the
 Visual C++ Redistributable.
 
+Setup and Uninstall use NSIS 3.13 and its bzip2 decompressor. Setup also carries the
+System and nsExec plug-ins (Zlib; nsExec credits Robert Rainwater, Nullsoft and Contributors).
+Their terms are in the `nsis` notice.
+
 ## NativeShell
 
 `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
@@ -149,35 +153,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## gpui-pre-windows 0.3.10 (`vendor/gpui-pre-windows/`)
-
-- Upstream: Zed's `gpui_windows` crate (github.com/zed-industries/zed, `crates/gpui_windows`),
-  published to crates.io as `gpui-pre-windows` 0.3.10, a snapshot of zed@08cbb88.
-- License: Apache-2.0. The full text is in `vendor/gpui-pre-windows/LICENSE-APACHE`.
-- Changes: Kumochi patches demand-driven frame wakes, hidden-window sizing, fast successful vsync
-  waits, and primary work-area snapshots. Each modified file says so in its first line; the changes
-  are described in [docs/development/gpui-patch.md](docs/development/gpui-patch.md).
-
-## gpui-pre-macos 0.3.10 (`vendor/gpui-pre-macos/`)
-
-- Upstream: Zed's `gpui_macos` crate (github.com/zed-industries/zed, `crates/gpui_macos`),
-  published as `gpui-pre-macos` 0.3.10, snapshot `08cbb88a152c3751a43e853425a70e9f631a5918`.
-- License: Apache-2.0; unchanged text at `vendor/gpui-pre-macos/LICENSE-APACHE`.
-  Copyright/source notices are preserved; the published package supplied no NOTICE file.
-- Changes: an opt-in GPUI-owned termination delegate and reply token. `src/platform.rs`
-  and `src/gpui_macos.rs` are marked modified; `src/platform/termination.rs` and its tests
-  are added under Apache-2.0. No renderer/core/Kit change or caller activation.
-  Provenance, re-vendoring and limits: [docs/development/gpui-patch.md](docs/development/gpui-patch.md).
-
-## Retained wrapped-label painting
-
-`crates/shell/src/presence/overlay.rs` adapts the glyph traversal, aligned row origins and
-paint bounds from `gpui-pre` 0.3.10's `src/text_system/line.rs` (Zed GPUI,
-https://github.com/zed-industries/zed), licensed Apache-2.0. The adaptation uses its public
-layout/glyph APIs with one current color and no underline, strikethrough or background runs;
-hard lines continue to use GPUI's public layout painter. No dependency source is modified.
-The full Apache-2.0 license is included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
-
 ## Mac plain Esc hot key
 
 `crates/shell-core/src/platform/macos/escape.rs` adapts the Carbon hot-key declarations, the
@@ -186,7 +161,7 @@ handler's installation and the press handler from NativeShell's
 `9a8afffa70042b74600217e0862ae7e364635e61` (https://github.com/longbridge/nsh), licensed
 Apache-2.0. The adaptation holds one exclusive plain Esc with a serial per hold and drops stale
 presses; it takes no shortcut parsing or keyboard-layout code. The full Apache-2.0 license is
-included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+included at `vendor/nsh-platform-macos/LICENSE-APACHE`.
 
 Copyright 2026 Longbridge <https://longbridge.com>
 
@@ -292,6 +267,10 @@ the user installs it:
   [LICENSE](https://github.com/ggml-org/llama.cpp/blob/b12774/LICENSE) at tag b12774.
 - **LLVM OpenMP** (`libomp.dll`), Apache-2.0 WITH LLVM-exception, under the archive's
   `LICENSE-LLVM-OpenMP`.
+
+The same download contains stb_image, llamafile, YaRN, rotate-bits and Vulkan headers under MIT,
+miniaudio under MIT-0, subprocess.h under the Unlicense and a public-domain SHA-256 implementation.
+Their credits and terms are in the [llama-cpp-vulkan notice](assets/licenses/llama-cpp-vulkan.txt).
 
 The audit behind both lists is in [docs/development/voice-natives.md](docs/development/voice-natives.md).
 

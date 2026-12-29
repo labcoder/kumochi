@@ -54,9 +54,9 @@ use crate::limits::{
     INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 
-/// The image format drawing needs, as GPUI's Windows renderer draws paths.
+/// The image format drawing needs.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-/// Samples per pixel, as GPUI's Windows renderer draws paths.
+/// Samples per pixel.
 const SAMPLES: u32 = 4;
 /// Released charges a budget tracks one by one; past them it merges into its newest.
 const WAITING: usize = 8;

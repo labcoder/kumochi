@@ -371,17 +371,17 @@ Imports beyond Windows and the VC++ runtime, read with `objdump -p` on 2026-11-3
 |---|---|---|---|
 | llama.cpp, ggml | every DLL but `libomp.dll` | MIT | the upstream `LICENSE` at tag b12774 |
 | LLVM OpenMP | `libomp.dll` | Apache-2.0 WITH LLVM-exception | the archive's `LICENSE-LLVM-OpenMP` |
-| stb_image | `mtmd.dll` | MIT or public domain | seen by string search |
-| llamafile's matrix code (Mozilla Foundation) | `ggml-cpu-*.dll` | MIT | seen by string search |
-| Vulkan-Hpp | `ggml-vulkan.dll` | Apache-2.0 | seen by string search |
+| stb_image 2.32, miniaudio 0.11.26 | `mtmd.dll` | MIT, MIT-0 respectively | compiled into the media helper |
+| subprocess.h, SHA-256 and rotate-bits | `mtmd.dll` | Unlicense, public domain and MIT respectively | compiled into the video and image helpers |
+| llamafile's matrix code (Mozilla Foundation), YaRN | ggml CPU backends | MIT | CPU backend code and build |
+| Vulkan-Hpp and Vulkan C headers | `ggml-vulkan.dll` | MIT (alternative to Apache-2.0) | Vulkan SDK 1.4.357.0 in the pinned build |
 
 A string search of all twenty DLLs found no GPL, LGPL or AGPL license text. As with the CPU
 runtime, that and the import tables don't prove nothing else is statically linked. The module
 list after a real load is owed when a worker first loads them.
 
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) carries the licences that ship with these
-libraries: llama.cpp's and LLVM OpenMP's. The components seen only by string search are listed here
-for completeness and have no notice of their own.
+The [Vulkan download notice](../../assets/licenses/llama-cpp-vulkan.txt) carries the component
+credits and terms alongside llama.cpp's and LLVM OpenMP's licences in `third-party.txt`.
 
 ### The loader
 

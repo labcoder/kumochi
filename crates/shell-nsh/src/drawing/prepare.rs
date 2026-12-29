@@ -24,7 +24,7 @@ pub(crate) const FAMILY: &LazyLock<&str> = &SYSTEM_FAMILY;
 
 static SYSTEM_FAMILY: LazyLock<&str> = LazyLock::new(|| system_family().unwrap_or_default());
 
-/// How long a probe is reported out, so the link waits for it, as the GPUI shell waits.
+/// How long a probe is reported out, so the link waits for it.
 const PROBE_BUDGET: Duration = Duration::from_millis(250);
 
 /// One job for a preparation thread, answered with `T`.

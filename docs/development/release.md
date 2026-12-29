@@ -237,8 +237,8 @@ and, long-term, smaller than comparable desktop assistants) don't block packagin
 
 The first NativeShell build, before the size check, was 20,727,539 bytes to download and
 52,922,734 installed. Setup is one solid
-bzip2 block: on the last GPUI release
-measured that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
+bzip2 block: on the last release
+measured with the earlier shell that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
 install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
 license files are checked out with LF line endings (`.gitattributes`), so the installed
 count is the same on every checkout.
@@ -489,6 +489,10 @@ g3log (Unlicense), Pillow (HPND) and Stack Overflow and cppreference credits (CC
 3.0 and 4.0). Attribution doesn't settle the scope of share-alike. These asset decisions,
 Eigen's MPL-2.0, BSL-1.0 and Apache-2.0 WITH LLVM-exception for named native assets, and
 `nsis` for Setup's bzip2 compressor do not broaden crate policy.
+The MIT-0, Unlicense and SHA-256 public-domain entries apply only to the pinned
+llama.cpp b12774 Windows Vulkan archive. When a native binary pin changes, compare
+the new archive and pinned build sources against the shipped notices, including
+code compiled into the binaries rather than delivered as a separate file.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM.

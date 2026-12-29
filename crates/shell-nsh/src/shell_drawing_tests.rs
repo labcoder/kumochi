@@ -1193,7 +1193,7 @@ fn typing_panel_esc_uses_the_press_time_at_speech_expiry() {
 /// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
 /// the dropped scene's credit.
 ///
-/// Not a twin of the GPUI test: the real-brain fixture is Windows- and debug-only, so this models
+/// The real-brain fixture is Windows- and debug-only, so this models
 /// credit exhaustion as held commit bytes against a scripted speaker. An exhausted data pipe is
 /// not exercised.
 #[test]
@@ -5140,8 +5140,7 @@ fn hold_named_late(shell: &mut Shell, run: kumochi_protocol::message::RunId) {
     });
 }
 
-/// A hold's run named after its hold ended is stopped through the drawings, as the GPUI shell
-/// stops it: the scene it already shows is cut with `StopScenes`, never a bare `Stop`. Mutation:
+/// A hold's run named after its hold ended is stopped through the drawings: the scene it already shows is cut with `StopScenes`, never a bare `Stop`. Mutation:
 /// tell a hold run's owed stop directly.
 #[test]
 fn a_late_named_hold_run_s_stop_cuts_the_scene_it_shows() {

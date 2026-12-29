@@ -8,6 +8,10 @@ statically. The Windows CPU speech libraries also use the static C++ runtime.
 to code from the Visual C++ build tools and Windows SDK. Kumochi does not bundle the
 Visual C++ Redistributable.
 
+Setup and Uninstall use NSIS 3.13 and its bzip2 decompressor. Setup also carries the
+System and nsExec plug-ins (Zlib; nsExec credits Robert Rainwater, Nullsoft and Contributors).
+Their terms are in the `nsis` notice.
+
 ## NativeShell
 
 `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
@@ -149,35 +153,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## gpui-pre-windows 0.3.10 (`vendor/gpui-pre-windows/`)
-
-- Upstream: Zed's `gpui_windows` crate (github.com/zed-industries/zed, `crates/gpui_windows`),
-  published to crates.io as `gpui-pre-windows` 0.3.10, a snapshot of zed@08cbb88.
-- License: Apache-2.0. The full text is in `vendor/gpui-pre-windows/LICENSE-APACHE`.
-- Changes: Kumochi patches demand-driven frame wakes, hidden-window sizing, fast successful vsync
-  waits, and primary work-area snapshots. Each modified file says so in its first line; the changes
-  are described in [docs/development/gpui-patch.md](docs/development/gpui-patch.md).
-
-## gpui-pre-macos 0.3.10 (`vendor/gpui-pre-macos/`)
-
-- Upstream: Zed's `gpui_macos` crate (github.com/zed-industries/zed, `crates/gpui_macos`),
-  published as `gpui-pre-macos` 0.3.10, snapshot `08cbb88a152c3751a43e853425a70e9f631a5918`.
-- License: Apache-2.0; unchanged text at `vendor/gpui-pre-macos/LICENSE-APACHE`.
-  Copyright/source notices are preserved; the published package supplied no NOTICE file.
-- Changes: an opt-in GPUI-owned termination delegate and reply token. `src/platform.rs`
-  and `src/gpui_macos.rs` are marked modified; `src/platform/termination.rs` and its tests
-  are added under Apache-2.0. No renderer/core/Kit change or caller activation.
-  Provenance, re-vendoring and limits: [docs/development/gpui-patch.md](docs/development/gpui-patch.md).
-
-## Retained wrapped-label painting
-
-`crates/shell/src/presence/overlay.rs` adapts the glyph traversal, aligned row origins and
-paint bounds from `gpui-pre` 0.3.10's `src/text_system/line.rs` (Zed GPUI,
-https://github.com/zed-industries/zed), licensed Apache-2.0. The adaptation uses its public
-layout/glyph APIs with one current color and no underline, strikethrough or background runs;
-hard lines continue to use GPUI's public layout painter. No dependency source is modified.
-The full Apache-2.0 license is included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
-
 ## Mac plain Esc hot key
 
 `crates/shell-core/src/platform/macos/escape.rs` adapts the Carbon hot-key declarations, the
@@ -186,7 +161,7 @@ handler's installation and the press handler from NativeShell's
 `9a8afffa70042b74600217e0862ae7e364635e61` (https://github.com/longbridge/nsh), licensed
 Apache-2.0. The adaptation holds one exclusive plain Esc with a serial per hold and drops stale
 presses; it takes no shortcut parsing or keyboard-layout code. The full Apache-2.0 license is
-included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+included at `vendor/nsh-platform-macos/LICENSE-APACHE`.
 
 Copyright 2026 Longbridge <https://longbridge.com>
 
@@ -293,6 +268,10 @@ the user installs it:
 - **LLVM OpenMP** (`libomp.dll`), Apache-2.0 WITH LLVM-exception, under the archive's
   `LICENSE-LLVM-OpenMP`.
 
+The same download contains stb_image, llamafile, YaRN, rotate-bits and Vulkan headers under MIT,
+miniaudio under MIT-0, subprocess.h under the Unlicense and a public-domain SHA-256 implementation.
+Their credits and terms are in the [llama-cpp-vulkan notice](assets/licenses/llama-cpp-vulkan.txt).
+
 The audit behind both lists is in [docs/development/voice-natives.md](docs/development/voice-natives.md).
 
 ## Unicode text validation ranges
@@ -345,7 +324,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 
-# Bundled assets
+# Packaged and optional-download assets
 
 ## parakeet
 
@@ -9822,7 +9801,7 @@ END OF TERMS AND CONDITIONS
 
 ## llama-cpp-vulkan
 
-License: MIT AND Apache-2.0 WITH LLVM-exception
+License: MIT AND Apache-2.0 WITH LLVM-exception AND MIT-0 AND Unlicense AND LicenseRef-Igor-Pavlov-SHA256-Public-Domain
 Source: https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip
 
 llama.cpp b12774 and ggml by the ggml authors, MIT, and the LLVM OpenMP runtime (libomp.dll),
@@ -9832,6 +9811,109 @@ Twenty libraries from the release's Windows Vulkan x64 archive are extracted unc
 the user installs the GPU voice: mtmd, llama, ggml, ggml-base, ggml-vulkan, the fourteen
 ggml-cpu variants and libomp. The LLVM OpenMP license below is the LICENSE-LLVM-OpenMP file in
 that archive.
+
+Code inside the DLLs, without separate files in the download
+
+The following components use the MIT license reproduced after their credits:
+
+- stb_image 2.32, compiled into mtmd.dll. The header offers MIT or a public-domain
+  dedication; this notice retains its MIT terms.
+  Copyright (c) 2017 Sean Barrett
+  https://github.com/nothings/stb/blob/9f755b604db3492df2cbeb39bf84b81e3e3932e3/stb_image.h
+- llamafile matrix multiplication in the ggml CPU backend, as vendored in b12774.
+  Copyright 2024 Mozilla Foundation
+  https://github.com/ggml-org/llama.cpp/blob/b12774/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+- YaRN rotary embedding code in the ggml CPU backend, as credited by b12774.
+  Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng
+  https://github.com/ggml-org/llama.cpp/blob/b12774/ggml/src/ggml-cpu/ops.cpp
+  https://github.com/jquesnelle/yarn/blob/995db5b575e75230b3384d658f8b944c9662f775/LICENSE
+- rotate-bits.h, used by the image helper's vendored SHA-256 code in mtmd.dll.
+  Copyright (c) 2021 William Casarin <jb55@jb55.com>
+  https://github.com/jb55/rotate-bits.h/blob/27e784942f67db44abf2115c6638e735b579acd1/LICENSE.md
+- Vulkan-Hpp and Vulkan C headers, Vulkan SDK 1.4.357.0, used in ggml-vulkan.dll.
+  The headers offer Apache-2.0 or MIT; this notice retains their MIT terms.
+  Copyright 2015-2026 The Khronos Group Inc. (header notices)
+  Copyright (c) 2015-2023 The Khronos Group Inc. (MIT license file)
+  https://github.com/KhronosGroup/Vulkan-Headers/tree/vulkan-sdk-1.4.357.0/include/vulkan
+  https://github.com/KhronosGroup/Vulkan-Headers/blob/vulkan-sdk-1.4.357.0/LICENSES/MIT.txt
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+miniaudio v0.11.26, compiled into mtmd.dll. The header offers a choice of
+public domain or MIT-0. The MIT-0 alternative is reproduced here.
+https://github.com/mackron/miniaudio/blob/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6/miniaudio.h
+
+ALTERNATIVE 2 - MIT No Attribution
+
+Copyright 2026 David Reid
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+sheredom/subprocess.h, compiled into the video adapter in mtmd.dll. FFmpeg
+itself is not part of the download's installed files.
+https://github.com/sheredom/subprocess.h/blob/0dccaa9aa176dd6d7ef8afeca3c18d6e80a32795/subprocess.h
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+
+SHA-256 code used by the image helper in mtmd.dll, as vendored in b12774:
+https://github.com/jb55/sha256.c/blob/5e637272c13f200872d55ff579f7e2ab6c3f252f/sha256.c
+
+2010-06-11 : Igor Pavlov : Public domain
+This code is based on public domain code from Wei Dai's Crypto++ library.
 MIT License
 
 Copyright (c) 2023-2026 The ggml authors

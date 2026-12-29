@@ -1,6 +1,6 @@
 //! The screen watch's Windows sources: what may have changed the screen since a hold's
 //! release. Each sets one of the watch's bits and wakes the UI for it: from this thread's half
-//! only when it sets a bit that was clear, and at most once per trigger class (one in GPUI, or
+//! only when it sets a bit that was clear, and at most once per trigger class (one, or
 //! one click and one wheel under `KeepShownMarksOnClick`) from the mouse thread for each arm.
 //! Which bit an event sets is the shared rule's (`platform/screen_watch/rule.rs`); this module
 //! reads what Windows knows and hands it over.

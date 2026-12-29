@@ -5,15 +5,12 @@ the lock and log, links to its brain and draws the dock, the panel, the window, 
 
 It is the app that ships on Windows: `cargo xtask package-windows` builds it and installs it as
 `kumochi.exe` ([release builds](release.md#windows-installer)), and the third-party notices start from
-it and the brain. This crate's own binary is `kumochi-nsh`, so it can share a target folder with the
-GPUI shell in `crates/shell`, which no longer ships and stays in the workspace until it is removed.
-This crate is a default member: at the workspace root, a plain `cargo build` or `cargo test` includes it
-and leaves the GPUI shell out.
+it and the brain. This crate's own binary is `kumochi-nsh`.
+It is the workspace's only shell, and a plain `cargo build` or `cargo test` at the root includes it.
 
 CI checks this crate in its own steps and leaves it out of the shared gates with
 `--exclude kumochi-shell-nsh`. Cargo unifies features across every package one command
-selects, so the other crates are also checked without NativeShell's feature requests. A local
-`--workspace` command still selects both shells and unifies their features.
+selects, so the other crates are also checked without NativeShell's feature requests.
 
 On Windows it runs with any identity. On the Mac a Dev or Release build starts ([The Mac](#the-mac));
 everywhere else, and for a Mac Gate build, it exits with code 69 (unsupported) before it does
@@ -47,8 +44,7 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 On Windows, `main` goes in this order:
 
 1. It reads the flags and keeps the result.
-2. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
-   start-up. It admits the lock's folder and name, which can create the product folders; a
+2. `Os::start` calls `kumochi_shell_core::startup::start`. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. When the refused
    folder is the data folder itself, a link or one others may change, Windows' own box says the
    peek's line for it first ("Check the permissions of" or "can't use a linked folder:" and the
@@ -409,10 +405,8 @@ from the root's mount, while the link is still starting.
   lease, taken at a proven neutral, as on Windows.
 - **Every other role** answers dormant (below).
 
-**One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
-two shells will own the same session. For the same edition, data folder and session, once
-start-up succeeds, they exclude each other (whichever starts second exits 0), and they write one
-daily log file.
+**One lock and one log.** It uses `SHELL_LOCK` and `SHELL_LOG`. For the same edition, data folder and
+session, once start-up succeeds, only one shell runs: a second one exits 0.
 
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
 `quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
@@ -1198,13 +1192,13 @@ The Settings section never opens a capture stream. A hold and Welcome's check op
 ## The link and the pump
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
-link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
+link with `link::prepare` and `LinkStart::spawn`, on its own
 threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
 `Conducted` where the host speaks replies (`Host::VOICE_MODELS`) and the shell draws,
 otherwise `Plain`. On a `Conducted` pair a speech-start drawing step waits for its
 sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
-step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
-speech packets, retirement and cancellation. The drawing owner's
+step, so narrated speech would end its pair. Output registration, speech packets,
+retirement and cancellation are shell-core's. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -1239,7 +1233,7 @@ tested without the framework. What it does with each event:
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
   draws on is refused once with `SceneFailed` through `send_control`. A stale generation earns
   nothing. If the mailbox refuses a refusal, the shell seals the session at once, forgets it and
-  ends it with `LinkHandle::end` on NativeShell's blocking pool, as the GPUI shell does; the link
+  ends it with `LinkHandle::end` on NativeShell's blocking pool; the link
   then reconnects.
 - **`ModelChoice`** goes to `Runs`' by-id tracker ([ipc](ipc.md)) first thing in `chat_heard`,
   before any of its early returns, and only from the open pair's generation, because request
@@ -1352,12 +1346,12 @@ flowchart LR
   first state cuts only its own scenes, not a queued successor. After the stop and
   watch updates, `registered` resumes it only on the same open session. The session earns
   only what the presenter credits. `ended` forgets the session and its drawings without
-  ending it (`owner::forget_scene_connection`). `connected` and `ended` then redraw, as the GPUI
-  shell does after every link change, so the host follows a presenter the change emptied.
+  ending it (`owner::forget_scene_connection`). `connected` and `ended` then
+  redraw, so the host follows a presenter the change emptied.
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
   a control the mailbox refuses on an open session seals it (`Session::close`) and asks the root
   for one `Act::End`, and the owner then forgets the session. `tell`, a stop whose local effect
-  already happened, goes through `send_stop` too, as the GPUI shell's does. What each stop came
+  already happened, goes through `send_stop` too. What each stop came
   to goes to the pump's speaker stops (The hold owner, below). Credit is granted only when it's more than zero.
 - **Cuts.** The owner cuts once for a batch that cleared or stopped a scene or failed a scene or a
   step, and again when it forgets a connection. A `ConsumptionReady` re-enters the batch, so one
@@ -1406,15 +1400,13 @@ flowchart LR
   deadlines, including a secondary release waiting on primary admission without frozen ink,
   don't acquire a guard by themselves.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
-  shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
+  shell-core's shared policy (`presence::stage::machine::settle`), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
   with the peek's card, Kumo's square above the card, and the docked panel's rectangle while the
   overlay draws an open panel's glass. A shown drawing keeps its stage while it still fits, so a
   panel closing doesn't move it. A drag preview moves nothing, and `DockPlaced(None)` keeps the
-  last stage. As in the GPUI shell, a frame of the current session places first, so a new drawing
+  last stage. A frame of the current session places first, so a new drawing
   takes the best stage, and `connected` forgets the last stage, so recovered drawings take it too.
-  The GPUI shell also places when onboarding, settings, threads or typing open and on a
-  drawing-only Esc; those come with this shell's owners for them.
 - **Scale.** The stage is in logical pixels of the primary work area at the dock's scale; the host
   covers the primary monitor and maps logical to physical at its own `Opened.scale`. A display or
   DPI change reaches both apart: the dock's next pass settles at the new scale, which drops a kept
@@ -1517,7 +1509,7 @@ flowchart LR
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
   run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
-  cancelled input's newly named run is stopped through `named_run_stop`, as in the GPUI shell.
+  cancelled input's newly named run is stopped through `named_run_stop`.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question. It
   stands in for a hold: once its pair admits turns, `ask_fixture` wakes the stage as a hold's
   start does and sends the question once the stage has reported `Warmed` (or stopped, so a
@@ -1711,8 +1703,8 @@ even if its bounds did not move, so the next move after settlement can reopen th
 The hit region never widens
 to cover another app, and the gesture neither installs a global hook nor uses the screen watch.
 
-The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
-as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
+The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`:
+a settings event goes through `receive_and_replay_dock`, which also sends a
 position picked while offline, and an error on the current connection through `link_error`, which
 puts back a refused save. Either way the pump wants `dock_position_choice`, so a snapshot older
 than a save still out doesn't move the dock back. The pump hands it to
@@ -1795,7 +1787,7 @@ owner's `VoiceLevel`, the pending hold's or else Welcome's microphone check's, o
 and a fresh silent one once neither holds the gate, so an ended hold or check leaves Listening's
 light at 0 even before its own level clears.
 Kumo is Speaking while the output presents a reply on the
-open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
+open pair: each turn reads the output's speech lease (`Shell::read_speech`) by one
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
 again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
 [expression](reply-mood.md) comes from `kumo_reply_expression`. The lease's end isn't told as
@@ -2654,7 +2646,7 @@ Markdown's marks, so a long answer isn't parsed a second time on the UI thread f
 (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
 leaves a row alone doesn't rebuild its text view.
 
-The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
+The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell and brain
 task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
 Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
@@ -3161,8 +3153,8 @@ answer), or with `TYPED_SCREEN` off.
   its late commits are cancelled too. Later turns keep their words, and new holds, waiting
   sends and covers stay. Esc keeps its own order and stops whatever moves.
 - **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
-  Kumo speaks, or a question waits, the pump asks the dock's keys to hold plain Esc system-wide,
-  as D1 does. A question waits (`Shell::question_waits`) from its keys coming up until its answer
+  Kumo speaks, or a question waits, the pump asks the dock's keys to hold plain Esc system-wide.
+  A question waits (`Shell::question_waits`) from its keys coming up until its answer
   begins or it ends any other way; while they are down, its own talk Esc ends it. The pump reads
   this from the hold at each settle and stores nothing, so every end gives Esc back, and a press
   gives it back in its own turn without waiting for the brain. A hung brain that keeps its
@@ -3177,8 +3169,8 @@ answer), or with `TYPED_SCREEN` off.
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
   is logged and tried again on the next change. The lease itself (its two holders, a drag that
   arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
-  conformance tests that run on every system; each system supplies only the registration. Unlike
-  D1, a drawing holds Esc only while another app is in front (OSC-1486): while a Kumochi window
+  conformance tests that run on every system; each system supplies only the registration. A
+  drawing holds Esc only while another app is in front (OSC-1486): while a Kumochi window
   that can activate is in front, the lease gives the registration back, so that window's own Esc
   comes first (an IME composition, a shortcut capture, a dialog's Cancel, the tray menu's owned
   popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
@@ -3225,8 +3217,7 @@ answer), or with `TYPED_SCREEN` off.
   rebuild to the proxy, outside the dispatcher it disarms. shortcut: input that clears with no
   later key delivery, or never clears, keeps the old keys until the next delivery, ask, front
   change or drag end.
-- **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
-  NativeShell has no status panel, so the peek offers it. The lease tells each change of the
+- **Esc that isn't held.** When the system refuses the held Esc, the peek offers Stop. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing, speech or
   a waiting question wants Esc and it isn't held, because its last answer was a refusal or it
   can't be held (`Role::Escape` unwired, or `KeysLost` where plain Esc is the keys' own), the
@@ -3296,7 +3287,9 @@ answer), or with `TYPED_SCREEN` off.
   by its id; a mounted line updates as soon as its catalog arrives.
 - **The screenshot line.** `Chat::default_sees` runs wherever the shell takes in a change to the screen
   offer (`screen_sync`) and tells both of the pump's `Threads` whether the default model takes a
-  hold's picture, by the rules in [presence.md](presence.md#the-line-and-hit-testing) (Screen note).
+  hold's picture. The first answer after start-up says nothing. A changed one leaves a centred, muted
+  line after the newest message of the chat on screen, once that chat's first page has landed. The line
+  is never stored: a newer one replaces it, and a restart forgets it.
   Only an answer about the default counts: one about a chat's own model, which this shell also asks
   for, would make moving between chats look like a change. A shell whose holds can't carry a
   picture, from the start or since its screen watch or keys were lost for good
@@ -3643,8 +3636,7 @@ host shows the warning, so `voice::owner` keeps the working task in the ticket a
 with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
 "Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
 the hold first, and the task stops only when the brain admits the hold's words. When the system
-refuses Esc, a waiting question's Stop button takes that line's place ([Esc that isn't held](#the-message-box)). The GPUI shell
-sets `warns: false` and keeps refusing such a hold.
+refuses Esc, a waiting question's Stop button takes that line's place ([Esc that isn't held](#the-message-box)).
 
 `Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
 brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
@@ -4279,7 +4271,7 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
   `marks_changed` comes first, whatever the display reads now;
 - `marks_ended` after any link event that let `Runs::take_ended` give a run, whose terminal state
   and `RunEnd` are both in: its shown marks go 60 seconds later, and the watchdog is armed for
-  that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
+  that limit. The pump's due timer ticks the presenter at the
   timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
   before;
 - `marks_off` when the current pair's `ScreenHolds` first says the setting was turned off
@@ -4423,7 +4415,7 @@ talk keys, so an empty `held` can only end the watch sooner, and typing into the
 ## The dock's keys
 
 The dock's proxy also carries the hold keys (`Role::Keys`) through core's dispatcher
-(`platform::keys::dispatch`), the GPUI shell's. `platform/windows/keys.rs` owns them on the UI
+(`platform::keys::dispatch`). `platform/windows/keys.rs` owns them on the UI
 thread:
 
 - `KeysUi`, one per dock, is made before the dock's proxy and reads its messages before the tray
@@ -4447,7 +4439,7 @@ thread:
   `Hold::hear`; its holds take no talk Esc.
   Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
-  Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
+  Esc, then the open. A hold is admitted on the link's generation, when
   `can_start_voice_gesture` allows it, and with both presses queued after the link's voice was
   ready.
 - A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
@@ -4457,7 +4449,7 @@ thread:
   with its key-down and its end, and the keys' role is told `Recognized`. A generation its hold
   never claimed retires as its keys go up or cancel, so the next hold arms before the pump's turn.
   A hold recognized while the last one's microphone still joins arms none and takes no Esc: the
-  owner hears it unarmed and shows the unarmed notice, as in the GPUI shell.
+  owner hears it unarmed and shows the unarmed notice.
   `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
   its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
   release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
@@ -4505,7 +4497,7 @@ sequenceDiagram
 
 ## The hold owner
 
-The pump owns the hold (`shell/hold.rs`): shell-core's `voice::owner::Owner`, the GPUI shell's,
+The pump owns the hold (`shell/hold.rs`): shell-core's `voice::owner::Owner`,
 over the pump's link and connection and the chat's runs. It hears the keys' `Hold` steps, the
 brain's `VoiceHold` status, run states, a lost link, Esc and quit in the pump's order, and
 applies each call's steps at once.
@@ -4741,7 +4733,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
 and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the
 panel and the pop-out, which share Privacy's "Your data" group.
-The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
+The same host opens the narrower [Welcome window](onboarding.md#welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Entering either name step selects the whole name once, so typing replaces it.
 
@@ -4909,7 +4901,7 @@ Native focus and announcements, scaled text and reduced motion remain desk check
 NativeShell can keep running without the root that runs the link and the quit: if the engine
 thread can't start, it only logs that and keeps a hidden window with no root, and a window or
 UI-thread failure waits on a message box for a person. Either way a hidden process would keep the
-session's lock, and the GPUI shell of that edition couldn't start. So right after taking the lock,
+session's lock, and no other shell of that edition could start. So right after taking the lock,
 before even its first log line (a log write can block), `main` starts a thread of its own that
 waits on a channel with a timeout and then exits 124. It's armed in every case but one, a shell
 whose tray shows Retry, which the user can always quit from:

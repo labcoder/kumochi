@@ -107,7 +107,7 @@ impl Shaper {
             .filter(|family| !family.is_empty())
     }
 
-    /// The size `text` takes at `size` logical pixels, as GPUI measures: lines of ascent plus
+    /// The size `text` takes at `size` logical pixels: lines of ascent plus
     /// descent, as wide as the widest line unwrapped but no wider than `wrap`, breaking within a
     /// word only when it can't fit a line.
     pub(crate) fn measure(
@@ -213,8 +213,8 @@ impl Shaper {
         ascent * size + descent * size
     }
 
-    /// Whether the system's fallback maps a font to every character of `text` in `weight`, as
-    /// GPUI's shaping finds a glyph for each; a layout would draw a missing one without saying so.
+    /// Whether the system's fallback maps a font to every character of `text` in `weight`;
+    /// a layout would draw a missing one without saying so.
     /// An empty text has no glyph, so it isn't covered.
     pub(crate) fn covers(&self, text: &[u16], weight: Weight) -> bool {
         let Ok(length) = u32::try_from(text.len()) else {

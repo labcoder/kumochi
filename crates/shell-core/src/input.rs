@@ -67,8 +67,6 @@ pub enum Event {
     },
     /// The native one-shot timer for the gesture's deadline.
     Deadline,
-    /// GPUI's timer for the same deadline, which a busy native queue can't starve.
-    Scheduled,
     Reset,
     Escape,
 }
@@ -382,16 +380,10 @@ mod tests {
             key: Key::ChordFirst,
             edge: Edge::Down,
         };
-        let events = [
-            Event::Reset,
-            Event::Escape,
-            Event::Deadline,
-            Event::Scheduled,
-            chord,
-        ];
+        let events = [Event::Reset, Event::Escape, Event::Deadline, chord];
         assert_eq!(
             events.map(Event::breaks_continuity),
-            [true, true, false, false, false]
+            [true, true, false, false]
         );
     }
 

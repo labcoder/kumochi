@@ -363,7 +363,7 @@ impl Presenter {
         }
         // Consume any NativeShell click that arrived after the turn's precheck before first-mark
         // acceptance can transition `Expecting` to `Showing`. Ordinary `CHANGED_BIT` stays on the
-        // existing wake/precheck path so wheel and GPUI semantics are unchanged. Do not clear
+        // existing wake/precheck path so wheel semantics are unchanged. Do not clear
         // screens before `scene` settles so an unaccepted `scene` emits `SceneSkipped` rather than
         // `ClearScene`, and `drain()` is not re-entered.
         let invalidated = self.listening && self.take_watch_click();

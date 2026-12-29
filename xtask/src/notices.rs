@@ -35,7 +35,7 @@ const MAC_NATIVE_FILES: [NativeFile; 2] = [mac_arm64::SHERPA, mac_arm64::ORT];
 /// The release archive [`MAC_NATIVE_FILES`] come from, which nothing downloads.
 const MAC_NATIVE_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2";
 
-/// The inventory row of the NSIS code Setup carries: its stub, System plug-in and bzip2 decompressor.
+/// The inventory row for Setup's NSIS stubs, plug-ins and bzip2 decompressor.
 const INSTALLER: &str = "installer:nsis-bzip2";
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
@@ -51,7 +51,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let packages = graph::packages(root)?;
     sources::check_exclusions(&packages)?;
     let mut output = fs::read_to_string(root.join("THIRD-PARTY-NOTICES.md"))?.replace("\r\n", "\n");
-    output.push_str("\n\n# Bundled assets\n");
+    output.push_str("\n\n# Packaged and optional-download assets\n");
     output.push_str(&assets(root, &policy)?);
     output.push_str(&rust_runtime(root)?);
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
@@ -154,7 +154,8 @@ fn assets(root: &Path, policy: &Policy) -> Result<String> {
         let name = field("name")?;
         let license = field("license")?;
         let source = field("source")?;
-        policy.asset(name, license)?;
+        let archive = (source == GPU_NATIVE_ARCHIVE.url).then_some(GPU_NATIVE_ARCHIVE.sha256);
+        policy.asset(name, license, archive)?;
         ensure!(
             source.starts_with("https://"),
             "asset source must be an HTTPS provenance URL"
@@ -284,10 +285,10 @@ mod tests {
             assert!(license.split(" AND ").any(|term| term == id), "{id}");
             if id != "Unicode-3.0" {
                 for other in ["voice-native-runtime-mac", "parakeet", "other"] {
-                    assert!(policy.asset(other, id).is_err(), "{other}: {id}");
+                    assert!(policy.asset(other, id, None).is_err(), "{other}: {id}");
                 }
                 assert_eq!(
-                    policy.asset("llama-cpp-vulkan", id).is_ok(),
+                    policy.asset("llama-cpp-vulkan", id, None).is_ok(),
                     id == "Apache-2.0 WITH LLVM-exception",
                     "{id}"
                 );
@@ -316,6 +317,45 @@ mod tests {
                 speech.contains(text.replace("\r\n", "\n").trim_end()),
                 "{file}"
             );
+        }
+    }
+
+    #[test]
+    fn the_vulkan_downloads_nested_exceptions_require_the_reviewed_archive() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let policy = Policy::read(root).unwrap();
+        let output = assets(root, &policy).unwrap();
+        let gpu = output
+            .split_once("\n## llama-cpp-vulkan\n")
+            .unwrap()
+            .1
+            .split_once("\n## nsis\n")
+            .unwrap()
+            .0;
+        for grant in [
+            "MIT-0",
+            "Unlicense",
+            "LicenseRef-Igor-Pavlov-SHA256-Public-Domain",
+        ] {
+            assert!(
+                gpu.lines()
+                    .any(|line| line.starts_with("License: ") && line.contains(grant))
+            );
+            assert!(
+                policy
+                    .asset("llama-cpp-vulkan", grant, Some(GPU_NATIVE_ARCHIVE.sha256))
+                    .is_ok()
+            );
+            for (name, archive) in [
+                ("llama-cpp-vulkan", None),
+                ("llama-cpp-vulkan", Some("changed")),
+                ("other", Some(GPU_NATIVE_ARCHIVE.sha256)),
+            ] {
+                assert!(
+                    policy.asset(name, grant, archive).is_err(),
+                    "{name}: {grant}"
+                );
+            }
         }
     }
 

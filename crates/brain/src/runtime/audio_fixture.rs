@@ -18,7 +18,6 @@ use crate::connections::http_client::HttpError;
 use crate::connections::oauth::{LaunchError, LaunchTarget, Launcher};
 use crate::connections::vault::Vault;
 use crate::engines::fixture::Fixture;
-use crate::engines::responses::replay::Turns;
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
 use crate::store::Store;
 use crate::voice::download::{DownloadError, Fetch, Progress};
@@ -115,6 +114,10 @@ impl Engine for Tone {
 
 /// Observations and barriers for one synthetic, same-process Brain peer.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag picks one part of the offline fixture"
+)]
 pub struct AudioProbe {
     text_only: bool,
     hold: bool,
@@ -123,7 +126,7 @@ pub struct AudioProbe {
     narrated: bool,
     initial_credit: Option<u32>,
     replacement_chain: Option<Arc<Notify>>,
-    changing_turns: Option<Turns>,
+    stopped_replacement: bool,
     pub(super) replacement_queued: AtomicBool,
     hold_after_prefix: AtomicBool,
     scene_revoke: Mutex<SceneRevoke>,
@@ -179,13 +182,6 @@ impl AudioProbe {
         }
     }
 
-    pub(crate) fn speaking_hold() -> Self {
-        Self {
-            hold: true,
-            ..Self::default()
-        }
-    }
-
     /// Number of synthetic utterances the offline recognizer actually decoded.
     #[must_use]
     pub fn decoded(&self) -> u32 {
@@ -225,14 +221,7 @@ impl AudioProbe {
 
     pub(crate) fn stopped_replacement() -> Self {
         Self {
-            changing_turns: Some(Turns::StoppedReplacement),
-            ..Self::narrated()
-        }
-    }
-
-    pub(crate) fn authored_then_narrated() -> Self {
-        Self {
-            changing_turns: Some(Turns::AuthoredThenNarrated),
+            stopped_replacement: true,
             ..Self::narrated()
         }
     }
@@ -282,7 +271,7 @@ impl AudioProbe {
             self.scene_revoke.lock().expect("scene probe").prefix = Some(scene);
             self.hold_after_prefix.store(false, Ordering::Release);
         }
-        if matches!(self.changing_turns, Some(Turns::StoppedReplacement))
+        if self.stopped_replacement
             && let Ok(DataToShell::SegmentQueued {
                 run,
                 step: Some(step),
@@ -726,8 +715,11 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
     .expect("start offline accounts");
     let engine = if narrated {
         Selected::DrawReplay(Box::new(
-            if let Some(turns) = probe.as_ref().and_then(|probe| probe.changing_turns) {
-                crate::engines::responses::replay::Replay::changing_turns(turns)
+            if probe
+                .as_ref()
+                .is_some_and(|probe| probe.stopped_replacement)
+            {
+                crate::engines::responses::replay::Replay::stopped_replacement()
             } else if let Some(hold) = probe
                 .as_ref()
                 .and_then(|probe| probe.replacement_chain.clone())

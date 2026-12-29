@@ -435,7 +435,7 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
         (
             Save::HoldToTalk(false),
             SettingsOp::SetHoldToTalk(false),
-            Some(AfterSave::FollowAndCancelVoice),
+            None,
         ),
         (Save::TalkBack(true), SettingsOp::SetTalkBack(true), None),
         (
@@ -448,11 +448,7 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
             SettingsOp::SetSttUnload(SttUnload::After15Min),
             None,
         ),
-        (
-            Save::Voice(reload),
-            SettingsOp::LoadSpeechInput,
-            Some(AfterSave::CancelVoice),
-        ),
+        (Save::Voice(reload), SettingsOp::LoadSpeechInput, None),
     ] {
         assert_eq!(
             state.apply_save(save, Some((&link, &first))),

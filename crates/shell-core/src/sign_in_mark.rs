@@ -1,5 +1,5 @@
 //! A sign-in one surface asked for, until it ends: what a dismissal of that surface owes the
-//! brain. One mark per connection; plain state, with no GPUI and no transport.
+//! brain. One mark per connection; plain state, with no window and no transport.
 
 /// What an accepted view shows of the sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

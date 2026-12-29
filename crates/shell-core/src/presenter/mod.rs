@@ -1,6 +1,6 @@
 //! The shell's v1 scene mirror, and the scheduler that prepares its steps off the UI thread.
 //!
-//! Plain state with no GPUI and no clock: every call takes `now`, returns [`Effect`]s to run in
+//! Plain state with no UI framework and no clock: every call takes `now`, returns [`Effect`]s to run in
 //! order, and an [`Err`] of [`Broken`] ends the connection. Jobs run on a background executor,
 //! and every [`Completion`] comes back through [`Presenter::completed`], stale ones included.
 //!

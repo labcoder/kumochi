@@ -4,11 +4,10 @@ use kumochi_protocol::message::{
     AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, DockWidth, ErrorKey,
     KumoRate, KumoStyle, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
 };
-use kumochi_protocol::voice::VoicePart;
 
 use super::{
     Field, LocalPress, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update,
-    VoiceAction, VoiceIntent,
+    VoiceIntent,
 };
 use crate::link::{LinkHandle, Session, output::Denied};
 use crate::strings::Text;
@@ -73,8 +72,6 @@ pub enum BeforeSave {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterSave {
-    CancelVoice,
-    FollowAndCancelVoice,
     RefreshScreenOffer { clear_marks: bool },
     SyncTaskbar,
 }
@@ -105,7 +102,7 @@ fn send(pair: Pair<'_>, op: SettingsOp) -> bool {
 
 impl Settings {
     pub fn apply_save(&mut self, save: Save, pair: Pair<'_>) -> SaveOutcome {
-        use AfterSave::{CancelVoice, FollowAndCancelVoice, RefreshScreenOffer, SyncTaskbar};
+        use AfterSave::{RefreshScreenOffer, SyncTaskbar};
 
         let send = |op| send(pair, op);
         let rename = matches!(save, Save::RenameAssistant(_));
@@ -129,11 +126,7 @@ impl Settings {
                     after: queued.then_some(SyncTaskbar),
                 };
             }
-            Save::HoldToTalk(on) => {
-                let queued = self.send_hold_to_talk(on, send);
-                after = (queued && !on).then_some(FollowAndCancelVoice);
-                queued
-            }
+            Save::HoldToTalk(on) => self.send_hold_to_talk(on, send),
             Save::TalkBack(on) => self.send_talk_back(on, || {
                 pair.map_or(Err(Denied::Stale), |(link, session)| {
                     link.send_talk_back(session, on)
@@ -160,19 +153,7 @@ impl Settings {
                 })
             }),
             Save::Voice(intent) => {
-                let queued = self.send_voice_setup(
-                    intent,
-                    pair.map(|(_, session)| session.generation()),
-                    send,
-                );
-                let changes_input = if intent.action == VoiceAction::Cancel {
-                    self.voice_setup_intent(VoicePart::SpeechInput)
-                        .is_some_and(|input| input.action == VoiceAction::Cancel)
-                } else {
-                    intent.part == VoicePart::SpeechInput
-                };
-                after = (queued && changes_input).then_some(CancelVoice);
-                queued
+                self.send_voice_setup(intent, pair.map(|(_, session)| session.generation()), send)
             }
         };
         SaveOutcome {

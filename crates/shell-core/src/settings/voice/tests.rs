@@ -642,9 +642,9 @@ fn spoken_replies_setup_tracks_its_own_status_and_needs_an_explicit_request() {
 }
 
 #[test]
-fn only_current_queued_cancel_that_affects_input_requests_local_input_revocation() {
+fn a_voice_cancel_is_queued_only_on_the_current_pair() {
     use crate::link::{LinkHandle, Session};
-    use crate::settings::{AfterSave, Save};
+    use crate::settings::Save;
     use kumochi_protocol::message::{ControlToBrain, Incarnation};
     use kumochi_protocol::voice::VoicePart::SpokenReplies;
 
@@ -652,10 +652,10 @@ fn only_current_queued_cancel_that_affects_input_requests_local_input_revocation
     let controls = link.record_controls();
     let old_session = Session::detached(6, Incarnation(1));
     let session = Session::detached(7, Incarnation(1));
-    for (input, current, expected) in [
-        (PartState::Ready, &session, None),
-        (PartState::Loading, &old_session, None),
-        (PartState::Loading, &session, Some(AfterSave::CancelVoice)),
+    for (input, current) in [
+        (PartState::Ready, &session),
+        (PartState::Loading, &old_session),
+        (PartState::Loading, &session),
     ] {
         let mut state = connected();
         assert!(state.receive_voice(
@@ -673,7 +673,7 @@ fn only_current_queued_cancel_that_affects_input_requests_local_input_revocation
         let result = state.apply_save(save, Some((&link, current)));
         let queued = current.generation() == 7;
         assert_eq!(result.result, Ok(queued));
-        assert_eq!(result.after, expected);
+        assert_eq!(result.after, None);
         if queued {
             assert_eq!(
                 controls.try_recv(),

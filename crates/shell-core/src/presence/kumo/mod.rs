@@ -8,32 +8,20 @@ use crate::strings::Text;
 use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
 
-mod coverage;
 mod expression;
 mod frame;
 mod lift;
-mod look;
 mod math;
-mod neck;
-mod pull;
-mod raster;
-mod shape;
 pub mod task;
 pub mod trail;
 
 #[cfg(test)]
 mod presenter_tests;
 
-pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
 pub use frame::{Eye, FrameState};
 pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH, SWING};
-pub use look::Look;
 pub use math::{Rect, Vec2, v2};
-pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, SNAP_LEN};
-pub use pull::{CARRY_WIDTH, Pull};
-pub use raster::{Renderer, SizeMismatch};
-pub use shape::Silhouette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Voice {

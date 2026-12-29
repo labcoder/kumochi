@@ -1,6 +1,6 @@
 //! The runs as the shell shows them: which one is moving, which turns Esc has cancelled before
 //! their run was named, which runs it has fenced off, and the newest one's answer. Their steps
-//! go to the [`Drawing`]. Plain state, no GPUI, so every rule is unit-tested.
+//! go to the [`Drawing`]. Plain state, so every rule is unit-tested.
 //!
 //! The fence is checked when a message is applied, not when it's received (architecture v1
 //! §3.3), so messages already queued in the shell when Esc fences their run are dropped too.
@@ -139,7 +139,7 @@ const UNPROVEN: [ErrorKey; 4] = [
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
-/// the GPUI shell, which goes at cut-over (OSC-874), has only these.
+/// a turn sent without a claim has only these.
 const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::ConfigUnreadable,
     ErrorKey::LocalOff,
@@ -1528,8 +1528,6 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
-        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }

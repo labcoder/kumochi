@@ -398,15 +398,6 @@ stateDiagram-v2
   - after a disconnect or Quit, the point is the last one received;
   - a failed write leaves NULL too, and nothing answers it.
 
-The authenticated Plain/Esc test drives the fake device while Presence takes run and drawing
-events. A test-only witness on that exact route tells the test when the worker settles 480
-contiguous source samples. After real Brain data credit exhaustion, a final identifiable
-48-sample block must also settle before the pump hands over the device. Zero-length callbacks
-keep the device live without advancing source while the worker settles the last anchor.
-Presence presses Esc without another callback after handoff. Because 528 samples are below
-the live retirement batch, the test checks the exact Brain retirement and quiet cursor after
-Stop rather than waiting for a wire receipt before Esc.
-
 ### The pump and the resampler
 
 **`voice::pump`** is the brain's one reader of TTS. It holds the current Speak's receiver and
@@ -1575,7 +1566,7 @@ with the gesture and intended destination. Recognition alone doesn't stop that t
 brain checks again when nonblank, released words are admitted. A canceled, empty or
 refused hold does not replace a task. A host without the warning surface refuses the
 cross-task hold rather than treating recognition as consent. The host says which it is with the
-hold owner's `Facts.warns`: NativeShell warns on the peek, the GPUI shell refuses.
+hold owner's `Facts.warns`: NativeShell warns on the peek.
 
 On a registered Plain queued pair with Talk-back unchanged,
 the Shell sends a speaking Hold's KeyUp only once both its Joined receipt and the successful
@@ -1608,8 +1599,8 @@ Quit immediately cancels collection and fences the last tracked gesture for the
 background shutdown owner. No new microphone packets are admitted, and the
 data writer discards buffered PCM it takes after Quit. A transfer already in
 progress is not recalled. Ordinary Esc still uses its normal cancellation path.
-Explicit voice cancellation and Presence Drop outside Quit both revoke local input.
-They skip a Runs cancel only after successfully queuing the same gesture's cancel
+An explicit voice cancellation outside Quit revokes local input.
+It skips a Runs cancel only after successfully queuing the same gesture's cancel
 on the same connection generation. A distinct or unsent cancel is still attempted.
 An Esc press through the hotkey's reducer revokes the hold's input for deferred dispatch;
 however the hold then ends (that press, its cancelled release, a reply or its run), the
@@ -1735,7 +1726,7 @@ One stopped run drains at a time, with a 3 s deadline and at most one input wait
 fresher input replaces that input on the same stop and deadline: an accepted Enter outranks a
 hold recognized before it, and a later hold outranks the Enter. Keys up or Esc end only the
 waiting hold, and a waiting hold keeps Esc. An Esc whose raw revocation took a recognized cut
-hold's input is that hold's press alone (`native_cut_escape`), even when the hold's own cancelled
+hold's input is that hold's press alone, even when the hold's own cancelled
 `End` or its drain removed it before the press is applied: it ends that hold, or is the admitted
 hold's Esc, and never falls through to an ordinary Esc.
 An accepted ordinary send drops a waiting question,
@@ -1749,10 +1740,9 @@ key-down `KeyDown` warm hint, held back while the pair spoke (the queue refuses 
 quiet), goes to the brain first, so an unloaded model loads; a refused hint ends the hold. Then
 its inhibit, binding, quiet claim and recognition run once, in the normal order. A question is
 sent through the ordinary send once the pair would take it (`try_admits_text`, which never
-waits); its draft stays in the composer until then. Any edit to the composer
-(`InputEvent::Change`) drops the waiting question, so a draft edited back to the same words isn't
-sent by the quiet; a fresh Enter waits on the same stop and deadline. A reset, a choice, target
-or pair change, a closed draft or the deadline end the input too: a hold's unstarted generation
+waits); its draft stays in the composer until then. An edit to the composer
+doesn't change it: the question goes as it was at the Enter. A fresh Enter waits on the same stop
+and deadline. Esc, Stop, a target or pair change or the deadline end the input: a hold's unstarted generation
 is discarded and a draft is left as it was.
 
 shell-core's `voice/barge.rs` owns this rule for every shell. `Barge` holds the one drain (its run,
@@ -1773,15 +1763,14 @@ What only the host can do comes back as steps: the notice, the stop of exactly t
 or refused one comes back through `stop_failed`), going on through the ordinary recognition or
 send, and dropping the input with its notice. `wake` is the next wake the host owes, the 25 ms
 recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
-edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
-(`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is its pump
+accepted send, Esc or Stop goes to `drop_typed`. NativeShell's host is its pump
 (shell-nsh.md, "The hold owner"), its question a `DrainSend` carrying the press's permit and
 words, which go out once the pair takes turns; the box's field already holds them (custody.md).
 
 ```mermaid
 sequenceDiagram
   participant In as Raw chord / Enter
-  participant P as Presence
+  participant P as Shell
   participant L as Link and queue
   participant B as Brain
   In->>P: recognized hold or valid draft, worker presents run
@@ -1811,8 +1800,8 @@ release, the join and the Hold's own inhibit retirement are all in. A native Esc
 revoked a Hold's input takes that Hold's run from it, and after the shell applies its marks and
 cancel the same value names the run to stop, only while it is still the one moving.
 
-The shell (`presence/voice.rs`, `voice/source.rs`) samples windows, settings and the link, runs
-the GPUI tasks, timers and microphone worker, applies each step, and reads the state again after
+The shell's pump samples windows, settings and the link, runs
+the timers and microphone worker, applies each step, and reads the state again after
 anything that changes it: a screen release checks the Hold, its pair and its lease again after
 showing the display and again after telling the screen watch, right before the send, each time
 through `permits`, which reads the input, Esc trust and lease fresh and never caches them. The
@@ -1850,7 +1839,7 @@ NativeShell reads its Esc trust once, as the keys come up, so trust lost later i
 release already in flight (shell-nsh.md). A `Cover` answered after its hold ended only gives its
 lease back. A release with a `Cover` is `releasing`: its `KeyUp` and its `Stopping` wait until
 `covered` refuses it or `watched` answers, so the brain has the `ScreenRelease` before the words.
-GPUI answers both tickets in the same update, so its order is unchanged; NativeShell answers them
+NativeShell answers both tickets
 as the cover and the watch land, at most the lease's lifetime later.
 A release refused after its cover logs `held speech input failed` with the guard that refused it:
 the owner's own (`ScreenInputMoved`, `ScreenHoldEnded`, `ScreenTargetMoved`,
@@ -1863,7 +1852,7 @@ its sources are gone, `ScreenWatchChanged`, `ScreenKeysLost`,
 
 ```mermaid
 flowchart LR
-  in["recognition, status<br/>release, receipt<br/>run state, end<br/>lost brain, Esc press"] --> shell["presence/voice.rs<br/>samples facts"]
+  in["recognition, status<br/>release, receipt<br/>run state, end<br/>lost brain, Esc press"] --> shell["the pump<br/>samples facts"]
   shell --> core["shell-core voice::State<br/>decides"]
   core -->|"step"| shell
   shell --> apply["microphone, gates, link,<br/>runs, dock, marks"]
@@ -1918,7 +1907,7 @@ second press moves the first tap's token, any other press acquires, and a busy o
 gate not yet retired leaves the gate acquiring. With hold-to-talk off a press takes nothing. A
 gesture that stops being engaged before recognition ends its gate. Recognition binds the token to
 the hold's microphone generation; a gesture with no token gets no hold and leaves a pending one
-alone. If input continuity is lost before deferred recognition reaches presence, only that
+alone. If input continuity is lost before deferred recognition reaches the pump, only that
 gesture moves to Ending with its unbound generation. The dispatcher retires its inhibit and
 discards the unstarted generation, including when an exhausted transfer already moved the
 gesture to Ending. An admitted hold or a successor keeps its own gate.
@@ -1934,14 +1923,14 @@ stateDiagram-v2
     Ending --> [*]: retired on its proof
 ```
 
-One dispatcher task per presence (`presence/voice/inhibit.rs`) runs shell-core's
+The shell's one dispatcher task runs shell-core's
 `Owner::dispatch` (`voice/gates/dispatch.rs`) for UI-side acquire, bind and retirement, then
 applies what it returns. The native callback, changes from the output owner, the microphone
 receipt and the dispatcher's timer wake it through one bounded channel. A busy owner has an
 attempt budget of three, with a wake 10 ms later as a fallback. The gates hold their wakes and
 the admission deadline as instants: each pass reads one `now`, steps every gate, then arms one
 timer for the earliest instant after it (`Gates::deadline`). The mode check before the start
-reads that `now` too, so the GPUI host's test clock drives it.
+reads that `now` too, so a host's test clock drives it.
 
 Before starting the microphone, the dispatcher rechecks the session, settings, input and mode
 and asks the output owner for a capture claim. Legacy has no playback device, so its claim
@@ -1950,7 +1939,7 @@ and requires the Hold admission checks above. The admission deadline bounds the 
 start is reserved; wakes do not extend it or refill the attempt budget. The dispatcher
 accepts the worker's `Running` receipt under the claim with copying still closed. It records
 Listening before `collect` checks the claim again and allows copying. A release or session end
-that wins before collection keeps copying closed, even when Presence gets the key-up late.
+that wins before collection keeps copying closed, even when the shell gets the key-up late.
 
 Retirement needs proof: `NoMic` if nothing was bound, `Unstarted` if the owner can discard a
 generation that never started, and `Retired` once the worker's receipt arrives or the
@@ -1986,16 +1975,14 @@ sequenceDiagram
   the live one. `StoreFailed` and Thinking never send it.
 - **NativeShell** keeps them in custody, by the rules of a sent message: a Stop, an Esc, a switch or a newer
   hold doesn't drop them, and they come home once the brain won't keep them or is lost
-  (custody.md, "The spoken path"). The next two points are the GPUI shell's.
-- **The GPUI shell** keeps one slot (`shell-core`'s `voice.rs`, held by `presence/voice.rs`): the session, gesture, target, whether
-  the hold asked for a picture, and the words. See [Presence](presence.md#held-words-after-a-lost-brain).
+  (custody.md, "The spoken path").
 - A hold whose input was revoked after recognition (Esc, a choice change, or a Show Screen change
   on a queued pair) never gives its words back: the link remembers whether the copy's own gesture
   was revoked, and a loss then drops the copy without a notice. Legacy and queued holds share this.
 - A [privacy clear or erase](runs.md#clearing-kumos-chat) drops the copy for what was cleared
   before the shell can recover it, including when the brain may have committed without replying.
 - Nothing is resubmitted. The words wait in the composer. The copy's lifetime is bounded by
-  events, not time; in the GPUI shell a failed or interrupted held run drops it.
+  events, not time.
 
 Two limits are known. A brain lost before `HoldWords` reaches the shell still loses the words.
 Between the store's commit and the receipt reaching the shell, the words can be both stored
@@ -2015,7 +2002,7 @@ Finalization controls check the existing hold deadline before changing audio or
 granting a drain/decode budget. A late matching stop still clears physical device
 debt, but neither it nor a late KeyUp can revive an expired input.
 
-Shell installs the native gesture fence before GPUI deferral and retains one metadata-only
+Shell installs the native gesture fence before deferring anything and retains one metadata-only
 handoff through admitted source start, physical receipt/count and the matching Hold-origin
 run. Per-session liveness closes at either pipe edge. Accepted target/model/account/speech
 mutations revoke logical input before enqueue, with a monotonic choice revision to detect
@@ -2048,26 +2035,20 @@ input already owns the matching gesture and session's deferred cancel, it alone 
 a refused send on that connection still aborts the pipe. A recognised hold refused at admission
 always shows a notice, busy, disabled, unavailable or failed
 by cause, including one first recognised at its release, whose gate has already closed. While
-the onboarding window shows, the native fence drops a hold before recognition, so it is never
-refused and shows nothing. One already recognised when the window opens ends through
-`cancel_voice`: cancelled at once if it isn't recording yet, otherwise stopping until its
-microphone has joined ([onboarding](onboarding.md#hold-to-talk)).
+Welcome shows, a recognised hold is refused before its owner hears of it and shows nothing
+([onboarding](onboarding.md#hold-to-talk)).
 
 The 300 ms hold deadline is a native one-shot timer. On Windows that is `WM_TIMER`, the lowest
-priority message, so a busy UI thread can delay it past the release. Shared gesture code also
-schedules the same deadline on GPUI's timer, whose wake is a posted message; whichever arrives
-first recognises the hold and the other finds nothing due. Auto-repeat of a held chord key also
-advances the gesture, as a backstop that comes only after the keyboard's repeat delay.
+priority message, so a busy UI thread can delay it past the release. The hold then starts when the held chord key
+auto-repeats, which comes only after the keyboard's repeat delay, or is recognised at the release.
 
 In NativeShell Chat, a box press goes through custody's `press`, then `Runs::check_claimed`,
 before a speech cut or a send; `typing::decide` stays for card replies and repeats.
 While an adopted Thinking hold is pending, `Runs::next_slot` returns `Busy`. The box keeps
 its words without cancelling the hold or scheduling a retry. After Answering takes over or
 the hold is cancelled, a fresh Enter checks admission again and can interrupt speech
-already playing. GPUI's `send_draft` calls `cancel_voice` to cancel the hold and drain
-any owed gesture cancel before `typing::submit`. This is separate from the legacy rule
-in [Runs](runs.md#the-shells-input-target): a typed submit can supersede an unadopted
-hold but must wait for its cancel to drain.
+already playing. The older rule in [Runs](runs.md#the-shells-input-target) stands beside it: a
+typed submit can supersede an unadopted hold but must wait for its cancel to drain.
 
 Cancellation keeps a recording owner until true completion; an unconfirmed source remains
 unavailable, through a repeated cancel too, rather than claiming stopped or allowing

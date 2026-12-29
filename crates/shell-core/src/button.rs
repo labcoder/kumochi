@@ -1,6 +1,6 @@
-//! The button's look and motion, defined once for both shells (Buttons v2).
+//! The button's look and motion, defined once (Buttons v2).
 //!
-//! Each shell's button reads these and draws them with its own framework: five kinds, each with
+//! The shell's button reads these and draws them with its framework: five kinds, each with
 //! a face at rest, under the pointer and pressed, in Day and in Dusk, and one disabled face and
 //! focus ring per look. Motion is the timing of the changes between faces; nothing runs at rest.
 
@@ -209,14 +209,8 @@ pub mod motion {
     pub const PRESS_SCALE: f32 = 0.97;
     /// The release springs back: its stiffness and damping coefficient, at unit mass.
     pub const RELEASE_SPRING: (f32, f32) = (500.0, 30.0);
-    /// Where a shell has no spring, the release runs this long on [`RELEASE_EASE`].
-    pub const RELEASE_MS: f32 = 220.0;
-    /// The release's small bounce, as `cubic-bezier` control points.
-    pub const RELEASE_EASE: [f32; 4] = [0.34, 1.36, 0.64, 1.0];
     /// Turning enabled or disabled, and with less motion the release's colours.
     pub const STATE_MS: f32 = 160.0;
-    /// One turn of the loading spinner, at a constant pace.
-    pub const SPIN_MS: f32 = 700.0;
 }
 
 const fn rgba(v: u32) -> Rgba {

@@ -5,9 +5,7 @@
 //! (through `strokes`) pin the same literals; a core-side pin comes with the first shell-nsh
 //! consumer.
 
-use std::cell::RefCell;
 use std::num::NonZeroU8;
-use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{
@@ -55,16 +53,6 @@ pub fn visible_path(samples: &[(PhysicalPoint, Instant)], shown: Instant) -> Opt
         points.clear();
     }
     VisiblePath::try_from(points).ok()
-}
-
-/// The running screen hold's sampler, shared with the overlay's root, which paints its line.
-pub type Held = Rc<RefCell<Option<Sampler>>>;
-
-/// Whether a hold's line has anything to paint.
-pub fn drawn(held: &Held) -> bool {
-    held.borrow()
-        .as_ref()
-        .is_some_and(|sampler| !sampler.line.is_empty())
 }
 
 /// How many of a display's physical pixels one pixel of its picture covers.
