@@ -349,7 +349,7 @@ pub(crate) fn header(
     navigation: Signal<Navigation>,
     admitted: Signal<bool>,
     refs: [ElementRef; 3],
-    word: impl Fn() -> Option<String> + 'static,
+    word: impl Fn() -> Option<(String, Option<SharedString>)> + 'static,
     (needs_you, tasks_count): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn() -> u32 + Copy + 'static,
@@ -363,7 +363,8 @@ pub(crate) fn header(
         HeaderEnd,
     ),
 ) -> impl IntoElement {
-    // The longest state fits in eight em. Reserve it even when quiet so a change of state
+    let word = computed(word);
+    // Reserve eight em even when quiet so a change of state
     // never moves the button. A short dock keeps that room for the draft and its notices.
     let short = short_for_text();
     let status = status
@@ -389,10 +390,11 @@ pub(crate) fn header(
                 // The icons' room counts no gap, so the word keeps its own.
                 .style_with(move |s| if end.icons() { s.pe(px(HEADER_GAP)) } else { s })
                 .child(
-                    text(move || word().unwrap_or_default())
+                    text(move || word.get().map_or_default(|(visible, _)| visible))
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
                         .truncate()
+                        .optional_label(move || word.with(|w| w.as_ref()?.1.clone()))
                         .accessibility_live_region(|| LiveRegion::Polite)
                         .text_size(px(12.0))
                         .line_height(px(16.0))

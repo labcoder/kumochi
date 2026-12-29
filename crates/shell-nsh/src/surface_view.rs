@@ -952,7 +952,10 @@ impl Mount {
                 return None;
             }
             if mood == Mood::Failed && peek.with(|copy| copy.status == Text::HoldEmpty) {
-                return Some(named.get(Text::HoldEmpty));
+                return Some((
+                    named.get(Text::HoldEmptyHeader),
+                    Some(named.get(Text::HoldEmpty).into()),
+                ));
             }
             let word = mood.word();
             let task = cards.with(|c| match &c.open {
@@ -961,10 +964,11 @@ impl Mount {
                 }
                 _ => None,
             });
-            Some(task.map_or_else(
+            let status = task.map_or_else(
                 || named.get(word),
                 |task| named.state_with_task(word, &task),
-            ))
+            );
+            Some((status, None))
         };
         let host = if window.is_some() {
             HostKind::Window

@@ -906,11 +906,12 @@ impl<const WINDOW: bool, const FAILED: bool> nsh_core::element::Component
             header.admitted,
             std::array::from_fn(|_| nsh_core::element::element_ref()),
             || {
-                Some(if FAILED {
+                let label = if FAILED {
                     catalog().get(Mood::Failed.word())
                 } else {
                     STATUS.into()
-                })
+                };
+                Some((label, None))
             },
             (|| false, || 0),
             |_, _| {},
@@ -988,7 +989,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 header.navigation,
                 header.admitted,
                 std::array::from_fn(|_| nsh_core::element::element_ref()),
-                || Some(STATUS.into()),
+                || Some((STATUS.into(), None)),
                 (|| true, || 12),
                 |_, _| {},
                 host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
@@ -1278,7 +1279,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             header.navigation,
             header.admitted,
             std::array::from_fn(|_| nsh_core::element::element_ref()),
-            || Some(STATUS.into()),
+            || Some((STATUS.into(), None)),
             (|| false, move || count.get()),
             |_, _| {},
             host_controls(

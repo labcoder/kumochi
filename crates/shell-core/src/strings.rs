@@ -813,6 +813,7 @@ texts! {
     HoldTranscribing => "hold-transcribing",
     HoldThinking => "hold-thinking",
     HoldEmpty => "hold-empty",
+    HoldEmptyHeader => "hold-empty-header",
     HoldCancelled => "hold-cancelled",
     HoldUnavailable => "hold-unavailable",
     HoldMicrophoneUnavailable => "hold-microphone-unavailable",

@@ -155,7 +155,7 @@ fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
 
     let (mut core, (actions, _), _, _) = opened_popout();
     for (failure, expected) in [
-        (Text::HoldEmpty, "No speech detected. Try again."),
+        (Text::HoldEmpty, "No speech detected"),
         (Text::HoldFailed, "Something failed"),
     ] {
         slot_turn(&mut core, &actions, move |popout| {
@@ -163,11 +163,23 @@ fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
             popout.mood.set(Mood::Failed);
         });
         let batch = core.commit().unwrap();
-        assert!(
-            batch.items.iter().any(|item| matches!(item,
-                MountItem::Text { text, .. } if text.text == expected
-            )),
-            "{expected}"
+        let status = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == expected => Some(*id),
+                _ => None,
+            })
+            .expect(expected);
+        let label = batch.items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == status => {
+                props.accessibility.label.as_deref()
+            }
+            _ => None,
+        });
+        assert_eq!(
+            label,
+            (failure == Text::HoldEmpty).then_some("No speech detected. Try again.")
         );
     }
 }
