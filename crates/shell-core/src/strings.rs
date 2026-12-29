@@ -129,6 +129,8 @@ texts! {
     PeekStoreFull => "peek-store-full",
     PeekBusy => "peek-busy",
     PeekFailedFolder => "peek-failed-folder",
+    PeekFailedFolderRights => "peek-failed-folder-rights",
+    PeekFailedFolderLink => "peek-failed-folder-link",
     PeekFailedStoreRetired => "peek-failed-store-retired",
     PeekFailedEraseOwed => "peek-failed-erase-owed",
     PeekReplyFailed => "peek-reply-failed",
@@ -1726,6 +1728,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", app);
         self.format(Text::TasksLinked.id(), Some(&args))
+    }
+
+    /// A peek line that names the `folder` the data folder's chain stops at.
+    pub fn with_folder(&self, text: Text, folder: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("folder", folder);
+        self.format(text.id(), Some(&args))
     }
 
     /// A line that names a task by its title.

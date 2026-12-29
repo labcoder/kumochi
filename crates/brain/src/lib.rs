@@ -178,6 +178,10 @@ pub enum BrainError {
     /// The profile's erase markers can't be read or trusted, so nothing may open.
     #[error("can't tell whether the profile owes an erase")]
     EraseOwed,
+    /// The profile's folder, or one above it, is a link or one that someone other than this user
+    /// and the system can change, so nothing in it may be read.
+    #[error("the profile's folder chain isn't trusted")]
+    FolderUntrusted,
 
     /// The brain's log or the scene thread couldn't start.
     #[error("can't start logging")]
@@ -217,6 +221,7 @@ impl BrainError {
             Self::Accounts(error) => ("accounts", raw(error)),
             Self::Model(_) => ("model", None),
             Self::EraseOwed => ("erase_owed", None),
+            Self::FolderUntrusted => ("folder_untrusted", None),
             Self::Logging => ("logging", None),
             Self::GateIncomplete => ("gate_incomplete", None),
         }

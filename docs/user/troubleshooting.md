@@ -14,6 +14,9 @@ from the tray menu and starting Kumochi again is a safe first step. A window cra
 - **No room in Credential Manager.** Windows limits saved credentials. Open Control Panel →
   Credential Manager → Windows Credentials, remove entries you no longer need, then choose **Retry**.
 - **Your history is open in another session or program.** Close it, then choose **Retry**.
+- **Check the permissions of** a folder, or **Kumochi can't use a linked folder.** On Windows,
+  Kumochi stops when other accounts on the computer could change a folder above its data, or when
+  that folder is a link. The card names the folder. Fix that folder, then choose **Retry**.
 
 For Setup and uninstall problems, see [update or repair](README.md#update-or-repair) and
 [uninstall](README.md#uninstall).

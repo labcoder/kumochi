@@ -226,6 +226,20 @@ pub const fn profile_folder() -> Option<ProfileFolder> {
     None
 }
 
+/// A failed attempt's `refusal` with the folder to name for it. For a data folder the brain
+/// refused, the folder its chain stops at now; a chain that holds on this second look leaves a
+/// plain connection failure. Reads the file system, so never on the UI thread.
+#[cfg(windows)]
+pub(crate) use windows::named_refusal;
+
+/// Only Windows can say which folder a refused chain stops at.
+#[cfg(not(windows))]
+pub(crate) const fn named_refusal(
+    refusal: crate::link::Refusal,
+) -> (crate::link::Refusal, Option<crate::link::RefusedFolder>) {
+    (refusal, None)
+}
+
 /// The admitted profile folder and what admitted it, held until it drops: keep it until the open
 /// answers. On Windows the held folder itself can't be renamed or removed, so the open names the
 /// folder that was admitted; folders above it aren't pinned. A Mac descriptor can't pin a name, so

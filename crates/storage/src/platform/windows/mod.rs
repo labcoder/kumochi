@@ -4,6 +4,8 @@
 mod admit;
 mod files;
 mod folders;
+#[cfg(any(test, feature = "test-support"))]
+mod fresh_volume;
 mod gate;
 mod models;
 mod protected;
@@ -25,10 +27,12 @@ pub use models::{
     publish_model, remove_model_file, remove_model_tree, resume_model_write, validate_model_path,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub use fresh_volume::FreshVolume;
 pub use protected::{
-    Aces, Kind, Security, Trusted, check, check_leaf, existing_product_folder, final_path_matches,
-    hold_chain, known_folder, new_owner_only_dir, open, open_checked, owner_only_dir,
-    product_folder, same_final_path, user_sid,
+    Aces, Kind, Refused, Security, Trusted, check, check_leaf, existing_product_folder,
+    final_path_matches, hold_chain, known_folder, new_owner_only_dir, open, open_checked,
+    owner_only_dir, product_folder, refused_at, same_final_path, user_sid,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use protected::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};

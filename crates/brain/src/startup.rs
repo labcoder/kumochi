@@ -116,7 +116,7 @@ pub(super) async fn run_admitted(
             };
             Some(complete)
         }
-        Err(_) => return Err(BrainError::EraseOwed),
+        Err(_) => return Err(gate_refusal(profile.data_dir())),
     };
     if !start_logging() {
         return Err(BrainError::Logging);
@@ -148,6 +148,16 @@ pub(super) async fn run_admitted(
         ((erased.is_some() || update) && Box::pin(lifecycle.restarts(settlement, shell)).await)
             .then_some(Restart(identity.shell_image, args)),
     )
+}
+
+/// Why the start gate couldn't read the markers in `local`. A folder chain that refuses is named
+/// apart, because the shell can say which folder it is; any other failure is the markers' own.
+fn gate_refusal(local: &Path) -> BrainError {
+    // The gate's own walk doesn't say which part refused, so the chain is asked once more.
+    match platform::hold_chain(local) {
+        Ok(_) | Err(platform::Untrusted::Missing) => BrainError::EraseOwed,
+        Err(_) => BrainError::FolderUntrusted,
+    }
 }
 
 /// What each lifecycle stage was seen to do after serving.

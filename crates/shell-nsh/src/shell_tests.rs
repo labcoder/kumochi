@@ -3943,6 +3943,46 @@ fn a_failed_links_peek_says_its_latest_refusals_recovery() {
     }
 }
 
+/// Where the link knows which folder stopped the start, the peek names it: the folder to fix when
+/// someone else may change it, and the link when it is one. The line is shown and said whole
+/// (OSC-2124: "Can't reach Kumochi's background process." named no cause). Mutations: keep the
+/// line that calls it the data folder; one line for both; leave the path out.
+#[test]
+fn a_refused_data_folders_peek_names_the_folder_that_stopped_it() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    for (folder_link, word, line) in [
+        (
+            false,
+            Text::PeekFailedFolderRights,
+            r"Check the permissions of D:\Users",
+        ),
+        (
+            true,
+            Text::PeekFailedFolderLink,
+            &*format!(
+                r"{} can't use a linked folder: D:\Users",
+                kumochi_protocol::constants::DISPLAY_NAME
+            ),
+        ),
+    ] {
+        link.set_refused_folder(RefusedFolder {
+            path: r"D:\Users".to_owned(),
+            link: folder_link,
+        });
+        assert!(shell.apply(failed()).is_none(), "{word:?}");
+        link.set_reason(None);
+        shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+        assert_eq!(shell.copy.status_word(), word);
+        assert_eq!(
+            said(&mut shell),
+            (vec![line.to_owned()], Some(line.to_owned())),
+            "{word:?}: shown and said whole"
+        );
+    }
+}
+
 /// A brain beside the shell that is another build is what a power cut between an install's two
 /// renames leaves. Retry would start that same brain again, so none is offered, in the peek or
 /// the tray: the root is asked for the box that says to run Setup. Any other failure of the

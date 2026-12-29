@@ -94,6 +94,9 @@ peek-speaking-escape = Speaking · Esc to stop
 peek-store-full = No room in { $store }.
 peek-busy = Your history is open in another session or program.
 peek-failed-folder = Check your data folder's permissions.
+# Windows, where the folder that stops the start is known. No closing period: a path ends them.
+peek-failed-folder-rights = Check the permissions of { $folder }
+peek-failed-folder-link = { $app } can't use a linked folder: { $folder }
 peek-failed-store-retired = Keep the history folder and move it aside.
 peek-failed-erase-owed = Finish erasing with a compatible build.
 peek-reply-failed = The reply failed.

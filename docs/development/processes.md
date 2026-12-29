@@ -67,7 +67,7 @@ executable maps it to a code:
 | `EraseOwed`: a start that can't enter maintenance finds an owed erase through custody's held folder, or the ordinary open finds one only on its recheck. A Normal, unscoped Mac start that finds it at the initial gate enters maintenance instead. | 80, `BRAIN_EXIT_ERASE_OWED` |
 | `Refused`: the descriptors, hardening, the parent, a process not entitled to the instance item, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
-Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
+Detached keeps 75 for a busy profile, exits 78 when the start gate's folder chain isn't trusted, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
 which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The GPUI shell opens
 its peek with a two-line "No room in Credential Manager" message and Retry, and the how-to lives in
@@ -846,7 +846,13 @@ Dev NativeShell build links, so only it starts a child.
   `BRAIN_EXIT_FOLDER_UNTRUSTED` (78) before READY, and the attempt is `FolderUntrusted`, its own
   `Refusal`. The Mac's NativeShell, ending with nothing admitted, writes one stderr line
   naming the code, its meaning and the folder's name; it's a developer's diagnostic, so it isn't in
-  `locales/en/`.
+  `locales/en/`. On Windows the brain's start gate exits the same way when the chain down to the
+  data folder isn't trusted. The link then walks that chain once more itself
+  (`platform::named_refusal`, on its own thread) and keeps the folder it stops at beside the
+  reason (`LinkHandle::failure`): the peek names that folder, as a link when it is a junction or
+  link and otherwise as one whose permissions need checking. The shell's log gets the folder's
+  place in the chain and the check that refused, never its path, which names the person's
+  account. If the chain holds on that second look, the attempt is a plain `Connect` failure.
 - **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
   old copy (79) or a possible pending erase (80) also gets its own refusal and stderr line.
   If Quit arrives during settlement the link keeps that reason alongside the Quit receipt.
