@@ -79,6 +79,10 @@ The packager writes the protocol module's 88-byte `SignedLibraries` record to th
 slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
 on the speech wire. The codec alone doesn't authenticate files.
 
+A Dev bundle's record and two dylibs are their owner's alone (0400 and 0500). The beta's are
+0444 and 0555: one installed copy serves every login of a Mac, so each of them reads the three
+files and none writes them. The worker's checks ask for no particular mode.
+
 The [signed package check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) requires arm64
 macOS 14 or later. The worker resolves its executable path before each signing check, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export

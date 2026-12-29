@@ -168,11 +168,20 @@ fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
         Some(())
     };
     let checked = || Package::checked(&image, valid);
-    for mode in [0o755, 0o775] {
+    // The beta's three files are every login's to read, a Dev bundle's only their owner's.
+    for (mode, shared) in [(0o755, true), (0o775, false)] {
         for path in dirs {
             for dir in path.ancestors().take_while(|dir| *dir != root) {
                 fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
             }
+        }
+        for (path, _, private) in files {
+            let everyone = if shared {
+                (private >> 3) | (private >> 6)
+            } else {
+                0
+            };
+            fs::set_permissions(path, fs::Permissions::from_mode(private | everyone)).unwrap();
         }
         checked().unwrap();
     }
