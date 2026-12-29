@@ -67,7 +67,7 @@ pub enum SessionLockError {
     #[error("can't find the data folder for the single-instance lock")]
     DataDirectory,
     /// The data folder itself is a link, or others may change it: named for the shell to say so.
-    #[cfg(windows)]
+    /// Only Windows' admission tells this apart.
     #[error("the data folder isn't trusted")]
     Folder(crate::link::RefusedFolder),
     /// The platform could not identify this session.
