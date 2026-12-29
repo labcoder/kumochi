@@ -542,7 +542,9 @@ most ten days, unless SecTrust's own sources report the revocation. No trust ove
 exceptions are installed. An OS trust evaluation admitted before refusal or cancellation can
 still make certificate lookups.
 
-The Mac boundary prestarts four bounded handshake workers and a separate I/O reactor. The
+The handshake executor and connectors live in `platform/tls_boundary`; SecTrust and the
+staple check stay in `platform/macos/tls_boundary`. Only the Mac uses the executor.
+It prestarts four bounded handshake workers and a separate I/O reactor. The
 brain and reactor do not poll SecTrust. The caller and workers enforce cancellation and the
 earliest enclosing request deadline, capped at ten seconds for connection setup. An admitted
 job keeps the reactor alive and holds its worker through an in-flight DNS lookup. A stopped

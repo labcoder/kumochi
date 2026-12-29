@@ -12,7 +12,9 @@ use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use crate::platform::tls_control::{ConnectCut, Control};
 
 mod connect;
+#[path = "../macos/tls_boundary/staple.rs"]
 mod staple;
+#[path = "../macos/tls_boundary/trust.rs"]
 mod trust;
 
 #[cfg(test)]
