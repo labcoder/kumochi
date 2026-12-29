@@ -528,11 +528,7 @@ impl<'a> Key<'a> {
         if self.first == Text::PeekFailedFolder
             && let Some(folder) = folder
         {
-            self.first = if folder.link {
-                Text::PeekFailedFolderLink
-            } else {
-                Text::PeekFailedFolderRights
-            };
+            self.first = folder.text();
             self.folder = Cow::Borrowed(&folder.path);
         }
         self

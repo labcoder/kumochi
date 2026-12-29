@@ -78,7 +78,7 @@ use std::process::ExitCode;
 use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{AudioSession, Narration};
-use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::instance::{InstanceLock, SessionLockError};
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
 use kumochi_shell_core::platform::{GateRun, data_dir, run_brain};
@@ -90,6 +90,7 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, run_app};
 
 use super::app::ask;
 use crate::launch::{Launch, LaunchError};
+use crate::words::with_catalog;
 
 /// The Windows backend's process edges.
 pub(crate) struct Windows;
@@ -180,10 +181,20 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     {
         return Err(ExitCode::FAILURE);
     }
-    let (launch, held) = startup::start(InstanceLock::admit_current_session, launch, || {
-        logging::init(constants::SHELL_LOG)
-    })
-    .map_err(Refused::exit_code)?;
+    // A refused data folder is said in Windows' own box, before the log or the lock opens. A
+    // Gate run or a start with a deadline has no one to answer a box, so it ends as before.
+    let answered = !constants::SCOPED_GATE
+        && (launch.as_ref()).is_ok_and(|launch| launch.quit_after.is_none());
+    let admit = || {
+        InstanceLock::admit_current_session().inspect_err(|refused| {
+            if let (true, SessionLockError::Folder(folder)) = (answered, refused) {
+                let line = with_catalog(|words| words.with_folder(folder.text(), &folder.path));
+                repair::tell(&line);
+            }
+        })
+    };
+    let (launch, held) = startup::start(admit, launch, || logging::init(constants::SHELL_LOG))
+        .map_err(Refused::exit_code)?;
     // The first act, with the lock held and no brain started: a copy that updates itself hands
     // a newer version it holds to the brain's one-shot. Every copy ends while Setup runs.
     if let (Some(asked), Some(data)) = (launch.install, data_dir()) {

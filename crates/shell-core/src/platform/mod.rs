@@ -310,8 +310,7 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
     #[cfg(windows)]
     {
         let data_dir = data_dir().ok_or(SessionLockError::DataDirectory)?;
-        // The shell's first write, so the product folder is owner-only from its creation.
-        kumochi_storage::product_folder(&data_dir).map_err(|_| SessionLockError::DataDirectory)?;
+        windows::admit_data_dir(&data_dir)?;
         let session = session_id().map_err(SessionLockError::Session)?;
         let name = kumochi_protocol::constants::SHELL_LOCK;
         let path = if kumochi_protocol::constants::SCOPED_GATE {

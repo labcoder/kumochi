@@ -49,7 +49,11 @@ On Windows, `main` goes in this order:
 1. It reads the flags and keeps the result.
 2. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
-   refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
+   refusal exits 1 without opening the daily log or taking the session lock. When the refused
+   folder is the data folder itself, a link or one others may change, Windows' own box says the
+   peek's line for it first ("Check the permissions of" or "can't use a linked folder:" and the
+   folder), with OK alone; the brain never starts, so there's no card to say it. A Gate run or
+   a start with a deadline has no one to answer a box and shows none. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
    text (exit 1), and takes the lock. A lock another shell holds logs `another shell is running
    in this session` and exits 0.

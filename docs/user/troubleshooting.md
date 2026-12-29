@@ -15,8 +15,10 @@ from the tray menu and starting Kumochi again is a safe first step. A window cra
   Credential Manager → Windows Credentials, remove entries you no longer need, then choose **Retry**.
 - **Your history is open in another session or program.** Close it, then choose **Retry**.
 - **Check the permissions of** a folder, or **Kumochi can't use a linked folder.** On Windows,
-  Kumochi stops when other accounts on the computer could change a folder above its data folder,
-  or when a folder above it is a link. The card names that folder. Fix it, then choose **Retry**.
+  Kumochi stops when other accounts on the computer could change its data folder or a folder
+  above it, or when one of them is a link. The card names that folder: fix it, then choose
+  **Retry**. If it's the data folder itself, a message names it before Kumochi opens: fix it,
+  then start Kumochi again.
 
 For Setup and uninstall problems, see [update or repair](README.md#update-or-repair) and
 [uninstall](README.md#uninstall).

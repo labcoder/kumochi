@@ -21,7 +21,7 @@ pub(super) mod screen_watch;
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;
 pub(crate) use credential::{WindowsKeyStageWriter, read_instance};
-pub(crate) use folders::named_refusal;
+pub(crate) use folders::{admit_data_dir, named_refusal};
 pub use folders::{data_dir, profile_folder};
 pub(crate) use pipe::PipeClient;
 pub use pipe::session_id;
