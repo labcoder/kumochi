@@ -237,8 +237,8 @@ and, long-term, smaller than comparable desktop assistants) don't block packagin
 
 The first NativeShell build, before the size check, was 20,727,539 bytes to download and
 52,922,734 installed. Setup is one solid
-bzip2 block: on the last GPUI release
-measured that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
+bzip2 block: on the last release
+measured with the earlier shell that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
 install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
 license files are checked out with LF line endings (`.gitattributes`), so the installed
 count is the same on every checkout.

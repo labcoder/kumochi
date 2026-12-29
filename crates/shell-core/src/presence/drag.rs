@@ -1,5 +1,5 @@
 //! The drag owner: one press-held drag of Kumo out of the peek, from its press to exactly one
-//! terminal outcome. GPUI's mouse events, Esc and the native bridge's capture losses come in;
+//! terminal outcome. The pointer's events, Esc and the native bridge's capture losses come in;
 //! moves and the ending go out. Nothing here has effects: only a `Released` ending may, and
 //! the caller validates it first. How it fits: docs/development/kumo.md, "The pull".
 
@@ -35,9 +35,9 @@ pub enum End<P = [f32; 2]> {
 /// What reaches the owner while a drag may be live.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event<P = [f32; 2]> {
-    /// GPUI's `MouseMoveEvent` in logical pixels, with the button it reports held.
+    /// A pointer move in logical pixels, with the button it reports held.
     Move { at: P, pressed: Option<Button> },
-    /// GPUI's `MouseUpEvent` in logical pixels. GPUI has released capture for any button by then.
+    /// A button's release in logical pixels. Capture has gone for any button by then.
     Up { button: Button, at: P },
     /// `Escape::CancelPull`.
     Escape,

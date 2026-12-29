@@ -2,8 +2,8 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS,
-    ScreenClass, ScreenHolds, ShortcutChord, UserError,
+    DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS, ScreenClass,
+    ShortcutChord, UserError,
 };
 
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
@@ -43,7 +43,6 @@ macro_rules! texts {
 texts! {
     // Shell
     Connecting => "status-connecting",
-    Connected => "status-connected",
     Reconnecting => "status-reconnecting",
     Failed => "status-failed",
     OutputUnavailable => "status-output-unavailable",
@@ -71,7 +70,6 @@ texts! {
     UpdateLater => "update-later",
     UpdateRestart => "update-restart",
     OpenApp => "action-open-app",
-    Chat => "action-chat",
 
     // Dock
     DockPosition => "dock-position",
@@ -154,15 +152,10 @@ texts! {
     PerchUntitled => "carry-perch-untitled",
 
     // Turns
-    RecoverySignIn => "recovery-sign-in",
     DismissNotice => "dismiss-notice",
-    ChatLiveCut => "chat-live-cut",
-    ChatEmpty => "chat-empty",
-    ChatFixtureEngine => "chat-fixture-engine",
     ChatGreetingHowto => "chat-greeting-howto",
     ChatGreetingTyping => "chat-greeting-typing",
     ChatLoading => "chat-loading",
-    ChatHistoryFailed => "chat-history-failed",
     ChatLoadingOlder => "chat-loading-older",
     ChatLoadingNewer => "chat-loading-newer",
     ChatPageFailed => "chat-page-failed",
@@ -380,17 +373,11 @@ texts! {
 
     // Tasks
     Threads => "threads-title",
-    OpenThreads => "action-threads",
     NewThread => "action-new-thread",
     SearchThreads => "threads-search",
     TasksSearch => "tasks-search",
-    EmptyThreads => "threads-empty",
-    EmptyThreadSearch => "threads-search-empty",
-    ThreadGone => "thread-gone",
-    SelectThread => "thread-select",
     ThreadCut => "thread-cut",
     OlderMessages => "thread-older",
-    CloseThreads => "threads-close",
     ThreadUser => "thread-user",
     ThreadAssistant => "thread-assistant",
     ThreadNoVisual => "thread-no-visual",
@@ -466,8 +453,6 @@ texts! {
     ThreadDeleteAgain => "thread-delete-again",
     ThreadDeletesFull => "thread-deletes-full",
     ThreadDeleted => "thread-deleted",
-    BackToKumo => "action-back-to-kumo",
-    SwitchThread => "action-switch-task",
     RenameThread => "action-rename-task",
     SaveRename => "action-save-rename",
     CancelRename => "action-cancel-rename",
@@ -475,7 +460,6 @@ texts! {
     RenameTooLong => "rename-task-too-long",
     RenameNameTooLong => "rename-name-too-long",
     RenameOneLine => "rename-one-line",
-    TaskFallback => "task-fallback",
 
     IssueLoading => "issue-loading",
     IssueUnavailable => "issue-unavailable",
@@ -510,10 +494,7 @@ texts! {
 
     // Settings
     Settings => "settings-title",
-    OpenSettings => "action-settings",
-    CloseSettings => "settings-close",
     General => "settings-general",
-    Accounts => "settings-accounts",
     Connections => "settings-connections",
     Models => "settings-models",
     ModelsChat => "settings-models-chat",
@@ -727,16 +708,10 @@ texts! {
     PrivacyFilesHelp => "privacy-files-help",
     PrivacyOpenFolder => "privacy-open-folder",
     PrivacyFolderFailed => "privacy-folder-failed",
-    SpeechInput => "voice-speech-input",
-    SpokenReplies => "voice-spoken-replies",
-    SpokenRepliesModel => "voice-spoken-replies-model",
     SpokenRepliesInstall => "voice-spoken-replies-install",
-    SpokenRepliesInstallHelp => "voice-spoken-replies-install-help",
     SpokenPlaybackUnavailable => "voice-spoken-playback-unavailable",
     SpokenPlaybackFailed => "voice-spoken-playback-failed",
-    SpokenRepliesInstallAccessible => "voice-spoken-replies-install-accessible",
     SpokenRepliesRetry => "voice-spoken-replies-retry",
-    SpokenRepliesRetryAccessible => "voice-spoken-replies-retry-accessible",
     SpokenRepliesUnknown => "voice-spoken-replies-unknown",
     SpokenRepliesVerifying => "voice-spoken-replies-verifying",
     SpokenRepliesDownloading => "voice-spoken-replies-downloading",
@@ -745,7 +720,6 @@ texts! {
     SpokenRepliesRestartToHear => "voice-spoken-replies-restart-to-hear",
     SpokenRepliesInstalledFailed => "voice-spoken-replies-installed-failed",
     SpokenRepliesNotInstalledFailed => "voice-spoken-replies-not-installed-failed",
-    VoiceIdlePolicy => "voice-idle-policy",
     VoiceUse => "voice-use",
     VoiceUseHelp => "voice-use-help",
     VoiceInputUnsupported => "voice-input-unsupported",
@@ -800,7 +774,6 @@ texts! {
     VoiceKept => "voice-idle-kept",
     Voice15Minutes => "voice-idle-15m",
     Voice1Hour => "voice-idle-1h",
-    VoiceIdleHelp => "voice-idle-help",
     VoiceStatusUnknown => "voice-status-unknown",
     VoiceNotInstalled => "voice-not-installed",
     VoiceVerifying => "voice-verifying",
@@ -810,7 +783,6 @@ texts! {
     VoiceUnloaded => "voice-unloaded",
     HoldPreparing => "hold-preparing",
     HoldToTalk => "hold-to-talk",
-    HoldToTalkHelp => "hold-to-talk-help",
     HoldDisabled => "hold-disabled",
     HoldListening => "hold-listening",
     HoldNearLimit => "hold-near-limit",
@@ -847,21 +819,11 @@ texts! {
     ShowScreen => "show-screen",
     ShowScreenSaveOnly => "show-screen-save-only",
     NshShowScreenHelp => "nsh-show-screen-help",
-    ShowScreenHelp => "show-screen-help",
-    ShowScreenHelpClaudeCode => "show-screen-help-claude-code",
     ShowScreenChanged => "show-screen-changed",
     ScreenNotIncludedPictureTooLarge => "screen-not-included-picture-too-large",
     ScreenHistoryChanged => "screen-history-changed",
     ScreenNoteCant => "screen-note-cant",
     ScreenNoteCan => "screen-note-can",
-    ScreenAccessTitle => "screen-access-title",
-    ScreenAccessExplain => "screen-access-explain",
-    ScreenAccessRequest => "screen-access-request",
-    ScreenAccessForward => "screen-access-forward",
-    ScreenAccessPending => "screen-access-pending",
-    ScreenAccessOpenSettings => "screen-access-open-settings",
-    ScreenAccessPath => "screen-access-path",
-    ScreenAccessGranted => "screen-access-granted",
     MarksSkipped => "marks-skipped",
     DrawingReplacementFailed => "error-drawing-replacement-failed",
     DrawingNotReturned => "error-drawing-not-returned",
@@ -878,13 +840,11 @@ texts! {
     VoiceRetryModel => "voice-retry-model",
     VoiceLoadModel => "voice-load-model",
     VoiceCancelSetup => "voice-cancel-setup",
-    VoiceCancelHelp => "voice-cancel-help",
     VoiceCancelAccessible => "voice-cancel-accessible",
     VoiceStarting => "voice-starting",
     VoiceReloading => "voice-reloading",
     VoiceCancelling => "voice-cancelling",
     VoiceRemoving => "voice-removing",
-    VoiceRequestPending => "voice-request-pending",
     AssistantName => "settings-assistant-name",
     SettingsKumoName => "settings-kumo-name",
     SettingsUserNameHint => "settings-user-name-hint",
@@ -901,7 +861,6 @@ texts! {
     SettingsTaskbarHelp => "settings-taskbar-help",
     SettingsTaskbarUnavailable => "settings-taskbar-unavailable",
     UserName => "settings-user-name",
-    UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
     SettingsWorkingQuitWarning => "settings-working-quit-warning",
     SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
@@ -949,16 +908,13 @@ texts! {
     AppearanceKumoUncapped => "appearance-kumo-uncapped",
     AppearanceNotSaved => "appearance-not-saved",
     SettingsPositionUnavailable => "settings-position-unavailable",
-    SettingsTaskbar => "settings-taskbar",
     TaskbarAddFailed => "taskbar-add-failed",
     TaskbarRemoveFailed => "taskbar-remove-failed",
     TaskbarUnconfirmed => "taskbar-unconfirmed",
     MaxFrameRate => "settings-max-frame-rate",
     MaxFrameRateHelp => "settings-max-frame-rate-help",
     FrameRateAutomatic => "settings-frame-rate-automatic",
-    DefaultModel => "settings-default-model",
     ModelOnConnection => "settings-model-on-connection",
-    ModelsNotListed => "settings-models-not-listed",
 
     // Shortcut
     ShortcutSection => "shortcut-section",
@@ -1135,10 +1091,6 @@ texts! {
     OnboardingSaveRefused => "onboarding-save-refused",
     OnboardingScreenNotice => "onboarding-screen-notice",
     OnboardingScreenPrivacy => "onboarding-screen-privacy",
-    OnboardingNotNow => "onboarding-not-now",
-    OnboardingPlan => "onboarding-plan",
-    OnboardingWelcomeHelp => "onboarding-welcome-help",
-    ShortcutKeys => "shortcut-keys",
 
     // ChatGPT accounts
     AccountProvider => "accounts-provider",
@@ -1168,7 +1120,6 @@ texts! {
     AccountSavedSignInChanged => "accounts-saved-sign-in-changed",
     AccountSavedSignInChangedHelp => "accounts-saved-sign-in-changed-help",
     AccountSavedSignInCheckHelp => "accounts-saved-sign-in-check-help",
-    AccountIdentity => "accounts-identity",
     AccountUsingPlan => "accounts-using-plan",
     AccountPlanOff => "accounts-plan-off",
     AccountEnable => "accounts-enable",
@@ -1178,11 +1129,8 @@ texts! {
     AccountSignInAgain => "accounts-sign-in-again",
     AccountSessionEnded => "accounts-session-ended",
     AccountManageUsage => "accounts-manage-usage",
-    AccountSignOut => "accounts-sign-out",
-    AccountSignOutTitle => "accounts-sign-out-title",
     AccountSignOutBody => "accounts-sign-out-body",
     AccountSignOutRegistration => "accounts-sign-out-registration",
-    AccountSignOutConfirm => "accounts-sign-out-confirm",
     AccountDialogCancel => "accounts-dialog-cancel",
     AccountForget => "accounts-forget",
     AccountForgetTitle => "accounts-forget-title",
@@ -1237,7 +1185,6 @@ texts! {
     AnthropicRejected => "anthropic-rejected",
     AnthropicUnconfirmed => "anthropic-unconfirmed",
     AnthropicCheck => "anthropic-check",
-    AnthropicRetry => "anthropic-retry",
     AnthropicClipboardInvalid => "anthropic-clipboard-invalid",
     AnthropicClipboardTooLong => "anthropic-clipboard-too-long",
     AnthropicSaveFailed => "anthropic-save-failed",
@@ -1247,9 +1194,6 @@ texts! {
     AnthropicDisconnectUnconfirmed => "anthropic-disconnect-unconfirmed",
     AnthropicDisconnectInSettings => "anthropic-disconnect-in-settings",
     AnthropicRemoveChanged => "anthropic-remove-changed",
-    AnthropicRemoveOpen => "anthropic-remove-open",
-    AnthropicRemove => "anthropic-remove",
-    AnthropicRemoveTitle => "anthropic-remove-title",
     AnthropicRemoveBody => "anthropic-remove-body",
     AnthropicFormat => "error-anthropic-key-format",
     AnthropicSubscriptionToken => "error-anthropic-key-subscription-token",
@@ -1266,7 +1210,6 @@ texts! {
     LocalProvider => "local-provider",
     ClaudeReview => "claude-review",
     ClaudeConnect => "claude-connect",
-    ClaudeDisconnect => "claude-disconnect",
     ClaudeFind => "claude-find",
     ClaudePolicyNotice => "claude-policy-notice",
     ClaudeBefore => "claude-before",
@@ -1302,18 +1245,6 @@ impl Text {
             ScreenClass::ModelCantSee => Self::ScreenNotIncludedModel,
             ScreenClass::Mirrored => Self::ScreenNotIncludedMirrored,
             ScreenClass::NotPermitted => Self::ScreenNotIncludedNotPermitted,
-        }
-    }
-
-    /// The Privacy tab's help for `offered`. Claude Code, a program running as the user, gets its
-    /// own narrower promise while the offer goes to it.
-    pub const fn show_screen_help(offered: Option<&ScreenHolds>) -> Self {
-        match offered {
-            Some(ScreenHolds::On {
-                connection: ConnectionKind::ClaudeCode,
-                ..
-            }) => Self::ShowScreenHelpClaudeCode,
-            _ => Self::ShowScreenHelp,
         }
     }
 
@@ -1397,12 +1328,6 @@ impl Strings {
         self.format(Text::DockTooltip.id(), Some(&args))
     }
 
-    pub fn taskbar(&self) -> String {
-        let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        self.format(Text::SettingsTaskbar.id(), Some(&args))
-    }
-
     /// What the icon under a held turn says: which picture may have been sent with the turn. None for a
     /// turn with no picture. The brain clears a picture no request carried, so this over-reports
     /// only for a request that failed before its upload began, or after a crash before the
@@ -1419,21 +1344,6 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         Some(self.format(text.id(), Some(&args)))
-    }
-
-    /// The Privacy tab's setting, named for the assistant.
-    pub fn show_screen(&self, assistant: &str) -> String {
-        let mut args = FluentArgs::new();
-        args.set("assistant", assistant);
-        self.format(Text::ShowScreen.id(), Some(&args))
-    }
-
-    /// What that setting sends and where, with the product name: `help` is
-    /// [`Text::show_screen_help`] for the offer.
-    pub fn show_screen_help(&self, help: Text) -> String {
-        let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        self.format(help.id(), Some(&args))
     }
 
     /// Why the help box's text was refused, its bound from the protocol.
@@ -1575,35 +1485,6 @@ impl Strings {
         self.format(Text::ModelOnConnection.id(), Some(&args))
     }
 
-    /// The onboarding window's heading, with the product name.
-    pub fn onboarding_title(&self) -> String {
-        let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        self.format("onboarding-title", Some(&args))
-    }
-
-    /// The welcome's words before and after the name input, which may sit anywhere in it. Both
-    /// are trimmed, since the row spaces the input itself.
-    pub fn onboarding_welcome(&self) -> (String, String) {
-        let mut args = FluentArgs::new();
-        args.set("name", SPOT);
-        around_spot(self.format("onboarding-welcome", Some(&args)))
-    }
-
-    /// The shortcut step's words before and after the keys, which may sit anywhere in it, then
-    /// its help line, with the assistant's name.
-    pub fn onboarding_shortcut(&self, assistant: &str) -> [String; 3] {
-        let mut args = FluentArgs::new();
-        args.set("assistant", assistant);
-        args.set("keys", SPOT);
-        let (before, after) = around_spot(self.format("onboarding-shortcut", Some(&args)));
-        [
-            before,
-            after,
-            self.format("onboarding-shortcut-help", Some(&args)),
-        ]
-    }
-
     /// A function key's keycap.
     pub fn function_key(&self, number: u8) -> String {
         let mut args = FluentArgs::new();
@@ -1655,20 +1536,6 @@ impl Strings {
         around_spot(self.format(text.id(), Some(&args)))
     }
 
-    /// The question for the user's name and its help line, with the assistant's name.
-    pub fn onboarding_user(&self, assistant: &str) -> [String; 2] {
-        let mut args = FluentArgs::new();
-        args.set("assistant", assistant);
-        ["onboarding-user", "onboarding-user-help"].map(|id| self.format(id, Some(&args)))
-    }
-
-    /// The account step's heading and help line, with the assistant's name.
-    pub fn onboarding_accounts(&self, assistant: &str) -> [String; 2] {
-        let mut args = FluentArgs::new();
-        args.set("assistant", assistant);
-        ["onboarding-accounts", "onboarding-accounts-help"].map(|id| self.format(id, Some(&args)))
-    }
-
     pub fn issue_title(&self, title: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("title", title);
@@ -1687,12 +1554,6 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", app);
         self.format(Text::PerchOn.id(), Some(&args))
-    }
-
-    pub fn back_to_kumo(&self, assistant: &str) -> String {
-        let mut args = FluentArgs::new();
-        args.set("assistant", assistant);
-        self.format(Text::BackToKumo.id(), Some(&args))
     }
 
     /// A task card's accessible name: its title, its state and the line it shows, if any.
@@ -1877,12 +1738,6 @@ impl Strings {
         self.format("settings-frame-rate-now", Some(&args))
     }
 
-    pub fn focus(&self, task: &str) -> String {
-        let mut args = FluentArgs::new();
-        args.set("task", task);
-        self.format("task-focus", Some(&args))
-    }
-
     /// The text for an error the brain sent, with its typed arguments.
     pub fn error(&self, error: &UserError) -> String {
         let mut args = FluentArgs::new();
@@ -2022,8 +1877,7 @@ mod tests {
     use super::{Strings, Text, error_id};
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
-        ConnectionKind, ErrorArg, ErrorKey, HelpError, MAX_HELP_CHARS, ModelName, ModelSlug,
-        NoticeRevision, ScreenHolds, ScreenOff, ShortcutChord, UserError,
+        ErrorArg, ErrorKey, HelpError, MAX_HELP_CHARS, ShortcutChord, UserError,
     };
 
     /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
@@ -2128,29 +1982,6 @@ mod tests {
     }
 
     #[test]
-    fn the_taskbar_label_uses_the_product_name() {
-        assert_eq!(
-            Strings::english().taskbar(),
-            format!(
-                "Also show {} in the taskbar",
-                kumochi_protocol::constants::DISPLAY_NAME
-            )
-        );
-    }
-
-    #[test]
-    fn the_screen_access_texts_name_the_product() {
-        let strings = Strings::english();
-        let app = kumochi_protocol::constants::DISPLAY_NAME;
-        assert_eq!(
-            strings.with_app(Text::ScreenAccessPending),
-            format!(
-                "macOS asks only once each time {app} opens, so turn on {app} in Screen Recording settings instead. Screen capture stays off until you do. If access still doesn't show after you allow it, quit and reopen {app}."
-            )
-        );
-    }
-
-    #[test]
     fn unreadable_settings_tell_what_to_tick_on_the_next_try() {
         let app = kumochi_protocol::constants::DISPLAY_NAME;
         assert_eq!(
@@ -2213,39 +2044,6 @@ mod tests {
             format!(
                 "7 other {app} sign-in entries were left in {store}. This profile didn't create them, so they weren't touched. They may belong to another copy of {app} or an earlier install."
             )
-        );
-    }
-
-    #[test]
-    fn onboarding_splits_the_shortcut_at_its_keys() {
-        assert_eq!(
-            Strings::english().onboarding_shortcut("Kumo"),
-            [
-                "Double-tap".to_owned(),
-                "to chat with Kumo".to_owned(),
-                "Try it now: two quick presses of both keys open a typing box under the dock."
-                    .to_owned()
-            ]
-        );
-    }
-
-    #[test]
-    fn onboarding_splits_the_welcome_at_the_name_and_fills_in_the_names() {
-        let strings = Strings::english();
-        assert_eq!(
-            strings.onboarding_welcome(),
-            ("Hi, I'm".to_owned(), String::new())
-        );
-        assert_eq!(
-            strings.onboarding_title(),
-            format!("Welcome to {}", kumochi_protocol::constants::DISPLAY_NAME)
-        );
-        assert_eq!(
-            strings.onboarding_user("Mochi"),
-            [
-                "What should Mochi call you?".to_owned(),
-                "Optional. It's sent to the model you chat with, so Mochi can use it.".to_owned()
-            ]
         );
     }
 
@@ -2389,21 +2187,19 @@ mod tests {
         }
     }
 
+    /// Fluent shows a message, term or function it can't find as its name in braces. An argument
+    /// this test doesn't give keeps its `$`. A message that chooses between texts is checked only
+    /// in its default one.
     #[test]
-    fn cancellation_scope_is_available_in_the_buttons_accessible_name() {
+    fn every_message_finds_what_it_refers_to() {
         let strings = Strings::english();
-        assert_eq!(
-            strings.error(&ErrorKey::VoiceLoad.into()),
-            "Voice couldn't start."
-        );
-        assert_eq!(
-            strings.get(Text::VoiceCancelHelp),
-            "Applies to pending setup for all voice features. Some loading or finishing work cannot be stopped. Installed files are kept."
-        );
-        assert_eq!(
-            strings.get(Text::VoiceCancelAccessible),
-            "Cancel voice setup. Applies to pending setup for all voice features. Some loading or finishing work cannot be stopped. Installed files are kept."
-        );
+        for (id, _) in super::ENGLISH
+            .lines()
+            .filter_map(|line| line.split_once(" ="))
+        {
+            let shown = strings.format(id, None).replace("{$", "");
+            assert!(!shown.contains('{'), "{id} shows {shown:?}");
+        }
     }
 
     #[test]
@@ -2565,10 +2361,6 @@ mod tests {
             strings.get(Text::ShowScreenChanged),
             "Screen not included: the display changed"
         );
-        assert_eq!(
-            strings.show_screen("Nuage {青}"),
-            "Nuage {青} can see what you see"
-        );
         // A held turn's history says one thing: why no picture was included, as a line, or
         // which picture was taken, on its icon.
         let app = kumochi_protocol::constants::DISPLAY_NAME;
@@ -2617,38 +2409,6 @@ mod tests {
         }
     }
 
-    /// Claude Code's own words only while the offer goes to it; any other offer, a closed one or
-    /// none keeps the general promise.
-    #[test]
-    fn the_privacy_help_follows_the_offers_route() {
-        let strings = Strings::english();
-        let app = kumochi_protocol::constants::DISPLAY_NAME;
-        let general = format!(
-            "When you let go of the shortcut, {app} sends one screenshot of the screen your pointer is on, as it is, with your words to the model you're using. It sends it nowhere else and keeps no copy once the answer is done."
-        );
-        let offer = |connection| ScreenHolds::On {
-            model: ModelName::new("Fixture model").expect("valid"),
-            connection,
-            slug: ModelSlug::new("fixture").expect("valid"),
-            revision: NoticeRevision::FIRST,
-        };
-        for (offered, help) in [
-            (None, &general),
-            (Some(offer(ConnectionKind::ChatGpt)), &general),
-            (Some(offer(ConnectionKind::AnthropicKey)), &general),
-            (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), &general),
-            (
-                Some(offer(ConnectionKind::ClaudeCode)),
-                &format!(
-                    "{app} passes the picture to Claude Code on standard input, not on the command line, and does not save the image in chat history. It gives each question a private temporary folder and tries to remove it after the process stops. Cleanup can be delayed or fail. {app} cannot guarantee what copies Claude Code or its provider retains."
-                ),
-            ),
-        ] {
-            let text = Text::show_screen_help(offered.as_ref());
-            assert_eq!(&strings.show_screen_help(text), help, "{offered:?}");
-        }
-    }
-
     #[test]
     fn names_and_task_context_have_no_isolation_marks() {
         let strings = Strings::english();
@@ -2656,8 +2416,8 @@ mod tests {
         let task = "誕生日 — {plans}";
         assert_eq!(strings.assistant(assistant), assistant);
         for (shown, name) in [
-            (strings.back_to_kumo(assistant), assistant),
-            (strings.focus(task), task),
+            (strings.perch_on(assistant), assistant),
+            (strings.issue_title(task), task),
         ] {
             assert_eq!(shown.matches(name).count(), 1, "{shown:?}");
             assert!(

@@ -48,7 +48,7 @@ request.
 
 Shell Core decides whether a displayed card shows Review to file, repository-listing or
 replacement guidance, or neither. It reads the pair's `Session` and the `GitHubConnections`
-owner, which GPUI takes from its settings and NativeShell from its Connections projection. No
+owner, which the app takes from its Connections projection. No
 guidance shows while the pair's brain hasn't yet said what GitHub's state is (`view` is `None`):
 unknown isn't disconnected. A card with a repository and account while GitHub has no account login
 (signed out, or a sign-in still under way) gets the connect hint instead, and one whose account's

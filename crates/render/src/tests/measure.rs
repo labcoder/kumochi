@@ -1,4 +1,4 @@
-//! The system's measure: the GPUI measure's bounds and refusals, its line and wrap rule on a
+//! The system's measure: its bounds and refusals, its line and wrap rule on a
 //! family the system ships (Segoe UI on Windows, Helvetica Neue on the Mac), and no label left in
 //! it or printed from it.
 
@@ -275,9 +275,8 @@ fn a_measure_prints_no_label_and_zeroes_its_copy() {
 }
 
 /// Labels across the scripts, emoji and symbols the brain's charge has a range for, which the
-/// Mac measures no larger than the brain charges. Measured on macOS 26: a failure after a runner
-/// or system upgrade is first a sign the system's fonts changed, not the measure.
-#[cfg(target_os = "macos")]
+/// system measures no larger than the brain charges. Measured on macOS 26 and Windows 11: a failure
+/// after a runner or system upgrade is first a sign the system's fonts changed, not the measure.
 const WITHIN_THE_CHARGE: [&str; 22] = [
     "The quick brown fox jumps over the lazy dog",
     "WWWWWWWW",
@@ -308,6 +307,30 @@ const WITHIN_THE_CHARGE: [&str; 22] = [
 /// sign, each wider in the Mac's fonts than in the Windows fonts the charge was measured on.
 #[cfg(target_os = "macos")]
 const PAST_THE_CHARGE: [&str; 4] = ["\u{FDFD}", "\u{1242B}", "\u{2E3B}", "\u{BF8}"];
+
+/// The built-in table the brain charges by when the shell sends no profile covers Segoe UI: the
+/// corpus, wrapped and not, and a run of each printable ASCII character.
+#[cfg(windows)]
+#[test]
+fn the_brains_charge_covers_the_corpus_and_ascii_in_segoe_ui() {
+    use kumochi_scene::display::WideMeasure;
+    let mut windows = Measure::new("Segoe UI").expect("Windows ships Segoe UI");
+    let runs: Vec<String> = (' '..='~').map(|ch| ch.to_string().repeat(20)).collect();
+    let texts = (WITHIN_THE_CHARGE.iter().copied()).chain(runs.iter().map(String::as_str));
+    for text in texts {
+        for (size, bold) in [(15.0, false), (15.0, true), (13.0, false)] {
+            for wrap in [None, Some(40.0), Some(120.0), Some(180.0)] {
+                let style = TextStyle { size, bold };
+                let [width, height] = windows.measure(text, style, wrap).expect("measured");
+                let [charged, tall] = WideMeasure.measure(text, style, wrap).expect("charged");
+                assert!(
+                    width <= charged && height <= tall,
+                    "{text:?} at {size}, bold {bold}, wrap {wrap:?}: {width} by {height}, charged {charged} by {tall}"
+                );
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[test]

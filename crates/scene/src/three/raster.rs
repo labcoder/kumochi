@@ -611,7 +611,7 @@ fn majority(ids: &[u8]) -> u8 {
 }
 
 /// Gives each clear texel its first covered neighbour's colour (left, right, up, down), keeping
-/// alpha 0, so GPUI's straight-alpha bilinear sampler doesn't fringe a scaled image.
+/// alpha 0, so a straight-alpha bilinear sampler doesn't fringe a scaled image.
 fn bleed(
     width: u32,
     height: u32,

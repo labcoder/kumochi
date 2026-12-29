@@ -515,7 +515,7 @@ impl Answer {
         }));
     }
 
-    /// Esc, as both shells ask what it stops.
+    /// Esc, as the shell asks what it stops.
     fn esc(&mut self) {
         let (stop, _) = stop_moving(&mut self.runs, &self.pair.presenter, self.pair.now);
         self.stop(stop);

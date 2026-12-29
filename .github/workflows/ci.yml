@@ -311,8 +311,3 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      - run: cargo test -p gpui-pre-windows --locked --lib vsync
-        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}

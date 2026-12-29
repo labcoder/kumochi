@@ -2,11 +2,10 @@
 
 ## Overlay pointer ownership
 
-The presenter's `OverlayOwner` is the only overlay hit-test authority. Slice 5 registers
-physical screen rectangles by `RegionId` and binds its input windows through `OverlayWindows`;
-it never changes styles. Register/remove effects must be applied before the next input event.
-Kumo requests a `DragLease` through the presence presenter on press, then returns it through
-its terminal event. An orbit, a drag lease and a selection cannot own the pointer together.
+The presenter's `OverlayOwner` holds the rules for a drawing that takes the pointer. Nothing in the app
+registers a region or enters the selecting mode yet, so only its tests run them. Regions are
+physical screen rectangles by `RegionId`. Register/remove effects must be applied before the next input event.
+A pull would take a `DragLease` on press, then return it through its terminal event. An orbit, a drag lease and a selection cannot own the pointer together.
 
 ```mermaid
 stateDiagram-v2
@@ -31,7 +30,6 @@ an empty registry restores PassThrough. A stale terminal event cannot end anothe
 `HoldEnded` covers key-up and the 120-second hold clock: a rectangle at least 4×4 physical
 pixels completes as a region; anything smaller cancels. B3a's low-level hook supplies Esc and
 swallows it only while Selecting is live. B3a/B3b will produce selection entry; B0 sends no hold.
-The pick stays on GPUI mouse events and the existing stamped capture-loss/reconcile bridge.
 
 Native configuration always restacks, because placing or showing a presence window lifts it to
 the top of the topmost band. It skips only the style changes when the mode and registry match the
@@ -44,7 +42,7 @@ skip duplicates within their layer.
 The shell recognizes one live shortcut: the saved custom chord, or else the platform's default,
 left Ctrl plus left Alt on Windows and left Control plus left Command on a Mac. Windows reads it
 with Raw Input and no low-level keyboard hook, the Mac with a listen-only event tap, so the keys
-always reach the app in front too. The GPUI shell hears only the default. The shell also decides
+always reach the app in front too. The shell also decides
 locally what Esc does, before the brain hears of it. Holding the shortcut admits voice-only input; it grants no screen capture authority.
 
 ## Shortcut capture, practice and binding
@@ -263,20 +261,19 @@ sequenceDiagram
     participant W as Windows (Raw Input)
     participant P as Proxy window procedure (UI thread)
     participant G as NativeKeys and Live (shell-core)
-    participant O as Presence owner (GPUI)
+    participant O as pump (Shell)
     W->>P: WM_INPUT (RIDEV_INPUTSINK)
     P->>P: stamp Instant, read make code and E0/E1
     P->>G: Fence.reduce(event, time)
     G->>G: revoke collection synchronously on release/reset
     G-->>P: voice intents, effects, next deadline
-    P->>O: update_window (try-borrow) applies effects
-    Note over P,O: App busy: effects queue in order with their times
+    P->>O: each hold step and effect, in order
     P->>W: SetTimer for the one-shot deadline, or KillTimer
 ```
 
-- **Registration.** The hidden proxy window from the dock registers the keyboard with
-  `RIDEV_INPUTSINK | RIDEV_DEVNOTIFY` before the brain link starts. The link thread used to start
-  before GPUI; it now starts once the dock is open and the keyboard is armed (architecture §2.2).
+- **Registration.** The dock's hidden proxy window registers the keyboard with
+  `RIDEV_INPUTSINK | RIDEV_DEVNOTIFY` as the dock is placed
+  ([the dock's keys](shell-nsh.md#the-docks-keys)).
 - **Normalization.** Only make code 0x1D and 0x38 without a prefix are left Ctrl and left Alt.
   Right Ctrl (E0 0x1D) and AltGr's right Alt (E0 0x38) are other keys, so AltGr cancels instead of
   firing. Raw Input reports no synthetic left Ctrl for an AltGr press, so AltGr reaches the
@@ -304,18 +301,7 @@ sequenceDiagram
   revision and original QPC; double-tap effects retain their ordinary typing path. Key-down's
   gate also freezes the screen offer published for that connection, choice and target
   ([notice revision](ipc.md#notice-revision)).
-  Cancellations use the ordered gesture queue even when GPUI is free. The dispatch task
-  sends each wire cancel off the UI thread and only on its original link generation. A refused
-  cancel can't admit a replacement hold: a reconnect in that window shows the existing
-  Hold Failed notice. An offer that never enters the control queue is discarded locally.
-  The task then applies owner effects through `AsyncApp::update_window`, retrying every
-  millisecond if GPUI is already borrowed. Ordinary Esc with no Hold still takes its
-  local decision inline when the app is available and no earlier delivery is pending.
-  Stopping a typed run still tries to queue `Stop` inline through the session's nonblocking
-  control sender, without taking the outbox lock. Ordinary Warm and Hold admission still use
-  the outbox lock; deferred Hold cancellation does not change those paths. If delivery is
-  closed, the callback still revokes local input and hands any remaining cancels to the
-  background executor without applying owner effects.
+  How the pump applies each step is in [the hold owner](shell-nsh.md#the-hold-owner).
 - **Deadlines.** The gesture returns at most one deadline: the 300 ms hold, the double-tap
   window or a held-key check. The proxy arms it with `SetTimer` after delivery, rounded
   up to whole milliseconds, so slow delivery never lengthens the hold, and disarms it
@@ -323,13 +309,9 @@ sequenceDiagram
   a WM_TIMER already queued; delivering it is harmless, because the gesture ignores a deadline it
   hasn't reached and returns the remaining one. Timer resolution is the system tick, about
   16 ms [guess, unmeasured on the reference machine]. WM_TIMER is the lowest priority message, so a
-  busy thread can delay it past the release. The shared delivery code also schedules each new
-  deadline on GPUI's timer, which wakes the UI thread with a posted message that paint and timer
-  messages can't starve. It reduces through the same path, and whichever timer arrives first wins;
-  the other finds nothing due. A held chord key's auto-repeat also advances the gesture, a backstop
-  that comes only after the keyboard's repeat delay. The recognition line logs whether the native
-  deadline, the scheduled one, a repeat or the release reached the threshold, and a chord key
-  more than 50 ms past an armed deadline logs the thread's message queue status once per gesture.
+  busy thread can delay it past the release. No second timer covers that. A held chord key's auto-repeat
+  also advances the gesture, but only after the keyboard's repeat delay, and otherwise the release
+  does. So a late timer starts the hold late, or only as the keys come up.
 - **Resets.** An unreadable Raw Input record resets the gesture; a record known to be
   non-keyboard input does not. Device changes, observed keyboard-layout changes, session
   changes, desktop switches, suspend, overruns and Pause also reset it. On every decoded
@@ -482,8 +464,7 @@ through each system's decoder and expects the same decisions.
   invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
   observers.
 - **The talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it delivers an
-  edge that ends the hold and unregisters it right after (`defer_terminal`, which only the GPUI
-  shell reads). On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
+  edge that ends the hold and unregisters it right after. On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
   unregisters it inside that delivery, so a press queued before then is stale by its serial. A
   give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
   give-back makes no later end continuous. A custom hold's Esc is the same `MacEscape` with that
@@ -529,15 +510,14 @@ otherwise.
 
 ## What each effect does
 
-| Effect | Current shell action |
+| Effect | What the app does |
 |---|---|
-| Listening | Legacy effect ignored; only an admitted source's accepted Running receipt sets Listening |
-| Resting | The dock's line returns to its resting fill |
-| HoldStarted | Legacy effect ignored; recognized voice intent requests Brain admission, not screen authority |
-| HoldEnded | Ignored; releasing a key is not capture retirement |
+| Listening | Key-down: freezes the published screen offer and warms a gate. The peek shows Listening only once an admitted source reports it is running |
+| HoldStarted | Asks the brain to admit the hold; it grants no screen authority |
+| HoldEnded | Ends the hold. It isn't capture retirement |
 | OpenInput | The typing panel opens and takes focus (see [Taking the front](#taking-the-front)) |
 
-The recognizer still measures short taps and rejects long presses as taps. Presence owns one
+The recognizer still measures short taps and rejects long presses as taps. The pump owns one
 pending voice handoff: exact live Admitted permits source start; Loading never does. Running
 is published before collection acceptance. Physical stop, successfully forwarded packet count
 and native key-up rendezvous once before KeyUp is sent, regardless of UI delivery order.
@@ -550,33 +530,21 @@ goes out as `ScreenHoldRecognized`, and a release that still owns its input take
 when its delivery carries a recognition or a release that isn't a cancel. So the line starts
 where the pointer was at recognition, and the picture is of the display it was on at release,
 however late the UI thread applies the delivery. `input/hold.rs` never sees the pointer.
-The shell checks the release's input stamp at both GPUI delivery boundaries and again
+The shell checks the release's input stamp when it hears the release and again
 before arming its watch and sending `ScreenRelease`. An intervening edge other than a
 proven modifier repeat makes the release voice-only; a reset cancels it. Cleanup for a
 refused or failed release can clear only its own hold, watch and exclusion lease.
 
 ## The typing panel
 
-A double tap opens a small panel where the status panel would be, with one gpui-kit `Input`.
-While the onboarding window shows, a double tap opens nothing, except at its shortcut step, where
-it finishes onboarding and then opens this panel ([onboarding](onboarding.md)).
-Like the [tasks panel](panels.md), it activates only on a user command, as described in
-[Taking the front](#taking-the-front). The
-panel remembers the window that was in front. Esc hides it and gives the
-front back to that window, but only if Kumochi still has the front and that window still exists.
-Switching to another window also hides it and keeps the draft, without restoring the old
-foreground: the user has already chosen the new window. Hidden and stale deactivation events
-do not normally dismiss a newly active panel, except for the rapid away/back cache limit in
-[presence](presence.md). The panel is hidden, not closed, so its draft survives.
-Hover never opens over it or dismisses it.
-Opening the typing panel dismisses Tasks and Settings. Settings uses its normal dismissal
-path, saving an active field edit as on blur. The chat header's **Tasks…** and a recovery
-notice's Settings actions open their panel in its place once the click is handled, because
-GPUI can't hide a window from inside that window's own click. A hide that fails leaves the panel open with its history, so Esc and its
-close button still work.
-Enter submits to the [captured input target](runs.md#the-shells-input-target). When the target
-isn't Kumo, the panel names it and offers **Back to Kumo**. A settings update preserves the
-draft and keyboard focus without changing that target.
+A double tap opens the app's panel on Chat, with the cursor in the message box
+([the typing panel](shell-nsh.md#the-typing-panel)). While Welcome shows, it opens nothing
+([onboarding](onboarding.md#hold-to-talk)). The panel activates only on a user command, as described in
+[Taking the front](#taking-the-front), and remembers the window that was in front. Esc hides it and
+gives the front back to that window, but only if Kumochi still has the front and that window still
+exists. Switching to another window also hides it and keeps the draft, without restoring the old
+foreground: the user has already chosen the new window.
+Enter submits to the [captured input target](runs.md#the-shells-input-target).
 
 ### Taking the front
 
@@ -597,14 +565,12 @@ log says `focused=false`.
 
 Side effects:
 
-- Other apps' low-level mouse hooks see the event with `LLMHF_INJECTED`. The gate harness accepts
-  it only with the marker, zero motion and no buttons.
+- Other apps' low-level mouse hooks see the event with `LLMHF_INJECTED`.
 - It resets the idle timer (`GetLastInputInfo`), which the user's keypress just did anyway.
 - UIPI drops it when the app in front is elevated, so the panel can't take focus over an admin
   app.
 - It carries no key, so it can't open a menu in the app in front. The shell's Raw Input
-  registration is keyboard-only, so the gesture never sees it, and the gate observer records
-  only marked left presses.
+  registration is keyboard-only, so the gesture never sees it.
 
 Rejected alternatives:
 
@@ -629,8 +595,8 @@ Shell-core exposes the ownership facts an Esc press can capture: the audio pair 
 the latest submitted turn (even before the brain names it), and the drawing and
 selection owners. A run that already sent a terminal state can still have an audible
 tail; that tail is a local speaker stop, not permission to stop another brain run.
-The speech route uses these audio facts on the queued Conducted session that both Windows shells
-select when they draw.
+The speech route uses these audio facts on the queued Conducted session that the app
+selects when it draws.
 
 An Esc captured by an admitted voice gesture consumes only that gesture's receipt and held
 words. It takes screen marks, then compares the receipt's run with the ordinary effective
@@ -642,11 +608,9 @@ This captured route never promotes the receipted run. If cancellation precedes t
 first naming state, that state's owed automatic stop also targets only its own run, even
 when a newer drawing is current. The rules below describe ordinary Esc.
 
-`escape.rs` decides each press: stop moving work first, clear an idle drawing second, cancel
-an active inline rename, Settings field edit or onboarding name edit third, otherwise dismiss
-the typing panel, the focused Tasks or Settings panel, or the onboarding window, which runs
-Finish later ([onboarding](onboarding.md)). Stop and clear leave an edit intact;
-cancelling an edit restores its saved value without sending it and doesn't dismiss its panel.
+`escape.rs` decides each press: stop moving work first, clear an idle drawing second, otherwise dismiss
+the panel or Welcome, which runs Finish later ([onboarding](onboarding.md#leaving-welcome)). Stop and
+clear leave an edit intact.
 The local effect always happens first, and nothing waits on the brain:
 
 - **Stop** fences the moving run off in `shell-core`'s `runs.rs`, keeping what's on screen, then queues `Stop`
@@ -667,10 +631,10 @@ The local effect always happens first, and nothing waits on the brain:
 Esc is held system-wide with `RegisterHotKey` while held voice is active or a drawing is shown:
 the overlay is showing scene frames (`Presenter::drawn`), or run steps show in the open typing
 panel. Mirrored, preparing and recovering scenes that aren't painted yet don't hold it, and an
-open status panel alone never does.
+open peek alone never does.
 
 A queued reply also holds global Esc while the native output route has a live speech lease and
-Kumochi's typing, Tasks and Settings panels aren't focused. The pressed pair and run travel
+none of Kumochi's windows is focused. The pressed pair and run travel
 with the event. An outside press stops that reply without taking focus; a focused-panel
 press stops the reply and leaves the panel open. A live pull still takes Esc, even when
 another app has focus. A stale press can't stop a replacement run, and an expired speech-only
@@ -688,24 +652,20 @@ Held voice additionally owns global Esc through preparation and pre-answer work.
 revokes collection before deferred UI; its hotkey delivery consumes one marker so that the
 same press cannot also dismiss typing. Cleanup debt alone does not capture Esc from newer
 ordinary work. If registration is refused,
-the status panel shows Stop instead, and the refusal is logged without key or text content.
+the peek shows Stop instead, and the refusal is logged without key or text content.
 
 A plain native Esc that has to wait for the shell owner carries the work it saw at the native
 callback, even when there was no held gesture or speaking run. A newer submitted turn counts
 before the brain names it. At dispatch, a changed connection, turn, drawing membership or local
 owner retires the press instead of stopping or clearing current work. Indeterminate drawing
 recovery also declines a deferred plain press; a fresh press can act on what is there now.
-The publisher uses panel-owned edit state without reading a view that may already be handling an
-event. Reopening the same window or restarting the same edit gives it a new identity. An edit
-identifies the target only when Esc would cancel it or dismiss that panel, so a fresh Esc after
-entering Rename can still clear the same idle drawing first.
 When the screen wake takes a press's marks first, that press can still cancel the same pull or
 selection and stop the marked answer if no other owner changed. A later press sees only the
 drawing that remains. A canceled microphone's outstanding
 cleanup does not own Clear, and a new collection still invalidates the deferred press.
 
 An ignored fixture,
-`cargo test -p kumochi-shell -- --ignored escape_hold`, registers Esc on a hidden window, sees a
+`cargo test -p kumochi-shell-core --lib -- --ignored escape_hold`, registers Esc on a hidden window, sees a
 second registration refused with Stop shown, and sees Esc released. It holds the desktop's Esc
 for milliseconds, so run it only in an approved session.
 
@@ -717,7 +677,7 @@ other key going down cancels the hold, and the chord is never held outside a hol
 
 - The talk hotkey cancels the hold and invalidates coverage without inventing a key-up.
   It stops no run and clears no drawing. Plain registered Esc does its usual work and also
-  invalidates coverage. The NativeShell shell first revokes the input the press
+  invalidates coverage. The shell first revokes the input the press
   cuts, then tells its pump of the press, then of the hold's cancelled end. So nothing more is sent
   for that hold, a pending hold takes the press, and a drawing stays for the next one.
 - Windows is asked once per hold, before voice admission. If it refuses the registration,
@@ -735,76 +695,10 @@ other key going down cancels the hold, and the chord is never held outside a hol
   gives it back, because the edges that retire the default's would drop it early: a held function
   key repeats as another key going down. Its press resets the keys as the default's does, and an
   uncertain give-back distrusts both.
-- A second ignored fixture, `cargo test -p kumochi-shell -- --ignored talk_keys_escape`,
+- A second ignored fixture, `cargo test -p kumochi-shell-core --lib -- --ignored talk_keys_escape`,
   registers the chord beside plain Esc on a hidden window, sees a second registration refused,
   and sees dropping the chord free it and leave plain Esc held. Run it only in an approved
   session too.
-
-## Diagnostics for the input session
-
-Two opt-in flags of the old shell. No task passes either any more, and both go with that shell.
-A normal run uses neither, and creates no file. Both need a shell built with the `gate-recorder`
-feature (see [the gate observer](presence.md#gate-observer)); without it the shell refuses them
-at launch.
-
-- `--input-diagnostics=<file>` writes one line per input milestone, flushed as it happens, as
-  `qpc=<QueryPerformanceCounter> <event> key=value…`. Durations are in microseconds since the
-  native callback's entry. Lines carry no keys and no text:
-  - Legacy Listening and capture effects are inactive. The adapter keeps the callback QPC for
-    voice controls.
-  - `hold warm callback_qpc=<n>` when the shortcut's chord goes down and
-    `hold recognized callback_qpc=<n>` when its 300 ms hold is recognised, each stamped with the
-    native callback's QPC; the line's own QPC is when presence applied it
-  - one `rearm` line for each left Ctrl or left Alt make that can't count yet, so a hold that never
-    warms says why. No gate reads them:
-    - `rearm skipped check=reset` when the adapter turns the make into a reset, and
-      `rearm skipped check=break` when the make is dropped because its key still needs its own
-      break;
-    - while the shortcut waits to re-arm, `rearm skipped check=repeat` for a make with no fresh
-      queued press, `rearm pending` for a make that alone can't re-arm (the other key isn't down
-      yet, or this one already was), `rearm ok`, or `rearm refused check=unread|chord|foreground|layout`
-      when the recovery read refuses: no key-state read came with the event, a key other than the
-      chord's was down, the foreground changed during the read, or the event's layout is no longer
-      the foreground's
-  - `voice refused check=paused|link|ready` when a chord or hold can't start voice input: the
-    onboarding window is open, the link can't start a voice gesture, or voice wasn't ready before
-    both presses
-  - `voice failed reason=<kind>` when a begun hold ends before Listening: `microphone` when its
-    microphone doesn't start, otherwise the brain's failure, `not-loaded`, `busy`, `unavailable`,
-    `invalid-audio`, `too-long`, `timed-out`, `choice-changed`, `decode-failed` or `no-connection`
-  - `hold admitted` when presence applies the brain's admission of a hold, and
-    `microphone running` when presence first sees that hold's microphone report a running
-    stream. Gate builds only; no gate reads them yet. Each is stamped when the UI thread handles
-    it, so the intervals are what the UI observed, not isolated costs: recognition → admitted
-    also covers the shell's own handling before the send, admitted → running covers queueing the
-    start and the UI picking up the receipt, and running → `listening on` can include receipt
-    rechecks. An admitted hold can end without `microphone running`, and a receipt can be
-    logged for a hold that was cancelled meanwhile, so split only holds that reach
-    `listening on` with both lines in order
-  - `listening on` and `listening off`, as the line takes and leaves the Listening colour
-  - `speech input ready=true|false`, from each speech state the brain sends
-  - `input opened focused=true|false` and `input dismissed`
-  - `input draft nonempty=true|false preserved=true|false`, after an `input opened` that follows
-    a dismiss: whether the draft held at that dismiss was nonempty, and whether the input still
-    holds exactly it. Only diagnostic runs keep that draft, in memory until the compare; no text,
-    hash or length is logged, and an empty draft never counts as preserved. The first open logs
-    no draft line.
-  - `escape action=Stop|Clear|CancelEdit|Dismiss|Ignore` and `escape wanted=true|false stop=true|false`
-  - status lines that no gate reads: `link state=`, `carry drop perch=`, `resting` (exactly),
-    `run phase=`, `submit sent=`, `dock settled`, `dock paints settled=`, `kumo baked`,
-    `kumo frame shade_us=` and `kumo reshades=`. The harness reads them as status and still
-    refuses any other unknown event.
-  - `kumo press at=<x>,<y> bounds=<x>,<y>,<w>,<h> grabbed=true|false`: every left press the
-    peek's window sees, in window pixels against Kumo's square, and whether a pull is live after
-    it. Numbers only; the harness reads it as status.
-- `--esc-fixture` holds global Esc from startup until the first Esc arrives, without inventing
-  speech or a drawing. The harness checks the hold, presses Esc once, and sees it released.
-  It needs `--quit-after-ms` or `--smoke`, so a run can't keep Esc forever. If another process
-  already holds Esc, `stop=true` and Stop shows at once: the status panel opens and stays open,
-  and an open typing panel shows its own Stop. They return to normal once Esc is held or no
-  longer wanted.
-
-Unit tests cover the reducer's thresholds and sequences, scan-code naming and Esc ordering.
 
 ## Timing runs
 
@@ -1053,8 +947,8 @@ Recognition at 300 ms requests admission; chord make only warms speech input.
 It never turns the legacy Listening effect into recording authority. Normal release
 and cancellation are distinct intents. The native reducer closes the atomic collection
 gate before queuing UI delivery, so a delayed recognition cannot reopen released input.
-Reset also cancels released speech that has not yet become a run. While the onboarding window
-shows, the fence drops a hold before it warms or arms anything, on every recognition path
+Reset also cancels released speech that has not yet become a run. While Welcome
+shows, a recognized hold is refused before its owner hears of it
 ([onboarding](onboarding.md#hold-to-talk)).
 
 The microphone generation remains occupied until its matching stop/join receipt or
@@ -1066,7 +960,7 @@ release receipts. The shared gate, source lifecycle and fixed failures are in
 ## A hold's pointer path
 
 `PathRecorder` (`shell-core`'s `input/path.rs`) turns the pointer samples of one hold into the
-`PointerPath` its `ScreenRelease` carries. It has no GPUI and no `Debug`. Samples are physical
+`PointerPath` its `ScreenRelease` carries. It has no `Debug`. Samples are physical
 desktop pixels. Its distances are logical pixels multiplied by the display's scale, and a scale
 that is under 100% or not a number counts as 100%.
 

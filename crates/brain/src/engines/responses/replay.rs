@@ -64,13 +64,6 @@ const SPOKEN: [&str; 3] = [
 pub(crate) const MARKS_WORDS: &str = "Mark the fixture's screen.";
 const COMPLETED: &str = "data: {\"type\":\"response.completed\"}\n\n";
 
-#[cfg(feature = "test-support")]
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Turns {
-    StoppedReplacement,
-    AuthoredThenNarrated,
-}
-
 pub(crate) struct Replay {
     recipe: Arc<Wire>,
     #[cfg(feature = "test-support")]
@@ -199,21 +192,14 @@ impl Replay {
     }
 
     #[cfg(feature = "test-support")]
-    pub(crate) fn changing_turns(turns: Turns) -> io::Result<Self> {
+    pub(crate) fn stopped_replacement() -> io::Result<Self> {
         const SILENT: &str = r##"{"records":[{"begin":{"v":1,"scene":"replacement","surface":"overlay","alt":"","others":"clear"}},{"step":{"id":"fresh","start":"now","put":[{"shape":{"id":"box","kind":"rect","box":[0,0,15,15],"fill":"#00eeee","enter":"none"}}]}},{"end":{}}]}"##;
         let mut replay = Self::narrated()?;
         let mut sse = String::new();
         append_call(&mut sse, 0, "fixture-replacement", "draw", SILENT);
         sse.push_str(COMPLETED);
-        let mut silent = Arc::new(Wire::http(&sse, Vec::new()));
-        let first_turns = match turns {
-            Turns::StoppedReplacement => 1,
-            Turns::AuthoredThenNarrated => {
-                std::mem::swap(&mut replay.recipe, &mut silent);
-                257
-            }
-        };
-        replay.later = Some((std::sync::atomic::AtomicUsize::new(first_turns), silent));
+        let silent = Arc::new(Wire::http(&sse, Vec::new()));
+        replay.later = Some((std::sync::atomic::AtomicUsize::new(1), silent));
         Ok(replay)
     }
 }

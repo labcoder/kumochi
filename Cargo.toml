@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
-# Builds and tests at the workspace root leave out the GPUI shell, which no longer ships; -p or --workspace adds it.
-default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
+members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
 # Vendored third-party crates build as dependencies, not members, so workspace lints skip them.
 exclude = ["vendor"]
 
@@ -24,7 +22,6 @@ kumochi-shell-core = { path = "crates/shell-core" }
 kumochi-svg-draw = { path = "crates/svg-draw" }
 fluent-bundle = "0.16"
 getrandom = { version = "0.3", features = ["std"] }
-gpui-kit = "0.8.1"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.9.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
@@ -36,7 +33,6 @@ nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "24aaed6
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
 serde = { version = "1", features = ["derive"] }
-smallvec = "=1.16.4"
 thiserror = "2"
 tracing = "0.1"
 tracing-appender = "0.2"
@@ -150,19 +146,8 @@ xn-gemm = { opt-level = 2 }
 xn-gemm-common = { opt-level = 2 }
 xn-gemm-f32 = { opt-level = 2 }
 
-# The gpui-kit revision S1 built and measured, over registry gpui-pre 0.3.10. Upgrading it is a
-# deliberate change that reruns P1's window tests.
 [patch.crates-io]
 ptts = { path = "vendor/ptts" }
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "99576db58ec8103417c41a092e891b4022d24e7e" }
-gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "99576db58ec8103417c41a092e891b4022d24e7e" }
-gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "99576db58ec8103417c41a092e891b4022d24e7e" }
-gpui-component-macros = { git = "https://github.com/longbridge/gpui-kit", rev = "99576db58ec8103417c41a092e891b4022d24e7e" }
-gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "99576db58ec8103417c41a092e891b4022d24e7e" }
-# GPUI's Windows backend with the idle-wake fix (docs/development/gpui-patch.md). It must match
-# the gpui-pre version gpui-kit resolves; `cargo xtask check-vendor` fails CI when it stops applying.
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
 # Keep the shared Markdown reader from aborting on adjacent list items and Setext headings.

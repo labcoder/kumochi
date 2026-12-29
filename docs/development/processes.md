@@ -69,9 +69,8 @@ executable maps it to a code:
 
 Detached keeps 75 for a busy profile, exits 78 when the start gate's folder chain isn't trusted, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
-which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The GPUI shell opens
-its peek with a two-line "No room in Credential Manager" message and Retry, and the how-to lives in
-the user guide's quitting-and-recovery page. NativeShell offers the tray's Retry and opens its peek with "No room in
+which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The how-to lives in
+the user guide's quitting-and-recovery page. The shell offers the tray's Retry and opens its peek with "No room in
 Credential Manager." once its dock is placed. A link that stops before settings placed the dock (the usual case, since
 77 only comes at start) first places the dock where it goes by default, and quits only if that placement is refused or
 late. While the link is failed, store-full or busy, the dock arms only Retry and Quit: the shortcut, a hold, the peek,
@@ -459,7 +458,7 @@ and are `Interrupted` after.
   - `Console`: a new visible console with its own handles, for a sign-in the user must be able to
     answer. The brain gets no pipe and sees none of it.
 - **Why Win32 and not std:** std's `Command` can't place a process in a job from its first
-  instruction, and GPUI has no process API. The staged macOS Group adapter above covers only the
+  instruction. The staged macOS Group adapter above covers only the
   shell's brain child, not this helper launch.
 - **Job membership as a check** (`Job::contains`, `IsProcessInJob`): the bridge listener
   serves only a client inside its launch's own run job, which a run's children inherit. It proves
@@ -866,9 +865,9 @@ Dev NativeShell build links, so only it starts a child.
   disposition, and nothing else in the shell may wait on children (`wait`, `waitpid(-1)`,
   `waitid(P_ALL)`); review enforces that, since a check can't exclude a change racing it. The
   review grep (`waitpid|waitid|wait4|wait3|SIGCHLD|sigaction|libc::signal|try_wait|.wait()|Command::new`
-  over `shell` and `shell-core`, tests aside) allows only the owner's exact-pid `waitpid` and
+  over `shell-nsh` and `shell-core`, tests aside) allows only the owner's exact-pid `waitpid` and
   disposition read, the exact-pid `waitid` WNOWAIT peek before the kill, and Windows' detached
-  launch. It doesn't cover dependencies such as gpui or cpal, which could install a SIGCHLD
+  launch. It doesn't cover dependencies such as NativeShell or cpal, which could install a SIGCHLD
   handler or wait on their own children; nothing checks them yet.
 - **A clean Quit** is `Quitting` written whole to an attempt's pair and that same attempt's
   child reaped with exit code 0. Each attempt carries its own write receipt, set by its control
@@ -971,5 +970,4 @@ sequenceDiagram
   ended. A failed cut has no reply to wait for: clear-all supersedes that debt and Quit waits
   for the resulting durable clear instead. A clear that is not acknowledged is incomplete.
 
-The dock's status panel is transient: closing it isn't Quit. Quit lives in the tray and status
-panel and follows the same bounded, idempotent link shutdown. See [presence](presence.md).
+The peek is transient: closing it isn't Quit. Quit lives in the tray and in Settings and follows the same bounded, idempotent link shutdown. See [presence](presence.md).

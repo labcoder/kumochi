@@ -1,5 +1,5 @@
 //! The UI thread's input sequence, and the scopes in which the native bridge forwards a button
-//! to GPUI. Plain state, no operating-system calls: Windows' window procedure calls in today,
+//! to the UI framework. Plain state, no operating-system calls: Windows' window procedure calls in today,
 //! and macOS's event handling will make the same calls. How it fits: docs/development/kumo.md,
 //! "The native bridge".
 

@@ -100,30 +100,22 @@ has run only with the scripted leaf.
 
 ## Local shell exclusion
 
-Presence owns the exclusion transaction in `presence/exclusion.rs`; the lease and
-its cleanup rules are in `crates/shell-core/src/presence/exclusion/machine.rs`, with no GPUI.
-Its one production caller is a screen hold's release (`Owner::released` in shell-core's
-`voice/release.rs`, applied by `presence/voice.rs`): the lease is taken when the keys come up, after the standing notice was
+The lease and its cleanup rules are in `crates/shell-core/src/presence/exclusion/machine.rs`, with
+no UI framework. The shell drives it from its pump and answers it on the UI thread, one window at a
+time; which windows have slots is in [shell-nsh.md](shell-nsh.md#capture-exclusion).
+A screen hold's release takes the lease when the keys come up, after the standing notice was
 asked once more, and its generation goes to the brain in `ScreenRelease` with the counter
-reading taken once the last surface was excluded (`covered`). It sends no Include,
-ticket or capture request.
-The native callback's delivery (`presence/gesture.rs`) applies its effects inside the dock
-window's update and runs its intents when that update has ended. GPUI takes a window out of its
-table while updating it, so an acquisition made inside the dock's update can't reach the dock
-and is refused. A hold refused its lease goes on voice only, and its line says "Screen not
+reading taken once the last surface was excluded (`covered`). [A typed send](#a-typed-sends-cover)
+takes one too. A hold refused its lease goes on voice only, and its line says "Screen not
 included: the screen wasn't ready".
-The acquisition path snapshots exact native affinity before changing the dock,
-hit proxy, status panel, typing panel, threads panel, settings panel and drawing overlay.
+The acquisition snapshots exact native affinity before changing any window.
 Windows must read back the requested affinity after each write; a mismatch is a failure.
-Absent lazy panels have no pixels; their create/re-show hooks exclude them after the existing
-owner stores the hidden window and before placement can show it. A failed hook leaves the
-new window hidden. The zero-area taskbar host and Explorer-owned UI are outside this claim.
+Explorer-owned UI is outside this claim.
 
 The lease's decisions are a core driven by asks and answers: it says which surface to snapshot,
 exclude or restore next and takes each answer whenever it comes, so its surfaces can live on
-other threads. The GPUI shell answers at once: `acquire`, `attach`, `cleanup` and `expire` ask,
-call the surface and answer, one call at a time and in the same order as before, and nothing
-times them. An exclude that fails revokes the lease, and a restore is asked for every receipt it
+other threads. `acquire`, `attach`, `cleanup` and `expire` ask,
+call the surface and answer, one call at a time; only tests use those four. An exclude that fails revokes the lease, and a restore is asked for every receipt it
 holds. A restore that fails or never comes is restoration debt: the lease refuses the next one
 as `Busy` until that restore is confirmed, however late, or its surface is proved gone. No timer
 forgives it.
@@ -142,9 +134,7 @@ fires, as before. A driver applies each surface's asks in the order it took them
 receipt when it takes the ask, and drives a lease one way only: by the four calls or by asks and
 answers.
 
-Drawing keeps the overlay's `Visibility` recovery lifecycle, paint scratch and paint notices.
-Its GPUI surface adapter attaches the drawing receipt before show, including a replacement
-window. A drawing window made while no lease is in force starts capture-allowed; one made or
+A drawing window made while no lease is in force starts capture-allowed; one made or
 shown under a lease is excluded before it shows. Receipts are restored when the lease ends,
 never on key release.
 
@@ -152,20 +142,17 @@ The transaction reads all present prior values before mutation. A failed getter 
 a failed setter rolls back every potentially changed slot, including that setter's slot.
 Rollback and final restoration continue after an error, retaining failed receipts and refusing
 another acquisition until cleanup succeeds or the exact original instance is confirmed destroyed.
-Receipts keep the original GPUI handle or native owner and a destruction witness, never a delayed
-HWND as identity. A recycled native number cannot inherit an old window's snapshot. Failed GPUI
-updates retain debt; they are not proof of destruction. Destruction is witnessed by WM_NCDESTROY
+A receipt keeps a destruction witness, never a bare HWND as identity. A recycled native number
+cannot inherit an old window's snapshot. A failed restore retains debt; it is not proof of
+destruction. Destruction is witnessed by WM_NCDESTROY
 or a successful native-owner DestroyWindow, not by pointer-capture loss or owner Drop.
 The snapshot and the witness checks are shell-core's `Affinity`
 (`platform/windows/presence/capture.rs`), with no UI framework. It compares witnesses, not
-windows, so the recycled-handle refusal also rests on the adapter: the GPUI shell reads each
-handle and its witness from the same owner, the window's hover subclass or the proxy's own
-state, and those still set the witness: the hover subclass in the GPUI shell, and shell-core's
-`Proxy` for the proxy.
+windows, so the recycled-handle refusal also rests on the adapter, which reads each
+handle and its witness from the same owner; shell-core's `Proxy` sets the proxy's.
 
-One weak-owner timer carries the full session/input/checked lease-generation key and ends the
-lease after three seconds. CaptureDone/Failed travel with the actual reader's connection
-generation; Presence checks its live session and input before releasing the lease on one. An
+The lease ends after three seconds. CaptureDone/Failed travel with the actual reader's connection
+generation; the shell checks its live session and input before releasing the lease on one. An
 answer that matches no lease, such as one arriving after a lapse or for an older gesture,
 releases nothing, so it can't release a newer lease. They do not establish native drain.
 Connection loss and direct session replacement revoke before accepting another session, retaining
@@ -180,7 +167,7 @@ failed, whose release the runs model refused, or whose `ScreenRelease` couldn't 
 closes a hold whose lapse arrives before its frame was captured as NotReady, and ignores a lapse
 after `CaptureDone` or for another lease ([the hold client](#the-brains-hold-client)).
 
-NativeShell's system tray menu and working-task quit question are not excludable slots. Their
+The system tray menu and working-task quit question are not excludable slots. Their
 requests fence new captures and revoke the current lease before asking the UI to show either
 surface. If a release was published, the pump waits for the matching capture to finish or
 its lease deadline rather than treating the lapse notification as proof of retirement. The
@@ -202,13 +189,10 @@ Known limits. Restoration isn't tied to native source drain or worker exit: the 
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
 turn. A lapse is a queued message, so it bounds what the brain keeps, not when Windows stops
 compositing a restored surface. An already accepted frame keeps its normal capture lifetime, and
-no replacement lease is allowed over restoration debt. A revoke that runs inside a covered
-window's own update, such as a drawing frame on the dock or a button in a panel, can't restore
-that window; its receipt stays as debt until the timer's cleanup, at most three seconds later.
-If a hold tries to take a lease while that debt remains, it goes on as voice and says the
+no replacement lease is allowed over restoration debt. If a hold tries to take a lease while that debt remains, it goes on as voice and says the
 screen wasn't included. The conversation's capability note is not a promise for that hold.
 Source regressions do not establish
-compositor timing or pixel privacy; the dock, bubble and proxy cases are checked in a capture
+compositor timing or pixel privacy; the dock and proxy cases are checked in a capture
 session on the reference machine.
 
 ### A typed send's cover
@@ -432,7 +416,7 @@ its consent rules are that machine's:
   claim and the page again when a new attempt's read lands. A click that brings Kumochi's
   window forward and lands on **Allow** or **Ask macOS instead** counts too: it is that
   person's press on a button that says what it does, it asks once, and it captures nothing.
-  The old shell's view asked for a second press there; no row of this machine does. Once the
+  Once the
   ask is out, a window that loses focus before the system call doesn't stop it.
 - **One launch asks at most once.** No read says whether macOS can still show its alert, so the
   machine counts: after one request every press only opens System Settings, and reopening or
@@ -475,9 +459,6 @@ macOS decides whether and where its alert appears and when a grant takes effect,
 person grants access. A grant doesn't start or enable capture: the worker's own checks above
 still decide, at every capture. The row reads the shell's process, and nothing yet shows that
 the packaged worker sees the grant the Kumochi window asked for.
-
-The frozen GPUI shell's own view (`crates/shell/src/screen_access.rs`) isn't carried over:
-nothing constructs it, and it goes with that shell.
 
 ## Masking and encoding
 
@@ -638,8 +619,8 @@ its name can't be the one sent. It checks the point again once the frame has arr
 fullest name read so far, the release's included, so a read that missed the path can't let a
 replacement on the same device pass. Two names are
 compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
-that one side couldn't read, never loses a screenshot. A release with no name, as the GPUI shell
-sends, takes the monitor that holds the point.
+that one side couldn't read, never loses a screenshot. A release with no name
+takes the monitor that holds the point.
 
 Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
 for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold

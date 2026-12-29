@@ -8,7 +8,6 @@ pub(super) mod clipboard;
 pub(crate) mod contained;
 mod credential;
 mod folders;
-pub mod foreground;
 pub(super) mod host;
 pub mod keys;
 pub(super) mod microphone;

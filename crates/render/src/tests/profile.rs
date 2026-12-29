@@ -1,6 +1,6 @@
 //! The text profile on the system's shaper: the shared sample through the measure on a family
 //! the system ships (Segoe UI on Windows, Helvetica Neue on the Mac), the fallback check that
-//! stands for GPUI's missing glyph, and DirectWrite's text source.
+//! finds a missing glyph, and DirectWrite's text source.
 
 use std::time::{Duration, Instant};
 

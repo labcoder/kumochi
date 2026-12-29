@@ -1,11 +1,10 @@
 # Scene v1
 
-`kumochi-scene` is the shared, synchronous drawing format. It depends on neither
-GPUI nor tokio. The brain parses model JSON; the shell decodes the same validated
-types from postcard. The brain's drawing reducer owns canonical scene state; in this source, the shell presenter
-mirrors committed scenes, prepares layouts on workers and paints activated 2D views on the
-overlay window, while live/native/performance validation and final acceptance remain separate
-gates.
+`kumochi-scene` is the shared, synchronous drawing format. It depends on neither a UI
+framework nor tokio. The brain parses model JSON; the shell decodes the same validated
+types from postcard. The brain's drawing reducer owns canonical scene state. The shell's
+presenter mirrors committed scenes and prepares layouts on workers, and its renderer draws the
+activated views ([render.md](render.md)).
 
 ```mermaid
 flowchart LR
@@ -152,13 +151,12 @@ grown by content that overflows it. Without a declared canvas, the content has 2
 pixels of padding on each side. Empty or zero-sized content falls back to the canvas.
 Stop rebuilds the extent from survivors; recovery replays the same preparation and cuts.
 
-The shell reserves the dock, a minimum status peek and whichever typing, Threads or Settings
-panel is visible. It chooses the largest-area usable band below, above, left or right, in
+The shell reserves the dock, a minimum status peek and the docked panel while one is open. It chooses the largest-area usable band below, above, left or right, in
 that tie order, in the primary display's work area, inset by 32 logical pixels. Usable bands
 retain at least 240×160 logical pixels; the small-display fallback is described in
 [presence.md](presence.md). Physical work-area, dock and accepted panel bounds use the window
 scale. Panel open/close,
-dock placement (after re-anchoring panels) and GPUI display-change events refresh the
+dock placement (after re-anchoring panels) and display changes refresh the
 stage before repaint; a drawing already on screen keeps a stage that still fits, as
 [presence.md](presence.md) describes. Activation, step installation, Stop and recovery also read the work area
 fresh before placing their views; ordinary animation frames do not poll it.
@@ -613,7 +611,7 @@ once the caller has constructed scratch and reserved its output.
 ### 3D raster
 
 `three::raster` fills one view's straight-alpha BGRA texels and a u8 solid id per texel from
-convex screen polygons. It has no GPUI: the shell wraps the colour as an image.
+convex screen polygons.
 
 ```mermaid
 flowchart LR
@@ -1110,10 +1108,10 @@ binding. An ended step stays readable until the presenter releases its binding. 
 never create a presenter binding; they use their authored visual timing whether they have
 narration or not. The conductor doesn't scan past an uninstalled authored head to reach a later
 Speech step.
-Presence attaches the authenticated pair's bridge after resetting its presenter on Connect.
+The shell attaches the authenticated pair's bridge after resetting its presenter on Connect.
 The bridge supplies the pair clock and assignment lookup; unresolved isn't the same as
-unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and both Windows
-shells prepare theirs that way when they draw.
+unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and the shell
+prepares its pair that way on Windows when it draws.
 
 The presenter schedules the keyed onset once, acknowledges only an accepted paint of the
 installed epoch and fences locally on Stop, cut, replacement or session loss. An older stamped
@@ -1319,8 +1317,7 @@ shell's guard. None of the counts depends on display, pose or reveal, and sums s
   The painter tessellates in prim coordinates before transforming the completed triangles, so
   f32 world-coordinate rounding cannot introduce uncounted tessellation work; any build error
   fails loudly rather than dropping a primitive.
-- Every `Prim::Rect` is charged as the painter's path fallback, which rotation and partial
-  reveals trigger: `corner_segments(radius · c)` pieces per corner and 4(n + 1) + 1 points.
+- Every `Prim::Rect` is charged as an outline: `corner_segments(radius · c)` pieces per corner and 4(n + 1) + 1 points.
   The radius is the declared one, not the half-side clamp the painter draws with, so a rect
   that wider text squeezes never costs less; the painter's own count can only be lower.
   c is its object's charged scale: the composed-scale envelope of the object and its
@@ -1331,9 +1328,8 @@ shell's guard. None of the counts depends on display, pose or reveal, and sums s
   primitives and c are unchanged, so a later track on an ancestor recounts its descendants.
   Filled rects add the points to the fill counts, or what lyon emits for the outline the
   renderer fills (`rect_corners` and `rounded_outline`) when that is more; bordered rects
-  add the points to the outline counts. Frame
-  items carry c, and the painter's fallback refuses with `OverCharge` a pose that needs more
-  pieces than c buys.
+  add the points to the outline counts. The renderer counts its corner pieces at c too, so they
+  hold for every pose.
 
 lyon_tessellation's debug tessellator prints every point it fills to stdout when
 `LYON_FORCE_LOGGING` is set (`fill.rs:77-95`, `:563-566`), and `set_logging(false)` can't turn
@@ -1342,16 +1338,13 @@ and release/bench:
 `[profile.dev.package.lyon_tessellation]` and `[profile.release.package.lyon_tessellation]` set
 `debug-assertions = false`, test inherits dev and bench inherits release. The application keeps
 its own debug assertions; lyon's internal `debug_assert!` checks go, as in release.
-`lyon_logging_is_compiled_out` runs the static fill, the paint cache's staging of it and the rect
-fallbacks in a debug child with the variable set, and accepts only libtest's own framing on
-stdout and nothing on stderr.
+`lyon_logging_is_compiled_out` fills a shape in a child with the variable set and finds none of
+its points printed.
 
-D1 uses GPUI's native source-over blending per triangle, not isolated item opacity. A translucent
+The renderer blends source over per triangle, not per item. A translucent
 item draws darker where its own triangles overlap, including self-crossing strokes, some sharp
-joins and merged chunks. Merging chunks gives one path and draw order; it does not isolate their
-alpha. The visual fixture includes a translucent self-crossing stroke for design review. Isolated
-opacity is a post-D1 follow-up (OSC-234), to revisit before D1 ships if that review marks the
-overlaps as weak. There is no union pass or extra paint charge for isolation.
+joins and merged chunks. Isolated opacity is a follow-up (OSC-234). There is no union pass or
+extra paint charge for isolation.
 
 A fill over `FILL_VERTEX_LIMIT` (21,845, a third of the u16 index space) or a rect outline over
 `OUTLINE_POINT_LIMIT` (5,460) can't be one tessellation build, so preparation fails with
@@ -1399,9 +1392,7 @@ The shell samples its drawing font off the UI thread and sends a bounded profile
 `presenter::text_profile`: the regular and bold weights at three sizes, each printable ASCII
 character alone and four times over, a few wide characters per range, the floors and the padding
 up by a tenth. It measures through a `Shaper`, the font resolved at a weight, its line height
-and a shaped line's width and height. The GPUI shell's `presenter/text_profile.rs` is that
-shaper on GPUI's text system, and keeps the 250 ms budget and the per-family cache. The
-renderer's DirectWrite `Measure` is another, for the NativeShell shell
+and a shaped line's width and height. The renderer's `Measure` is that shaper
 ([render.md](render.md#the-text-measure)). The
 estimate uses that pair's regular/bold advance and height bounds; an absent or invalid profile
 uses the complete built-in `WideMeasure` table. The shell's paint guard stays. The estimate
@@ -1428,10 +1419,10 @@ bounds a shell layout that keeps three promises (the numbers below are the built
   something besides spaces; a line that passes the width breaks at its last such place since the
   previous break, or else before the character that passed it; `\n` always breaks. Word
   characters are the letters and digits of Latin, Cyrillic, Vietnamese and Bengali text and the
-  punctuation that joins or closes a word. This is the pinned GPUI's `compute_wrap_boundaries`,
-  which shapes labels; its `LineWrapper::wrap_line` breaks differently and would not keep the
-  bound. A shell has to break exactly where this rule may: one that breaks in fewer places, or in
-  a few more (after a hyphen, say), or before a line is full, can show more lines.
+  punctuation that joins or closes a word. A shell that breaks in fewer places, or in
+  a few more (after a hyphen, say), or before a line is full, can show more lines. DirectWrite
+  and Core Text break by rules of their own, so for them this promise is tested on a corpus,
+  not guaranteed.
 
 With no narrower max width, a label wraps at `limits::MAX_LABEL_WIDTH`, the shell's label page
 less a cell's margin, as the shell's does. A label the estimate makes taller than
@@ -1444,16 +1435,15 @@ axis name with no room for the plot, counts for nothing. The estimate's lines ar
 shell's, so it never misses one, but it may name a label the shell keeps whole.
 
 Under those promises, greedy breaking ends each of the brain's lines no later than the shell's,
-so every label's lines, width (the narrower of the widest line and the max width, as GPUI
-reports it) and height are at least the shell's, and so is every node, chip and callout. Outline points
+so every label's lines, width (the narrower of the widest line and the max width) and height are at least the shell's, and so is every node, chip and callout. Outline points
 are then at least what the shell charges, and so are fills that lie where text doesn't move
 them. A fill lyon counts can differ, though: an anchored path's points take its anchor in f32,
 and a different anchor rounds them differently, which can change the vertices lyon emits either
 way. So, as for dashes, a fill near the cap can pass the brain's estimate and be refused by the
 shell, which charges its own prepared points, the ones the renderer fills. The scene crate's `wide_measure` tests check
 that against seeded shell measures on generated labels and scenes, and the shell's
-`the_brain_measure_bounds_the_shipped_font` checks it against the real font on a corpus of
-Latin, Cyrillic, Arabic, CJK and emoji labels and on a run of each printable ASCII character.
+`the_brain_never_counts_fewer_lines_than_the_shell` checks the lines of a sampled profile
+against the system's shaper on Latin, Cyrillic, CJK and emoji labels.
 
 The bound stops where the promises do. The fallback width table comes from one machine's
 fonts; the negotiated table samples, rather than exhausts, Unicode. Cuneiform, which Segoe UI
@@ -1516,36 +1506,23 @@ shell showing steps, up to that cap stays kept until the scene is cut or ends.
 The reference-machine admission target at the cap is p95 ≤1 ms and p99 ≤1.1 ms, with the sampled
 maximum reported separately; clear, cut and eviction retain their ≤2 ms target, global clear
 included. The diagnostic painter measurements alone do not establish full preparation or
-text-shaping latency. The final locked native preparation fixture measures real admission,
-preparation with host font shaping, and installation separately and together, with unique text and
-content-free count/timing output. It excludes queue delay and compositor presentation.
+text-shaping latency.
 
-The shell's `presence::paint_paths` builds bounded prim-space geometry, then transforms its
-finished triangles. `presence::overlay` paints every sampled scene in stable scene/item order,
-using native quads for upright complete rectangles and paths for rotated or revealed geometry.
-Labels use the preparation font and stay upright at their transformed anchors (OSC-217).
-Fills use the nonzero rule, as SVG and Canvas do, so a self-crossing polygon such as a
-pentagram fills its centre; a border ring fills its two nested outlines even-odd, so the inner
-one is its hole. Overlay drawings are fitted and centered in the free stage as described
-above; the primary-display overlay window remains the final clip. Model-world coordinates
-remain bounded to ±20,000 before presentation.
-Geometry builds before any of its item's primitives paint; a geometry or label failure clears
-the scene instead of silently skipping it. The overlay is transparent and click-through, covers
-only the primary display from logical origin, and holds Esc only while shown. Its real drawing
-window binds to the shared input adapter before showing: all pixels pass mouse input through,
-and native placement is followed by restacking below panels, the dock and regional input,
-above dormant selection. Every host a later show opens follows the same path; drawings never take focus.
+The renderer builds each view's geometry in prim space once and moves it by each frame's records
+([render.md](render.md)). Labels use the preparation font and stay upright at their transformed
+anchors (OSC-217). Fills use the nonzero rule, as SVG and Canvas do, so a self-crossing polygon
+such as a pentagram fills its centre. Overlay drawings are fitted and centered in the free stage as
+described above; the primary-display drawing host remains the final clip. Model-world coordinates
+remain bounded to ±20,000 before presentation. A geometry or label failure clears the scene instead
+of silently skipping it. The host is transparent and click-through, covers only the primary display
+and never takes focus; its windows and stacking are in
+[presence.md](presence.md#the-drawing-host).
 
-Fills paint from a cache. When the presenter commits a view, `presence::paint_cache` stages its
-`PaintScene`: each `Prim::Fill` of the view's objects is tessellated once in prim space by the
-`fill()` the per-paint build used, and kept as triangle corners, or as the refusal lyon or
-`FILL_VERTEX_LIMIT` gave. A paint only places those corners by the item's transform into one
-exactly sized path, with the vertices and bounds the per-paint build gave; rects, lines and
-labels still build per paint. The cache sits in the view's frame slot beside the frame and holds
-the view's generation. It paints only a frame bound to that generation: any other pairing fails
-as `Stale` through the terminal paint-failure path, and paint never restages. Its charge (the
-boxed cache, its entries and its corners) is fixed when it's staged and counted in the scene's
-residency; the boxed stage owns no bytes.
+When the presenter commits a view, its `Stage` stages that scene's `SceneCache`: for the renderer a
+`RenderCache`, the view's shared primitive lists sorted by handle. The cache sits in the view's
+frame slot beside the frame and holds the view's generation. It paints only a frame bound to that
+generation: any other pairing fails as `Stale`, and paint never restages. Its charge is fixed when
+it's staged and counted in the scene's residency.
 
 | Transition | Stages from | Checked by | Outgoing cache |
 |---|---|---|---|
@@ -1555,45 +1532,12 @@ residency; the boxed stage owns no bytes.
 | Consumption | the candidate view | `outgoing` and `after` | deferred; refused: the candidate's |
 | Release, disconnect | — | — | deferred with its slot |
 
-Presenter samples outside paint into its four reserved frames. The paint callback borrows the
-cache and frames immutably, records observations/failure flags through UI-thread cells, and
-defers any failure back to Presenter
+Presenter samples outside paint into its four reserved frames. Painting borrows the cache and
+frames immutably and records failure flags and observations through cells; the owner applies them
 after releasing the borrow. Replacement invalidates old observations; removal/disconnect
 retires frame ownership with its scene and hides an empty overlay. Resting views request no
 animation frames. Live steps activate and acknowledge their first paint as "Serialized
 activation and first-paint acknowledgement" describes.
-
-The overlay lifecycle keeps native visibility separate from paint eligibility. A successful
-hide repaints the frames empty and closes the GPUI window. No hidden host waits: the next show
-opens a fresh one that never presented the old drawing. A refused hide keeps
-an empty, click-through host without Esc, paint acknowledgement or retry demand. The next
-show retires that uncertain host before opening another. A refused show is also uncertain,
-never trusted as a hidden window, and the next show retires it the same way. Close/open
-failures fail the visible update closed; an open that fails leaves no host, and the next show
-opens its own.
-If configuration or capture affinity fails after creation, the new hidden host is removed
-before the error returns.
-Each window has its own revocable painting gate: an old queued canvas cannot read another
-host's frames. Hiding advances paint epochs and forgets paint/ack observations while keeping
-sampled geometry. Notifications are repaint requests, not evidence that a blank frame was
-presented; the composed-frame proof is a separate guarded native run.
-
-The paint cache implements the approved B6 paint-cache boundary.
-After warm-up it separates three lines: exactly zero application-internal allocations;
-exactly one application handoff allocation per `paint_path`, of exactly 32 bytes per
-vertex; and GPUI-internal allocations, which are reported rather than asserted. Draw,
-flow, transforms and text-scale tests keep off-grid values without rounding, quantizing
-or precomputing frames. GPUI consumes the handoff Vec, so the callback as a whole is not
-allocation-free. Rect fallbacks reuse the locked lyon_tessellation 1.0.23 sweep and output buffers;
-GPUI's PathBuilder would create both on every call.
-
-The 64 MiB allowance remains application-owned bytes only. GPUI-owned allocations are
-reported even when the application retains them: one shaped result per label within
-scene limits, including every WrappedLine (one per hard line) and its full payload,
-sized from public capacities in TestAppContext and on the reference machine. Exact-size glyph atlas
-growth remains a GPUI gap, with no quantization or
-vendor change: repeated text-scale and hide/re-show runs must report private/GPU memory
-growth per second, whether it plateaus, and whether recreating the window releases it.
 
 A kept cut that changes nothing, because its Stop adds no log entry and keeps the activated bound,
 isn't a replacement when the view was `at_rest` at the Stop: the presenter keeps that scene's
@@ -1621,9 +1565,6 @@ preparation, with that measure, and refuses the step with `OverLabelPage` at the
 page can't take. The fit is exact only at 1× with that measure, which is why the measure,
 not the presenter, carries the flag. A larger raster can still overflow: the stage retries
 the whole geometry at 1× only after clearing the page.
-The GPUI shell paints each label on its own and has no page, so its measure says no
-and it admits as before; it also doesn't cut a tall label as DirectWrite does, so packing its
-sizes would refuse labels the renderer keeps.
 
 ```mermaid
 flowchart LR
@@ -1762,7 +1703,6 @@ entrance would have and the steps after it keep their start times. Turning it on
 scene where it was last sampled and samples its frame again in place, including one still waiting
 for its first paint; a scene a Stop has frozen stays as it is until its cut. Turning it off touches
 no view, so nothing restarts. The frame loop does no extra work: a settled view asks for no frames.
-NativeShell passes the setting. The GPUI shell doesn't, so its drawings always move.
 
 `travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
 entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade
@@ -2302,7 +2242,7 @@ An empty scene whose rest cannot fit is cleared before adoption, without chargin
 semantic budget or forgetting returned owners that still consume the allowance.
 
 The ignored `measure_prepare_six_hundred_text_updates` test prepares a color update
-to 600 existing text objects, using fixed deterministic measurement rather than GPUI.
+to 600 existing text objects, using fixed deterministic measurement rather than a real font.
 Five warm-ups precede 64 timed preparations; fixture construction, admission, input
 assembly and result destruction are outside the timer. Build the release `layout`
 test below normal priority, then run its executable at normal priority on a quiet
@@ -2575,10 +2515,9 @@ flowchart LR
     Watchdog --> Lane
 ```
 
-GPUI's shared text system crosses to the background executor; each worker constructs its
-own `WindowTextSystem` and uses the shell theme's font family. No window crosses threads.
-A host with no resolvable UI or fallback font aborts the shell under the release panic
-policy; drawings cannot select fonts, and ordinary shaping errors fail only their scene.
+Each preparation thread makes its own text measure in the system's UI family
+([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)). Drawings cannot select fonts, and a
+text-shaping error fails only its scene.
 
 Live preparation targets 50 ms and fails at 250 ms from one eligibility timestamp, stamped
 only once its exact predecessor is ready and the scene's eight-position window has room.
@@ -2596,117 +2535,11 @@ labels don't fit its label page fails with `LabelPage` ("The label page"). Clear
 ownership but cannot release a result still held by its caller. Each mirrored scene also
 reserves a resting view and a frame inside this allowance: the view's cloned layout index,
 node/paint/track storage and generation, plus both frame buffers, and the frame's paint cache
-as staged. The paint cache also reserves its largest item's pending primitive descriptors;
-geometry is assembled completely before that item's paths or quads are submitted. A geometry
-refusal clears the pending handoffs without painting any of that item. A later label failure
-keeps the earlier-painted behavior, but drains and frees all remaining handoffs.
+as staged. The renderer's own buffers are charged once, as `Stage::fixed_bytes`
+([render.md](render.md#what-is-charged-and-what-is-fixed)), not once per scene.
 
-One presence-owned paint scratch survives overlay-host recreation and is shared serially
-across scenes. Its stroke vertex and run capacities, fixed Rect fill allowance and stage holder
-are charged once alongside returned owners, not once per scene. Strokes count and replay the same
-dash/reveal walk into one exactly sized path handoff. Static fills still use staged triangles.
-Changing rect backgrounds, rings and reveal sectors use the same intersection-aware Lyon
-options as the transient path. Between eligible builds the tessellator clears its buffers
-without freeing them.
-The existing radius clamp at half the short side only reduces the corner count. At the
-0.25 flattening tolerance, the scene's 2,048 fill and 768 outline charges are tighter than
-the largest radius and scale: after the closing point, one filled outline has at most
-2,044 segments, and a two-outline border or reveal sector has at most
-`2 × 764 + 2 = 1,530`. Only Rects reuse this scratch. The owner keeps it only after a successful
-build of at most 2,045 path events (including the close), 4,096 output vertices and 12,288
-output indices. A larger build can still paint and then drops its scratch; a failed build
-drops it immediately. The 2 MiB accounting allowance is checked by measuring allocation
-and release on fixtures. It isn't a proven bound on Lyon's internal allocations.
-Text is copied once into sorted,
-generation-bound label entries at staging. Short shared strings stay inline; longer strings
-share an owned Arc except for the pinned string type's static whitespace optimization.
-Staging records whether the supplied Arc is retained, so static whitespace is not charged
-as heap storage. The cache charges the boxed entries and retained string payloads
-alongside its unchanged fill/pending storage. The shared scratch also retains normal/bold
-font slots and one shared features payload, charged once through the fixed seed.
-
-Each label retains GPUI's returned SmallVec of WrappedLine values. Its geometry key is the
-font-slot generation, transformed size/wrap width and host scale. A family change resets the
-two font IDs and advances both generations; size/wrap/scale changes replace only affected
-label layouts. A new committed view restages its immutable text/bold choices. Color, opacity,
-alignment and origin use the retained geometry without copying text or reshaping it. Host
-recreation within the same app keeps the shared scratch and valid layouts; a stale view
-cannot borrow another generation's cache.
-
-Hard lines paint the public LineLayout with a stack decoration run. Soft rows traverse the
-pinned public glyph/wrap data in one path, retaining GPUI alignment, content masking, emoji
-and opacity behavior. Wrapped-text native pixel parity is still a required validation gate.
-GPUI-built line/layout/decorations, wrapping spills, glyph/run buffers and the sprite atlas
-are framework ownership, disclosed separately rather than added to or subtracted from the
-fixed scene charge. That charge is not a whole-heap/RSS or retained-peak claim. Allocation
-recording must include invalidation and retirement; shape/atlas scopes do not waive the
-ordinary steady-state application limits or bounded one-off recovery policy.
-
-The drawing element holds handles inline rather
-than boxing canvas callbacks. These storage changes do not change Stop, frame generations,
-input or the terminal paint-failure policy.
-
-Test-only bounded traces record allocation and free identities across render, layout,
-prepaint, paint and the deferred owner callback as App work. Narrow GPUI and fill-scratch
-scopes restore that phase; application arguments stay in App. Geometry assertions match
-each actual handoff to its allocation lifetime and track scratch growth across builds.
-
-In this source, the live-owner terminal callback (`paint_observed`, checkpoints `160..161`)
-records retirement (`Case::A`..`Case::E`), control refusal (`Case::B`, `Case::D`), host
-closure with no replacement opened (`Case::A`, `Case::B`, `Case::D`) and panel/typing entity state plus `cx.notify()`
-updates (`Case::A`, `Case::B`, `Case::D`, `Case::E`) as one-off `App` recovery work while
-post-recovery steady-state draws (`166..167`) remain zero-extra-App-allocation. However, the
-existing headless fixture does not render or paint a mounted visible status or typing panel
-inside `160..161`, deferred frees occur later on the `scene-dropper` thread after the hold
-gate releases (`241..242`), and process-wide heap/RSS, real-font/atlas retention,
-real Win32 HWND/DWM/capture-exclusion behavior and native before-and-after measurements on the
-reference machine remain unmeasured; a `160..161` count alone does not close the recovery or
-acceptance gates.
-
-The five episodes run in plain `cargo test`: `the_recovery_episodes_pass_in_fresh_processes`
-reruns each alone in a child process of the test binary, because the deferred dropper's pending
-counts and the recorder's start order are process-wide. In the steady-state draws, an allocation
-outside Kumochi's own `App` paint scopes is GPUI's: it is counted and held to its measured
-ceiling of 91 allocations and 23,137 bytes, while Kumochi's own scopes still add none. The whole
-interval from the first draw (`162`) through the terminal apply (`161`) counts as `App` and is
-held to measured per-case bounds, at most 395 allocations and 130,961 bytes, of which at most
-172 allocations and 65,598 bytes outlive the interval. The real typing panel's gpui-kit text
-input keeps the text system alive after teardown, so the episodes expect two holders of it; this
-is an accepted exception to raise with gpui-kit.
-
-Recovery completes inside the failing update. The one terminal apply runs before that update
-returns; the episodes then run what it queued to rest and assert that no timer is left and
-that nothing applies a second time (the observer fails on a second entry). That structural
-bound is the asserted one. Wall-clock latency is measured and documented, not asserted, because
-a time limit in a test would depend on the machine running it.
-
-The latency was measured in a release-profile build of the shell test binary
-(`cargo test --release -p kumochi-shell --bin kumochi --no-run`) with a temporary print added
-around the failing update, on the same GPUI headless test-platform fixture. The clock is
-`std::time::Instant` (QueryPerformanceCounter on Windows), from just before the armed draw
-(`162`) to the return of the update that ends at `163`, before its queued work runs; for
-`Case::C` and `Case::E`, which draw their kept host again (C's survivor scene, E's disabled
-host), the later redraw (`166..167`) is timed separately. Each episode
-ran in 20 fresh processes, A to E round-robin, 100 in total, on a quiet Windows 11 desktop
-(i9-10900K, 100% display scale; whole-machine CPU median 17% and peak 25%, 14% attributable to other work during the run).
-
-| Episode | Recover median | Min | Peak | Redraw median | Redraw peak |
-|---|---|---|---|---|---|
-| A | 410 µs | 395 µs | 446 µs | — | — |
-| B | 415 µs | 396 µs | 437 µs | — | — |
-| C | 498 µs | 474 µs | 561 µs | 46 µs | 52 µs |
-| D | 420 µs | 398 µs | 545 µs | — | — |
-| E | 427 µs | 405 µs | 659 µs | 45 µs | 68 µs |
-
-The documented budget is 1 ms for the two measured headless intervals together, recovery plus
-redraw, in a release test build. It is not the elapsed time until drawing resumes: the gap
-between them (the queued work and the episode's checks) isn't timed, and A, B and D close their
-host without a next draw to time. The slowest single run (E, 659 µs recover plus at most 68 µs
-redraw) leaves about 1.4x headroom, and the widest median-to-peak spread seen (E, 1.54x) applied
-to the slowest median (C, 498 µs, plus its 52 µs redraw peak) gives about 820 µs. Beyond that
-gap, native host recreation (a real Win32 window and DWM), GPU present of the first recovered
-frame and the brain round trip (learning of the failure and sending the next scene) stay
-unmeasured.
+A failed paint is recovered by one pass outside it: `owner::ack_paint` applies the failure's
+effects first, so a second call finds nothing left to apply, then acknowledges what counted.
 
 Fixed four-slot cache
 metadata is conservatively charged in full to each scene, rather than adding an unmetered
@@ -2715,20 +2548,6 @@ Replacement clears a frame only while its old view still owns the geometry; rele
 disconnect defer the frame with its rest and view; serialized activation and first-paint
 acknowledgement are wired below. Cancelled workers keep their slots until their answer is
 applied or dropped. Cancellation never claims to kill a thread.
-
-The ignored native eight-window residency fixture replaces each consumed rest with a fresh
-resting view and includes the reserved frames. It retains the previous consumption owner
-until the next handoff, with four scenes and eight prepared positions each. This exercises
-the storage allowance on native shaping, not production activation, paint latency or RSS.
-It runs at the paint and object caps. Since the shell worker applies `PaintWork::LIMITS`,
-maximal content never reaches the window whole: a lone maximal scene's step 21, its first
-500-point scatter series, is refused with `PaintWork`, and with four scenes the fourth is
-refused at step 0. A separate ignored native test checks the lone-scene refusal. The
-maximal-content peaks below predate that cap. On the reference machine at 100% scale (96 DPI,
-2560×1440/144 Hz), the 2026-11-05 run charged peaks of 54,823,602 bytes for the Unicode
-fixture and 52,430,246 for ASCII, below 67,108,864.
-That binary was built before the final main merge; these are not exact-final-head native results.
-These are allowance checks, not before/after performance comparisons or heap bounds.
 
 Private `consume_ready(scene, expected_index, now, scene_time, segment_ms)` accepts only the
 ready head and activates it in one transaction. It checks the scene, index and Busy first,
@@ -2744,7 +2563,7 @@ results, stale heads and insufficient residency leave every bound, epoch and cha
 and the staged candidate goes to the dropper. While the scene's admission is in the lane,
 including its worker-slot wait, a valid request returns Busy and records one pending request;
 a different index is out of order and never replaces it. Returning the read offers a
-wake/retry point before the next admission for that scene. Presence handles the exact
+wake/retry point before the next admission for that scene. The drawing owner handles the exact
 `ConsumptionReady` notification before subsequent admission effects and consumes through
 the activation owner; Busy is not polled.
 Both fresh arrivals and already-held commits wait behind the pending request, even when
@@ -2876,9 +2695,9 @@ to desktop annotations, never ordinary contained drawings.
   bit but cleared under its own word. Keeping marks is not keeping a capture: any other
   foreground notice from outside Kumochi (a hand-back, another window of the same app, an
   unknown owner) sets the click bit, so a pending capture is refused and an expected mark is
-  skipped, while marks already shown stay up. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  skipped, while marks already shown stay up. Under `MouseTriggers::KeepShownMarksOnClick`, which the shell uses, a click invalidates
   pending capture for that release even when the watch keeps listening for committed marks.
-  GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
+  Key identity, pointer position, and window
   identity never reach the presenter. `Changed::set` says whether it changed
   the bit, so a source wakes the UI once for a change and not for each event after it. The
   presenter reads the bit on every data frame, on every `tick` and in `source_woke`, which
@@ -2997,31 +2816,12 @@ stateDiagram-v2
 
 #### The shell's reports
 
-The presence makes each call from one file, `presence/marks.rs`, and keeps one thing of its
-own for it: `voice.watched`, the hold whose release the watch was last told of, with its run
-once named. It is apart from `voice.pending`, which is gone by `Answering` while the brain's
-word on the screenshot can still come. Every report but the release can come twice and
+The shell's pump makes every call, from `drawing/marks.rs`; which event makes which call is in
+[shell-nsh.md](shell-nsh.md#screen-marks). Every report but the release can come twice and
 changes nothing the second time; the release is made once, immediately before its
-`ScreenRelease` is written. A lost session forgets the watched hold. NativeShell makes the same
-reports at the same moments from `drawing/marks.rs` and its pump
-([shell-nsh.md](shell-nsh.md#screen-marks)), except `screen_off` at the box's uncheck: it comes
-only when the brain says the setting is off. A display placed again after the first is a
-`screen_changed` there, not only a `set_display`.
-
-| Call | From | When |
-|---|---|---|
-| `screen_changed` | `recognize_voice` (`voice.rs`); `escape` (`escape.rs`) | Every recognized hold, once the brain was told of it; every press of Esc, before anything else that press does. When the marks it takes are a running answer's, the same press stops that answer too, after it cancels a pull or ends a selection. The hotkey's press (`native_escape`) goes through `escape` whenever marks are up, so a hold that is still pending when its first mark shows loses its marks at the press that cancels it |
-| `set_display` | `show_display`, at each release and from `display_changed` (`stage.rs`) | The primary display's origin, size and DPI in physical pixels, as a hold's line reads them |
-| `screen_released` | `cover` (`voice.rs`) | Only when sources are installed and the release still owns its input and lease. Before that hold's `ScreenRelease` is written, with `Runs::newest_run` and the physical talk modifiers still down at key-up (`gesture.rs`) |
-| `screen_dropped` | `screen_release_failed`; `HoldScreen` and `CaptureFailed` in `link.rs`; the hold owner's `end`; `run_state` | The `ScreenRelease` couldn't be written; the brain's outcome is anything but `Screen`, or the hold's capture failed; the hold ended with no run; a state of the hold's run arrives fenced off by Esc or a delete |
-| `screen_run` | `run_state` (`link.rs`) | The first `RunState` whose origin is the watched hold |
-| `run_ended` | After `run_state` and after `RunEnd` | Once, when `Runs::take_ended` gives the run whose terminal state and `RunEnd` are both in |
-| `screen_off` | `save_show_screen(false)`; `ScreenHolds::Off(TurnedOff)` | The box is unchecked, saved or not; the brain says the setting is off |
-| `marks_skipped` | The dock's screen line | "Marks skipped: your screen may have changed", only while the answer on screen is the skipped run's and no "Screen not included" line shows |
-
-After a report the scene watchdog is set to the presenter's deadline again, since a release, a
-name, a drop and an end each move the watch's limit. A report that cleared nothing leaves the
-drawing as it is.
+`ScreenRelease` is written. A lost session forgets the watched hold. After a report the scene
+watchdog is set to the presenter's deadline again, since a release, a name, a drop and an end each
+move the watch's limit. A report that cleared nothing leaves the drawing as it is.
 
 **The order at a release** is tested as one sequence of what the sources and the brain were
 told: the sources' start, then `ScreenRelease`. An input before the start is older than the
@@ -3122,12 +2922,12 @@ still follows predecessor activation; Speech waits for its predecessor's end; Af
 uses the named kept step's end plus its offset. Actual late activation sets the end,
 with saturating `u64` arithmetic rather than wire-duration or frame-delta limits.
 
-Presence advances ready heads before sampling. The consume transaction records the actual
+The drawing owner advances ready heads before sampling. The consume transaction records the actual
 committer, and the charged returned guard drops before effect dispatch, even on a
 post-install pump error. Residency failure is terminal. Both numeric and Instant sampling
 use the same reserved frames; Outstanding cuts freeze each scene at its last sampled time.
-The drawing's frame loop, on the dock's window, supplies motion demand (a dock that fails
-closed stalls it; see frame-rate.md), and one existing
+The stage thread's ticks drive motion
+([frame-rate.md](frame-rate.md)), and one existing
 watchdog tracks preparation, recovery and future scene wakes. Static rest has no polling
 timer or animation callback.
 Advance, sample, demand and resting-wake selection share the same Instant, including
@@ -3137,21 +2937,17 @@ if registration happens after the boundary. Absolute origin-based wake identity 
 overflow handling remain unchanged.
 
 Paint records only fixed scene/epoch/bound numbers, after successful shown/nonempty painting.
-A persistent owner-held pending flag coalesces one weak-owner `App::defer`, kept through
-hide, cut and reconnect until that callback clears it. No step or content is captured.
-Outside paint and the Frames borrow, the callback processes failures first, verifies the
-current host and connection, then `take_shown` revalidates the current epoch, activated bound
+Outside paint and the Frames borrow, `owner::ack_paint` processes failures first, then, while the
+paint counts and a session stands, `take_shown` revalidates the current epoch, activated bound
 and installed once-state. A refused control ends the connection. Hidden, empty, failed,
 revoked or superseded observations cannot acknowledge; visibility-only epoch changes never
 reset an already acknowledged activation. Skipped semantic retirement fabricates no paint.
 
-`Frames::paint` and `Frames::paint_with` walk the same frames in the same order. `paint` is the
-overlay's: it records each painted bound inside the call and logs a frame that fails to paint.
-`paint_with` is for a painter that finishes on another thread. It hands that painter a
+`Frames::paint_with` walks the frames in scene order for a painter that finishes on another
+thread. It hands that painter a
 `PaintTicket` per frame: the scene, its frame epoch and sampled bound, whether the paint can
 count (live, on a shown overlay, with something to paint) and, for a frozen picture, the
-retirement's expiry as `hold_until`. `Drawn::Now` records the bound inside the call, as `paint`
-does; `Drawn::Later` records nothing until the owner hands the ticket back. `paint_with`,
+retirement's expiry as `hold_until`. `Drawn::Now` records the bound inside the call; `Drawn::Later` records nothing until the owner hands the ticket back. `paint_with`,
 `presented` and `mark_failed` log nothing, because the log's writer takes a lock, so their
 caller logs a failure outside its paint. `presented` records the bound only for a counting
 ticket whose scene still has a live, unfailed slot at that epoch, so a frozen picture's ticket
@@ -3191,20 +2987,15 @@ An entrance starts at its first paint, not at consumption. A newly activated fra
 first sample with something to paint until a shown overlay paints it, and later samples leave it
 unchanged. While that frame is still empty after its first sample, it is sampled no later than
 `SceneView::first_appearance`, so a late wake for a delayed, word-timed or delayed-parent object
-keeps that object's initial pose rather than a pose part-way in. The callback then calls
+keeps that object's initial pose rather than a pose part-way in. The owner then calls
 `begin_painted` with its observation instant: the step's objects, tracks, spin, deadline and
 segment end move by the time since the kept sample, so the entrance runs its authored duration
 from the observed paint. Other scenes, carried tracks and the scene clock keep their times. The
-callback samples at that instant and rearms the drawing's frames if anything moves, since the
+owner samples at that instant and rearms the drawing's frames if anything moves, since the
 staged clock may have run out first. Stop latches the kept sample's time, so Esc before the
 first paint reveals only what that sample finished; a cut, clear, newer activation or disconnect
 drops the pending start with its frame epoch. A step activated before its predecessor's first
 paint begins only its own entrance.
-
-The callback does not poll or rearm from unchanged paints. Its Box, effect-deque growth,
-control serialization/outbox work and retained owner state remain application costs requiring
-explicit measurement and bounds, not framework/cold exclusions. This CPU paint observation
-does not prove native visibility or presentation under occlusion.
 
 Live current-connection preparation and motion retain their actual Stop token
 after provider Done and paint acknowledgement. Esc keeps selection and pull cancellation

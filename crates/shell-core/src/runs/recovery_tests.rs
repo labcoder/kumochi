@@ -93,17 +93,11 @@ fn confirmed_replacement() -> Runs {
 
 #[test]
 fn a_confirmed_refusal_returns_its_exact_draft_once_without_stopping_the_working_task() {
-    use crate::presence::typing::restore;
-
     let mut runs = confirmed_replacement();
     let target = Some(ThreadId(3));
     assert_eq!(runs.refused(1, Some(ThreadId(2)), None), None);
     assert_eq!(runs.refused(2, target, None), None);
-    let draft = runs
-        .refused(1, target, None)
-        .expect("the exact rejected draft");
-    assert_eq!(restore("new draft", draft.clone()), None);
-    assert_eq!(restore("", draft), Some(MARKER.into()));
+    assert_eq!(runs.refused(1, target, None), Some(MARKER.into()));
     assert_eq!(runs.refused(1, target, None), None);
     assert_eq!(runs.stoppable(), Some(RunId(8)));
 }

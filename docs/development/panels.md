@@ -1,72 +1,11 @@
 # Panels
 
-## Settings panel
-
-The status surface also has **Settings…**. It opens a separate retained panel with the same
-48-by-34-rem initial size and `Layout::anchored_panel` placement as Tasks. **General** contains
-the assistant's name and your optional name; **Accounts** is reserved and empty for now.
-Labels, inline validation, saving and offline feedback use the shell's Fluent catalog.
-App identity continues to come from `protocol::constants`; assistant labels use the name
-received from the brain, or `DEFAULT_ASSISTANT_NAME` before any `SettingsView`, as a Fluent
-argument, not the product name.
-
-Settings does not hide on deactivation. Esc operates only when Settings is focused: stop,
-clear, cancel the active field edit, then dismiss on the next Esc. Stop and clear leave the
-edit intact. Its close button dismisses it too. The status panel stays hidden until Settings
-closes, so Retry and Quit there require closing Settings first; native-menu Retry still works.
-Opening the typing panel
-or Tasks, or moving the dock, uses the same dismissal path. If the window update is refused,
-the editor and sign-in state stay intact. If the native hide fails after handing back the
-foreground, Settings skips the close effects, but an ordinary blur can still save the edit.
-After a successful hide, an immediate sign-in cancel goes only to the connection that owns
-it; a replacement reconciles the owed cancel against its account view. An active field saves
-as on blur. If local validation or sending fails, **Settings not saved** remains on the
-dock and the retained draft and error are available on reopening. The previous foreground is restored through the existing platform
-presence interface. The native focus handoff requires a real Window and remains an owner
-hand check; pure Esc and save ordering are unit-tested. A new Settings panel inherits the
-current capture exclusion, just like Tasks and typing.
-
-`presence/settings.rs` owns this lifetime, `presence/settings_view.rs` composes Kit's TabBar
-and Inputs, and `shell-core/settings.rs` owns drafts and ordered answers. See
-[settings](settings.md#shell-editor) for the FIFO and error lifetime, and
-[using Settings](../user/settings.md) for the workflow.
-
-## Tasks workflow
-
-The dock's **Tasks…** command opens an interactive surface anchored against the dock,
-clamped to the work area like the typing panel. Opening a task changes only the viewed history,
-not the input target. **Switch to this task** explicitly targets the viewed task and is hidden
-when it is already the target. **Back to Kumo** targets and views the assistant's conversation.
-It is available in the panel header and in the typing panel
-whenever the target isn't Kumo; the typing panel also names the target.
-
-**New task** changes the target to `Target::New` and opens the typing panel. It creates no row
-until a turn is submitted. Closing the tasks panel doesn't change the target. Target capture,
-selection revisions and the defaults to Kumo are described in [runs](runs.md#the-shells-input-target).
-
-The open task's **Delete** asks first, in a gpui-kit alert dialog. The dialog names what
-Kumochi can't remove: issues already filed on GitHub, and what the model provider keeps. A
-confirmed task stays listed until the brain answers, its row marked Deleting… and disabled.
-Confirming deletion of the targeted task immediately returns input to Kumo; deleting a task
-that is only being viewed leaves the target alone. Then its row and messages go. While four
-deletes [guess] are unanswered, or waiting on turns sent before them, Delete says to wait. A delete that
-hid nothing leaves the task and says so, without restoring its old input target. The protocol is
-in [ipc](ipc.md#deleting-a-thread).
-
-Consequential confirmations use `shell/confirmation.rs`: Cancel owns the initial keyboard
-focus and participates in Tab traversal. Enter never confirms an unfocused default action,
-so a held Enter that opened Delete can't commit it. Enter on Cancel and Escape dismiss without
-deleting; Tab to the commit button, then Enter or Space, or click it to confirm. Enter is
-routed only to the focused Cancel or commit button, never an unfocused default action. Cancel
-is secondary; the commit is destructive, or primary where it files rather than deletes (an issue).
-The one-shot callback is consumed before it runs, and Kit restores the previous focus on
-dismissal. `open` returns the Cancel focus handle, or `None` when another dialog is active
-or a previous confirmation is still exiting. A weak per-window lifetime guard follows the
-Kit builder through unmount, because Kit's `has_active_dialog` excludes exiting dialogs.
+The app's panel, window and pages are in [shell-nsh.md](shell-nsh.md). This page covers the task list
+and the histories shell-core keeps for them.
 
 ## The Tasks tab
 
-`crates/shell-core/src/tasks.rs` holds the NativeShell Tasks tab's shared logic. It does no I/O.
+`crates/shell-core/src/tasks.rs` holds the Tasks tab's shared logic. It does no I/O.
 
 `tasks::overview` projects the list member's rows into groups, in this order: Needs you, Working,
 Done, Earlier and Sleeping.
@@ -150,7 +89,7 @@ while a host shows the Tasks tab:
 - The pump sends each member's `pump_requests`: Kumo's page first (and Kumo's own list page while
   its history holds a stopped task's note), then Browse's list page and, once a task is open, its
   page. Each member's `pump_requests` also reads its displayed issue
-  cards, and a member whose cards conflict (`cards_broken`) ends the pair, as GPUI does.
+  cards, and a member whose cards conflict (`cards_broken`) ends the pair.
 - A reply goes to the member that owns its request, and its whole frame is credited back, as it
   is for Chat. A reply nobody owns is credited too.
 - `ThreadsChanged` and each `RunState` read the list again. A reconnect starts it over from the
@@ -165,10 +104,8 @@ stored title. Before any settings arrive, it falls back to
 `protocol::constants::DEFAULT_ASSISTANT_NAME`. Kumo has no Delete. Answers are labelled with
 the same assistant name.
 
-Choosing **Rename** on the viewed row opens an inline gpui-kit `Input`. Enter validates
-and sends the edit; Esc cancels it only after stop and clear have had their turns. Shell-core
-checks the currently open row and its kind at save time, so a stale editor closes without a
-send even if the view hasn't refreshed yet. Validation errors stay inline:
+A rename checks the row that is open when it is saved, and that row's kind, so a stale editor closes
+without a send. Validation errors stay in the editor:
 
 - A task uses `ThreadTitle`: trimmed, one line, 1–80 Unicode scalar values, no control
   characters or U+2028/U+2029. It sends `ThreadOp::Rename`.
@@ -201,32 +138,19 @@ revision; changing a name never retargets input. See [settings](settings.md).
 
 ## Page state
 
-`shell-core/threads.rs` owns page state and projects the stored conversation rows, including
-grouping and the event id used as each row's key. `presence/threads.rs` owns window lifetime,
-activation, and nonblocking requests; `presence/thread_view.rs` composes the task list with the
-retained `presence/messages.rs` conversation component:
-
-- gpui-kit's `ListState<ThreadsDelegate>` supplies thread selection, search, and load-more;
-- GPUI's variable-height `list()` supplies the messages, displayed oldest first. Scroll-triggered
-  older pages are inserted at the top, preserving the visible scroll anchor. The explicit
-  Older messages button reveals the newly loaded page instead; pages that only extend an
-  existing drawing placeholder or contain assistant segments hidden by the provisional preview
-  continue until an older visible row or the true start is reached. A failed event read advances
-  the history revision, so later successful reads cannot revive its pending navigation.
-  Selection changes and reconnects also cancel that navigation. If the first event read after
-  reconnect fails, a successful Older read replaces the unverified cache instead of extending it.
-  Page Up and Page Down scroll
-  the focused message region; its scrollbar and Older messages command are also available.
-  The messages are the user's turns, the stored answers and the drawing steps; a Stop's record
-  of which steps stayed isn't listed, since the steps themselves are.
+`crates/shell-core/src/threads.rs` owns page state and projects the stored conversation rows, including
+grouping and the event id used as each row's key. The rows are the user's turns, the stored answers and
+the drawing steps; a Stop's record of which steps stayed isn't listed, since the steps themselves are.
+A failed event read advances the history revision, so a later read can't revive a navigation that was
+waiting for it. If the first event read after a reconnect fails, a successful older read replaces the
+unverified cache instead of extending it.
 
 History labels stored drawing markers “I made a drawing here” without claiming they appeared on
 screen. A step whose scene has a frame on the shown overlay says “Drawing shown on screen”
 instead.
 `Presenter::on_screen` names those scenes the way the painter selects them: during a handoff
-the frozen pictures rather than the successor, and never an empty or failed frame. Presence
-copies them into a `Threads` model when its panel opens, and again when they change while
-Chat or Tasks is open, and the panel redraws only when a loaded step's label changes.
+the frozen pictures rather than the successor, and never an empty or failed frame. The shell
+copies them into its `Threads` models when they change.
 `Threads::drawing_label` makes the choice. While neither panel is open the drawing does no
 extra work per frame.
 Adjacent empty markers group only with the same known run and scene;
@@ -235,17 +159,6 @@ as each group's key, while raw events and pagination cursors stay intact. The li
 from derived rows, including when it first opens with already loaded events. Grouping holds
 only its current adjacent group, not a scene cache. Reading history never restores, clears or
 invalidates the live overlay; typed visual replay remains separate work.
-
-`Messages` owns the message region's focus, scrollbar, page-navigation keys and measurement
-invalidation. Its Older messages callback retains the model it belongs to, so it never pages
-another surface's selected task. Moving the component out of Tasks does not change its layout
-or rendering.
-
-Presence keeps two independent `Threads` models: Tasks owns browsed history, while the focused
-chat history follows `Runs::thread()` and is displayed below the retained composer. Both
-models receive connection, settings, run, rename, title-change and deletion updates. Browsing
-does not select the chat's task. Every chat show selects the focused task before refreshing,
-including reopening with unchanged focus after a hide cleared its selection.
 
 Chat keeps a bounded trailing preview for the focused run, with an explicit cut marker.
 While that preview is provisional, it hides only the same run's stored assistant rows, never
@@ -256,19 +169,6 @@ already in flight, a failed read or an older-page continuation cannot. Failed an
 runs remain provisional until superseded or disconnected, because their control state can
 precede storage. Selection and connection changes clear the proof. Font changes invalidate
 the list's measured heights, including the live row.
-
-Opening chat stamps a completed run before issuing its first history request. Stored
-rows and the live preview are formatted into shared-string snapshots when their state
-changes, not while drawing each frame. Stable row identities splice changed ranges without
-resetting an older reader's scroll anchor when a live row appears or stored proof lands.
-
-The list highlight follows changes to `Threads.open`, including Back to Kumo and hide/reopen.
-Unrelated model notifications preserve a row highlighted with the arrow keys, so Enter still
-opens that row. Page updates remap the highlight by row id. Confirming a targeted task's delete
-refreshes the cached header target immediately, without waiting for a link reply. Enter and
-Save share the same rename availability check, so an offline or deleting row cannot send an
-edit. Conversation and target presentation notify their views only when their content changes;
-an answer delta alone does not redraw the tasks panel.
 
 Search uses the store's literal FTS phrase matching, not query syntax, and settles for 150 ms
 [guess]. Results are ranked by the best matching event, with descending thread id breaking
@@ -302,7 +202,7 @@ Each model has at most one unanswered request for the task list and one for even
 they can occupy all four of the brain's page slots; another page consumer must share this cap,
 not add a fifth request. One shared allocator hands out nonwrapping ids starting at 1 and records
 each pending request's target model. Exhaustion ends the connection before an id can be reused.
-Presence routes each reply by pending ownership to exactly one model and returns that
+The pump routes each reply by pending ownership to exactly one model and returns that
 frame's data credit once, whether the model applies it or drops it. Changing the
 query or open thread invalidates its pending reply but does not free its slot: the replacement
 waits until that reply is taken. Request ids are checked when replies are applied. Closing the
@@ -333,7 +233,7 @@ exactly matching verified account and repository. Dismiss is available for
 Draft, Failed and Unknown; only Unknown offers GET-only Check again. An unusable
 binding explains replacement rather than silently selecting the new default.
 
-`Presence` owns a checked monotonic `u64` operation counter for the app lifetime,
+The pump owns a checked monotonic `u64` operation counter for the app lifetime,
 so closing or replacing either history cannot reuse an identity. The displayed
 card cache shares pending state and the last submitted request across both
 views. Only a successful control enqueue admits pending; a failed queue leaves
@@ -341,7 +241,7 @@ visible retry feedback. Progress `ActionState { request: None }` does not
 release it. A matching final acknowledgement releases pending even at an
 unchanged version, without losing correlation for the following refusal.
 Refusal feedback requires the last request and authoritative version/approval;
-both frame kinds pass the session generation fence in Presence. A new attempt
+both frame kinds pass the pump's session generation fence. A new attempt
 replaces feedback, and disconnect drops the shared card state.
 
 The live list uses `(updated_ms DESC, id DESC)` keyset paging. A thread that isn't updated
@@ -354,7 +254,7 @@ to the top. The older-page cursor stays where it was. Ranked search results aren
 arrives while a list read is in flight earns one more read once that reply lands, since the
 reply may predate it.
 
-NativeShell's Browse reads task pages instead (`threads/task_window.rs`). Every RunState, the
+Browse reads task pages instead (`threads/task_window.rs`). Every RunState, the
 first task's included, and every committed change read the shown page again from the seek that
 read it, and the reply replaces it whole, with its totals; nothing is spliced. A deleted task
 leaves the totals once if the shown page counted it, and the page is read again. While a delete
@@ -375,7 +275,7 @@ shortcut: more than 50 threads updated between first-page reads can leave one ou
 until reopening the panel. Revisit this when one turn can update many threads concurrently.
 
 Events use the existing `(thread, id)` index in either direction and travel newest first.
-GPUI still reads only backwards and retains all older pages it loaded. A view constructed with
+A view constructed with
 `Threads::bounded_pair` retains at most 200 events and 128 KiB of event text per view.
 Loading a page evicts the opposite edge and makes those events reachable from the nearest
 retained id. That view supplies an actual visible event id and offset, and the core preserves
@@ -410,12 +310,3 @@ snapshot after it returns.
 
 Search words, titles, and page text never enter tracing, diagnostics, error Display, or
 loggable Debug. The pipe tap records control only; pages always travel on data.
-
-Esc stops work first, clears a drawing second, cancels an active inline rename third, and only
-then dismisses the tasks panel while it is focused. Stop or clear leaves the edit intact; after
-cancel, another Esc dismisses. The panel counts as focused only once its window reports
-activation, as the typing panel does, so a deactivation that arrives before then can't hide a panel that just
-opened. Blur hides it without restoring the old foreground; ordinary dismissal restores
-the previous foreground when Kumochi still owns it. A hide that fails leaves the panel open
-and focused, so Esc and Close still work. Newly created panels inherit an active
-hold's capture exclusion. The initial panel size, 48 by 34 interface rems, is a [guess].

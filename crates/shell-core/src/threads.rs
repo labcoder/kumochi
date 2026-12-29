@@ -1,4 +1,4 @@
-//! The threads panel's page state, independent of GPUI and the connection transport.
+//! The threads panel's page state, independent of the window and the connection transport.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::{cell::RefCell, rc::Rc};
@@ -626,11 +626,6 @@ impl Threads {
         [SlotKind::Read, SlotKind::Preview]
             .into_iter()
             .any(|kind| reads.slot_of(request, self.view, kind).is_some())
-    }
-
-    pub(crate) fn selected_index(&self) -> Option<usize> {
-        self.open
-            .and_then(|thread| self.rows.iter().position(|row| row.id == thread))
     }
 
     pub fn can_rename(&self, thread: ThreadId) -> bool {

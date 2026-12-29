@@ -130,8 +130,7 @@ the chord's modifiers onto an Escape registration.
 
 ## Shell editor
 
-Accounts also composes Claude Code through `presence/settings/claude.rs`. The plain
-`claude_accounts.rs` reducer owns only session-fenced snapshots, pending commands and whether
+The plain `claude_accounts.rs` reducer owns only session-fenced snapshots, pending commands and whether
 the Connect guidance is expanded. A new connection must supply its snapshot before commands
 are enabled; a stale generation cannot change the row. An enqueue never changes the displayed
 connection state. A failed send stays visible until an explicit successful retry.
@@ -142,18 +141,10 @@ state removes that action until a settled SignedOut snapshot arrives. Disconnect
 Cancel-first confirmation and rechecks the session and allowed operation when confirmed.
 No login URL, code or credential contents reach the shell. See [Claude Code](claude-code.md).
 
-The status panel's **Settings…** opens a retained window, the tasks panel's size and anchored
-with the same work-area clamping. Kit's tabs expose **General**, **Accounts**, **Voice** and **Privacy**.
-`shell-core/settings.rs` owns the plain drafts, validation, per-field saving and errors.
-`shell-core/settings/saves.rs` routes a save through the current link and returns redraw and
-follow-up decisions; the host executes the native effects, such as revoking screen consent before
-a save or following the microphone choice after a successful enqueue. `presence/settings/window.rs`
-owns the window; `presence/settings/mod.rs` owns the shared view frame, retained Kit inputs and
-subscriptions. `general.rs` and `accounts.rs` compose their tabs from Core's choice rows and account
-status lines without another settings entity. Name-save status sits on the label row, so
-waiting for an answer does not move either input or the rows below. The UI thread never waits.
-The Hold to talk checkbox calls Presence before updating its local notice. This leaves the
-Settings view free for Presence to refresh Stop synchronously when cancelling a live hold.
+The app's Settings rows are in [shell-nsh.md](shell-nsh.md). `crates/shell-core/src/settings.rs` owns the
+plain drafts, validation, per-field saving and errors. `settings/saves.rs` beside it routes a save
+through the current link and returns redraw and follow-up decisions; the shell executes the native
+effects, such as following the microphone choice after a successful enqueue. The UI thread never waits.
 The plain model also retains the brain notice across reconnects and fences incoming settings
 by connection generation before changing any draft, save slot or saved view.
 Taskbar reselects return a no-op, distinct from a refused send, so the host doesn't show a
@@ -161,7 +152,7 @@ failure or clear an existing notice when no change was requested.
 A current link refusal also returns a dock rollback as soon as the optimistic choice changes,
 so native placement doesn't wait for a settings snapshot that can be lost on disconnect.
 
-**Model** (`shell-core/settings/model.rs`): Presence hands each `DataToShell::Models` catalog to
+**Model** (`settings/model.rs`): the shell hands each `DataToShell::Models` catalog to
 the settings model, which keeps one per connection and drops them on disconnect.
 `set_image_models` keeps the image answer that came with a catalog, and `takes_images` says
 whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
@@ -171,14 +162,13 @@ the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) 
 catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
 moving rows or showing the same slug on two connections doesn't change what's checked. General
 also keeps keyboard focus on the same connection and slug as rows move within a link generation.
-If that radio disappears or the link reconnects, focus returns to the Settings frame instead
-of the row that took its place. General draws one radio per choice and asks Core to send
+The host asks Core to send
 `SetDefaultModel` with the newest choice's wanted effort on the same connection, else `Low`.
 NativeShell's model picker sends a whole choice, its level included, with `send_model_choice`.
 The brain resolves the actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
-**Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
+**Picker** (`crates/shell-core/src/picker.rs`): the model and thinking picker, the one popover both the
 message box's chip and Settings › Models open. `Picker` holds one open popover's search, what it
 has picked and where the keys are; its host draws `rows` (the catalogs in the order above,
 filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. NativeShell pairs the
@@ -205,24 +195,22 @@ settings error (`SettingsRefused`, `ConfigUnreadable` or `VoiceUnavailable`) bel
 saved values but never completes an operation. Errors remain after the refused answer. An answer to another field cannot erase
 them. An unconfirmed renewal still reaches the account row, but cannot take the notice
 from a refused save: its setting owns both the row warning and **Check settings**.
-A successful retry of the field that produced the dock notice clears that notice and
-its full typing-panel explanation; an unsolicited view or reconnect does not. The status panel shows
-only **Check settings**, not recovery prose, until the dock's peek returns. The full explanation remains
-beside the field and in the typing panel. A new turn also clears the retained typing/dock notice.
+A successful retry of the field that produced the notice clears it; an unsolicited view or reconnect
+does not. A new turn also clears the notice.
 Transport errors clear on a view from the current connection, never on a stale view. An inline
 rename refuses with saving, offline or retry feedback without adding an error to a Settings
 field. Cancelling a field while its save is in flight leaves that draft and save intact.
 Disconnect drops all in-flight slots; the replacement connection must first supply its view
 before new saves are available. A late answer from another generation is ignored.
 
-The **Max frame rate** radio group sends its choice at once and checks the newest queued choice
+The **Max frame rate** row sends its choice at once and checks the newest queued choice
 right away, before the brain answers. Its slot in the FIFO belongs to no field, so its answer
 completes no field and its refusal marks none. Choosing the current value sends nothing.
 NativeShell's row is a dropdown: it keeps a refusal's reason (`frame_rate_error`), a send the link
 refused included, and says Saving… while any of its writes is out. See [frame rate](frame-rate.md).
 
-The Voice tab adds SpeechInput's existing `SetSttUnload` preference to the same settings FIFO.
-One idle-policy write may be pending; its requested radio stays selected with Saving… while
+The Voice section adds SpeechInput's existing `SetSttUnload` preference to the same settings FIFO.
+One idle-policy write may be pending; its requested choice stays selected with Saving… while
 further choices are disabled. Only its ordered `answer: true` settles it. An unsolicited view
 does not complete it; a refusal restores the authoritative choice and remains visible until
 a successful retry of that setting. A failed enqueue never changes the saved value. Disconnect
@@ -295,67 +283,31 @@ Global setup Cancel touches the local hold only if the current input snapshot al
 setup in progress and the request was queued. A stale or output-only Cancel doesn't
 interrupt an unrelated hold.
 
-Settings keeps a named tab selection for recovery openers, keyboard navigation, and the selected
-content. Only the Kit tab bar takes a numeric selection and reports a clicked index.
-Scoped Ctrl+Tab and Ctrl+Shift+Tab actions cycle the four tabs through `select_tab`, wrapping
-in either direction and returning focus to the Settings frame, whose border shows that focus.
-The pinned Kit tabs are not keyboard focus targets. Tab and Shift+Tab reach the selected tab's
-controls in normal order; Space activates a focused radio. Switching tabs retains drafts and
-uses the existing finish-edit/focus path, without changing Escape dispatch.
-If an authoritative update removes the focused control, a retained focus-lost subscription
-uses GPUI's surviving-ancestor target, falling back to the Settings frame. Ordinary focus moves
-and Voice updates do not request focus; asynchronous removal preserves the Settings key context.
-Speech model actions run through Presence before returning focus to the Settings frame.
-ChatGPT Sign Out consumes the originating confirmation before asking Presence to act.
-Neither action holds the Settings view during cancellation, so Presence can refresh Stop.
+ChatGPT Sign Out consumes the originating confirmation before the shell acts.
 The confirmation always warns that sign-out may remove the local app registration and that
 signing in again registers it anew if removed. The brain can learn that the plan is unavailable
 before Settings sees the updated snapshot, so the warning does not depend on the displayed plan.
 
-The Voice tab reveals the focused group within its scroll viewport, including when tabbing
-back from Stop. The Spoken Replies action keeps focus while its request is pending; if the
-next snapshot removes the button, the group's focus context survives.
-The Voice tab explains that playback also needs an audio output; model status alone doesn't
+The Voice section explains that playback also needs an audio output; model status alone doesn't
 show whether a reply can play.
 
-Settings stays visible when deactivated. With Settings focused, Esc stops work, then clears a
-drawing, then cancels the active field edit; another Esc dismisses. The close button also
-dismisses it. The status panel is hidden while Settings is open; close Settings to reach Retry
-there (Retry is also in the dock's native menu). General has Quit on the same guarded shutdown
-path as the tray. Opening the typing panel or Tasks, or choosing a tray position, uses the same
-dismissal path: save an active edit as a blur would, hide the window, and use the
-existing platform presence functions to restore the previous foreground when still owned.
-Reopening Settings from chat recovery selects the action's tab without resetting a pending
-edit. The ordered answer settles it as usual, including restoring the saved name and showing
-the error on refusal.
-Every one of those closes, a hold's start included, also cancels a `ChatGPT` or Claude Code
-sign-in that Settings' own buttons started and that hasn't ended (`settings_chatgpt` and
-`settings_claude`, with the marks and rules of [onboarding](onboarding.md#rules), but no
-adoption after a restart).
-A sign-in started from chat isn't Settings', so it's never cancelled here.
-Local validation or send errors keep **Settings not saved** on the dock even after dismissal.
-The retained draft and inline error remain available on reopening; correcting or cancelling
-the edit clears the local indicator. General brain errors use **Needs attention**, not
-**Check settings**.
-No additional platform-specific code is needed. See [panels](panels.md#settings-panel) and
-the [user guide](../user/settings.md).
+An ordered answer settles a pending edit as usual, including restoring the saved name and showing
+the error on refusal. Closing Settings never cancels a sign-in; which one Welcome cancels is in
+[Leaving Welcome](onboarding.md#leaving-welcome). See the [user guide](../user/settings.md).
 
 ## Dock position and taskbar preference
 
 `DockPosition` travels in the settings snapshot and uses nine snake-case names in TOML.
 The brain persists it through the same atomic save path as names. `show_in_taskbar` is a
-saved boolean, false by default. General exposes its checkbox. The shell applies the effective
+saved boolean, false by default. General has its switch. The shell applies the effective
 taskbar choice after an admitted pick, an accepted snapshot/answer, or a refused change.
 
 General's three-by-three picker reads the model's effective dock choice. Its change uses the
 same send path as the tray but placement without dismissal, keeping Settings attached to the
-dock. The version/build row displays `protocol::BUILD_ID`; Kit's Clipboard control copies
-that same value. Its click handler writes the configured value to the clipboard and shows a
-check icon for two seconds. A headless interaction test reads the copied contents; native
-keyboard behavior remains unverified.
+dock. The version/build row displays `protocol::BUILD_ID`, and its Copy button copies that same value.
 
 Taskbar choices use the existing answer FIFO, with a distinct slot kind. The newest unfailed
-pending choice wins until an answer supplies the saved value. The checkbox is unavailable
+pending choice wins until an answer supplies the saved value. The switch is unavailable
 without an authoritative view. Failed admission leaves the selection unchanged and General
 explains the failure; no taskbar intent is replayed after disconnect. A taskbar refusal keeps
 its own reason for the connection and saved choice. Another row's refusal or retry doesn't
@@ -367,8 +319,8 @@ On Windows, `platform/windows/taskbar.rs` owns a separate unowned zero-area wind
 primary monitor origin. It uses `WS_POPUP | WS_SYSMENU` and exactly
 `WS_EX_APPWINDOW | WS_EX_NOACTIVATE`, a display-name constant and the shared stock icon.
 `SW_SHOWNA` shows it without focus; turning the choice off destroys it. No existing window's
-styles or dock proxy change. GPUI's Windows options do not expose this taskbar policy.
-Active/restore/minimize messages open the existing status panel; Close requests the same
+styles or dock proxy change.
+Active/restore/minimize messages open the peek; Close requests the same
 idempotent Quit as the tray. Move, Size and Maximize are consumed so they cannot bring the
 window into view; all other system commands retain the OS's default handling, including
 screen saver, monitor power and keyboard shortcuts. `TaskbarCreated` hides/shows the same HWND for
@@ -404,66 +356,20 @@ the observer's recorded target remains valid; persistence and replay still work 
 
 ## Accounts
 
-`shell/accounts.rs` retains the authoritative AccountView inside Settings. It never invents
+`crates/shell-core/src/accounts.rs` retains the authoritative AccountView. It never invents
 SigningIn or SigningOut, and queues no operations for reconnect. Accepted operations disable
 account controls until the next current-session view; a failed send leaves the state intact
 and explains the failure inline. Errors survive their first following view, even when that
 view changed. A later different view, an accepted operation or disconnect clears the error.
 The snapshot and errors are fenced by connection generation, not by a settings answer FIFO.
 
-`presence/settings/accounts.rs` renders the snapshot with recovery taking precedence over plan
+The rows show the snapshot with recovery taking precedence over plan
 status. Busy can Retry to acquire the account after the other session exits. Local sign-out
 cleanup and remote confirmation are independent: Running shows no remote warning; Refused
 and NotDurable say “hasn't confirmed yet”; only SignedOut says “didn't confirm”.
 
-Sign out opens a Kit confirmation through `confirmation.rs`, with Cancel explicitly focused
-and generic Enter-to-confirm disabled. Acceptance rechecks the session and state before
-sending SignOut. Cancel, Esc and Confirm release the dialog's ownership; a refused open never
-takes it. Leaving SignedIn or disconnecting retires and closes the owned confirmation even if
-focus has moved outside it. An outside focus target stays put; otherwise Kit restores focus, and
-a removed trigger falls back to the Settings region. Switching tabs or hiding Settings also
-retires the confirmation before closing it. Sign out can open again during a previous dialog's
-exit: accessible Click actions stay with the button's own one-shot decision, so a stale action
-can't click through to the replacement.
-Manage usage uses the fixed protocol URL and GPUI open_url through a keyboard-capable Base
-Link. No new platform adapter or credential access is added.
-
-### Accounts presentation
-
-Accounts separates its provider/identity header, status, recovery details and actions.
-Sign out stays content-width in a separate actions row. Cleanup failures emphasize the
-local saved-sign-in risk under “On this computer”; an unconfirmed remote outcome remains
-secondary under “At OpenAI”. A stuck cleanup says “Sign-out needs attention”, not that it
-is still progressing. Backlog errors have a short lead and separate recovery/expiry help;
-new sign-in is disabled while that error is retained, without disabling Retry.
-
-The shell's theme module installs persistent light/dark palette overrides after Kit init.
-Light danger text uses the darker semantic danger palette; dark danger is unchanged. Links
-retain a distinct blue palette across mode changes. Buttons draw from the shared Buttons v2
-tokens instead ([buttons.md](buttons.md)).
-
-### Offline Accounts captures
-
-Debug builds accept `--accounts-fixture=<state> --quit-after-ms=<1..120000>` and optional
-`--accounts-appearance=light|dark|large|constrained`. For example, run `target/debug/kumochi.exe
---accounts-fixture=refused-unconfirmed --accounts-appearance=light --quit-after-ms=5000`
-after `cargo build -p kumochi-shell`, since only the old GPUI shell has it. Fixed states cover waiting/offline, signed-out/unconfirmed,
-signing-in/busy, enabled/no-email/declined/unavailable, retry/sign-in-again, signing-out,
-refused/refused-unconfirmed, not-durable/not-durable-unconfirmed, confirmation and backlog.
-`general-error` opens General with a locally rejected empty assistant name, for checking
-the semantic danger palette outside Accounts. The invalid draft never sends an operation.
-
-The fixture branches before normal startup: no instance lock, capability/credential read,
-brain/link, presence observer, Raw Input or global Escape registration. It opens the real
-SettingsView over synthetic snapshots with no Presence owner. Account commands cannot send;
-Manage usage is inert. State and appearance flags reject missing, mistyped or duplicate
-values; the fixture requires a bounded quit deadline and quits automatically. The module,
-snapshot factory and fixture-only view state are excluded from release builds, which refuse
-the fixture flags. Valid Accounts fixtures bypass ordinary logging. If diagnostic flags are invalid
-and the shell log can be opened, it records one fixed reason with no argument values before exiting.
-These renders prove UI states, not real authentication or credential cleanup.
-`constrained` keeps the normal 768×544 logical window while using 24 px base text, rather
-than growing the window with the text. The existing Settings content region owns scrolling.
+Sign out asks first, with Cancel focused. Acceptance rechecks the session and state before
+sending SignOut. Leaving SignedIn or disconnecting closes the confirmation.
 
 ## Config keys
 
@@ -534,7 +440,7 @@ with one exception: someone who refused the window's picture isn't switched to t
 unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
 missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
 can't be read. Only a stored `false`, under either key, counts as the user's own Off, which leaves typed
-messages their offer; the others offer nothing. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+messages their offer; the others offer nothing. The Privacy section's switch sends the op;
 `screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
@@ -917,10 +823,10 @@ not setting up an optional connection does not light the dot.
 The next account snapshot on this connection releases the wait even if sign-in is still running.
 
 Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
-`KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,
+`KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills),
 plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a
 paste replaces a saved key. Its `saved` line is `KeyPaste::saved_line`: "Key saved" while a
-stored key's check is Checking or Unconfirmed and no removal runs, so both shells say the key
+stored key's check is Checking or Unconfirmed and no removal runs, so the shell says the key
 was stored before its check settles. Its notice is `KeyPaste::notice`, naming the clipboard,
 format, rejection, offline, save or removal failure, or else `KeyPaste::status_text`. Other
 rows have none of these yet.

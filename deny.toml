@@ -5,7 +5,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwi
 
 [advisories]
 # Vulnerabilities always fail. Unmaintained crates fail only when Kumochi depends on them
-# directly: GPUI's transitive ones (instant, paste, rustybuzz, ttf-parser) have no upgrade.
+# directly: the transitive ones (paste, rustybuzz, ttf-parser) have no upgrade.
 unmaintained = "workspace"
 
 [licenses]
@@ -25,20 +25,8 @@ confidence-threshold = 0.9
 unused-allowed-license = "allow"
 # Named license exceptions, each needed by one framework dependency.
 exceptions = [
-    # 0BSD, public-domain-equivalent: gpui-component's enum iteration.
-    { crate = "enum-iterator", allow = ["0BSD"] },
-    { crate = "enum-iterator-derive", allow = ["0BSD"] },
-    # CC0-1.0, public-domain dedication: gpui-component's file watching.
-    { crate = "notify", allow = ["CC0-1.0"] },
     # CC0-1.0, public-domain dedication: naga's hexadecimal float parsing, through wgpu.
     { crate = "hexf-parse", allow = ["CC0-1.0"] },
-    # MPL-2.0, file-level copyleft, allowed when a dependency needs it: dirs-sys, through
-    # gpui-kit-assets' rust-embed.
-    { crate = "option-ext", allow = ["MPL-2.0"] },
-    # MPL-2.0: gpui-pre-apple's build-only dependency.
-    { crate = "cbindgen", allow = ["MPL-2.0"] },
-    # MPL-2.0: zed-font-kit, through gpui-pre-apple.
-    { crate = "dwrote", allow = ["MPL-2.0"] },
     # Apache-2.0 WITH LLVM-exception, which only adds permissions to Apache-2.0: Windows-only,
     # through NativeShell's nsh-core and cap-std.
     { crate = "winx", allow = ["Apache-2.0 WITH LLVM-exception"] },
@@ -50,7 +38,7 @@ ignore = true
 
 [bans]
 deny = [{ crate = "tracing-log", reason = "a log bridge would expose webbrowser's authorization URL in tracing logs" }]
-# GPUI's graph carries several versions of the windows crates; duplicates are reported, not fatal.
+# The graph carries several versions of the windows crates; duplicates are reported, not fatal.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
@@ -89,4 +77,4 @@ reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worke
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/longbridge/gpui-kit", "https://github.com/longbridge/nsh"]
+allow-git = ["https://github.com/longbridge/nsh"]

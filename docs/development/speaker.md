@@ -105,8 +105,7 @@ An authoritative RunState for a typed reply or a speaking Hold binds that run on
 Talk-back on it also starts this worker; with Talk-back off it starts none.
 
 The offline tests that require a positive heard prefix open the fake route before the
-worker admits PCM: the first run for Plain, and each run in the two-reply Presence
-onset test. Each fake playback has its own retirement queue so
+worker admits PCM. Each fake playback has its own retirement queue so
 independent fixture pools can't fill the single native queue. A callback can render
 identifiable samples after virtual playback has left an unheard gap, so rendered samples alone
 don't establish a heard prefix. The Plain tests separately check the first source
@@ -125,8 +124,8 @@ admitting another turn; a refused live report ends the pair. After an earlier re
 is refused, the original worker can observe its fenced callback for at most 500 ms without
 feeding audio or sending another report. That local proof doesn't release the device permit;
 the backend still owns disposal. Unknown tails still block replacement. An
-absolute startup deadline ends the same pair even while control traffic continues. Both
-Windows shells select queued Conducted when they draw, with no Legacy fallback. A Legacy session starts
+absolute startup deadline ends the same pair even while control traffic continues. On
+Windows the shell selects queued Conducted when it draws, with no Legacy fallback. A Legacy session starts
 quiet and never opens a playback device; unexpected speech PCM is wiped, credited and dropped.
 
 ## Measured on Windows
@@ -274,8 +273,8 @@ It reports at most eight pairs after copying; capacity loss drops speech evidenc
 delaying PCM, receipts, or Stop.
 
 Once the brain's Stop has been queued, a queued stop closes admission immediately. If the
-owner is busy, Presence can offer the same stop again; an undeliverable stop ends the pair.
-If the brain's queue refuses the Stop, Presence signals the matching local worker before
+owner is busy, the shell can offer the same stop again; an undeliverable stop ends the pair.
+If the brain's queue refuses the Stop, the shell signals the matching local worker before
 closing the pair. The signal bypasses the output owner lock and cannot stop a replacement run.
 Esc on a terminal run's audible tail needs only the local stop, not another brain message. The
 drawing isn't stopped: steps still waiting for a sentence take their authored timing

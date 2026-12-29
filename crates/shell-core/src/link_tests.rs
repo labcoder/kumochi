@@ -2508,7 +2508,7 @@ fn report(name: &str, samples: &mut [Duration]) {
 }
 
 /// A reference-machine measurement for the pull request, not a check: run it with
-/// `cargo test --release -p kumochi-shell -- --ignored --nocapture measure_`. The shell side
+/// `cargo test --release -p kumochi-shell-core -- --ignored --nocapture measure_`. The shell side
 /// is the link as the UI uses it: a Stop queued for the control writer and its answer taken
 /// from the event channel, and text taken from the event channel, granting credit for each
 /// frame.

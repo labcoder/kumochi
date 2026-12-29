@@ -1,12 +1,10 @@
 # Buttons
 
-Every button in both shells is Buttons v2. That means five kinds and two sizes, with the same states
+Every button is Buttons v2. That means five kinds and two sizes, with the same states
 and the same motion. The look and the timing are defined once, in `kumochi_shell_core::button`
-(`crates/shell-core/src/button.rs`). Each shell's button draws those tokens with its own framework:
-- NativeShell: `ui::button` in `crates/shell-nsh`.
-- GPUI: `kumochi_shell::button::Button` in `crates/shell`.
+(`crates/shell-core/src/button.rs`), and `ui::button` in `crates/shell-nsh` draws those tokens.
 
-Neither shell has a second button component. Views never pick a colour, a radius or a timing for a
+There is no second button component. Views never pick a colour, a radius or a timing for a
 button. They pick a kind, and a size where the place is dense.
 
 ## Kinds and sizes
@@ -15,7 +13,7 @@ button. They pick a kind, and a size where the place is dense.
 |---|---|
 | `Primary` | The one commitment in a decision area: Continue, Send, Save shortcut. At most one per area. Settings rows have none, since they save themselves. |
 | `Secondary` | Ordinary actions, every Cancel, and every opener that isn't destructive. |
-| `Quiet` | Lower emphasis with a visible boundary: GPUI's header controls (Close settings, Close tasks, Back to Kumo), Refresh, and Retry on a chat recovery notice, which sends. Never destructive. |
+| `Quiet` | Lower emphasis with a visible boundary: Open as window, Dismiss one… and its picker's rows and Cancel. Never destructive. |
 | `Destructive` | Anything that deletes or can't be undone, openers included: Delete…, Delete everything, Quit while Kumo works, and every confirm that deletes. |
 | `Link` | Text alone, for a low-commitment action inside content or beside the status it answers: Try again in a chat row, Older messages, Back and Finish later in onboarding, Not now, Rename, Check connection, Copy code, Dismiss. |
 
@@ -23,8 +21,7 @@ Three rules decide the harder cases:
 - **Link or button.** A button is a commitment of its area: its main action, the choices that
   change something, every action in a dialog or confirm (Cancel included), an opener that leads to
   a confirm, and the panel's own controls. A link never deletes, never sends, is never the only way
-  forward and never sits in a dialog. It keeps the button role and the arrow cursor. An action
-  that opens a web address, such as Manage usage, is GPUI Kit's `Link` and takes the link role.
+  forward and never sits in a dialog. It keeps the button role and the arrow cursor.
 - **One red per area, and a list is one area.** An opener repeated down a list is secondary, and its
   confirm carries the red: Disconnect… on each connection, Remove… on each voice model. When two
   destructive openers share an area, the lesser one is secondary: Clear… beside Delete…. A single
@@ -54,8 +51,6 @@ shadow. Day and Dusk each have a full set.
   press deepens it again. It doesn't sink, and disabled it has no edge.
 - **Focus.** A two-point ring two points outside the button. The gap shows the surface under it.
   The ring shows only for keyboard focus, and it shows at once.
-- **Loading** (GPUI). The button keeps its look and width, a spinner replaces the label, and it
-  takes no click, key or accessibility activation.
 
 `crates/shell-core/src/button_tests.rs` checks the contrast rules on both surfaces in both looks:
 - every active label reads at 4.5:1 or better;
@@ -78,29 +73,20 @@ stateDiagram-v2
 ```
 
 - The ease-out is `cubic-bezier(0.23, 1, 0.32, 1)`.
-- The release springs back. NativeShell uses a spring with stiffness 500 and damping 30. GPUI has
-  no spring, so it uses 220 ms on `cubic-bezier(0.34, 1.36, 0.64, 1)`, which overshoots about 4%.
+- The release springs back, with stiffness 500 and damping 30.
 - A change that interrupts another starts from what is on screen.
 - Enter and Space activate with no motion.
 - A link never scales; only its colours and underline change.
 - With Reduce motion on, nothing scales: a press changes the face at once, and a release takes
   160 ms.
 
-Nothing runs at rest. Each shell runs a transition only while a change is under way:
-- **NativeShell.** The platform runs native transitions. The button is a group: its face is a layer
-  under the label that takes the group's hover and press, and the button itself carries the
-  scale. That lets the scale spring back on release while the colours ease. A native transition
-  takes the duration of the state it lands in, so a button enabled again eases over the rest
-  face's 200 ms, and with Reduce motion a release's colours take the hover timings, not 160 ms.
-  The floating Latest pill is the same button with a radius of half its height.
-- **GPUI.** The button keeps its pointer state and the change in progress in keyed state. It asks for
-  an animation frame only while that change is unfinished, and samples it from the same tokens. A
-  GPUI test checks that a window with a button at rest asks for no more frames than an empty one,
-  and that the frames stop once a hover settles.
-  - GPUI can't scale a div, so a press shrinks the face toward its middle and the label keeps its
-    size. This is a `shortcut:` in the code.
+Nothing runs at rest. The platform runs native transitions, only while a change is under way. The button is a group: its face is a layer
+under the label that takes the group's hover and press, and the button itself carries the
+scale. That lets the scale spring back on release while the colours ease. A native transition
+takes the duration of the state it lands in, so a button enabled again eases over the rest
+face's 200 ms, and with Reduce motion a release's colours take the hover timings, not 160 ms.
+The floating Latest pill is the same button with a radius of half its height.
 
 Controls that aren't buttons take the same hover timing and focus ring through NativeShell's
 `ui::control::Pressable`: the section tabs, radios, the work disclosure and similar controls. They
-tint and don't sink, since only buttons scale. In GPUI those controls are GPUI Kit's own; the
-shell's theme gives them Buttons v2's ring colour, and they keep Kit's hover.
+tint and don't sink, since only buttons scale.
