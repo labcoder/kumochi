@@ -199,12 +199,15 @@ run: there's no list of versions.
   `CLAUDE_CODE_DISABLE_CLAUDE_MDS` keeps `CLAUDE.md` files out of a question: Claude Code reads
   them from its working folder and every folder above it but the drive's root
   ([How CLAUDE.md files load](https://code.claude.com/docs/en/memory#how-claude-md-files-load)),
-  and above Kumochi's folder is the person's own user folder. `--restricted` is documented to
-  ignore settings files, not these. The variable's documentation gives no first version and the
-  changelog doesn't name it; the 2.1.248 Windows build, the first that takes `--restricted`,
-  carries its name. A version that ignores it reads those files as before. Unknown: from 2.1.277
-  Claude Code reads `AGENTS.md` from the same folders when it finds no `CLAUDE.md` (from 2.1.281
-  with telemetry off, as here), and nothing documented says the variable covers those.
+  and above Kumochi's folder is the person's own user folder. From 2.1.277 it reads `AGENTS.md`
+  there too when it finds no `CLAUDE.md`. `--restricted` is documented to ignore settings files,
+  not these, and the variable's documentation gives no first version. Seen on the macOS builds
+  of 2.1.248, the first that takes `--restricted`, and 2.1.358, with a marker in a file one
+  folder above the working folder and the request read at a local stand-in for the API: with
+  this launch's arguments neither file reached the request, with the variable or without it;
+  without `--restricted`, `CLAUDE.md` did, and `AGENTS.md` at 2.1.358, and the variable alone
+  kept both out. So each stops them, and the variable is the documented one. The Windows builds
+  weren't run.
   `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
