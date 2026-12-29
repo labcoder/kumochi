@@ -15,7 +15,7 @@ use super::{
     Connection, Failed, LinkError, RETRY_DELAY, check_attempt, handshake_pair, not_spawned,
 };
 use crate::credential::{self, CredentialError};
-use crate::link::DrawingText;
+use crate::link::TextWait;
 use crate::platform::PipeClient;
 
 pub(super) fn connect_gate(
@@ -25,7 +25,7 @@ pub(super) fn connect_gate(
     audio: AudioSession,
     deadline: Instant,
     quitting: impl Fn() -> bool,
-    text_metrics: impl FnMut(Instant) -> DrawingText,
+    text: TextWait<'_>,
 ) -> Result<(Connection, Option<crate::platform::ChildOwner>), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     let (owner, pid) = crate::platform::windows::launch_gate(brain, word, deadline)?;
@@ -36,7 +36,7 @@ pub(super) fn connect_gate(
         audio,
         deadline,
         quitting,
-        text_metrics,
+        text,
     );
     finish_gate_attempt(owner, result)
 }
@@ -71,8 +71,9 @@ fn gate_handshake(
     audio: AudioSession,
     deadline: Instant,
     quitting: impl Fn() -> bool,
-    mut text_metrics: impl FnMut(Instant) -> DrawingText,
+    text: TextWait<'_>,
 ) -> Result<Connection, LinkError> {
+    let drawing = text.settle().ok_or(LinkError::Quitting)?;
     let ready = || {
         check_attempt(Some(deadline))?;
         if quitting() {
@@ -116,7 +117,7 @@ fn gate_handshake(
         audio,
         None,
         Some(deadline),
-        text_metrics(deadline),
+        drawing,
         || leg(Pipe::Data),
     )?;
     ready()?;

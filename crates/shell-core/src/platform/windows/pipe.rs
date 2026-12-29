@@ -19,7 +19,7 @@ use windows::Win32::Storage::FileSystem::{
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, NMPWAIT_NOWAIT, WaitNamedPipeW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_NAME_WIN32,
@@ -42,6 +42,14 @@ pub(crate) struct PipeClient {
 }
 
 impl PipeClient {
+    /// Only a missing pipe permits a cold launch before the drawing sample settles.
+    pub(crate) fn missing(name: &str) -> bool {
+        let wide = HSTRING::from(name);
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        let available = unsafe { WaitNamedPipeW(&wide, NMPWAIT_NOWAIT) };
+        !available.as_bool() && io::Error::last_os_error().kind() == io::ErrorKind::NotFound
+    }
+
     /// Connects to the pipe `name`.
     ///
     /// # Errors

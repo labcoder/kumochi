@@ -77,6 +77,10 @@ mod pipe {
     pub(crate) enum PipeClient {}
 
     impl PipeClient {
+        pub(crate) fn missing(_: &str) -> bool {
+            false
+        }
+
         pub(crate) fn open(_: &str) -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
         }

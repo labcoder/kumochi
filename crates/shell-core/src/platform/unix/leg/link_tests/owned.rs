@@ -27,7 +27,7 @@ fn touched(
         audio(child),
         None,
         by,
-        |_| DrawingText::default(),
+        || Some(DrawingText::default()),
     )
     .map(|(connection, owner)| (connection, Some(owner)))
 }
@@ -411,7 +411,7 @@ fn a_refused_step_at_a_later_ready_fails_that_attempt_with_its_kind() {
                     AudioSession::Legacy,
                     None,
                     by,
-                    |_| DrawingText::default(),
+                    || Some(DrawingText::default()),
                 )
                 .map(|(connection, owner)| (connection, Some(owner)))
             },
@@ -458,7 +458,7 @@ fn each_attempt_replaces_the_reason_until_one_connects() {
                         AudioSession::Legacy,
                         None,
                         by,
-                        |_| DrawingText::default(),
+                        || Some(DrawingText::default()),
                     )
                     .map(|(connection, owner)| (connection, Some(owner))),
                     _ => touched(word, &last, Then::QuitExits(0), at_ready, by),

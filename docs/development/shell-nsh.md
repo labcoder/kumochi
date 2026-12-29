@@ -1199,7 +1199,7 @@ otherwise `Plain`. On a `Conducted` pair a speech-start drawing step waits for i
 sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
 step, so narrated speech would end its pair. Output registration, speech packets,
 retirement and cancellation are shell-core's. The drawing owner's
-profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
+profile (below) replaces the empty sample (`TextSample::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 The link starts only after the drawing owner (`shell::linked`). Where the shell draws, an owner
@@ -1456,11 +1456,12 @@ flowchart LR
   the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
   shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, never joined,
   one probe out at a time and one started per attempt, kept once it has one, and always the family.
-  The sample itself never waits; it says the probe is out until the attempt's deadline or 250 ms,
-  whichever is first. The link asks again every 5 ms while it is, before opening any pipe, and
-  stops on the answer, that deadline, Quit or the UI dropping the link. After Quit the attempt
-  goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
-  nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
+  The link asks once at the start of the attempt, so the probe can run while the brain starts.
+  The sampler returns a snapshot and, if still measuring, an answer channel. The link thread
+  waits for the answer, the channel closing, Quit or the UI dropping the link, until the earlier
+  of the attempt's deadline and 250 ms from the probe's start. Quit keeps the current snapshot
+  under Quit's own connect rule; a UI drop cancels the connection. The [handshake](ipc.md)
+  takes the settled snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). It also

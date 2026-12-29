@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
 
 use super::PipeClient;
 use crate::credential::CredentialError;
-use crate::link::{AtReady, DrawingText, LinkState, Refusal};
+use crate::link::{AtReady, DrawingText, LinkState, Refusal, TextWait};
 
 #[cfg(not(target_os = "macos"))]
 pub(super) mod detached;
@@ -305,7 +305,7 @@ pub(crate) fn connect(
         expect(unused_variables, reason = "the child's owner retires it after Quit")
     )]
     quit_parked: impl Fn(&PipeClient),
-    text_metrics: impl FnMut(Instant) -> DrawingText,
+    text: TextWait<'_>,
     #[cfg_attr(
         not(target_os = "macos"),
         expect(unused_variables, reason = "only the pair has a READY")
@@ -319,15 +319,7 @@ pub(crate) fn connect(
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
     #[cfg(windows)]
     if kumochi_protocol::constants::SCOPED_GATE {
-        return gate::connect_gate(
-            brain,
-            session,
-            word,
-            audio,
-            deadline,
-            quitting,
-            text_metrics,
-        );
+        return gate::connect_gate(brain, session, word, audio, deadline, quitting, text);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -339,7 +331,7 @@ pub(crate) fn connect(
             deadline,
             quitting,
             quit_parked,
-            text_metrics,
+            text,
         )
         .map(|connection| (connection, None))
         .map_err(Failed::from)
@@ -355,7 +347,7 @@ pub(crate) fn connect(
             audio,
             repair_of,
             deadline,
-            text_metrics,
+            || text.settle(),
             at_ready,
             start,
         )

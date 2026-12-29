@@ -3,15 +3,14 @@
 //! measures and paints every label (docs/development/shell-nsh.md).
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::MAX_VISIBLE_SCENES;
 use kumochi_render::{Measure, system_family};
 use kumochi_scene::display::{MeasureError, TextMeasure, TextMetricsV1, TextStyle};
-use kumochi_shell_core::link::DrawingText;
+use kumochi_shell_core::link::{DrawingText, TextSample};
 use kumochi_shell_core::presenter::{Completion, text_profile};
 
 use super::Spawn;
@@ -82,7 +81,7 @@ impl TextMeasure for Unmeasured {
 
 /// The link's text snapshot for each connection attempt: the profile sampled with `Measure` in
 /// `FAMILY`, and always the family.
-pub(crate) fn text_profiles() -> impl FnMut(Instant) -> DrawingText + Send + 'static {
+pub(crate) fn text_profiles() -> impl FnMut(Instant) -> TextSample + Send + 'static {
     profiles(FAMILY, probe)
 }
 
@@ -93,48 +92,44 @@ fn probe(family: &'static str, deadline: Instant) -> Option<TextMetricsV1> {
 }
 
 /// [`text_profiles`] over `probe`, never waiting: one probe out at a time on its own thread, never
-/// joined, started once per attempt (its deadline) while no profile is kept, and reported out
-/// until the attempt's deadline or [`PROBE_BUDGET`], whichever is first, so the link asks again
-/// until then. A probe still out is asked again on later attempts; a missing profile is probed
-/// again on the next attempt; a profile, once had, is kept.
-fn profiles<P>(
-    family: &'static str,
-    probe: P,
-) -> impl FnMut(Instant) -> DrawingText + Send + 'static
+/// joined. The worker keeps a successful result even if the attempt stopped listening.
+fn profiles<P>(family: &'static str, probe: P) -> impl FnMut(Instant) -> TextSample + Send + 'static
 where
     P: Fn(&'static str, Instant) -> Option<TextMetricsV1> + Clone + Send + 'static,
 {
-    let mut kept = None;
-    let mut out: Option<(Receiver<Option<TextMetricsV1>>, Instant)> = None;
-    let mut probed_for = None;
+    let kept = Arc::new(OnceLock::new());
+    let mut out: Option<(async_channel::Receiver<TextMetricsV1>, Instant)> = None;
     move |connect_by| {
-        if let Some((answer, _)) = &out {
-            match answer.try_recv() {
-                Ok(profile) => (kept, out) = (profile, None),
-                Err(TryRecvError::Disconnected) => out = None,
-                Err(TryRecvError::Empty) => {}
-            }
+        if out.as_ref().is_some_and(|(answer, _)| answer.is_closed()) {
+            out = None;
         }
         let probe_by = connect_by.min(Instant::now() + PROBE_BUDGET);
-        if kept.is_none()
-            && out.is_none()
-            && probed_for != Some(connect_by)
-            && Instant::now() < probe_by
-        {
-            probed_for = Some(connect_by);
-            let (answered, answer) = mpsc::sync_channel(1);
+        if kept.get().is_none() && out.is_none() && Instant::now() < probe_by {
+            let (answered, answer) = async_channel::bounded(1);
+            let kept = Arc::clone(&kept);
             let probe = probe.clone();
             let started = thread::Builder::new()
                 .name("kumochi-text-profile".into())
-                .spawn(move || answered.send(probe(family, probe_by)).ok());
+                .spawn(move || {
+                    if let Some(profile) = probe(family, probe_by) {
+                        let profile = kept.get_or_init(|| profile);
+                        answered.try_send(*profile).ok();
+                    }
+                });
             if started.is_ok() {
                 out = Some((answer, probe_by));
             }
         }
-        DrawingText {
-            profile: kept,
-            font_family: Some(Arc::from(family)),
-            probing: out.as_ref().is_some_and(|&(_, by)| Instant::now() < by),
+        let profile = kept.get().copied();
+        TextSample {
+            snapshot: DrawingText {
+                profile,
+                font_family: Some(Arc::from(family)),
+            },
+            pending: out
+                .as_ref()
+                .filter(|(_, by)| profile.is_none() && Instant::now() < *by)
+                .cloned(),
         }
     }
 }

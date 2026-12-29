@@ -24,8 +24,7 @@ use kumochi_protocol::message::{
     HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
     SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UpdateView, UserError, VoicePreviewAction,
-    VoicePreviewState,
+    ThreadId, ThreadOp, ThreadRow, UpdateView, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -51,6 +50,7 @@ pub mod output;
 pub mod policy;
 mod queued;
 mod reader;
+mod text;
 
 pub use history::PageSend;
 pub use narrated::Wake as NarrationWake;
@@ -58,11 +58,11 @@ pub use outgoing::Outgoing;
 use outgoing::turn_of;
 use reader::read_data;
 pub use reader::scene_naming;
+pub(crate) use text::TextWait;
+pub use text::{DrawingText, TextSample};
 
 /// How long one connection attempt may take, starting the brain included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often an attempt asks again for a text profile still being probed.
-const PROFILE_POLL: Duration = Duration::from_millis(5);
 /// How long Quit waits for the brain to take `Quitting` and close the pipe.
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A second brain loss within this long needs the user's Retry [guess, v1 §2.3].
@@ -843,6 +843,7 @@ struct Shared {
     microphone: CollectionGate,
     microphone_stop: Mutex<Option<microphone::Stop>>,
     input: AtomicU64,
+    profile_wait: OnceLock<Thread>,
     // Only the UI thread reads or writes this stamp, so Relaxed is enough.
     input_generation: AtomicU64,
     /// The newest hold a Stop has ended. Hold numbers never restart, so later holds are above it.
@@ -1810,6 +1811,9 @@ impl LinkHandle {
     pub fn begin_quit(&self) -> bool {
         let first = self.shared.input.fetch_or(QUIT_INPUT, Ordering::SeqCst) & QUIT_INPUT == 0;
         self.shared.spawn.quit();
+        if let Some(link) = self.shared.profile_wait.get() {
+            link.unpark();
+        }
         self.shared.microphone.cancel_current();
         // Wakes a link waiting for Retry, so it sees Quit and ends.
         if let Some(retry) = self.retry_sender() {
@@ -2665,15 +2669,6 @@ pub struct LinkStart {
     alive: Sender<()>,
 }
 
-/// One attempt's drawing snapshot. Only the numeric profile goes over the pipe.
-#[derive(Clone, Default)]
-pub struct DrawingText {
-    pub profile: Option<TextMetricsV1>,
-    pub font_family: Option<Arc<str>>,
-    /// A probe for the profile is still out within its budget, so asking again may find it.
-    pub probing: bool,
-}
-
 /// Prepares the link. It reports on `events` once started, and ends when the UI drops the
 /// receiver or the user quits. Only queued pairs use the selected narration mode.
 ///
@@ -2962,15 +2957,13 @@ fn start(link: Link, events: Sender<LinkEvent>) -> (LinkHandle, LinkStart) {
 
 impl LinkStart {
     /// Starts connecting on the link thread, which may start the brain.
-    /// The host selects its drawing font and samples it on each attempt, before any pipe opens;
-    /// the attempt asks again while the sample says a probe is out. Each attempt passes its own
-    /// fresh deadline, so the host may key per-attempt state on it.
+    /// The host starts one drawing sample per attempt, before the brain can launch.
     ///
     /// # Errors
     /// Fails when the thread can't start.
     pub fn spawn(
         self,
-        text_metrics: impl FnMut(Instant) -> DrawingText + Send + 'static,
+        text_metrics: impl FnMut(Instant) -> TextSample + Send + 'static,
     ) -> std::io::Result<()> {
         let Self {
             link,
@@ -2995,10 +2988,10 @@ impl Link {
         &self,
         events: &Sender<LinkEvent>,
         retries: &Receiver<()>,
-        mut text_metrics: impl FnMut(Instant) -> DrawingText,
+        mut text_metrics: impl FnMut(Instant) -> TextSample,
     ) {
         self.run_with(events, retries, |repair_of, reconnect_by| {
-            let drawing = settled_text(&mut text_metrics, reconnect_by, &self.shared, events)
+            let drawing = TextWait::start(&mut text_metrics, reconnect_by, &self.shared, events)
                 .ok_or(platform::LinkError::Quitting)?;
             platform::connect(
                 &self.brain,
@@ -3011,7 +3004,7 @@ impl Link {
                 |control| {
                     self.quit_parked(control);
                 },
-                |_| drawing.clone(),
+                drawing,
                 self.at_ready.as_ref(),
                 self.start,
             )
@@ -3057,10 +3050,10 @@ impl Link {
                     }
                     return;
                 }
-                // Quitting without Quit is the drawing wait's: the UI dropped the link.
+                // The UI dropped the link. An owned child has already been settled.
                 Err(platform::Failed {
                     error: platform::LinkError::Quitting,
-                    child: None,
+                    ..
                 }) if events.is_closed() => return,
                 Err(platform::Failed { error, child }) => {
                     if SCOPED_GATE && let Some(child) = child {
@@ -3635,28 +3628,6 @@ fn spawn_helper(
 ) -> std::io::Result<()> {
     helpers.push(thread::Builder::new().name(name.to_owned()).spawn(run)?);
     Ok(())
-}
-
-/// An attempt's drawing snapshot, asked again every [`PROFILE_POLL`] while a probe is out, until
-/// `by` or Quit; the handshake then takes it as a value, and Quit's own rule decides whether it
-/// runs. `None` once the UI drops `events`, checked before each ask.
-fn settled_text(
-    text_metrics: &mut impl FnMut(Instant) -> DrawingText,
-    by: Instant,
-    shared: &Shared,
-    events: &Sender<LinkEvent>,
-) -> Option<DrawingText> {
-    loop {
-        if events.is_closed() {
-            return None;
-        }
-        let text = text_metrics(by);
-        let left = by.saturating_duration_since(Instant::now());
-        if !text.probing || left.is_zero() || shared.quitting() {
-            return Some(text);
-        }
-        thread::sleep(PROFILE_POLL.min(left));
-    }
 }
 
 /// Shows `state`, `Failed`, `StoreFull` or `Busy`, and waits for the user's Retry; false when the UI has
