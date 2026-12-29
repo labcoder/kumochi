@@ -452,7 +452,9 @@ refusal writes nothing.
 
 **An answer for Kumochi** needs more, because every installed copy acts on it:
 
-- `<version>` is the version of the checkout the task runs from, prerelease part included.
+- `<version>` matches the checkout, prerelease part included, for `--first` and
+  for any offer with files. With `--after` and no files it must instead match the
+  authenticated published answer, even if the checkout already has a newer version.
 - `<serial>` is one above the serial of `--after <published-answer>`, the answer copies fetch
   now, which a key of Kumochi must have signed. With `--first` it is 1. A serial that went
   out can't be taken back, so the task never accepts another one.
@@ -461,9 +463,9 @@ refusal writes nothing.
   for neither, so a system that was forgotten isn't signed without a word.
 
 **Taking a version back** is an answer made from `main` with that version's own number, the
-next serial, today's model list and no file. No copy is offered anything then, and a copy
-that had downloaded the version removes the download. It stops the version from spreading;
-copies already on it stay there until a higher version is out.
+next serial, the published answer's model list and no file. A copy that reads
+the withdrawal removes its cached download. Until then it can still install the
+download on restart. Copies already on that version stay there until a higher version is out.
 
 **The secret key** is the Ed25519 seed as 64 lowercase hex digits, in `KUMOCHI_UPDATE_KEY` or,
 when that isn't set, on the first line of piped input. It is never an argument, which other

@@ -20,10 +20,10 @@ use crate::file_digest::measure;
 pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <serial> <notes-url>
                          (--after <published-answer> | --first) --models <file>
                          [<system>=<file>=<url>]...
-                    write a signed update answer for Kumochi naming that version, which is
-                    this checkout's, each system's file with its size and SHA-256, and the
-                    reviewed Claude models, one ID a line; it names a file for both
-                    systems, or none to take that version back; the serial is one above
+                    write a signed update answer for Kumochi with each system's file,
+                    its size and SHA-256, and the reviewed Claude models, one ID a line;
+                    use this checkout's version, except when taking an offer back:
+                    give --after, the published version and no files; the serial is one above
                     the published answer's, or 1 for the first; the secret key is
                     KUMOCHI_UPDATE_KEY or, without it, the first line of piped input, as
                     64 lowercase hex digits. Build first, without the key (cargo build
@@ -122,6 +122,7 @@ fn make_for(
     // The serial each `--after` and `--first` gives this answer, and whether the models
     // were listed.
     let (mut follows, mut listed) = (Vec::new(), false);
+    let mut published = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if arg == "--models" {
@@ -133,7 +134,9 @@ fn make_for(
         }
         if arg == "--after" {
             let path = rest.next().context("--after needs the published answer")?;
-            follows.push(read(path, identity)?.serial.checked_add(1));
+            let prior = read(path, identity)?;
+            follows.push(prior.serial.checked_add(1));
+            published = Some(prior.version);
             continue;
         }
         if arg == "--first" {
@@ -181,11 +184,16 @@ fn make_for(
         rehearsal || answer.files.is_empty() || answer.files.len() == SYSTEMS.len(),
         "a release answer names a file for each of {SYSTEMS:?}, or none to take a version back"
     );
-    ensure!(
-        rehearsal || version == env!("CARGO_PKG_VERSION"),
-        "a release answer names this checkout's version, {}",
-        env!("CARGO_PKG_VERSION")
-    );
+    if !rehearsal {
+        let expected = match published {
+            Some(prior) if answer.files.is_empty() => prior,
+            _ => Version::parse(env!("CARGO_PKG_VERSION"))?,
+        };
+        ensure!(
+            answer.version == expected,
+            "expected version {expected} for this answer"
+        );
+    }
     let seed = if rehearsal {
         Secret::new(String::from_utf8(REHEARSAL_SEED.to_vec())?)
     } else {
@@ -481,6 +489,64 @@ mod tests {
         let good = [new.as_slice(), &[NOTES], &full].concat();
         make(MADE_UP[0], &kumochi, &good).expect("the third, which takes a version back");
         assert!(read(&third, &kumochi).expect("opens").files.is_empty());
+    }
+
+    #[test]
+    fn only_a_withdrawal_uses_the_published_version_when_main_is_ahead() {
+        let dir = scratch::dir("withdraw");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (old, out, models) = (path("old"), path("new"), path("models"));
+        fs::write(&models, "").expect("no models");
+        let identity = kumochi();
+        let prior = Answer {
+            product: identity.display_name.to_owned(),
+            version: Version::parse("0.0.1-beta.2").expect("older version"),
+            serial: 1,
+            notes: NOTES.to_owned(),
+            files: SYSTEMS
+                .map(|system| {
+                    (
+                        system.to_owned(),
+                        update::File {
+                            url: NOTES.to_owned(),
+                            size: 1,
+                            sha256: "a".repeat(64),
+                        },
+                    )
+                })
+                .into(),
+            claude_models: Vec::new(),
+        };
+        write(&old, &prior, &identity, &key(MADE_UP[0])).expect("published answer");
+        let make = |version: &str, options: &[&str]| {
+            let args = [
+                &out, version, "2", NOTES, "--after", &old, "--models", &models,
+            ];
+            let args = and(&args, options)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            make_for(&args, &identity, || Ok(key(MADE_UP[1])))
+        };
+        let version = prior.version.to_string();
+        let files = SYSTEMS.map(|system| format!("{system}={old}={NOTES}"));
+        let first = [
+            &out,
+            version.as_str(),
+            "1",
+            NOTES,
+            "--first",
+            "--models",
+            &models,
+        ]
+        .map(str::to_owned);
+        assert!(make_for(&first, &identity, || Ok(key(MADE_UP[1]))).is_err());
+        assert!(make(&version, &[&files[0], &files[1]]).is_err());
+        assert!(make("0.0.1-beta.3", &[]).is_err());
+        assert!(make(env!("CARGO_PKG_VERSION"), &[]).is_err());
+        let withdrawn = make(&version, &[]).expect("withdraw the old release");
+        assert_eq!(withdrawn.version, prior.version);
+        assert!(withdrawn.files.is_empty());
     }
 
     #[test]
