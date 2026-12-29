@@ -223,3 +223,14 @@ impl fmt::Debug for ReleasePointer {
         f.debug_struct("ReleasePointer").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::trail_alpha;
+
+    /// A trail point shows until its last millisecond. Mutation: end the fade 1 ms early.
+    #[test]
+    fn a_trail_point_shows_until_its_last_millisecond() {
+        assert_eq!([1_499, 1_500].map(trail_alpha), [1, 0]);
+    }
+}

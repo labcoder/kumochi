@@ -552,12 +552,13 @@ Rejected alternatives:
 
 ## Esc
 
-Shell-core exposes the ownership facts an Esc press can capture: the audio pair and run,
-the latest submitted turn (even before the brain names it), and the drawing and
-selection owners. A run that already sent a terminal state can still have an audible
-tail; that tail is a local speaker stop, not permission to stop another brain run.
-The speech route uses these audio facts on the queued Conducted session that the app
-selects when it draws.
+Kumo's pull, the bar's drag and a focused drawing picker take a press first, on the UI thread. The
+pump decides every other press as it handles it, in order with everything else it hears. The system's
+callback says only whether the typing panel was in front; the pump reads what is speaking, moving
+or drawn when the press's turn comes (`shell/escape.rs`). A run that already sent a terminal state
+can still have an audible tail; that tail is a local speaker stop, not permission to stop another
+brain run. The speech route uses the audio pair and run on the queued Conducted session that the
+app selects when it draws.
 
 An Esc captured by an admitted voice gesture consumes only that gesture's receipt and held
 words. It takes screen marks, then compares the receipt's run with the ordinary effective
@@ -595,35 +596,29 @@ panel. Mirrored, preparing and recovering scenes that aren't painted yet don't h
 open peek alone never does.
 
 A queued reply also holds global Esc while the native output route has a live speech lease and
-none of Kumochi's windows is focused. The pressed pair and run travel
-with the event. An outside press stops that reply without taking focus; a focused-panel
-press stops the reply and leaves the panel open. A live pull still takes Esc, even when
-another app has focus. A stale press can't stop a replacement run, and an expired speech-only
-hotkey doesn't become an ordinary stop. If the brain already sent a terminal state, only its
-matching local audio is stopped.
+none of Kumochi's windows is focused. An outside press stops the reply that is speaking when the
+pump handles it, without taking focus; a focused-panel press stops the reply and leaves the panel
+open. A live pull still takes Esc, even when another app has focus. An outside press handled once nothing wants Esc any more does nothing, so
+one made as speech ends doesn't stop an answer still being written. If the brain already sent a
+terminal state, only its matching local audio is stopped.
 For a moving run the shell fences it and offers the brain its Stop before the speaker stop.
 If the control queue refuses, the shell signals the exact local worker before sealing the
 pair, without waiting for the output owner or background teardown.
-Shell-core's `escape.rs` decides which effects the shell applies: a published
-press's owners and how a press that waited still matches them, the marked-answer exception,
-the order of a press's local effects, the target of an ordinary stop or clear, and where a
-speech press goes and which stop it gets.
+Shell-core's `escape.rs` decides which effects the shell applies: the order of a press's local
+effects, the marked answer a cancelled pull stops, the target of an ordinary stop or clear, and
+where a speech press goes and which stop it gets.
 
-Held voice additionally owns global Esc through preparation and pre-answer work. A raw Escape
-revokes collection before deferred UI; its hotkey delivery consumes one marker so that the
-same press cannot also dismiss typing. Cleanup debt alone does not capture Esc from newer
-ordinary work. If registration is refused,
+Held voice additionally owns global Esc through preparation and pre-answer work: the talk Esc
+while its keys are down, then plain Esc until its answer begins. On Windows the keys' callback
+revokes the hold's input before the pump hears of the press. The pump is told of it once, and a
+pending hold takes it, so the same press cannot also dismiss typing. Cleanup debt alone does not
+capture Esc from newer ordinary work. If registration is refused,
 the peek shows Stop instead, and the refusal is logged without key or text content.
 
-A plain native Esc that has to wait for the shell owner carries the work it saw at the native
-callback, even when there was no held gesture or speaking run. A newer submitted turn counts
-before the brain names it. At dispatch, a changed connection, turn, drawing membership or local
-owner retires the press instead of stopping or clearing current work. Indeterminate drawing
-recovery also declines a deferred plain press; a fresh press can act on what is there now.
-When the screen wake takes a press's marks first, that press can still cancel the same pull or
-selection and stop the marked answer if no other owner changed. A later press sees only the
-drawing that remains. A canceled microphone's outstanding
-cleanup does not own Clear, and a new collection still invalidates the deferred press.
+A plain press that waits in the pump's queue carries nothing else from when it was made. It acts
+on the connection, turns and drawings as they are when its turn comes, in the order above. A press
+that cancels a pull also takes the screen marks, then stops only the answer they belonged to
+(`Press::after_pull`).
 
 An ignored fixture,
 `cargo test -p kumochi-shell-core --lib -- --ignored escape_hold`, registers Esc on a hidden window, sees a
