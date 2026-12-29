@@ -494,3 +494,8 @@ fn a_linked_app_and_the_screen_fit_together_and_come_off_apart() {
         );
     }
 }
+
+#[test]
+fn a_linked_app_and_the_screen_fit_together_and_come_off_apart_in_spanish() {
+    crate::words::in_spanish(a_linked_app_and_the_screen_fit_together_and_come_off_apart);
+}

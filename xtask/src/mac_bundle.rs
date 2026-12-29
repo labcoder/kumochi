@@ -43,6 +43,13 @@ const GROUPS: &str = "keychain-access-groups";
 const AUDIO_INPUT: &str = "com.apple.security.device.audio-input";
 /// The shell catalog's message that macOS shows when it asks for the microphone.
 const MICROPHONE_USAGE: &str = "mac-microphone-usage";
+/// The `Info.plist` key macOS reads that text from.
+const MICROPHONE_KEY: &str = "NSMicrophoneUsageDescription";
+/// The shell's catalogs by language, English first as the fallback.
+const CATALOGS: [(&str, &str); 2] = [
+    ("en", include_str!("../../locales/en/shell.ftl")),
+    ("es", include_str!("../../locales/es/shell.ftl")),
+];
 /// The debugger entitlement, which no bundle this task builds may carry (K-8).
 const GET_TASK_ALLOW: &str = "com.apple.security.get-task-allow";
 /// The code directory flag for the hardened runtime (`CS_RUNTIME`).
@@ -944,12 +951,24 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
         info["CFBundleIconFile"] = Value::String(icon::ICON_FILE.to_owned());
     }
     if role.microphone == Microphone::Reads {
-        info["NSMicrophoneUsageDescription"] = Value::String(catalog_line(
-            include_str!("../../locales/en/shell.ftl"),
-            MICROPHONE_USAGE,
-        )?);
+        let [(english, catalog), _] = CATALOGS;
+        info["CFBundleDevelopmentRegion"] = Value::String(english.to_owned());
+        info[MICROPHONE_KEY] = Value::String(catalog_line(catalog, MICROPHONE_USAGE)?);
     }
     Ok(info)
+}
+
+/// The texts macOS shows for the app, in every language Kumochi has; the `Info.plist`'s own stay
+/// for any other.
+fn localize(resources: &Path) -> Result<()> {
+    for (language, catalog) in CATALOGS {
+        let folder = resources.join(format!("{language}.lproj"));
+        std::fs::create_dir(&folder)?;
+        let mut texts = json!({});
+        texts[MICROPHONE_KEY] = Value::String(catalog_line(catalog, MICROPHONE_USAGE)?);
+        std::fs::write(folder.join("InfoPlist.strings"), plist(&texts)?)?;
+    }
+    Ok(())
 }
 
 /// The Cargo arguments of the selected edition's build of the shell and the brain, with `features`
@@ -1143,6 +1162,9 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64)
             resources.join(format!("{}.icns", icon::ICON_FILE)),
             icon::app_icon()?,
         )?;
+        if role.microphone == Microphone::Reads {
+            localize(&resources)?;
+        }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .context("xtask lives inside the workspace")?;

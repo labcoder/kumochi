@@ -4,31 +4,54 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use kumochi_shell_core::strings::{Catalog, Strings};
-use time::{Date, macros::format_description};
+use nsh_core::platform::Locale;
+use time::Date;
 
 static SELECTED: OnceLock<Catalog> = OnceLock::new();
 
 pub(crate) fn select_language() {
-    SELECTED.get_or_init(|| {
-        let languages = nsh_core::element::locale_settings().languages;
-        Catalog::preferred(
-            languages
-                .as_slice()
-                .iter()
-                .map(nsh_core::platform::Locale::language),
-        )
-    });
+    // Read before `set_locale` puts its own language first.
+    let languages = nsh_core::element::locale_settings().languages;
+    let chosen = SELECTED
+        .get_or_init(|| Catalog::preferred(languages.as_slice().iter().map(Locale::language)));
+    // NativeShell's own menu labels, in the same language as ours.
+    nsh_core::i18n::set_locale(Locale::parse(chosen.language()));
 }
 
 thread_local! {
-    static WORDS: Rc<Strings> = Rc::new(SELECTED.get().copied().unwrap_or(Catalog::ENGLISH).load());
+    static WORDS: Rc<Strings> = Rc::new(chosen().load());
 }
 
-pub(crate) fn date_label(date: Date) -> Option<String> {
-    date.format(format_description!(
-        "[month repr:short] [day padding:none], [year]"
-    ))
-    .ok()
+#[cfg(not(test))]
+fn chosen() -> Catalog {
+    SELECTED.get().copied().unwrap_or(Catalog::ENGLISH)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CHOSEN: std::cell::Cell<Catalog> = const { std::cell::Cell::new(Catalog::ENGLISH) };
+}
+
+#[cfg(test)]
+fn chosen() -> Catalog {
+    CHOSEN.get()
+}
+
+/// Runs a test again in Spanish, whose words are longer, on a thread of its own as each thread keeps
+/// the language of its first word.
+#[cfg(test)]
+pub(crate) fn in_spanish(test: fn()) {
+    let spanish = std::thread::spawn(move || {
+        CHOSEN.set(Catalog::preferred(["es"]));
+        test();
+    });
+    if let Err(panic) = spanish.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+pub(crate) fn date_label(strings: &Strings, date: Date) -> String {
+    strings.date(date.year(), date.month().into(), date.day())
 }
 
 /// This thread's catalog. Cloning shares it; the catalog is parsed at most once per thread.

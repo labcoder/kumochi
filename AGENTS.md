@@ -11,7 +11,7 @@ A local-first desktop AI presence: a NativeShell shell (`kumochi.exe`) and a hea
 - CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass. Details: `CONTRIBUTING.md`.
 
 ## Layout
-Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI framework, `session` does no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and every user-facing string lives in `locales/en/`.
+Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI framework, `session` does no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and every user-facing string lives in `locales/en/` and `locales/es/`. A change to an English string changes its Spanish in the same pull request.
 
 ## Code rules
 - Names that change with the product live only in `crates/protocol/src/constants.rs`. Debug builds use the "Dev" names, so they never touch an installed Kumochi.

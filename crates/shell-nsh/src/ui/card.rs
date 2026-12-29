@@ -894,6 +894,11 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_refused_hold_s_whole_sentence_is_on_the_card_in_spanish() {
+        crate::words::in_spanish(a_refused_hold_s_whole_sentence_is_on_the_card);
+    }
+
     /// Large text on a card that can't grow has no room for a spoken reply's words and the way to
     /// stop it, so the way to stop it has the card alone, whole and found by a screen reader.
     /// Mutations: show the words there; drop the line under them; do the same with room for both.
@@ -1020,6 +1025,11 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_notice_and_its_state_are_whole_on_the_card_in_spanish() {
+        crate::words::in_spanish(a_notice_and_its_state_are_whole_on_the_card);
     }
 
     /// The words on the card, from the top, of a peek whose room doesn't grow with its text.

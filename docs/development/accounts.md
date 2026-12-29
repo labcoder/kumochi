@@ -403,6 +403,9 @@ only the saved client id, never saved tokens or email. `Intent::EnablePlan` adds
 explicit consent; ordinary sign-in doesn't. The caller supplies the persisted host
 id from the vault.
 
+The page the browser shows at the end is Spanish when the first tag of its `Accept-Language` is `es`
+or starts with `es-`, and English otherwise. It can differ from the app, which follows the system.
+
 `open_browser` hands a `LaunchTarget` to an injectable `Launcher`. Production uses
 `SystemBrowser` and `webbrowser`; tests record the URL without opening a browser.
 The async attempt keeps the listener and times the launch on Tokio's blocking pool. The worker

@@ -333,7 +333,7 @@ fn up_to_date(
     } else {
         (
             Text::AboutUpdateOn,
-            crate::words::date_label(checked.date())?,
+            crate::words::date_label(&strings, checked.date()),
         )
     };
     Some(strings.update_checked(text, &when))
@@ -451,7 +451,7 @@ fn copy_button(label: Text, name: Text, value: String) -> impl IntoElement {
                 })
             })
             .on_press(move || copy(value.clone(), notes));
-    growing(copy_button, button::Size::Compact)
+    growing(copy_button, button::Size::Compact).flex_shrink(1.0)
 }
 
 /// Which build this is, both halves' own id, and a button that copies it.

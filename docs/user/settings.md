@@ -8,7 +8,9 @@ Changes apply without a restart. If one can't be saved, the row says **Not saved
 - **Kumo's name** and **Your name**: up to 24 characters, saved when you press Enter or leave.
 - **How Kumo should help**: anything Kumo should keep in mind, like a language or a tone, up to
   2000 characters. It goes with each chat request to your model.
-- **Language**: English.
+- **Language**: Kumochi is in English or Spanish, whichever comes first in your system's languages.
+  After you change them, quit and reopen Kumochi. Answers and voice don't follow it, and this guide
+  is in English.
 - **Bar position**: where the [dock](shortcut.md#the-dock) sits.
 - **Show in the taskbar** (Windows): adds a taskbar button.
 - **Open when Windows starts**: if you turned Kumochi off in Task Manager's **Startup apps**, turn it

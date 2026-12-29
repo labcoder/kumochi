@@ -533,6 +533,8 @@ fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
 
 #[test]
 fn the_report_actions_wrap_in_a_narrow_column_at_large_text() {
+    use kumochi_shell_core::strings::Text;
+
     let (mut page, mut items) = Page::mount(&LIVE(), &Root::of::<Reporting>());
     let width = px(220.0);
     page.core.set_viewport(size(width, px(1800.0)));
@@ -540,12 +542,14 @@ fn the_report_actions_wrap_in_a_narrow_column_at_large_text() {
     items.extend(page.settle());
     let mut bottom = px(0.0);
     for name in [
-        "Report a problem",
-        "Copy address",
-        "Copy details",
-        "Open folder",
-    ] {
-        let node = page.core.measure(named(&items, name).unwrap()).unwrap();
+        Text::ReportProblem,
+        Text::ReportCopyAddress,
+        Text::ReportCopyDetails,
+        Text::PrivacyOpenFolder,
+    ]
+    .map(|name| crate::words::catalog().get(name))
+    {
+        let node = page.core.measure(named(&items, &name).unwrap()).unwrap();
         let at = Bounds::new(node.page, node.frame.size);
         assert!(
             at.left() >= px(0.0) && at.right() <= width,
@@ -554,6 +558,11 @@ fn the_report_actions_wrap_in_a_narrow_column_at_large_text() {
         assert!(at.top() >= bottom, "{name}: {at:?}");
         bottom = at.bottom();
     }
+}
+
+#[test]
+fn the_report_actions_wrap_in_a_narrow_column_at_large_text_in_spanish() {
+    crate::words::in_spanish(the_report_actions_wrap_in_a_narrow_column_at_large_text);
 }
 
 #[test]

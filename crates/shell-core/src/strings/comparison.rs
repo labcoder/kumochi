@@ -1,6 +1,51 @@
 use std::collections::BTreeMap;
 
-use fluent_syntax::ast::{Entry, Expression, Pattern, PatternElement};
+use fluent_syntax::ast::{Entry, Expression, Pattern, PatternElement, VariantKey};
+
+/// Messages the same in every language: names, key names, units and months that spell alike.
+const UNCHANGED: [&str; 41] = [
+    "date-label[2]",
+    "date-label[3]",
+    "date-label[5]",
+    "date-label[6]",
+    "date-label[7]",
+    "date-label[9]",
+    "date-label[10]",
+    "date-label[11]",
+    "report-details[windows]",
+    "report-details[macos]",
+    "keycap-ctrl",
+    "keycap-alt",
+    "keycap-win",
+    "keycap-control",
+    "keycap-function",
+    "tasks-ago-minutes",
+    "tasks-ago-hours",
+    "panel-chat",
+    "settings-general",
+    "settings-models-chat",
+    "settings-local-light",
+    "settings-local-balanced",
+    "settings-local-strong",
+    "github-provider",
+    "about-license",
+    "voice-juniper",
+    "voice-supertonic",
+    "voice-language-english",
+    "voice-language-spanish",
+    "voice-language-french",
+    "voice-language-brazilian-portuguese",
+    "voice-supertonic-name",
+    "voice-graphics-card-name",
+    "voice-runtime-package",
+    "voice-lfm3-audio",
+    "voice-default-model",
+    "voice-spoken-replies-name",
+    "voice-model-line",
+    "accounts-provider",
+    "anthropic-provider",
+    "claude-provider",
+];
 
 fn messages(source: &str) -> Result<BTreeMap<String, Pattern<&str>>, String> {
     let resource = fluent_syntax::parser::parse_runtime(source)
@@ -83,8 +128,10 @@ fn pattern(
                     .position(|v| v.key == variant.key && v.default == variant.default)
                     .ok_or_else(|| format!("{id}: wrong branch {:?}", variant.key))?;
                 let choice = choices.swap_remove(at);
+                let (VariantKey::Identifier { name: key }
+                | VariantKey::NumberLiteral { value: key }) = variant.key;
                 pattern(
-                    &format!("{id}[{:?}]", variant.key),
+                    &format!("{id}[{key}]"),
                     &variant.value,
                     &choice.value,
                     unchanged,
@@ -112,9 +159,20 @@ fn expressions<'a>(p: &'a Pattern<&'a str>) -> Vec<&'a Expression<&'a str>> {
 }
 
 #[test]
-fn the_comparison_reads_every_form_in_the_shipping_catalog() {
-    let all = messages(super::ENGLISH).expect("supported Fluent syntax");
-    assert!(!all.is_empty(), "the shipping catalog has messages");
+fn spanish_has_every_message_with_its_variables_and_branches() {
+    compare(super::ENGLISH, super::SPANISH, &UNCHANGED).expect("the Spanish catalog");
+}
+
+/// The brain's sign-in pages, its only text for the person; the rest is for the model or the voice.
+#[test]
+fn spanish_has_every_sign_in_page() {
+    let pages: Vec<_> = include_str!("../../../../locales/en/brain.ftl")
+        .lines()
+        .filter(|line| line.starts_with("callback-"))
+        .collect();
+    assert_eq!(pages.len(), 3);
+    let spanish = include_str!("../../../../locales/es/brain.ftl");
+    compare(&pages.join("\n"), spanish, &[]).expect("the Spanish pages");
 }
 
 #[test]

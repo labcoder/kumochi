@@ -108,7 +108,13 @@ pub(crate) fn content(
         },
     );
     view()
-        .p(|| px(length(Size::PadPanel, 20.0)))
+        .p(|| {
+            px(if large_text() {
+                16.0
+            } else {
+                length(Size::PadPanel, 20.0)
+            })
+        })
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(heading(title.clone(), Size::TextTitle, Size::LeadingTitle))
         .child(

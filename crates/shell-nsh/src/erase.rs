@@ -2,7 +2,7 @@
 //! host shows, and the app window's maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
-use std::{cell::Cell, fmt, rc::Rc, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use kumochi_protocol::constants::{ERASE_CONNECTIONS_GUIDE_URL, ERASE_OLD_GUIDE_URL};
 use kumochi_protocol::message::Category;
@@ -411,8 +411,6 @@ pub(crate) fn content(
         })
     });
     let pad = || px(length(Size::PadWindow, 28.0));
-    let list_open = Rc::new(Cell::new(false));
-    let escape_open = Rc::clone(&list_open);
     let escape = tell.clone();
     view()
         .size_full()
@@ -422,7 +420,6 @@ pub(crate) fn content(
                 && !event.repeat
                 && !event.default_prevented
                 && event.modifiers == Modifiers::default()
-                && !escape_open.get()
             {
                 escape(Press::WelcomeEscape { window });
             }
@@ -439,22 +436,12 @@ pub(crate) fn content(
                             .child(maintenance_page(screen, tell, retry.clone())),
                     )
                     .into_element(),
-                Page::Welcome(step) => {
-                    list_open.set(false);
-                    view()
-                        .key(step.recorded().progress().to_string())
-                        .size_full()
-                        .p(pad)
-                        .child(welcome(
-                            step,
-                            window,
-                            settings,
-                            tell,
-                            onboard.clone(),
-                            Rc::clone(&list_open),
-                        ))
-                        .into_element()
-                }
+                Page::Welcome(step) => view()
+                    .key(step.recorded().progress().to_string())
+                    .size_full()
+                    .p(pad)
+                    .child(welcome(step, window, settings, tell, onboard.clone()))
+                    .into_element(),
                 Page::Refused => scroll()
                     .keep_content_mounted()
                     .size_full()
