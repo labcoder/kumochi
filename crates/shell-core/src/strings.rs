@@ -729,6 +729,7 @@ texts! {
     SpokenRepliesInstall => "voice-spoken-replies-install",
     SpokenRepliesInstallHelp => "voice-spoken-replies-install-help",
     SpokenPlaybackUnavailable => "voice-spoken-playback-unavailable",
+    SpokenPlaybackFailed => "voice-spoken-playback-failed",
     SpokenRepliesInstallAccessible => "voice-spoken-replies-install-accessible",
     SpokenRepliesRetry => "voice-spoken-replies-retry",
     SpokenRepliesRetryAccessible => "voice-spoken-replies-retry-accessible",

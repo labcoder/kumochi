@@ -1621,19 +1621,26 @@ fn notice_content(
         let said = refusal.get().map(Said::Text).or(given_back.get());
         composer.with(|c| notice(said, c))
     });
-    let shows_drawing = move || {
-        reminder.with(Option::is_none) && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+    let reply = move || {
+        composer.with(|c| c.reply_notice).filter(|text| {
+            matches!(
+                text,
+                Text::DrawingNotReturned
+                    | Text::SpokenPlaybackUnavailable
+                    | Text::SpokenPlaybackFailed
+            )
+        })
+    };
+    let shows_reply = move || {
+        reminder.with(Option::is_none)
+            && reply().is_some_and(|text| shown.get() == Some(Said::Text(text)))
     };
     let returned = said_once(
         composer,
         move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
         || true,
     );
-    let drawing = said_once(
-        composer,
-        move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
-        shows_drawing,
-    );
+    let announced = said_once(composer, move || reply().is_some(), shows_reply);
     let shows_cut =
         move || reminder.with(Option::is_none) && matches!(shown.get(), Some(Said::ImagesCut(_)));
     let cut = said_once(
@@ -1642,9 +1649,9 @@ fn notice_content(
         shows_cut,
     );
     (shown, move || {
-        let (returned, drawing, cut) = (returned.get(), drawing.get(), cut.get());
-        if shows_drawing() {
-            drawing
+        let (returned, announced, cut) = (returned.get(), announced.get(), cut.get());
+        if shows_reply() {
+            announced
         } else if shows_cut() {
             cut
         } else {
@@ -1690,7 +1697,7 @@ fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
         if !composer.online {
             Some(Text::MessageOffline.into())
         } else if composer.held.is_none() && composer.asking.is_none() {
-            (composer.drawing_notice.map(Said::Text)).or_else(|| images_cut(composer))
+            (composer.reply_notice.map(Said::Text)).or_else(|| images_cut(composer))
         } else {
             None
         }
@@ -3667,11 +3674,11 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("history viewport with room to scroll");
-        let project = |core: &mut Core<TextEngine>, slot, drawing_notice, given_back| {
+        let project = |core: &mut Core<TextEngine>, slot, reply_notice, given_back| {
             send.try_send(compose::Composer {
                 slot: Some((slot, Custody::default().pane())),
                 online: true,
-                drawing_notice,
+                reply_notice,
                 given_back,
                 ..compose::Composer::default()
             })
@@ -4523,7 +4530,7 @@ pub(super) mod tests {
                 Box::new(move |_, composer, _| {
                     composer.update(|c| {
                         c.slot = Some((slot, Custody::default().pane()));
-                        c.drawing_notice =
+                        c.reply_notice =
                             (slot == SlotKey::Kumo).then_some(Text::DrawingNotReturned);
                     });
                 }),

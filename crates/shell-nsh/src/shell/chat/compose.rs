@@ -17,6 +17,7 @@ use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{Applied, TaskReplacement};
+use kumochi_shell_core::speaker::PlaybackFailure;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
@@ -157,7 +158,7 @@ pub(crate) struct Composer {
     pub(crate) held_pictured: bool,
     /// What to say of that slot's draft while it is words that came back, untouched.
     pub(crate) given_back: Option<Said>,
-    pub(crate) drawing_notice: Option<Text>,
+    pub(crate) reply_notice: Option<Text>,
     /// That slot's images and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
     /// The app that slot's new task is linked to.
@@ -283,7 +284,7 @@ impl fmt::Debug for Composer {
             .field("held_for", &self.held_for)
             .field("held_pictured", &self.held_pictured)
             .field("given_back", &self.given_back)
-            .field("drawing_notice", &self.drawing_notice)
+            .field("reply_notice", &self.reply_notice)
             .field("image", &self.image)
             .field("app", &self.app)
             .field("screen", &self.screen)
@@ -824,7 +825,8 @@ impl Shell {
 
     /// Owes the box what changed, after input returned to the visible conversation.
     pub(super) fn compose_settle(&mut self, now: Instant) {
-        let open = self.open_session().map(|session| session.generation());
+        let session = self.open_session();
+        let open = session.as_ref().map(Session::generation);
         let online = open.is_some();
         let stops = !matches!(
             self.escape_decision(escape::Panel::Open, now),
@@ -841,7 +843,7 @@ impl Shell {
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
-        let drawing_notice = slot
+        let reply_notice = slot
             .filter(|_| !m.runs.maintenance_connection())
             .and_then(|slot| {
                 let thread = match slot {
@@ -853,7 +855,17 @@ impl Shell {
                     SlotKey::Task(thread) => Some(thread),
                     SlotKey::New(_) => None,
                 };
-                self.drawing_notice(thread)
+                self.drawing_notice(thread).or_else(|| {
+                    let answer = m.phase.filter(|a| {
+                        Some(a.thread) == thread
+                            && a.answer != super::Answer::Stopped
+                            && !m.runs.output_fenced(a.run)
+                    })?;
+                    match session.as_ref()?.playback_failure(answer.run)? {
+                        PlaybackFailure::Unavailable => Some(Text::SpokenPlaybackUnavailable),
+                        PlaybackFailure::Interrupted => Some(Text::SpokenPlaybackFailed),
+                    }
+                })
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing, self.pick_blocked(&m, now)));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
@@ -894,7 +906,7 @@ impl Shell {
             held_for,
             held_pictured,
             given_back,
-            drawing_notice,
+            reply_notice,
             image,
             app,
             screen,

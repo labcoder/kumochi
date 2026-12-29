@@ -754,7 +754,7 @@ fn crash_offer(
                         || c.held.is_some()
                         || c.asking.is_some()
                         || c.given_back.is_some()
-                        || c.drawing_notice.is_some()
+                        || c.reply_notice.is_some()
                 })
             {
                 return None;

@@ -521,6 +521,13 @@ impl Session {
             .map(|(run, speech)| speech.frontier(*run))
     }
 
+    /// The first missed playback for this answer, not a mute or a requested stop.
+    pub fn playback_failure(&self, run: RunId) -> Option<crate::speaker::PlaybackFailure> {
+        let active = self.io.speaking.load();
+        let (_, speech) = active.as_deref().filter(|(id, _)| *id == run)?;
+        speech.failure()
+    }
+
     /// A read-only handle on the same evidence, for code that holds no session.
     pub fn presentation(&self) -> Presentation {
         Presentation {
@@ -2564,6 +2571,17 @@ impl Session {
             .speaking
             .store(Some(Arc::new((run, speech.clone()))));
         move |level| speech.reached(level)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_playback_for_tests(&self, reason: crate::speaker::PlaybackFailure) {
+        self.io
+            .speaking
+            .load()
+            .as_ref()
+            .expect("bound speech")
+            .1
+            .failed(reason);
     }
 
     /// The credit granted and not yet sent.

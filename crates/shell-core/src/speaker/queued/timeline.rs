@@ -4,6 +4,7 @@ use std::time::Duration;
 use kumochi_protocol::message::{OutputGeneration, RunId, SegmentId};
 
 use super::{Admission, Credit, Fault, Packet, Queue, RATE};
+use crate::speaker::PlaybackFailure;
 
 const PRIME: u64 = 1_440;
 const REFILL: u64 = 960;
@@ -58,7 +59,8 @@ pub(super) enum Opened {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
     Device,
-    Unheard,
+    Discarded,
+    Missed(PlaybackFailure),
 }
 
 #[derive(Default)]
@@ -66,6 +68,7 @@ pub(super) struct Progress {
     pub(super) consumed: u64,
     pub(super) heard: u64,
     pub(super) first_gap: Option<u64>,
+    pub(super) failure: Option<PlaybackFailure>,
 }
 
 pub(super) struct Engine {
@@ -283,7 +286,7 @@ impl Engine {
             && head.end() > self.progress.consumed
         {
             let end = head.end();
-            self.consume(end, Evidence::Unheard, now);
+            self.consume(end, Evidence::Discarded, now);
             self.offered = self.offered.max(end);
         }
     }
@@ -368,6 +371,15 @@ impl Engine {
                     && anchor.through <= segment.end()
             })
         {
+            let step_back = self
+                .last_anchor_at
+                .unwrap_or_default()
+                .saturating_sub(anchor.at);
+            tracing::warn!(
+                kind = "invalid presentation",
+                step_back_ns = step_back.as_nanos(),
+                "speech playback failed"
+            );
             self.require_recovery(anchor.generation);
             return Observation::Recover;
         }
@@ -397,7 +409,11 @@ impl Engine {
         self.physical = None;
         self.wait_for_tail(generation);
         if !self.queue.stopped {
-            self.consume(handed.min(self.offered), Evidence::Unheard, now);
+            self.consume(
+                handed.min(self.offered),
+                Evidence::Missed(PlaybackFailure::Interrupted),
+                now,
+            );
             self.offered = self.progress.consumed;
             self.phase = Phase::Buffering(REFILL);
             self.rebase(now);
@@ -510,7 +526,12 @@ impl Engine {
                     segment.first.max(self.progress.consumed)
                 });
             let through = self.progress.consumed.saturating_add(add).min(limit);
-            self.consume(through, Evidence::Unheard, now);
+            let reason = if self.recovering {
+                PlaybackFailure::Interrupted
+            } else {
+                PlaybackFailure::Unavailable
+            };
+            self.consume(through, Evidence::Missed(reason), now);
         }
         self.skip_discarded(now);
         if self.phase == Phase::Running && self.queue.samples.is_empty() {
@@ -572,14 +593,17 @@ impl Engine {
     fn consume(&mut self, through: u64, evidence: Evidence, now: Duration) {
         let count = usize::try_from(through.saturating_sub(self.progress.consumed))
             .expect("a bounded source span");
-        if count != 0 && evidence == Evidence::Unheard {
+        if count != 0 && evidence != Evidence::Device {
             self.queue.note_unheard(through);
         }
         let retired = self.queue.retire(count);
         if retired == 0 {
             return;
         }
-        if evidence == Evidence::Unheard && self.progress.first_gap.is_none() {
+        if let Evidence::Missed(reason) = evidence {
+            self.progress.failure.get_or_insert(reason);
+        }
+        if evidence != Evidence::Device && self.progress.first_gap.is_none() {
             self.progress.first_gap = Some(self.progress.consumed);
         }
         self.progress.consumed = self.queue.retired;

@@ -464,6 +464,47 @@ fn late_worker_publication_does_not_revive_expired_speech() {
 }
 
 #[test]
+fn only_lost_audio_reports_playback_failure_not_a_stop_or_a_recovered_open() {
+    use crate::speaker::PlaybackFailure;
+
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    for stop in [true, false] {
+        let (mut worker, input, port, requests, replies) = fake();
+        let (mut playback, _) =
+            stage_receipts(&mut worker, &input, &port, &requests, &replies, &OCCUPIED);
+        playback.fill(&mut [0.0; 24], Duration::from_millis(30));
+        if stop {
+            assert!(input.stop());
+        } else {
+            playback.lose();
+        }
+        worker
+            .step(&port, &mut [0; 480], &mut |_| {}, INSTANT)
+            .unwrap();
+        assert_eq!(
+            worker.speech.failure(),
+            (!stop).then_some(PlaybackFailure::Interrupted)
+        );
+    }
+    let (mut worker, input, port, requests, replies) = fake();
+    input.submit(packet(7, 0, 480, Some(480))).unwrap();
+    let mut step = |now| {
+        worker.step(&port, &mut [0; 480], &mut |_| {}, now).unwrap();
+        worker.speech.failure()
+    };
+    assert_eq!(step(INSTANT), None);
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    assert_eq!(step(INSTANT), None);
+    assert_eq!(
+        step(Duration::from_millis(20)),
+        Some(PlaybackFailure::Unavailable)
+    );
+}
+
+#[test]
 fn lost_output_cannot_turn_a_scheduled_nonzero_frame_into_speech() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
     let (mut worker, input, port, requests, replies) = fake();

@@ -801,6 +801,7 @@ privacy-folder-failed = Couldn't open the folder. Try again.
 voice-speech-input = Speech input
 voice-spoken-replies = Spoken replies
 voice-spoken-playback-unavailable = Spoken replies need an available audio output.
+voice-spoken-playback-failed = Couldn't play this reply aloud.
 voice-spoken-replies-model = Phonon 31M (Q8) · Juniper · 65 MB
 voice-spoken-replies-install = Install spoken replies
 voice-spoken-replies-install-help = The first install turns on Speak answers aloud if you haven't saved a preference. An unchecked box on its own doesn't save an Off choice.
