@@ -653,10 +653,7 @@ pub(crate) use trust_roots::{
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 
 #[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "Win32 calls; the brain's only unsafe code lives here"
-)]
+#[expect(unsafe_code, reason = "calls into Win32")]
 mod windows;
 
 /// Standard output as an unbuffered file: a duplicate of its handle, so what's written there

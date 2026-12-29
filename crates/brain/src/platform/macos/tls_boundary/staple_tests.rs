@@ -26,7 +26,7 @@ pub(in super::super) struct Pki {
     pub(in super::super) leaf: Vec<u8>,
     issuer_params: CertificateParams,
     issuer_key: KeyPair,
-    leaf_key: Vec<u8>,
+    pub(in super::super) leaf_key: Vec<u8>,
     now: OffsetDateTime,
 }
 
@@ -130,6 +130,7 @@ impl Pki {
 
     /// The leaf posing as its own issuer, so its staple vouches for it only if the leaf is
     /// taken for its issuer.
+    #[cfg(target_os = "macos")]
     pub(in super::super) fn self_vouching(&self) -> Self {
         let params = CertificateParams::new(Vec::new()).expect("leaf params");
         Self {
@@ -221,6 +222,7 @@ impl Pki {
 
     /// A self-signed lookalike of the issuer under an attacker's key, and a good answer that key
     /// signed for the leaf's serial under the lookalike.
+    #[cfg(target_os = "macos")]
     pub(in super::super) fn decoy(&self) -> (Vec<u8>, Vec<u8>) {
         let key = KeyPair::generate().expect("attacker key");
         let decoy = self.issuer_params.self_signed(&key).expect("lookalike");
