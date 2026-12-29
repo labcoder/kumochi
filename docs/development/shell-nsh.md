@@ -1028,7 +1028,10 @@ Why a hold's screen was left out outlives the hold. A hold ends as its answer st
 be at once, so `Runs` keeps the line for the run that answers it (`answer_screen_reason`) and the
 peek goes on showing it for as long as it shows that answer (`Shell::answer_reason`): under the
 reply as it is written, on the same two lines, with one line of the reply over them. A newer hold
-takes it with the card. At the default text size every such line is whole there at the Small,
+takes it with the card. Only a line that came at the hold's release or later, or that says the
+setting was turned off under the hold, is kept. One that stood from the hold's start, as "the model
+can't take screenshots" does on a voice hold, could be read while the keys were down, so it goes
+with the hold and every answer on such a model keeps both of its lines. At the default text size every such line is whole there at the Small,
 Medium and Large widths. At larger text the card grows and it still fits; on a work area too
 narrow for the grown card, where one line of the reply and the two lines no longer both fit, the
 reply keeps the card and the reason isn't under it. Chat has it under the message either way.

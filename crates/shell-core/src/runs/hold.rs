@@ -559,9 +559,12 @@ impl Runs {
         self.hold_cancel
     }
 
-    /// `hold` ended as `run`, which answers it and keeps its line about the screen.
+    /// `hold` ended as `run`, which answers it and keeps its line about the screen if that came
+    /// at its release or later, or said the setting was turned off under it. A line that stood
+    /// from the hold's start, as a voice hold's "model can't see" does, could be read by now.
     fn hold_answered(&mut self, run: RunId, hold: Hold) -> HoldState {
-        self.answered_line = hold.screen.map(|line| (run, hold.gesture, line));
+        let late = |line: &ScreenLine| hold.at_release || *line == ScreenLine::TurnedOff;
+        self.answered_line = (hold.screen.filter(late)).map(|line| (run, hold.gesture, line));
         HoldState::Ended(hold.gesture)
     }
 

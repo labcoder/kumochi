@@ -489,11 +489,12 @@ flowchart LR
   and no tooltip, whether a hold will send the picture, the setting is off, or something else
   stops it. A hold says nothing about the picture it will send, and shows the
   [pointer's line](#a-screen-holds-pointer-line) instead. When the picture isn't included,
-  the line under the status says why, in place of the settings notice, and stays under the
-  answer to that hold while the peek shows it; when it is, nothing
-  shows and history carries its icon. The typing panel shows the same line when no voice
+  the line under the status says why, in place of the settings notice, and one that came at
+  the release or later stays under the answer to that hold while the peek shows it; when it
+  is, nothing shows and history carries its icon. The typing panel shows the same line when no voice
   status does. A hold that is voice only from the start shows nothing,
-  unless its model can't be sent images: then the line says so from the start.
+  unless its model can't be sent images: then the line says so from the start and goes with
+  the hold.
   `Presence::refresh_screen` pushes the line after link events and dock refreshes; it
   compares first, so a batch that changes nothing allocates nothing.
 - **Screen note.** The same refresh tells the conversation's model (`Threads::screen_sees`)
