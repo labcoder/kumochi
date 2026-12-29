@@ -30,7 +30,6 @@ use kumochi_shell_core::presence::drawing_host::machine::{
     DrawingHost, HostError, Lease, Opened, Terms,
 };
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
-use kumochi_shell_core::presence::geometry::Layout;
 use kumochi_shell_core::presence::role::{Capability, Report as Roles, Role};
 use kumochi_shell_core::presence::stage::machine::{Placed, settle};
 use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
@@ -644,16 +643,6 @@ impl Drawings {
     }
 }
 
-/// The dock as the shared placement keeps drawings clear of it: the pill's corridor with the
-/// peek's card, Kumo's square above the card, and the overlay they're drawn in.
-fn footprint(g: &DockGeometry) -> Layout {
-    Layout {
-        dock: g.shapes.bounds(),
-        panel: g.shapes.kumo(),
-        overlay: g.envelope,
-    }
-}
-
 impl Driver<'_> {
     /// One of the stage thread's events: the painter settles it, a failed or counted paint is
     /// acknowledged, a tick draws a frame, and a barrier's report asks after an overdue host.
@@ -965,7 +954,8 @@ impl Driver<'_> {
             .panel
             .or(drawings.reserved_panel)
             .map(|_| g.shapes.panel().rect);
-        let placed = settle(shown, g.area.work, footprint(&g), g.scale, panel);
+        let dock = [g.shapes.bounds(), g.shapes.kumo()];
+        let placed = settle(shown, g.area.work, dock, g.envelope, g.scale, panel);
         drawings.placed = Some(placed);
         drawings.presenter.set_stage(placed.stage())
     }
