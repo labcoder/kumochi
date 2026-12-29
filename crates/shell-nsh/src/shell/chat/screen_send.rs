@@ -82,8 +82,8 @@ pub(crate) struct ScreenShown {
     pub(crate) included: Option<ScreenCheck>,
     /// The screen this conversation's message included was dropped.
     pub(crate) gone: Option<Text>,
-    /// The system refused the last screenshot, as the pump's settle found: the button says so and
-    /// a press still ticks it, since only a send finds out whether one goes now.
+    /// The system refused the last screenshot, as [`Shell::screen_drawn`] found: the button says
+    /// so and a press still ticks it, since only a send finds out whether one goes now.
     pub(crate) refused: bool,
 }
 
@@ -210,6 +210,17 @@ impl Model {
 }
 
 impl Shell {
+    /// What `m`'s box draws of the screen: [`Model::screen_shown`], and whether the system refused
+    /// the last screenshot.
+    pub(super) fn screen_drawn(
+        &self,
+        m: &Model,
+        offered: Option<Result<ScreenCheck, ScreenWhy>>,
+    ) -> Option<ScreenShown> {
+        let refused = self.recording_refused();
+        (m.screen_shown(offered)).map(|shown| ScreenShown { refused, ..shown })
+    }
+
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
         self.typed_offer().map(|offer| ScreenCheck {
