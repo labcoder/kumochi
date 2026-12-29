@@ -18,10 +18,10 @@ use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
-    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
-    cleanup, color, computed, dynamic, effect, font_scale, idiom, layout_rtl, lifecycle,
-    next_frame, os, px, reduce_motion, shader, shaders_available, signal, spawn, timer,
-    timer_until, untracked, view, when,
+    Interactive, IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch,
+    blocking, cleanup, color, computed, dynamic, effect, element_ref, font_scale, idiom,
+    layout_rtl, lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal,
+    spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::platform::Lifecycle;
@@ -34,6 +34,7 @@ use super::{DockPlacement, Input, Place, Preset, Shown, Smoke, Stage, Words};
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
+use crate::ui::attention::{Attention, AttentionInput};
 use crate::ui::card;
 use crate::ui::control::inked;
 use crate::ui::motion::{
@@ -88,13 +89,13 @@ fn shader_source(style: KumoStyle) -> String {
         "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n"
     );
     if style == KumoStyle::Current {
-        return format!("{grey}const WORDS = 19;\n{SHARED}{CURRENT}");
+        return format!("{grey}{SHARED}{CURRENT}");
     }
     let solid = style != KumoStyle::Relief;
     let cotton = matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline);
     let outline = style == KumoStyle::CottonOutline;
     format!(
-        "{grey}const WORDS = 20;\nconst SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{CLOUD}"
+        "{grey}const SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{CLOUD}"
     )
 }
 
@@ -104,14 +105,13 @@ fn program(appearance: Signal<AppearanceSettings>) -> Program {
     let style = computed(move || appearance.with(|saved| saved.kumo_style));
     computed(move || {
         let style = style.get();
-        match Shader::compile(&shader_source(style)) {
-            Ok(shader) => Some((style, shader)),
-            Err(_) => {
-                drop(blocking(|| {
-                    tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
-                }));
-                None
-            }
+        if let Ok(shader) = Shader::compile(&shader_source(style)) {
+            Some((style, shader))
+        } else {
+            drop(blocking(|| {
+                tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
+            }));
+            None
         }
     })
 }
@@ -190,7 +190,12 @@ pub(crate) fn on_peek(
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        DockPlacement::new(geometry, width, layout_rtl())
+        let bounds = if appearance.with(|s| s.kumo_style == KumoStyle::Current) {
+            super::BOX
+        } else {
+            super::CLOUD_BOX
+        };
+        DockPlacement::new(geometry, width, layout_rtl(), bounds)
     });
     let place = computed(move || {
         if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {
@@ -312,6 +317,7 @@ fn mounted(
         start,
         appearance,
         (heard, spoken),
+        move |attention| dock_direction(attention, place, lifted, reveal),
         Some((pulls.clone(), lifted, reveal)),
     );
     let card = computed(move || place.get().map(|p| p.card));
@@ -384,6 +390,27 @@ fn mounted(
 /// word from it if one is seen.
 const CLEARED_IN: Duration = Duration::from_millis(200);
 
+fn dock_direction(
+    attention: Attention,
+    place: Memo<Option<Place>>,
+    lifted: Signal<Option<Off>>,
+    reveal: Reveal,
+) -> [f32; 2] {
+    let Some(at) = place.get().filter(|_| lifted.with(Option::is_none)) else {
+        return [0.0; 2];
+    };
+    let [x, y, unit, _] = at.k;
+    let [left, top, ..] = at.frame;
+    let eyes = [left + x, top + y - super::EYE[1] * unit];
+    if !reveal.panel_requested() {
+        return attention.get().direction(eyes);
+    }
+    let (Some(pointer), Some(frame)) = (reveal.panel_pointer.get(), reveal.composer_frame()) else {
+        return [0.0; 2];
+    };
+    AttentionInput::Pointer(pointer).direction([eyes[0] - frame.panel[0], eyes[1] - frame.panel[1]])
+}
+
 /// What the peek draws of him: all of it until his own window shows him, then the trail he left,
 /// and then nothing, back at his `place`. `perch` follows him.
 fn on_the_peek(
@@ -436,19 +463,25 @@ fn staged(
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    direction: impl Fn(Attention) -> [f32; 2] + 'static,
     pull: Option<(KumoPull, Signal<Option<Off>>, Reveal)>,
 ) -> (Signal<Words>, Signal<Mood>) {
+    let attention = Attention::current();
     let style = computed(move || appearance.with(|saved| saved.kumo_style));
-    let read = move || Input {
-        style: style.get(),
-        ..read()
+    let read = move || {
+        let mut input = read();
+        input.style = style.get();
+        if input.style != KumoStyle::Current {
+            input.averted = attention.is_some_and(Attention::averted);
+            if lifecycle() == Lifecycle::Background {
+                input.motion = Motion::Reduced;
+            }
+        }
+        input
     };
     let first = untracked(read);
-    let stage = Rc::new(RefCell::new(Stage::new(
-        first.told.at(start),
-        start,
-        spoken,
-    )));
+    let facts = first.told.at(start);
+    let stage = Rc::new(RefCell::new(Stage::new(facts, start, spoken)));
     {
         let stage = Rc::clone(&stage);
         effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));
@@ -468,6 +501,21 @@ fn staged(
         next.wake
     };
     let kicks = signal(0_u64);
+    if let Some(attention) = attention {
+        let stage = Rc::clone(&stage);
+        effect(move || {
+            if style.get() == KumoStyle::Current {
+                return;
+            }
+            let input = read();
+            if input.shader && input.motion == Motion::Full && !input.averted {
+                let target = direction(attention);
+                if stage.borrow_mut().turn.look(target, now()) {
+                    kicks.update(|count| *count += 1);
+                }
+            }
+        });
+    }
     if let Some((pulls, ..)) = &pull {
         let wake: Rc<dyn Fn()> = Rc::new(move || kicks.update(|count| *count += 1));
         pulls.mount(&wake);
@@ -565,7 +613,7 @@ pub(super) fn cloud(
                 let numbers = pose
                     .packed(placed.peek_share)
                     .into_iter()
-                    .chain(placed.packed(pose.drift));
+                    .chain(placed.packed(style, pose));
                 let [shared, header] = palettes.get();
                 let palette = mixed(shared, header, placed.header).map(|tone| color(tone).into());
                 let ground = color(theme().background).into();
@@ -574,10 +622,6 @@ pub(super) fn cloud(
                         .map(UniformValue::from)
                         .chain(palette)
                         .chain([ground])
-                        .chain(
-                            (style != KumoStyle::Current)
-                                .then(|| UniformValue::from(pose.cloud.packed())),
-                        )
                         .collect(),
                 )
             });
@@ -993,18 +1037,51 @@ fn live_art(
     let place = computed(move || Some(place));
     let program = program(appearance);
     let refused = signal(false);
-    let read =
-        move || input(program.with(Option::is_some) && !refused.get() && shaders_available());
-    let (words, _) = staged(read, now(), appearance, voices, None);
+    let frame = element_ref();
+    let origin = signal(None::<[f32; 2]>);
+    let screen = window_on_screen();
+    let read = move || {
+        let mut next =
+            input(program.with(Option::is_some) && !refused.get() && shaders_available());
+        if appearance.with(|s| s.kumo_style != KumoStyle::Current) && !screen.get() {
+            next.motion = Motion::Reduced;
+        }
+        next
+    };
+    let (words, _) = staged(
+        read,
+        now(),
+        appearance,
+        voices,
+        move |attention| {
+            let Some([left, top]) = origin.get() else {
+                return [0.0; 2];
+            };
+            let [x, y, unit, _] = place.get().unwrap_or_default().k;
+            attention
+                .get()
+                .direction([left + x, top + y - super::EYE[1] * unit])
+        },
+        None,
+    );
     let drawn = computed(move || read().shader);
-    cloud(
-        program,
-        place,
-        words,
-        (drawn, refused),
-        LateFrame::Fixed(signal(false)),
-        art_ready,
-    )
+    view()
+        .size_full()
+        .element_ref(&frame)
+        .on_layout(move |_: &nsh_core::Bounds<nsh_core::Points>| {
+            let measure = frame.measure();
+            spawn(async move {
+                origin.set(measure.await.map(|m| [m.page.x.0, m.page.y.0]));
+            });
+        })
+        .child(cloud(
+            program,
+            place,
+            words,
+            (drawn, refused),
+            LateFrame::Fixed(signal(false)),
+            art_ready,
+        ))
 }
 
 /// What Welcome's Kumo reads: ready, or listening while the check does.
@@ -1285,7 +1362,7 @@ mod tests {
     }
 
     #[test]
-    fn the_other_drawings_compile_with_one_more_word_and_no_shader_clock() {
+    fn the_cloud_programs_compile_with_the_same_budget_and_no_shader_clock() {
         for style in [
             KumoStyle::Relief,
             KumoStyle::Solid,
@@ -1295,7 +1372,7 @@ mod tests {
             let program = Shader::compile(&shader_source(style)).expect("cloud shader compiles");
             assert!(!program.animated(), "{style:?} must wait for a pose");
             assert_eq!(program.uniforms().len(), 1);
-            assert_eq!(program.uniforms()[0].ty, UniformType::Vec4Array(20));
+            assert_eq!(program.uniforms()[0].ty, UniformType::Vec4Array(19));
         }
     }
 

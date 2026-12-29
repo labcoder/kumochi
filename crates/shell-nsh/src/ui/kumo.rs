@@ -138,6 +138,7 @@ const SPREAD: [f32; 2] = [0.93, 0.06];
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
+const CLOUD_BOX: [f32; 3] = [1.38, 1.79, 0.78];
 const HEADER_UNIT: f32 = 40.0 / BODY;
 /// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
 /// Text size doesn't move him.
@@ -175,9 +176,13 @@ impl Place {
     }
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
-    fn packed(self, drift: f32) -> [[f32; 4]; 5] {
-        let [near, mid, far] = smoke::sample(self.puffs, drift);
-        [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
+    fn packed(self, style: KumoStyle, pose: Words) -> [[f32; 4]; 5] {
+        let [near, mid, far] = smoke::sample(self.puffs, pose.drift);
+        let projection = match style {
+            KumoStyle::Current => [self.reach, 0.0, 0.0, 0.0],
+            _ => pose.cloud.packed(),
+        };
+        [self.k, projection, near, mid, far]
     }
 
     /// The same picture with the body at `body` instead of on its perch: the box moves with it at
@@ -251,7 +256,7 @@ pub(crate) fn bar_body(geometry: DockGeometry) -> Option<Body> {
 /// Kumo `travel` of the way from the bar to the peek.
 fn body_at(geometry: DockGeometry, travel: f32) -> Option<Body> {
     let step = (travel, 0.0);
-    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
+    let place = DockPlacement::new(geometry, None, false, BOX)?.at(KumoTravel {
         glass: step,
         body: step,
     });
@@ -283,7 +288,12 @@ impl DockPlacement {
         clippy::fn_params_excessive_bools,
         reason = "the layout's direction, as the platform gives it"
     )]
-    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
+    fn new(
+        geometry: DockGeometry,
+        width: Option<f32>,
+        rtl: bool,
+        [side, up, down]: [f32; 3],
+    ) -> Option<Self> {
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
         let width = width.unwrap_or(square_width);
@@ -317,10 +327,10 @@ impl DockPlacement {
         let panel_near = [bar[0].clamp(px, px + pw), bar[1].clamp(py, py + ph)];
         let unit = peek_unit.max(HEADER_UNIT);
         let mut edges = [
-            bar[0].min(peek[0]).min(head[0]) - BOX[0] * unit,
-            bar[1].min(peek[1]).min(head[1]) - BOX[1] * unit,
-            bar[0].max(peek[0]).max(head[0]) + BOX[0] * unit,
-            bar[1].max(peek[1]).max(head[1]) + BOX[2] * unit,
+            bar[0].min(peek[0]).min(head[0]) - side * unit,
+            bar[1].min(peek[1]).min(head[1]) - up * unit,
+            bar[0].max(peek[0]).max(head[0]) + side * unit,
+            bar[1].max(peek[1]).max(head[1]) + down * unit,
         ];
         let pad = PUFF_WOBBLE + 1.6 * PUFF_WIDTH * PUFF_SCALE / BODY;
         for [x, y] in [bar, card_near, panel_near] {
@@ -529,6 +539,7 @@ pub(crate) struct Input {
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
     style: KumoStyle,
+    averted: bool,
     smoke: Smoke,
 }
 
@@ -546,6 +557,7 @@ impl Input {
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
             style: KumoStyle::Current,
+            averted: false,
             smoke: Smoke::Off,
         }
     }
@@ -610,8 +622,7 @@ impl Stage {
         words.drift = self
             .drift
             .step(now, smoke, shown.state, self.rate, &mut wake);
-        self.turn
-            .step(input.style, motion, now, &mut words, &mut wake);
+        self.turn.step(input, now, &mut words, &mut wake);
         Shown {
             state: shown.state,
             words,

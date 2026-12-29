@@ -22,7 +22,10 @@ Changes apply without a restart. If one can't be saved, the row says **Not saved
 **Theme** (**Match system**, **Dusk** or **Day**), **Backdrop** (**Glass** on macOS 26 and later,
 **Blurred** or **Solid**, as your system supports) and **Panel width** (**Small**, **Medium** or
 **Large**). Use **Kumo** to choose **Current**, **Relief**, **Solid**, **Cotton** or
-**Cotton with outline**. Text follows Windows' text size; on a Mac, use **Zoom** or **Larger Text**
+**Cotton with outline**. Current is the default. The other four turn toward your pointer inside
+Kumochi and close their eyes when you enter a key. Both Cotton styles keep moving at the edges.
+With reduced motion, Kumo holds still but still changes expression. Text follows Windows' text size;
+on a Mac, use **Zoom** or **Larger Text**
 in System Settings.
 
 ## Connections, Models, Voice and Shortcut

@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use super::{Duration, Instant, KumoStyle, Motion, Wake, Words};
+use super::{Duration, Input, Instant, KumoStyle, Motion, Wake, Words};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Cloud {
@@ -21,32 +21,91 @@ impl Cloud {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Turn {
     breeze: Option<Instant>,
+    target: [f32; 2],
+    eyes: [f32; 2],
+    body: [f32; 2],
+    moving: Option<Instant>,
+}
+
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turn")
+            .field("moving", &self.moving.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Turn {
-    pub(super) fn step(
-        &mut self,
-        style: KumoStyle,
-        motion: Motion,
-        now: Instant,
-        words: &mut Words,
-        wake: &mut Wake,
-    ) {
-        if motion == Motion::Reduced || style == KumoStyle::Current {
+    #[expect(
+        clippy::float_cmp,
+        reason = "an unchanged pointer must not start a new frame clock"
+    )]
+    pub(super) fn look(&mut self, target: [f32; 2], now: Instant) -> bool {
+        if self.target == target {
+            return false;
+        }
+        self.target = target;
+        if self.moving.is_some() {
+            return false;
+        }
+        self.moving = Some(now);
+        true
+    }
+
+    fn follow(&mut self, now: Instant, wake: &mut Wake) {
+        let Some(last) = self.moving else { return };
+        let seconds = now.saturating_duration_since(last).as_secs_f32();
+        let mut moving = false;
+        for (offset, lag) in [(&mut self.eyes, 0.045), (&mut self.body, 0.105)] {
+            let remaining = (-seconds / lag).exp();
+            for (current, target) in offset.iter_mut().zip(self.target) {
+                let gap = (*current - target) * remaining;
+                *current = if gap.abs() > 0.002 {
+                    moving = true;
+                    target + gap
+                } else {
+                    target
+                };
+            }
+        }
+        self.moving = moving.then_some(now);
+        if moving {
+            *wake = Wake::Frame;
+        }
+    }
+
+    pub(super) fn step(&mut self, input: Input, now: Instant, words: &mut Words, wake: &mut Wake) {
+        let style = input.style;
+        if style == KumoStyle::Current {
             *self = Self::default();
             return;
         }
+        if input.averted {
+            words.eyes = [-0.2, 0.2].map(|x| [x, 0.4, 0.069, 0.018]);
+            words.lids = [[0.0, 0.0, 0.0, 0.024]; 2];
+            words.lid_support = 0.0;
+            self.moving = None;
+            self.target = [0.0; 2];
+            self.eyes = [0.0; 2];
+            self.body = [0.0; 2];
+        }
+        if input.motion == Motion::Reduced || !input.shader {
+            *self = Self::default();
+            return;
+        }
+        self.follow(now, wake);
         let [left, right] = words.eyes;
         let dx = f32::midpoint(left[0], right[0]);
         let dy = f32::midpoint(left[1], right[1]) - super::EYE[1];
-        words.cloud.yaw = (2.6 * dx).clamp(-0.36, 0.36);
-        words.cloud.pitch = (-1.8 * dy - words.pose[2] * 0.45).clamp(-0.27, 0.27);
+        words.cloud.yaw = (2.6 * dx + 0.34 * self.body[0]).clamp(-0.36, 0.36);
+        words.cloud.pitch =
+            (-1.8 * dy - words.pose[2] * 0.45 + 0.23 * self.body[1]).clamp(-0.27, 0.27);
         for eye in &mut words.eyes {
-            eye[0] -= 0.9 * dx;
-            eye[1] -= 0.87 * dy;
+            eye[0] += 0.051 * self.eyes[0] - 0.9 * dx;
+            eye[1] -= 0.033 * self.eyes[1] + 0.87 * dy;
         }
         if !matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline) {
             self.breeze = None;
@@ -55,7 +114,7 @@ impl Turn {
         words.cloud.compression = ((1.0 - words.pose[1]) * 3.2).clamp(0.0, 1.0);
         let start = *self.breeze.get_or_insert(now);
         let elapsed = now.saturating_duration_since(start);
-        let seconds = (elapsed - Duration::from_secs(elapsed.as_secs() / 14 * 14)).as_secs_f32();
+        let seconds = Duration::new(elapsed.as_secs() % 14, elapsed.subsec_nanos()).as_secs_f32();
         words.cloud.fleece = phase(TAU * seconds / 14.0);
         let next = now + Duration::from_secs_f32(1.0 / 15.0);
         *wake = match *wake {

@@ -662,8 +662,13 @@ impl Panel {
         let admitted = Rc::clone(self);
         let escape = Rc::clone(self);
         let presentation = self.presentation;
-        view()
-            .size_full()
+        let root = match (self.settings, presentation) {
+            (Some(settings), Some((reveal, _))) => {
+                crate::ui::attention::watch(view(), settings.appearance.saved, reveal.panel_pointer)
+            }
+            _ => view(),
+        };
+        root.size_full()
             .on_mouse_enter(move |_: &nsh_core::MouseEvent| {
                 if let Some((reveal, shown)) = presentation {
                     reveal.panel_hover.set(shown.get_untracked());

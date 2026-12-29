@@ -5,7 +5,7 @@
 // drawn once. Points are the view box's, y down; body units put the floor at 0 with y up.
 
 struct Uniforms {
-  w: array<vec4f, WORDS>, // every word, one write a step, in the order below
+  w: array<vec4f, 19>, // every word, one write a step, in the order below
 }
 
 // The pose's words in `w`, as `Words::packed` orders them.
@@ -19,7 +19,6 @@ const GLOW: i32 = 6;   // its centre x, y and radius; the rim's strength
 const FX: i32 = 7;     // grey mix, mouth, rain, the rain's seconds
 // The placement's, as `Place::packed` orders them.
 const K: i32 = 8;      // floor centre x, y in the box; points per body unit; the perch's top above the floor
-const REACH: i32 = 9;  // x: how far the box rises above the floor, body units
 const PUFF: i32 = 10;  // the trail's three puffs, each: floor centre x, y; points per unit; alpha
 // The palette, from the theme.
 const TOP: i32 = 13;

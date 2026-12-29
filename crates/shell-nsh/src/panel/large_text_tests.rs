@@ -2325,6 +2325,61 @@ fn a_control_is_described_by_its_status_alone() {
     assert_eq!(page.description(&microphone), Some(whole));
 }
 
+#[test]
+fn the_kumo_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
+    use kumochi_protocol::message::KumoStyle;
+    use kumochi_shell_core::settings::AppearanceChange;
+
+    let mut page = Saving::open(Section::Appearance, 426.0, 2.25);
+    let (trigger, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    assert_eq!(
+        heard.value.as_ref().and_then(|v| v.text.as_deref()),
+        Some("Current")
+    );
+    assert!(page.page.takes_focus(trigger));
+    let sent = SENT.take().expect("the mounted panel");
+    choose_bar_position(
+        &mut page.page.core,
+        &mut page.page.items,
+        trigger,
+        nsh_core::platform::Os::Windows,
+        &["down", "down", "down", "down", "down", "enter"],
+    );
+    page.page.settle();
+    let picks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(
+                _,
+                SettingsPress::Appearance { change, .. },
+            )) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        picks,
+        [AppearanceChange::KumoStyle(KumoStyle::CottonOutline)]
+    );
+    page.check_said(SAVING, |s| s.appearance_saving.kumo_style = true);
+    assert!(
+        page.named(AccessibilityRole::Combobox, "Kumo")
+            .1
+            .state
+            .disabled
+    );
+    page.check_said(REFUSED, |s| {
+        s.appearance_saving.kumo_style = false;
+        s.appearance_error.kumo_style = true;
+    });
+    let (same, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    assert_eq!(trigger, same);
+    assert_eq!(
+        heard.value.as_ref().and_then(|v| v.text.as_deref()),
+        Some("Current")
+    );
+    assert!(!heard.state.disabled);
+    assert_eq!(page.faults, [""; 0]);
+}
+
 /// Max frame rate says what it limits and what that comes to, apart from Kumo's own rate, and a
 /// pick by keyboard asks for that cap.
 #[test]

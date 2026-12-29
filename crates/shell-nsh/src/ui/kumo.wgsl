@@ -1,3 +1,5 @@
+const REACH: i32 = 9;  // x: how far the box rises above the floor, body units
+
 fn shade(uv: vec2f) -> vec4f {
   let px = uv * nsh.size;
   let dpr = nsh.scale;

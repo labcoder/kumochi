@@ -691,10 +691,20 @@ words, distances, colours and light. **Current** (the default) adds `ui/kumo.wgs
 19-word drawing. The other four add `ui/kumo/cloud.wgsl` instead. **Relief** turns the face and
 light within the original silhouette. **Solid** also turns the silhouette: a ray meets the
 crown, two shoulders and foot as ellipsoids, and their depths blend the surface normals.
-**Cotton** disturbs that surface with moving fibres. **Cotton with outline** tints the inside
-edge using the same disturbed distance, before laying the eyes over it. They add one word:
-the sines of yaw and pitch, fleece phase and compression. The shader view, the carried view
-and the puff sheet share the dock's selection. A change of drawing doesn't restart the presenter.
+**Cotton** disturbs that surface with moving fibres. At small sizes it drops the finest grain.
+**Cotton with outline** follows the fibres partway back toward the smooth shape, tints the
+inside edge according to the light and turn, and adds a narrow highlight before drawing the face.
+Each program defines its own word at index 9 in `w`: Current needs the reach of its halo; the others
+have no halo and use a `TURN` word (sines of yaw and pitch, fleece phase and compression).
+All five therefore send the same 304 bytes. Only the selected source is compiled. The dock,
+carried body and puff sheet share that selection. A change doesn't restart the presenter;
+it gives a new drawing a chance even if the device refused the last one.
+
+In the four new drawings, the pose's glance and lift turn the head. A pointer inside the
+window leads with the eyes, then turns the body. The two exponential eases (45 and 105 ms)
+stop when they reach the target. [Window attention](shell-nsh.md) also closes both eyes
+while a key field has focus, even under reduced motion or on the plain fallback. Current
+doesn't take these inputs. Reduced motion keeps changes of meaning but no turn or fleece clock.
 
 The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
 over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
@@ -726,7 +736,7 @@ flowchart LR
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
   So the idle pose is exactly the approved rest face, and no second table of states exists. The
   rain's clock is 0 while dry, so a settled dry pose's words are equal from step to step and a
-  settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
+  settled Kumo writes no uniform unless the smoke or fleece is moving. Blush and sparkle have no word: the presenter
   never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
   program keeps it whole and clamps only what it covers. The five colours are the theme's
   `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, each look resolving its own.
@@ -751,7 +761,9 @@ flowchart LR
   or from the card's side nearest the bar, to where the bar was. One shader box covers the
   pill, peek and header journey and the trail, clipped to the overlay window. The body and
   puffs move inside that box without resizing it: the renderer may still have the previous
-  bitmap when the next pose is due. The overlay keeps 78 points above the card for Kumo
+  bitmap when the next pose is due. The drawings without a halo reserve 1.38 units on either
+  side, 1.79 above and 0.78 below the journey, plus the space the trail needs. Current keeps
+  2.1, 2.4 and 1.1. The overlay keeps 78 points above the card for Kumo
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose

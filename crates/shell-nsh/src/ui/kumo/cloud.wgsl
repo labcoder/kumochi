@@ -1,5 +1,5 @@
 // The turn is in the cloud, not the window. Orthographic, +z toward us.
-const TURN = 19; // sine of yaw and pitch, fleece phase (radians), compression
+const TURN = 9; // sine of yaw and pitch, fleece phase (radians), compression
 const CENTRE = vec3f(0.0, 0.495, 0.0);
 struct Camera { axis: mat3x3f, origin: vec3f, ray: vec3f }
 struct Hit { d: f32, z: f32, normal: vec3f }
@@ -148,7 +148,8 @@ fn cotton(p: vec2f, d: f32, t: f32, aa: f32) -> Fleece {
   let fibre = swirl(w) + vec2f(0.049*seam, 0.037*bend);
   let flock = wind(fibre*vec2f(19.0, 12.3) + wave(2.0*t)*0.43);
   let lint = wind(fibre*vec2f(29.0, 49.0) + 0.082*wave(-3.0*t));
-  let pile = fade(0.009, 0.034, aa)*wind(fibre*vec2f(81.0, 62.0));
+  var pile = 0.0;
+  if (aa < 0.034) { pile = fade(0.009, 0.034, aa)*wind(fibre*vec2f(81.0, 62.0)); }
   let fleck = 0.071*bend + 0.061*seam + 0.038*flock + 0.035*lint + 0.028*pile;
   let base = smoothstep(-0.037, 0.149, p.y);
   let f = d + fleck*mix(0.294, 1.0, base);
@@ -156,8 +157,10 @@ fn cotton(p: vec2f, d: f32, t: f32, aa: f32) -> Fleece {
   let curl = 1.0 - abs(2.0*flock);
   let loose = fade(-0.03, 0.085 + 0.48*aa, f + 0.032*seam - 0.018*curl);
   let wool = clamp(0.29 + 0.442*lint + 0.36*flock + 0.36*pile, 0.0, 0.81);
-  let cover = body + (1.0-body)*loose*wool*mix(0.368, 1.0, base);
-  return Fleece(cover, 0.045*bend + 0.036*seam + 0.033*flock + 0.04*lint + 0.059*pile, f);
+  var cover = body + (1.0-body)*loose*wool*mix(0.368, 1.0, base);
+  let edge = select(f, mix(f, d, 0.37), OUTLINE);
+  if (OUTLINE) { cover = max(cover, fade(0.0, 1.22*aa, edge)); }
+  return Fleece(cover, 0.045*bend + 0.036*seam + 0.033*flock + 0.04*lint + 0.059*pile, edge);
 }
 
 fn cloth(p: vec2f, hit: Hit, fleece: Fleece, c: vec3f, unit: f32, aa: f32) -> vec3f {
@@ -172,10 +175,14 @@ fn cloth(p: vec2f, hit: Hit, fleece: Fleece, c: vec3f, unit: f32, aa: f32) -> ve
     body -= vec3f(0.115, 0.106, 0.028)*smoothstep(0.338, 0.958, p.y);
   }
   if (OUTLINE) {
-    let width = (0.89 + 0.43*shade) / unit;
-    let line = fade(width*0.35, width + aa*0.55, abs(fleece.edge + width*0.48));
-    let tint = mix(vec3f(0.42, 0.46, 0.73), vec3f(0.29, 0.31, 0.60), shade);
-    body = mix(body, tint, line*(0.62 + 0.23*shade));
+    let width = min(0.061, (1.21 + 0.43*shade) / unit);
+    let line = fade(width*0.21, width*0.55 + aa*0.64, abs(fleece.edge + width*0.79));
+    let tint = mix(vec3f(0.32, 0.36, 0.645), vec3f(0.17, 0.193, 0.398), shade);
+    let turn = uniforms.w[TURN].xy;
+    let near = dot(p - vec2f(0.0, 0.43), vec2f(turn.x, -turn.y));
+    body = mix(body, tint, line*(0.90 - 0.25*near));
+    let glint = fade(0.0, 0.84*aa, abs(fleece.edge - 0.37*aa));
+    body = mix(body, vec3f(0.955, 0.964, 1.0), 0.78*glint);
   }
   return body;
 }
@@ -224,7 +231,7 @@ fn shade(uv: vec2f) -> vec4f {
     let cam = camera(p, turn.xy);
     var hit = model(cam, p, turn.xy);
     hit.d -= turn.w*0.044*fade(0.14, 0.355, p.y);
-    if (hit.d < 0.45) {
+    if (hit.d < select(aa, 0.25 + aa, COTTON)) {
       var fleece = Fleece(clamp(0.5 - hit.d*min(pose.x, pose.y)/aa, 0.0, 1.0), 0.0, hit.d);
       if (COTTON) { fleece = cotton(p, hit.d, turn.z, aa); }
       if (fleece.cover > 0.001) {
