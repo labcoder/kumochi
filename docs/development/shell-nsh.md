@@ -1146,8 +1146,10 @@ error or retry. Links that cannot reconnect keep the saved preference without ma
 With both models supported, each switch
 and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
 that voice runs on this computer and only the words reach the model, as text.
-`Settings::voice_section` projects the current model status, progress and available operations;
-the pump checks the opening
+`Settings::voice_section` projects the current model status, progress and available operations.
+The shared buttons keep their short captions, but use the model or preview voice in their
+accessible names. Cancel voice setup names its broader scope: it applies to all pending setups.
+The pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread. On Mac a
 change to the microphone grant or a return to Voice from System Settings refreshes it too.
