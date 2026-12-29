@@ -107,11 +107,21 @@ impl Policy {
             .collect())
     }
 
-    pub(super) fn asset(&self, name: &str, expression: &str) -> Result<()> {
+    pub(super) fn asset(&self, name: &str, expression: &str, archive: Option<&str>) -> Result<()> {
         let expression = Expression::parse(expression).context("invalid asset license")?;
         ensure!(
             expression.evaluate(|req| {
                 self.allow.iter().any(|allowed| allowed.satisfies(req))
+                    || matches!(
+                        (name, req.to_string().as_str(), archive),
+                        (
+                            "llama-cpp-vulkan",
+                            "MIT-0" | "Unlicense" | "LicenseRef-Igor-Pavlov-SHA256-Public-Domain",
+                            Some(
+                                "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
+                            )
+                        )
+                    )
                     || matches!(
                         (name, req.to_string().as_str()),
                         ("parakeet", "CC-BY-4.0")
@@ -576,10 +586,12 @@ mod tests {
         for expression in ["0BSD", "MIT AND GPL-3.0-only", "", "MIT OR"] {
             assert!(choose("other", expression).is_err(), "{expression:?}");
         }
-        assert!(policy.asset("parakeet", "CC-BY-4.0").is_ok());
+        assert!(policy.asset("parakeet", "CC-BY-4.0", None).is_ok());
         for runtime in ["voice-native-runtime", "voice-native-runtime-mac"] {
             assert!(
-                policy.asset(runtime, "MIT AND BSL-1.0 AND MPL-2.0").is_ok(),
+                policy
+                    .asset(runtime, "MIT AND BSL-1.0 AND MPL-2.0", None)
+                    .is_ok(),
                 "{runtime}"
             );
         }
@@ -589,7 +601,7 @@ mod tests {
             ("other", "MIT AND OFL-1.1"),
         ] {
             assert!(
-                policy.asset(name, expression).is_err(),
+                policy.asset(name, expression, None).is_err(),
                 "{name}: {expression}"
             );
         }

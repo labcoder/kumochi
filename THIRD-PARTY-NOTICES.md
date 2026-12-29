@@ -8,6 +8,10 @@ statically. The Windows CPU speech libraries also use the static C++ runtime.
 to code from the Visual C++ build tools and Windows SDK. Kumochi does not bundle the
 Visual C++ Redistributable.
 
+Setup and Uninstall use NSIS 3.13 and its bzip2 decompressor. Setup also carries the
+System and nsExec plug-ins (Zlib; nsExec credits Robert Rainwater, Nullsoft and Contributors).
+Their terms are in the `nsis` notice.
+
 ## NativeShell
 
 `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
@@ -292,6 +296,10 @@ the user installs it:
   [LICENSE](https://github.com/ggml-org/llama.cpp/blob/b12774/LICENSE) at tag b12774.
 - **LLVM OpenMP** (`libomp.dll`), Apache-2.0 WITH LLVM-exception, under the archive's
   `LICENSE-LLVM-OpenMP`.
+
+The same download contains stb_image, llamafile, YaRN, rotate-bits and Vulkan headers under MIT,
+miniaudio under MIT-0, subprocess.h under the Unlicense and a public-domain SHA-256 implementation.
+Their credits and terms are in the [llama-cpp-vulkan notice](assets/licenses/llama-cpp-vulkan.txt).
 
 The audit behind both lists is in [docs/development/voice-natives.md](docs/development/voice-natives.md).
 
