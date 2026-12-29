@@ -463,7 +463,12 @@ fn preview(
     };
     let play = action_button(verb, Kind::Secondary, disabled)
         .accessibility_label(move || {
-            Some(catalog().row_action(&local(named.get()), &verb()).into())
+            let target = if status().0.active {
+                Text::VoiceKumo
+            } else {
+                named.get()
+            };
+            Some(catalog().row_action(&local(target), &verb()).into())
         })
         .on_press(move || {
             press(if status().0.active {
@@ -1920,7 +1925,7 @@ mod tests {
         );
 
         let items = mount(Root::of::<Voices<true>>());
-        assert_button(&items, "Supertonic, Stop", "Stop");
+        assert_button(&items, "Kumo’s voice, Stop", "Stop");
         assert_button(
             &items,
             &local(Text::VoiceCancelAccessible),
