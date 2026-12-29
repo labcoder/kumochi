@@ -12,9 +12,9 @@ use super::{
 };
 use crate::input::hold::{Fence, Intent};
 use crate::input::shortcut::{self, Wants};
-use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey};
+use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{EventTime, Refusal};
-use crate::platform::mac_focused::Focused;
+use crate::platform::mac_focused::{Focused, Seen};
 use crate::platform::microphone::CollectionGate;
 
 #[test]
@@ -466,7 +466,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
 }
 
 /// What a focused attempt told, and when, in order.
-type Told = Rc<RefCell<Vec<(shortcut::Event, Instant)>>>;
+type Told = Rc<RefCell<Vec<(shortcut::Event, Instant, Instant)>>>;
 
 /// A focused attempt reading the keys for a window that stays key, telling `told` each event and
 /// asking for no deadline after it.
@@ -477,11 +477,33 @@ fn focused(told: &Told, deadline: Option<Instant>) -> Scope {
         focused,
         front: Box::new(|| true),
         tell: Box::new(move |event, at| {
-            heard.borrow_mut().push((event, at.instant));
+            heard.borrow_mut().push((event, at.instant, at.heard_at));
             Wants::Keys(None)
         }),
         wants: Wants::Keys(deadline),
     }
+}
+
+#[test]
+fn a_queued_release_keeps_both_the_gesture_time_and_the_handler_time() {
+    let told = Told::default();
+    let mut scope = focused(&told, None);
+    let release = shortcut::Event::Key {
+        id: PhysicalKey::new(0x61).unwrap(),
+        key: shortcut::Key::Function(6),
+        edge: Edge::Up,
+        held: TalkHeld::default(),
+    };
+    let seen = Seen {
+        front: true,
+        secure: false,
+        stamp: Some(10_000_000),
+        now: 30_000_000,
+    };
+    let occurred = Instant::now();
+    let heard = occurred + Duration::from_millis(20);
+    scope.tell(release, seen, heard);
+    assert_eq!(*told.borrow(), [(release, occurred, heard)]);
 }
 
 /// A claimed plain Esc disarms both deadlines, retires the focused attempt with `Uncertain` and
@@ -512,7 +534,7 @@ fn a_claimed_plain_escape_retires_the_deadline_and_scope_without_ordinary_delive
         assert_eq!(tap.prev.get(), Flags(0x9), "the flags last seen are kept");
         assert_eq!(
             *told.borrow(),
-            [(shortcut::Event::Uncertain, at)],
+            [(shortcut::Event::Uncertain, at, at)],
             "the attempt told Uncertain once"
         );
         cancelled.set(Some(at));

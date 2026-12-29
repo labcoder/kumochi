@@ -1091,12 +1091,12 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
-NativeShell freezes the sampled trail at the native key-up instant without adding the release
-pointer. The keys publish that instant for the gesture before sending its end. A queued tick
+NativeShell freezes the trail as it was when the key handler heard key-up, without adding the
+release pointer. The keys publish that instant before sending the gesture's end. A queued tick
 that sees the release discards a cursor read completed at or after it, keeping the earlier trail.
 If such a read reached a trail with points before the keys published the release, the hold
 remains voice-only. With no points, the picture uses the key-up pointer and no ink. The receipt
-budget begins at key-up, not when the pump hears the event. The trail stays opaque for
+budget starts at that same instant, not when the pump handles the event. The trail stays opaque for
 1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
 are removed before either drawing or sending anything derived from them. A lone point
 has no ink. The stage receipt must match the release's frozen frame, and the display and scale

@@ -324,7 +324,9 @@ impl Focused {
             Some(Some((event, occurred)))
         })();
         match event {
-            Some(Some((event, occurred))) => self.observed(event, EventTime::new(occurred)),
+            Some(Some((event, occurred))) => {
+                self.observed(event, EventTime::new(now).with_occurrence(occurred));
+            }
             Some(None) => {}
             None => self.lost(now),
         }
@@ -363,16 +365,20 @@ impl Focused {
             }
             let event = self.edge((device, slot), (vk, raw.VKey), edge, physical)?;
             let occurred = origin.checked_add(Duration::from_millis(queued - after))?;
-            let mut at = EventTime::new(now).with_occurrence(occurred);
-            at.queued_press = Some(queued);
-            at.layout = Some(self.layout.get().into());
-            Some(Some((event, at)))
+            Some(Some((event, queued, occurred)))
         })();
         match event {
-            Some(Some((event, at))) => self.observed(event, at),
+            Some(Some((event, queued, occurred))) => self.tell_queued(event, queued, occurred, now),
             Some(None) => {}
             None => self.lost(now),
         }
+    }
+
+    fn tell_queued(&self, event: Event, queued: u64, occurred: Instant, now: Instant) {
+        let mut at = EventTime::new(now).with_occurrence(occurred);
+        at.queued_press = Some(queued);
+        at.layout = Some(self.layout.get().into());
+        self.observed(event, at);
     }
 
     /// The checked `edge` of the key at `slot` on `device`, which the layout names `vk` and the
@@ -695,6 +701,44 @@ fn a_cancelled_saved_check_forgets_only_its_own_keys_still_seen_up() {
     assert_eq!(held(), [ctrl, None, None, None], "no proof");
 }
 
+#[cfg(test)]
+fn saved_chord(start: Instant, tell: impl Fn(Event, EventTime) -> Wants + 'static) -> Focused {
+    Focused {
+        owner: None,
+        chord: Some(ShortcutChord::new(1, Some(6)).unwrap()),
+        proxy: HWND::default(),
+        layout: Cell::default(),
+        origin: Cell::new((0, start)),
+        state: Cell::new(State::Reading),
+        wants: Cell::new(Wants::Keys(None)),
+        down: Cell::default(),
+        deadline: Cell::new(None),
+        tell: Box::new(tell),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_queued_release_keeps_both_the_gesture_time_and_the_handler_time() {
+    let start = Instant::now();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&told);
+    let focused = saved_chord(start, move |event, at| {
+        log.borrow_mut().push((event, at.instant, at.heard_at));
+        Wants::Keys(None)
+    });
+    let release = Event::Key {
+        id: PhysicalKey::new(0x40).unwrap(),
+        key: Key::Function(6),
+        edge: Edge::Up,
+        held: TalkHeld::default(),
+    };
+    let occurred = start + Duration::from_millis(10);
+    let heard = start + Duration::from_millis(30);
+    focused.tell_queued(release, 10, occurred, heard);
+    assert_eq!(told.take(), [(release, occurred, heard)]);
+}
+
 /// A press of a key the last proof still found down is a repeat. One of a key it found up is told,
 /// though the records never saw the release, so a lost release can't hide a new press. No key is
 /// really down here, so that press can't be borne out. Mutations: compare with the records; forget
@@ -718,22 +762,13 @@ fn a_press_of_a_key_the_last_proof_found_up_is_not_a_repeat() {
     let told = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&told);
     let now = Instant::now();
-    let focused = Focused {
-        owner: None,
-        chord: Some(ShortcutChord::new(1, Some(6)).unwrap()),
-        proxy: window.0,
-        // SAFETY: reads this thread's own layout.
-        layout: Cell::new(unsafe { GetKeyboardLayout(0) }),
-        origin: Cell::new((0, now)),
-        state: Cell::new(State::Reading),
-        wants: Cell::new(Wants::Keys(None)),
-        down: Cell::default(),
-        deadline: Cell::new(None),
-        tell: Box::new(move |event, _| {
-            log.borrow_mut().push(event);
-            Wants::Keys(None)
-        }),
-    };
+    let mut focused = saved_chord(now, move |event, _| {
+        log.borrow_mut().push(event);
+        Wants::Keys(None)
+    });
+    focused.proxy = window.0;
+    // SAFETY: reads this thread's own layout.
+    focused.layout.set(unsafe { GetKeyboardLayout(0) });
     let keyboard = HANDLE(std::ptr::without_provenance_mut(1));
     let physical = RefCell::new(Physical::default());
     let [ctrl, f6] = [0x1D, 0x40].map(|slot| {

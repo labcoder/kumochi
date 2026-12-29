@@ -196,7 +196,7 @@ impl<K: ChordKeys> Hold<K> {
             Event::Escape,
             &[],
             hold,
-            at.instant,
+            at.heard_at,
             K::input_stamp(),
             || {},
         );
@@ -275,7 +275,7 @@ impl<K: ChordKeys> Hold<K> {
             }
         };
         let qpc = K::input_stamp();
-        self.fence_input(event, &delivery.intents, hold, at.instant, qpc, told);
+        self.fence_input(event, &delivery.intents, hold, at.heard_at, qpc, told);
         if before.chord() == shortcut::DEFAULT
             && before.checking()
             && state.live.wants() == Wants::Neutral
