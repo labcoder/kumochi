@@ -184,6 +184,11 @@ impl Editors {
         })
     }
 
+    /// The draft `editor` is on.
+    pub(crate) fn slot(self, editor: EditorId) -> Option<SlotKey> {
+        (self.find(editor)?.entered.get()).map(|(slot, _)| slot)
+    }
+
     /// Whether `editor`'s field holds nothing.
     pub(crate) fn emptied(self, editor: EditorId) -> bool {
         self.find(editor)

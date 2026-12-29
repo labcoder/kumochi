@@ -232,7 +232,6 @@ pub(crate) enum BoxTold {
     /// A box's press sent nothing, and why; its words stay in the draft of `slot`, the only one
     /// that says so.
     Kept {
-        editor: EditorId,
         slot: Option<SlotKey>,
         text: Text,
     },
@@ -271,9 +270,8 @@ impl fmt::Debug for BoxTold {
                 .field("len", &sent.len())
                 .finish(),
             Self::Resume(ticket) => f.debug_tuple("Resume").field(ticket).finish(),
-            Self::Kept { editor, slot, text } => f
+            Self::Kept { slot, text } => f
                 .debug_struct("Kept")
-                .field("editor", editor)
                 .field("slot", slot)
                 .field("text", text)
                 .finish(),
@@ -988,16 +986,19 @@ impl Model {
     }
 
     pub(super) fn tell(&mut self, told: BoxTold) {
+        if let BoxTold::Kept { text, .. } | BoxTold::Unsent { text, .. } = told {
+            self.passes(text);
+        }
         self.compose.told.push(Told::Box(told));
     }
 
     /// A send that won't go: its permit goes back, and the box says why unless `text` is none.
-    pub(super) fn unsent(&mut self, owed: OwedPermit, editor: EditorId, text: Option<Text>) {
+    pub(super) fn unsent(&mut self, owed: OwedPermit, text: Option<Text>) {
         let slot = self.compose.boxes.custody.slot_of_permit(owed.permit());
         let write = self.compose.boxes.custody.unsent(owed.take());
         self.box_write(write);
         if let Some(text) = text {
-            self.tell(BoxTold::Kept { editor, slot, text });
+            self.tell(BoxTold::Kept { slot, text });
         }
     }
 
@@ -1006,7 +1007,6 @@ impl Model {
     pub(super) fn keep(&mut self, route: Route, editor: EditorId, text: Text) {
         self.tell(match route {
             Route::Box => BoxTold::Kept {
-                editor,
                 slot: self.compose.boxes.custody.slot_of(editor),
                 text,
             },
@@ -1018,31 +1018,30 @@ impl Model {
         });
     }
 
-    /// What custody's `keep` says. A reason that ends by itself is remembered until it does.
-    pub(super) fn kept(&mut self, keep: custody::Keep) -> Text {
-        let passes = matches!(keep, custody::Keep::Offline | custody::Keep::NoModel);
-        if passes && !self.compose.passing.contains(&keep) {
-            self.compose.passing.push(keep);
+    /// Remembers a reason that ends by itself until it does.
+    pub(super) fn passes(&mut self, text: Text) {
+        let ends = matches!(text, Text::TurnOffline | Text::ChatNoModelTitle);
+        if ends && !self.compose.passing.contains(&text) {
+            self.compose.passing.push(text);
         }
-        kept(keep)
     }
 
-    /// Once per settle: takes back each reason told for a kept press that no longer holds. The
-    /// words stay where they are, unsent.
+    /// Once per settle: takes back each reason told for a press that sent nothing once it no longer
+    /// holds. The words stay where they are, unsent.
     pub(super) fn kept_settle(&mut self, pair: Option<u64>) {
         let reached = pair.is_some() && self.threads.settings.is_some();
         let answers = self.connected == Connected::Something;
-        let over = (self.compose.passing).extract_if(.., |keep| match keep {
-            custody::Keep::NoModel => answers,
+        let over = (self.compose.passing).extract_if(.., |text| match text {
+            Text::ChatNoModelTitle => answers,
             _ => reached,
         });
-        for text in over.map(kept).collect::<Vec<_>>() {
+        for text in over.collect::<Vec<_>>() {
             if self.compose.carried.is_some_and(|(_, said)| said == text) {
                 self.compose.carried = None;
                 self.overview.dirty = true;
             }
-            if text == Text::ChatNoModelTitle {
-                self.runs.model_connected();
+            if text == Text::TurnOffline {
+                self.runs.reached();
             }
             self.refresh();
             self.tell(BoxTold::Over(text));
@@ -1150,8 +1149,7 @@ impl Model {
                 Decided::Nothing
             }
             Pressed::Kept(keep) => {
-                let text = self.kept(keep);
-                self.keep(route, editor, text);
+                self.keep(route, editor, kept(keep));
                 Decided::Nothing
             }
             Pressed::Waiting | Pressed::Stale => Decided::Nothing,
@@ -1174,7 +1172,6 @@ impl Model {
         let (kind, target) = (owed.permit.as_ref())
             .map(|permit| (permit.kind(), permit.target()))
             .expect("a drained send holds its permit");
-        let editor = source.editor;
         match kind {
             Kind::Plain | Kind::Canned | Kind::Attached => {
                 return if self.write_permit(shell, owed.take(), (source, route), words, consent) {
@@ -1186,14 +1183,13 @@ impl Model {
             Kind::Pictured => {}
         }
         if self.runs.thread() != target {
-            self.unsent(owed, editor, Some(Text::TurnNotSent));
+            self.unsent(owed, Some(Text::TurnNotSent));
             return Decided::Nothing;
         }
         let taken = super::screen_send::taken(&mut self.compose.screen, screen, &Decision::Now);
         match taken.unwrap_or(Err(Unpictured::Moved)) {
             Ok((ticked, check)) => Decided::Pictured(Covering {
                 visit,
-                source,
                 words,
                 owed,
                 ticked,
@@ -1205,7 +1201,7 @@ impl Model {
                     Unpictured::Working => Text::TypedScreenWorking,
                     Unpictured::Moved => Text::TypedScreenFailed,
                 };
-                self.unsent(owed, editor, Some(text));
+                self.unsent(owed, Some(text));
                 Decided::Nothing
             }
         }
@@ -1735,8 +1731,7 @@ impl Shell {
             Some(Text::HoldFailed) => Some(Text::TurnNotSent),
             Some(_) => Some(Text::TurnBusy),
         };
-        let editor = send.source.editor;
-        self.chat.0.borrow_mut().unsent(send.owed, editor, text);
+        self.chat.0.borrow_mut().unsent(send.owed, text);
     }
 }
 
@@ -1752,7 +1747,6 @@ struct Pressing {
 /// A pictured press custody let go, on its way to its cover. No `Debug`: it carries the words.
 pub(super) struct Covering {
     pub(super) visit: Visit,
-    pub(super) source: Source,
     pub(super) words: String,
     pub(super) owed: OwedPermit,
     pub(super) ticked: Ticked,

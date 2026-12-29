@@ -535,7 +535,6 @@ fn delivery_line(
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
-            RepeatRefusal::NoModel => Text::ChatNoModelTitle,
             RepeatRefusal::Busy => Text::ChatRepeatBusy,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,

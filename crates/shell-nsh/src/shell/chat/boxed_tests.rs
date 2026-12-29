@@ -2,8 +2,8 @@
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
 use kumochi_protocol::message::{
-    AccountView, AppName, ClaudeCodeView, ConnectionsView, ErrorKey, KeyView, LocalModelId,
-    LocalServer, LocalServerState, LocalServerView, LoopbackAddress, UserError,
+    AccountView, AppName, ClaudeCodeView, ConnectionKind, ConnectionsView, ErrorKey, KeyView,
+    LocalModelId, LocalServer, LocalServerState, LocalServerView, LoopbackAddress, UserError,
 };
 use kumochi_shell_core::custody::{
     Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
@@ -1646,6 +1646,117 @@ fn enter_sends_to_a_saved_local_model_whose_list_has_not_come() {
     accounts(&mut chat, KeyView::Missing);
     chat.sent(field, "hello");
     assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+}
+
+/// Saving or removing the only model there is counts at once, in either order its list and its
+/// server come: the press right after goes by it. Mutation: read what is connected before the
+/// event's own facts are kept.
+#[test]
+fn a_press_right_after_a_local_model_is_saved_or_removed_goes_by_it() {
+    let server = |saved: bool| LinkEvent::LocalServer {
+        generation: 1,
+        saved: saved.then(|| LocalServerView {
+            server: LocalServer {
+                address: LoopbackAddress::OLLAMA,
+                model: LocalModelId::new("qwen3:4b").expect("an id"),
+                pictures: false,
+            },
+            state: LocalServerState::Checking,
+        }),
+    };
+    let no_models = || LinkEvent::Data {
+        generation: 1,
+        bytes: 20,
+        message: DataToShell::Models {
+            connection: ConnectionKind::LocalChat,
+            models: Vec::new(),
+            images: None,
+        },
+    };
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    accounts(&mut chat, KeyView::Missing);
+    let _ = chat.shell.apply(server(true));
+    chat.sent(field, "hello");
+    for removed in [[no_models(), server(false)], [server(false), no_models()]] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.shell.apply(server(true));
+        accounts(&mut chat, KeyView::Missing);
+        for event in removed {
+            let _ = chat.shell.apply(event);
+        }
+        let told = chat.boxed(enter(field, "hello"));
+        assert!(
+            matches!(
+                told.as_slice(),
+                [BoxTold::Kept {
+                    text: Text::ChatNoModelTitle,
+                    ..
+                }]
+            ),
+            "{told:?}"
+        );
+    }
+}
+
+/// With no model, a message's repeat and Kumo's note's Carry on say so through Kumo's box, whose
+/// line is read out and shows the card, and send nothing. Mutation: say it on the control.
+#[test]
+fn a_control_pressed_with_no_model_says_so_in_the_box_that_shows() {
+    use kumochi_shell_core::runs::Asking;
+    let says = |told: &[BoxTold]| {
+        assert!(
+            matches!(
+                told,
+                [BoxTold::Kept {
+                    slot: Some(SlotKey::Kumo),
+                    text: Text::ChatNoModelTitle,
+                }]
+            ),
+            "{told:?}"
+        );
+    };
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    accounts(&mut chat, KeyView::Missing);
+    chat.repeat();
+    says(&chat.box_told());
+    assert_eq!(chat.repeats(), []);
+    assert_eq!(chat.shell.chat.runs().asking(EventId(1)), Asking::Idle);
+
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.noted();
+    chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]);
+    accounts(&mut chat, KeyView::Missing);
+    let told = chat.carry_on().1;
+    says(&Vec::from_iter(
+        told.into_iter().map(|Told::Box(told)| told),
+    ));
+    assert_eq!(chat.turns(), []);
+    assert_eq!(chat.note_refused(), None);
+}
+
+/// A repeat refused after the brain was lost stops saying so once it is back. Mutation: clear it
+/// only as the pair is lost.
+#[test]
+fn an_offline_repeats_reason_ends_with_the_reconnect() {
+    use kumochi_shell_core::runs::{Asking, RepeatRefusal};
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    drop(chat.step());
+    chat.repeat();
+    drop(chat.step());
+    let asking = |chat: &Opened| chat.shell.chat.runs().asking(EventId(1));
+    assert_eq!(asking(&chat), Asking::Refused(RepeatRefusal::Offline));
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    drop(chat.step());
+    assert_eq!(asking(&chat), Asking::Idle);
 }
 
 /// The reason a press was kept offline ends as the brain is back, and the words wait for another

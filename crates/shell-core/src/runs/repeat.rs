@@ -12,7 +12,6 @@ use crate::presence::typing::Admission;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RepeatRefusal {
     Offline,
-    NoModel,
     Busy,
     /// A message sent after the click went first.
     Superseded,
@@ -109,17 +108,10 @@ impl Runs {
         }
     }
 
-    /// A model can answer again, so no repeat was refused for want of one.
-    pub fn model_connected(&mut self) {
-        self.repeating.take_if(|r| {
-            matches!(
-                r,
-                Repeating::Refused {
-                    why: RepeatRefusal::NoModel,
-                    ..
-                }
-            )
-        });
+    /// The brain can be reached again, so no repeat says that it couldn't.
+    pub fn reached(&mut self) {
+        let offline = |r: &mut Repeating| matches!(r, Repeating::Refused { why, .. } if *why == RepeatRefusal::Offline);
+        self.repeating.take_if(offline);
     }
 
     /// Drops the asked repeat, as the task question's Not now does.

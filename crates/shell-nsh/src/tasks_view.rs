@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
 use kumochi_shell_core::button::Size as ButtonSize;
-use kumochi_shell_core::custody::SlotKey;
+use kumochi_shell_core::custody::{EditorId, SlotKey};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
@@ -15,6 +15,7 @@ use nsh_core::element::{
     cleanup, computed, each, effect, element_ref, font_scale, provide_context, px,
     request_animation_frame, scroll, signal, stored, text, untracked, use_context, view, when,
 };
+use nsh_core::geometry::Length;
 use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
 use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
@@ -51,8 +52,8 @@ pub(crate) struct TasksState {
     pub(crate) answering: Signal<Option<ThreadId>>,
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
-    /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
-    pub(crate) notice: Signal<Option<(ThreadId, Text, Option<ErrorKey>)>>,
+    /// Why each card's last reply wasn't sent, under that card whether or not its field is open.
+    pub(crate) notices: Signal<Vec<(ThreadId, Text, Option<ErrorKey>)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -70,7 +71,7 @@ impl TasksState {
             search: signal(String::new()),
             answering: signal(None),
             editors,
-            notice: signal(None),
+            notices: signal(Vec::new()),
             asking: signal(None),
             renaming: signal(None),
             name: signal(String::new()),
@@ -99,9 +100,7 @@ impl TasksState {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
         if matches!(cards.list, List::Ready | List::Narrow) {
-            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, ..)| !listed(thread))) {
-                self.notice.set(None);
-            }
+            self.unsay(|(thread, ..)| !listed(*thread));
             let asks = |thread| {
                 (cards.groups.iter()).any(|(group, held)| {
                     *group == Group::NeedsYou && held.iter().any(|card| card.id == thread)
@@ -130,36 +129,44 @@ impl TasksState {
     pub(crate) fn told(self, told: BoxTold) {
         let (to, reason) = match &told {
             BoxTold::Unsent { thread, reason, .. } => (Some(*thread), *reason),
-            _ => (self.answering.get_untracked(), None),
+            BoxTold::Clear { write, .. } => (self.card_of(write.editor), None),
+            BoxTold::Remind { editor, .. } => (self.card_of(*editor), None),
+            _ => (None, None),
         };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
-        let reminds = matches!(told, BoxTold::Remind { .. });
-        if let Some((text, thread)) = self.editors.told(told).zip(to) {
-            self.notice.set(Some((thread, text, reason)));
-        } else if (cleared.is_some() || reminds)
-            && let Some(thread) = to
-        {
-            self.unsay(thread);
+        let text = self.editors.told(told);
+        if let Some(thread) = to {
+            self.unsay(|(on, ..)| *on == thread);
+            if let Some(text) = text {
+                self.notices.update(|all| all.push((thread, text, reason)));
+            }
         }
         if cleared.is_some_and(|editor| self.editors.emptied(editor)) {
             self.answering.set(None);
         }
     }
 
-    /// What `text` told of a kept reply is over.
-    pub(crate) fn over(self, text: Text) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(_, said, _)| said == text)) {
-            self.notice.set(None);
+    /// The task whose reply field `editor` is.
+    fn card_of(self, editor: EditorId) -> Option<ThreadId> {
+        match self.editors.slot(editor)? {
+            SlotKey::Task(thread) => Some(thread),
+            _ => None,
         }
     }
 
-    /// Takes `thread`'s notice away, leaving another card's.
-    fn unsay(self, thread: ThreadId) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
-            self.notice.set(None);
+    /// What `text` told of a kept reply is over.
+    pub(crate) fn over(self, text: Text) {
+        self.unsay(|(_, said, _)| *said == text);
+    }
+
+    /// Takes the notices `gone` picks away, leaving the others.
+    fn unsay(self, gone: impl Fn(&(ThreadId, Text, Option<ErrorKey>)) -> bool) {
+        if self.notices.with_untracked(|all| all.iter().any(&gone)) {
+            self.notices
+                .update(|all| all.retain(|notice| !gone(notice)));
         }
     }
 
@@ -170,7 +177,7 @@ impl TasksState {
             return;
         }
         self.answering.set(Some(thread));
-        self.unsay(thread);
+        self.unsay(|(on, ..)| *on == thread);
     }
 
     /// The tab's number: the brain's count of tasks that need you.
@@ -847,7 +854,9 @@ fn card_view(
         .child(notice)
 }
 
-/// Why `thread`'s last reply wasn't sent, under its card whether or not its field is open.
+/// Why `thread`'s last reply wasn't sent, under its card whether or not its field is open. It is
+/// mounted empty and with no height until then: a reader is told of a text that changes, not of a new
+/// one.
 fn notice_line(
     state: TasksState,
     thread: ThreadId,
@@ -856,17 +865,12 @@ fn notice_line(
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
-        (state.notice).with(|notice| {
-            (notice.filter(|(on, ..)| *on == thread)).map(|(_, text, reason)| (text, reason))
+        state.notices.with(|all| {
+            (all.iter().find(|(on, ..)| *on == thread)).map(|(_, text, reason)| (*text, *reason))
         })
     };
-    when(
-        move || said().is_some(),
-        move || {
-            let strings = Rc::clone(&strings);
-            caption(move || {
-                said().map_or_default(|(text, reason)| kept_line(&strings, text, reason))
-            })
+    let line =
+        caption(move || said().map_or_default(|(text, reason)| kept_line(&strings, text, reason)))
             .pl(px(24.0))
             .accessibility_live_region(|| LiveRegion::Polite)
             .text_color(move || {
@@ -875,9 +879,17 @@ fn notice_line(
                     Face::List => inked(t.destructive, t.foreground, 0.3),
                     Face::Column => t.destructive,
                 }
-            })
-        },
-    )
+            });
+    view()
+        .overflow_hidden()
+        .h(move || {
+            if said().is_some() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(line)
 }
 
 /// The custody editor of `thread`'s reply field, sending what it tells the pump as the card's.
@@ -958,7 +970,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         .bind(
                             text_input(),
                             move || {
-                                state.unsay(thread);
+                                state.unsay(|(on, ..)| *on == thread);
                                 if cards.with_untracked(|c| {
                                     c.asking.as_ref().is_some_and(|q| q.thread == thread)
                                 }) {
@@ -999,7 +1011,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .on_press(press),
+                    // Refused, it hands the focus back to the field, as the box's Send does.
+                    .on_press(move || {
+                        press();
+                        field.focus();
+                    }),
                 ),
         )
         .child(answers(editor, field, press))

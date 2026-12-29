@@ -411,11 +411,12 @@ fn a_sent_press_clears_the_last_refusal() {
     assert_eq!(custody.answered(id, answer), None);
     assert!(field.edited("hello"));
     state.told(Told::Box(BoxTold::Kept {
-        editor,
         slot: Some(slot),
         text: Text::TurnBusy,
     }));
-    assert_eq!(state.refusal.get_untracked(), Some((slot, Text::TurnBusy)));
+    assert_eq!(state.refusals.get_untracked(), [(slot, Text::TurnBusy)]);
+    let other = (SlotKey::Task(ThreadId(4)), Text::TurnBusy);
+    state.refuse(other.0, Some(other.1));
     field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
@@ -438,16 +439,16 @@ fn a_sent_press_clears_the_last_refusal() {
         write,
         sent: "hello".into(),
     }));
-    assert_eq!(state.refusal.get_untracked(), None);
+    assert_eq!(state.refusals.get_untracked(), [other], "only its own");
     assert_eq!(field.draft.get_untracked(), "");
 }
 
-/// Why a press sent nothing shows with the draft it was about, never on another conversation, and
-/// goes everywhere once it is over. Mutations: show the last refusal on any box; clear it with an
-/// edit elsewhere; keep a card's.
+/// Why a press sent nothing shows with the draft it was about, whatever is refused or edited on
+/// another, and goes everywhere once it is over. Mutations: keep one refusal; show
+/// the last on any box; clear another draft's; keep a card's.
 #[test]
 fn a_refusal_stays_with_its_draft_until_it_is_over() {
-    use kumochi_shell_core::custody::{Custody, EditorId};
+    use kumochi_shell_core::custody::Custody;
 
     use crate::platform::shell::chat::boxed::BoxTold;
 
@@ -461,30 +462,43 @@ fn a_refusal_stays_with_its_draft_until_it_is_over() {
             ..Composer::default()
         });
     };
-    let task = ThreadId(4);
+    let refuse = |slot, text| {
+        state.told(Told::Box(BoxTold::Kept {
+            slot: Some(slot),
+            text,
+        }));
+    };
+    let (card, other) = (ThreadId(4), ThreadId(5));
+    let (kumo, task) = (SlotKey::Kumo, SlotKey::Task(card));
     let shown = state
         .box_state(signal(true), BoxEditor::new(state.editors()))
         .refusal;
-    on(SlotKey::Kumo);
-    state.told(Told::Box(BoxTold::Kept {
-        editor: EditorId(1),
-        slot: Some(SlotKey::Kumo),
-        text: Text::TurnOffline,
-    }));
-    state.told(Told::Box(BoxTold::Unsent {
-        thread: task,
-        text: Text::TurnOffline,
-        reason: None,
-    }));
+    on(kumo);
+    refuse(kumo, Text::TurnOffline);
+    for thread in [card, other] {
+        state.told(Told::Box(BoxTold::Unsent {
+            thread,
+            text: Text::TurnOffline,
+            reason: None,
+        }));
+    }
     assert_eq!(shown.get(), Some(Text::TurnOffline));
-    on(SlotKey::Task(task));
+    on(task);
     assert_eq!(shown.get(), None, "the task's draft was never refused");
+    refuse(task, Text::TurnBusy);
+    assert_eq!(shown.get(), Some(Text::TurnBusy));
     state.edited();
-    on(SlotKey::Kumo);
+    assert_eq!(shown.get(), None, "an edit takes its own");
+    refuse(task, Text::TurnOffline);
+    on(kumo);
     assert_eq!(shown.get(), Some(Text::TurnOffline), "back with its draft");
+    assert_eq!(state.tasks.notices.with(Vec::len), 2, "each card's own");
     state.told(Told::Box(BoxTold::Over(Text::TurnOffline)));
-    assert_eq!(shown.get(), None);
-    assert_eq!(state.tasks.notice.get(), None, "the card's goes too");
+    for slot in [kumo, task] {
+        on(slot);
+        assert_eq!(shown.get(), None, "{slot:?}");
+    }
+    assert_eq!(state.tasks.notices.get(), [], "the cards' go too");
 }
 
 /// What a box with the screen ticked shows, as its press carries it.

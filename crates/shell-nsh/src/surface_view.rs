@@ -74,8 +74,8 @@ pub(super) struct ViewState {
     writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
     composer: Signal<Composer>,
-    /// Why the last press sent nothing, and the draft that keeps its words.
-    refusal: Signal<Option<(SlotKey, Text)>>,
+    /// Why each draft's last press sent nothing.
+    refusals: Signal<Vec<(SlotKey, Text)>>,
     tasks: TasksState,
     presses: Stored<Presses>,
 }
@@ -97,15 +97,16 @@ impl ViewState {
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
-            refusal: signal(None),
+            refusals: signal(Vec::new()),
             tasks: TasksState::new(Editors::new()),
         }
     }
 
     #[cfg(test)]
     pub(super) fn fixture_refuses(self, text: Text) {
-        let slot = self.composer.with_untracked(|c| c.slot);
-        self.refusal.set(slot.map(|(slot, _)| (slot, text)));
+        if let Some((slot, _)) = self.composer.with_untracked(|c| c.slot) {
+            self.refuse(slot, Some(text));
+        }
     }
 
     /// Each host's box and each card's reply field, as custody's editors.
@@ -220,46 +221,58 @@ impl ViewState {
 
     /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
+        use chat::boxed::BoxTold;
+
         let Told::Box(told) = told;
-        if let chat::boxed::BoxTold::Over(text) = told {
-            if (self.refusal).with_untracked(|r| r.is_some_and(|(_, said)| said == text)) {
-                self.refusal.set(None);
-            }
+        if let BoxTold::Over(text) = told {
+            self.refusals
+                .update(|all| all.retain(|(_, said)| *said != text));
             return self.tasks.over(text);
         }
-        let slot = match told {
-            chat::boxed::BoxTold::Kept { slot, .. } => slot,
-            _ => None,
-        };
-        // An accepted send takes the last refusal with it, as an edit does, and so does the line
-        // that says whose the words were.
-        let sent = matches!(
-            told,
-            chat::boxed::BoxTold::Clear { .. } | chat::boxed::BoxTold::Remind { .. }
-        );
-        if self.tasks.editors.field(&told) == Field::Card {
+        let editors = self.tasks.editors;
+        if editors.field(&told) == Field::Card {
             return self.tasks.told(told);
         }
-        let refusal = match self.tasks.editors.told(told) {
-            Some(text) => slot.map(|slot| (slot, text)),
-            None if sent => None,
-            None => return,
+        // An accepted send takes its draft's refusal with it, as an edit does, and so does the
+        // line that says whose the words were.
+        let (slot, refusal) = match &told {
+            BoxTold::Kept { slot, text } => (*slot, Some(*text)),
+            BoxTold::Clear { write, .. } => (editors.slot(write.editor), None),
+            BoxTold::Remind { editor, .. } => (editors.slot(*editor), None),
+            _ => (None, None),
         };
-        self.refusal.set(refusal);
+        editors.told(told);
+        if let Some(slot) = slot {
+            self.refuse(slot, refusal);
+        }
     }
 
-    /// Why the shown draft's last press sent nothing. Another conversation's stays with its own.
+    /// Why `slot`'s last press sent nothing, if it did. Other drafts keep theirs.
+    fn refuse(self, slot: SlotKey, why: Option<Text>) {
+        self.refusals.update(|all| {
+            all.retain(|(on, _)| *on != slot);
+            all.extend(why.map(|text| (slot, text)));
+        });
+    }
+
+    fn shown_slot(self) -> Option<SlotKey> {
+        self.composer.with(|c| c.slot.map(|(slot, _)| slot))
+    }
+
+    /// Why the shown draft's last press sent nothing.
     fn refused(self) -> Option<Text> {
-        let shown = self.composer.with(|c| c.slot.map(|(slot, _)| slot));
-        (self.refusal.get())
-            .filter(|(slot, _)| Some(*slot) == shown)
-            .map(|(_, text)| text)
+        let shown = self.shown_slot()?;
+        (self.refusals).with(|all| {
+            all.iter()
+                .find(|(on, _)| *on == shown)
+                .map(|(_, text)| *text)
+        })
     }
 
     /// An edit clears the shown draft's refusal.
     fn edited(self) {
-        if untracked(|| self.refused()).is_some() {
-            self.refusal.set(None);
+        if let Some(slot) = untracked(|| self.refused().and(self.shown_slot())) {
+            self.refuse(slot, None);
         }
     }
 

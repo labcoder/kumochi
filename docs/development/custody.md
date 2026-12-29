@@ -335,15 +335,18 @@ came, since it was made is `Kept(Changed)`, never sent as the other kind. `withd
 field's waiting or asking press when its slot's image comes, goes or changes; a canned press stays.
 
 The line that says why shows only with the draft it was about (`BoxTold::Kept` names its slot), and an
-edit ends it. `Offline` and `NoModel` also end by themselves: the pump takes the line back
-(`BoxTold::Over`) once the pair is back or a model can answer. The words stay, and nothing is sent.
+edit there ends it; each draft keeps its own. `Offline` and `NoModel` also end by themselves: the pump
+takes the line back (`BoxTold::Over`) once the pair is back or a model can answer. The words stay, and
+nothing is sent.
 
 **Canned presses.** Carry on and a repeat send a control's own words, not a field's: `press_canned(slot,
 facts)` decides them with no source, so no `addressed` check (the pump checks the control's own visit),
 and an unsent item or sent words in the slot's field don't hold them. They reach `Offline`, `NoModel`, `Busy`,
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
-again by `resume_canned` with the ticket `heard(Ready)` returns.
+again by `resume_canned` with the ticket `heard(Ready)` returns. A refusal shows on its control, except
+`NoModel`: the box of the conversation that shows the control says it, since that line is read out and
+brings the card with **Open Connections** into view, and the box's draft stays.
 
 **Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
 that were for the local model, so they never follow a changed model to a cloud one by themselves:

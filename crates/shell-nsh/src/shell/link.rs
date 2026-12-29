@@ -170,6 +170,16 @@ impl Shell {
                 self.chat.set_models(self.prefs.model_choices());
                 self.screen_recheck();
             }
+            LinkEvent::LocalServer {
+                generation,
+                ref saved,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_local_server(saved.clone());
+            }
             LinkEvent::VoiceHold {
                 generation,
                 gesture,
@@ -182,8 +192,9 @@ impl Shell {
             } => self.hold_data(generation, message),
             _ => {}
         }
-        // The brain tells of a saved local model before the accounts' states, so it counts from the
-        // first of them, its list still on the way.
+        // Read once every fact this event brought is kept, or a press right after it goes by the last
+        // one's. The brain tells of a saved local model before the accounts' states, so it counts
+        // from the first of them, its list still on the way.
         self.chat.set_connected(
             if self.no_engine()
                 && !self.prefs.saves_local_model()
@@ -422,14 +433,6 @@ impl Shell {
                     Update::Unsolicited
                 };
                 self.receive_settings(generation, view, update);
-                None
-            }
-            LinkEvent::LocalServer { generation, saved } if self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.generation() == generation) =>
-            {
-                self.prefs.set_local_server(saved);
                 None
             }
             LinkEvent::Update { generation, view } if self
