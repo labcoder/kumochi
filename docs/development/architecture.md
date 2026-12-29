@@ -4,8 +4,6 @@ How Kumochi works inside. This page is the map. Each module has its own page und
 
 The [glossary](glossary.md) maps user-facing words to code and protocol terms.
 
-Kumochi is built in slices. Slice 0 is the skeleton: the two processes, their pipes and handshake, and the Job Objects. Sections below describe the whole first release, so some of what they show arrives with later slices.
-
 ## The two processes
 
 Kumochi is a **shell** built on NativeShell and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
@@ -725,13 +723,14 @@ Every tool call from every engine goes through one dispatcher. A Claude Code cal
 | Tool | Effect |
 |---|---|
 | `draw` | Screen |
-| `look`, `get_screenshot`, `search_history`, `read_history` | Read |
-| `new_thread` | Local write |
+| `search_history`, `read_history` | Read |
+| `list_tasks` | Read (Kumo only) |
 | `draft_issue` | Outside write, after confirmation |
 
 ## The pipes
 
-Two owner-only named pipes per connection, with `postcard` frames and caps checked before allocation.
+Each connection has two owner-only named pipes on Windows or two authenticated socket pairs on
+macOS, with `postcard` frames and caps checked before allocation.
 
 | Pipe | Carries |
 |---|---|
@@ -767,14 +766,18 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 ## Rules that protect you
 
 - Kumochi itself sends no telemetry. Network calls are limited to the accounts you set up,
-  model downloads you authorize, and a link preview you ask for by clicking "Load preview" on a
-  link, which fetches only that page's Open Graph title and description from a public http(s)
-  address. During those HTTPS handshakes, including setup, Windows and macOS may fetch
+  model downloads you authorize, the update check and download below, and a link preview you ask
+  for by clicking "Load preview" on a link, which fetches only that page's Open Graph title and
+  description from a public http(s) address. During those HTTPS handshakes, including setup, Windows and macOS may fetch
   missing certificates and trust lists. macOS may also fetch certificate status. An OS trust evaluation admitted
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
+- **Update checks:** a version of Kumochi that updates itself asks Kumochi's update address once
+  a day whether there is a newer version, and downloads it. **Settings → About →
+  Update automatically** switches both off. The versions out today don't update themselves and
+  make no such check. See [Privacy](../user/privacy.md#when-kumochi-goes-online).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.
-- Secrets live only in Windows Credential Manager, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout.
+- Secrets live only in Windows Credential Manager or the macOS Keychain, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout.
 - Prompts, transcripts and screenshots are never logged.
 
 ## Where to read next

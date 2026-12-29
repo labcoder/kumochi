@@ -95,8 +95,8 @@ flowchart LR
 ```
 
 Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The local root is
-`LOCALAPPDATA` in an ordinary release build, a legacy route until cut 8 moves it to the Known
-Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
+`LOCALAPPDATA` in an ordinary Windows release build, not a way to isolate a run, and the
+override pair's local half or the Known Folder in Windows
 Gate and debug builds (see [architecture](architecture.md)). The part folders
 are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
 Setup includes the CPU engine inside `kumochid.exe`. The GPU part's libraries sit in its own
@@ -507,8 +507,8 @@ sequenceDiagram
   the dispatch even if unload already moved its TTS generation, and ends the reply's remaining
   narration with ordered empty finals. Earlier audio and the text reply continue.
   An empty final releases its own picture to authored timing without claiming it was heard.
-  This fences late output but does not interrupt a blocked native call. Both Windows shells
-  prepare `Conducted` when they draw, so conducted output is on.
+  This fences late output but does not interrupt a blocked native call. The shell prepares
+  `Conducted` when it draws on either platform.
 - **Draining.** When the engine finishes, the reply closes. The run ends `done` only once its
   speech is final, so it can sit finished with its speech still playing; see
   [runs.md](runs.md#draining-a-spoken-run).

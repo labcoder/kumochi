@@ -2138,9 +2138,7 @@ impl Runs {
             | DataToShell::Transcript(_)
             | DataToShell::SegmentQueued { .. }
             | DataToShell::SpeechPcm(_) => {
-                // shortcut: Presence consumes v1 frames through Presenter first; B3 removes placeholder routing.
-                // Presence hands the catalog to Settings, so it never reaches here.
-                // shortcut: voice frames are credited and dropped until slice 7's PR 6 plays them.
+                // The presenter, catalog and playback have their own owners before run text.
             }
         }
     }
@@ -2247,7 +2245,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::SceneSnapshotV1 { .. }
         | DataToShell::SceneCutApplied { .. }
         | DataToShell::SceneEnd { .. } => {
-            // shortcut: Presence consumes v1 frames through Presenter first; B3 removes placeholder routing.
+            // The presenter fences scene frames separately from run text.
             None
         }
         DataToShell::Models { .. }

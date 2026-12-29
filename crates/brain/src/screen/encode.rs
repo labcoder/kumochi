@@ -31,7 +31,10 @@ pub(crate) struct CaptureTransform {
     pub(crate) crop: Option<PhysicalRect>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "A6 consumes image transforms"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only tests convert points between image spaces")
+)]
 impl CaptureTransform {
     /// Rounds to the nearest physical pixel; half pixels round away from zero.
     #[expect(
@@ -92,10 +95,16 @@ impl CaptureTransform {
 pub(crate) struct Encoded {
     pub(crate) jpeg: Zeroizing<Vec<u8>>,
     pub(crate) size: [u32; 2],
-    #[cfg_attr(not(test), expect(dead_code, reason = "A6 checks image capture ids"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests check the encoded capture ID")
+    )]
     pub(crate) capture: CaptureId,
     pub(crate) generation: u32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "A6 reports mask completeness"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests check the encoded mask completeness")
+    )]
     pub(crate) completeness: Completeness,
     pub(crate) transform: CaptureTransform,
 }
@@ -114,7 +123,10 @@ impl std::fmt::Debug for Encoded {
 ///
 /// # Errors
 /// `TooLarge` over [`JPEG_CAP`]; a content-free numeric fault if JPEG encoding fails.
-#[cfg_attr(not(test), expect(dead_code, reason = "A6 stages the overview"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "production callers use explicit caps or ink")
+)]
 pub(crate) fn overview(frame: &SanitizedFrame<'_>) -> Result<Encoded, Failure> {
     overview_within(frame, JPEG_CAP)
 }
@@ -140,7 +152,10 @@ pub(crate) fn overview_inked(
 ///
 /// # Errors
 /// `Invalid` for an empty intersection; a numeric fault if JPEG encoding fails.
-#[cfg_attr(not(test), expect(dead_code, reason = "A6 stages the focus crop"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "production callers do not request focus crops")
+)]
 pub(crate) fn crop(frame: &SanitizedFrame<'_>, region: PhysicalRect) -> Result<Encoded, Failure> {
     let (meta, _) = frame.image();
     let region = crop_rect(region, meta.display).ok_or(Refusal::Invalid)?;

@@ -76,8 +76,7 @@ pub(crate) struct Watchdog {
 
 /// How long the drawings wait for the dock and the host to agree on a new scale before they're
 /// refused.
-// shortcut: a margin over a display change's dock pass and host reopen, neither measured; measure
-// both before drawings are switched on (OSC-1359).
+// shortcut: an unmeasured margin for a display change's dock pass and host reopen; tune from both timings.
 const SCALE_WAIT: Duration = Duration::from_secs(2);
 
 /// Whether a build draws: its platform wires the drawing stage, and that stage `hosts` live
@@ -96,8 +95,7 @@ pub(crate) fn draws(report: Roles, hosts: bool, replay: StartMode) -> bool {
 /// stage never has more unsettled than, and the pump's waker. The queue never waits, locks or
 /// allocates, and an event it can't take comes back; closing it ends posts, and the pump hears the
 /// end once it has taken what was queued.
-// shortcut: waking a waiting pump runs NativeShell's task waker, which takes its own locks; measure
-// the stage's post through that wake before drawings are switched on (OSC-1359).
+// The queue doesn't lock, but NativeShell's task waker can when it wakes a waiting pump.
 struct Route {
     queue: ConcurrentQueue<Event>,
     waker: AtomicWaker,

@@ -312,7 +312,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             reason,
             cut,
         })),
-        // shortcut: B2a admits holds and consumes focus hints and exclusion lease changes.
+        // The hold handler sees these first; only controls it leaves unhandled reach this arm.
         message @ (ControlToBrain::HoldRecognized { .. }
         | ControlToBrain::VoiceHoldRecognized { .. }
         | ControlToBrain::TaskHoldRecognized { .. }
@@ -367,7 +367,6 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             tracing::debug!(op = message.op(), "github or issue control ignored");
             None
         }
-        // shortcut: nothing answers Connection or Warm until A1, C2 and C5b build them.
         ControlToBrain::Pong
         | ControlToBrain::Hello(_)
         | ControlToBrain::QueuedHello(_)

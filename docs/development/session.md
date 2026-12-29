@@ -3,9 +3,8 @@
 On the Mac, the shell starts the brain as its child and the two talk over two inherited socket
 pairs: a control leg and a data leg. `crates/session` is the portable core of that connection:
 both roles' handshake and binding state machines, and the record sealer and opener that carry
-today's frames. It does no I/O. The Mac brain's record stream below does that over tokio, but
-nothing in the product calls it yet. Windows keeps its pipes and capability check and doesn't link
-the crate.
+today's frames. It does no I/O. The Mac brain's record stream below does that over tokio.
+Windows keeps its pipes and capability check and doesn't link the crate.
 
 ## Protocol
 
@@ -132,12 +131,12 @@ What this crate does about its own buffers, under the exception's conditions:
 That limits how long these buffers hold their bytes. It doesn't remove copies the compiler or the
 library made.
 
-## The brain's record stream (dormant)
+## The brain's record stream
 
 `crates/brain/src/platform/unix/stream.rs` moves one leg's records over tokio I/O. It takes the
 `Sealer` and `Opener` the handshake already advanced, so application nonces carry on from the table
 above. The four adapters of a pair share one `watch` cell, the pair cell that
-`runtime::terminal::Terminal` reads. Nothing creates a pair or a cell outside tests yet.
+`runtime::terminal::Terminal` reads.
 
 - `RecordReader` implements `AsyncRead`, so the existing frame readers (`ipc::read`,
   `ipc::read_sized`) work on it unchanged. It holds at most one record: its ciphertext while it
