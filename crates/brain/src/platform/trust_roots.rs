@@ -10,7 +10,7 @@ use rustls::pki_types::CertificateDer;
 use tokio_rustls::TlsConnector;
 
 #[cfg(target_os = "macos")]
-#[path = "macos/tls_boundary/mod.rs"]
+#[path = "tls_boundary/mod.rs"]
 mod mac_tls;
 
 #[cfg(target_os = "macos")]
