@@ -66,6 +66,18 @@ pub fn activate(hwnd: HWND) -> Result<Option<Foreground>, WindowError> {
     if unsafe { SendInput(&[focus_input()], size) } != 1 {
         tracing::debug!("the focus input was refused");
     }
+    request_from(hwnd, previous)
+}
+
+/// Requests the foreground without sending input, as a second launch must.
+///
+/// # Errors
+/// [`WindowError::Activate`] when Windows keeps the current foreground.
+pub fn request(hwnd: HWND) -> Result<Option<Foreground>, WindowError> {
+    request_from(hwnd, foreground())
+}
+
+fn request_from(hwnd: HWND, previous: HWND) -> Result<Option<Foreground>, WindowError> {
     // SAFETY: `hwnd` is this process's window; one that has gone is only refused.
     if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
         return Err(WindowError::Activate);

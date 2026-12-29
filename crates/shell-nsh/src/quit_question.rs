@@ -66,6 +66,11 @@ impl QuitQuestion {
         })
     }
 
+    pub(super) fn pending(&self) -> impl Fn() -> bool + 'static + use<> {
+        let status = self.status;
+        move || status.get_untracked().is_some()
+    }
+
     pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
             Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),

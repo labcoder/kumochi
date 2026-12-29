@@ -383,7 +383,13 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), settings, Rc::clone(&popout));
+        let show = app_shower(
+            root,
+            natives.clone(),
+            settings,
+            Rc::clone(&popout),
+            quit_question.pending(),
+        );
         hear_quits(asker(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
@@ -732,15 +738,22 @@ fn app_shower(
     natives: Sender<NativeEvent>,
     settings: Settings,
     popout: Rc<popout::Popout>,
+    question: impl Fn() -> bool + 'static,
 ) -> impl Fn(Screen) {
     let screen = settings.screen;
     let app = signal(None::<Rc<AppWindow>>);
-    Os::watch_normal_windows(move || {
-        [
-            app.get().and_then(|app| app.switchable()),
-            popout.switchable(),
-        ]
-    });
+    let again = natives.clone();
+    let quitting = Rc::clone(&popout.quitting);
+    Os::watch_normal_windows(
+        move || {
+            [
+                app.get().and_then(|app| app.switchable()),
+                popout.switchable(),
+            ]
+        },
+        move || quitting.get() || question(),
+        move || drop(again.try_send(NativeEvent::ReopenApp)),
+    );
     let tried = Cell::new(0_u64);
     move |next: Screen| {
         let (page, id) = (next.page, next.window);

@@ -2887,6 +2887,69 @@ fn a_left_open_window_waits_for_welcome() {
 }
 
 #[test]
+fn reopening_the_app_twice_before_settings_opens_one_panel_unless_quitting() {
+    let now = Instant::now();
+    for quitting in [false, true] {
+        let (mut shell, _) = placed(LinkHandle::detached(), now);
+        shell.native(NativeEvent::ReopenApp, now);
+        shell.native(NativeEvent::ReopenApp, now);
+        assert_eq!(owed(&mut shell), Vec::<String>::new());
+        shell.apply(LinkEvent::Connected(session(1)));
+        if quitting {
+            shell.link.begin_quit();
+        }
+        shell.apply(settings_at(1, DockPosition::Center));
+        let asks = owed(&mut shell);
+        if quitting {
+            assert_eq!(asks, Vec::<String>::new());
+        } else {
+            assert_eq!(asks, ["Reopen { opening: 1, position: Center }"]);
+        }
+        shell.native(NativeEvent::ReopenApp, now);
+        assert_eq!(owed(&mut shell), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn reopening_before_placement_waits_for_the_dock_once() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    shell.native(answered(&bind), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let place = place_and_shows(&mut shell).0.expect("place");
+    shell.native(NativeEvent::ReopenApp, now);
+    assert_eq!(owed(&mut shell), Vec::<String>::new());
+    shell.native(answered(&place), now);
+    assert_eq!(
+        owed(&mut shell),
+        ["Reopen { opening: 1, position: Center }"]
+    );
+}
+
+#[test]
+fn reopening_during_reconnect_neither_changes_a_tray_open_nor_replays_after_close() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    profile(&mut shell, 1);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.owed.clear();
+    shell.native(NativeEvent::ReopenApp, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Escape(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(owed(&mut shell), Vec::<String>::new());
+}
+
+#[test]
 fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     let now = Instant::now();
     let mut absent = Shell::new(LinkHandle::detached());

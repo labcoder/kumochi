@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
-use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::{LinkState, Session};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
@@ -43,13 +43,26 @@ fn window_ask(
     })
 }
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Surface,
+    Reopen,
+}
+
 fn typing_ask(
     ask: Ask,
     opening: u64,
     position: Position,
-    lease: Option<super::ShortcutLease>,
+    shortcut: Option<(u64, super::ShortcutLease)>,
     session: Option<&Session>,
+    origin: Origin,
 ) -> Option<TypingAsk> {
+    if matches!(origin, Origin::Reopen) {
+        return Some(TypingAsk::Reopen { opening, position });
+    }
+    let lease = shortcut
+        .filter(|(id, _)| *id == opening)
+        .map(|(_, lease)| lease);
     Some(if ask.from == Asker::BackToDock {
         TypingAsk::Back {
             opening,
@@ -607,6 +620,9 @@ impl Shell {
     /// done. Every native event and every settings view asks again, so whichever comes last opens
     /// it; a quit, a window action, its own open included, or a panel the user opens ends it.
     pub(super) fn reopen_window(&mut self, now: Instant) {
+        if self.reopen_app {
+            self.open_again(now);
+        }
         let profile = !self.quitting_or_restarting() && self.profile_open();
         let ready = profile
             && self.prefs.view().is_some_and(|view| view.onboarded)
@@ -626,6 +642,31 @@ impl Shell {
         }
     }
 
+    fn open_again(&mut self, now: Instant) {
+        if self.quitting_or_restarting()
+            || self.inert()
+            || self.page != Page::Hidden
+            || self.linked == LinkState::Reconnecting
+            || self.tray.quit_action() != super::tray::QuitAction::Quit
+        {
+            self.reopen_app = false;
+            return;
+        }
+        if self.link_stopped() {
+            self.show_stopped(now);
+        } else if !self.profile_open() {
+            return;
+        } else if self.prefs.view().is_some_and(|view| !view.onboarded) {
+            self.onboarding_run = kumochi_shell_core::onboarding::ThisRun::Owed;
+            self.sync_welcome(now);
+        } else if matches!(self.placing.shown(), Shown::At(_)) {
+            self.dispatch_surface(Event::TrayOpen, now, None, Origin::Reopen);
+        } else {
+            return;
+        }
+        self.reopen_app = false;
+    }
+
     /// A double tap while Kumo sits where he was dropped asks for a new task from there.
     fn seated_or_not(&self, event: Event) -> Event {
         match event {
@@ -639,6 +680,25 @@ impl Shell {
         event: Event,
         now: Instant,
         lease: Option<super::ShortcutLease>,
+    ) {
+        if moves_host(event)
+            || matches!(
+                event,
+                Event::Window(_, WindowReport::Closed)
+                    | Event::Panel(_, PanelReport::Dismissed | PanelReport::Left(Front::Other))
+            )
+        {
+            self.reopen_app = false;
+        }
+        self.dispatch_surface(event, now, lease, Origin::Surface);
+    }
+
+    fn dispatch_surface(
+        &mut self,
+        event: Event,
+        now: Instant,
+        lease: Option<super::ShortcutLease>,
+        origin: Origin,
     ) {
         let event = self.seated_or_not(event);
         let asks_for_chat = asks_for_chat(event);
@@ -685,12 +745,15 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    let lease = peek
-                        .shortcut
-                        .filter(|(id, _)| *id == opening)
-                        .map(|(_, lease)| lease);
-                    panel_open = typing_ask(ask, opening, position, lease, self.session.as_ref())
-                        .map(|ask| (ask, self.owed.len()));
+                    let typing = typing_ask(
+                        ask,
+                        opening,
+                        position,
+                        peek.shortcut,
+                        self.session.as_ref(),
+                        origin,
+                    );
+                    panel_open = typing.map(|ask| (ask, self.owed.len()));
                     continue;
                 }
                 Effect::HidePanel { opening, restore } => {

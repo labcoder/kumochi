@@ -344,6 +344,10 @@ impl Shell {
                 self.surface(SurfaceEvent::DoubleTap, now);
                 None
             }
+            NativeEvent::ReopenApp => {
+                self.reopen_app = true;
+                None
+            }
             NativeEvent::ReopenWindow => {
                 if let Some(peek) = &mut self.peek
                     && peek.reopen == Reopen::Asked

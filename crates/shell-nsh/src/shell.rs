@@ -305,6 +305,7 @@ pub(crate) struct Shell {
     /// The app window's page.
     page: Page,
     onboarding_run: ThisRun,
+    reopen_app: bool,
     welcome_finish: welcome::FinishOffer,
     welcome_name_advance: NameAdvance,
     /// Settings › Models' picker, while it's open, and the host and view it was opened from.
@@ -424,6 +425,7 @@ impl Shell {
             chat,
             page: Page::Hidden,
             onboarding_run: ThisRun::Owed,
+            reopen_app: false,
             welcome_finish: welcome::FinishOffer::Idle,
             welcome_name_advance: NameAdvance::default(),
             settings_picker: None,

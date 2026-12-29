@@ -208,6 +208,7 @@ pub(crate) enum NativeEvent {
     TaskbarRefreshed(TaskbarAttempt, TaskbarRefresh),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    ReopenApp,
     /// The last run left the window open and this start brings it back, once it can open.
     ReopenWindow,
     /// A press in the app window.
@@ -326,6 +327,7 @@ impl fmt::Debug for NativeEvent {
             Self::Taskbar(..) => "Taskbar",
             Self::TaskbarRefreshed(..) => "TaskbarRefreshed",
             Self::OpenTyping => "OpenTyping",
+            Self::ReopenApp => "ReopenApp",
             Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
@@ -551,7 +553,14 @@ pub(crate) enum WindowAsk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TypingAsk {
     /// Open against the dock placed at `position`, then take the foreground once.
-    Open { opening: u64, position: Position },
+    Open {
+        opening: u64,
+        position: Position,
+    },
+    Reopen {
+        opening: u64,
+        position: Position,
+    },
     OpenShortcut {
         opening: u64,
         position: Position,
@@ -569,7 +578,10 @@ pub(crate) enum TypingAsk {
         shortcut: Option<PairedLease>,
     },
     /// Hide, giving the foreground back first only for `restore`.
-    Hide { opening: u64, restore: bool },
+    Hide {
+        opening: u64,
+        restore: bool,
+    },
 }
 
 /// A request for the UI thread, with its deadline when it asks for something new.

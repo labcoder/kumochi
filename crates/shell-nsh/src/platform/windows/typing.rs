@@ -139,6 +139,11 @@ impl crate::platform::Panels for super::Windows {
             .map(|event| (event, ComposerFocus::Request))
     }
 
+    fn show_reopened(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        serving::show(opening, focus::request, focus::foreground)
+            .map(|event| (event, ComposerFocus::Request))
+    }
+
     fn confirm_field(opening: u64, _field: Option<NodeId>) -> bool {
         serving::confirm_field(opening)
     }

@@ -408,6 +408,21 @@ from the root's mount, while the link is still starting.
 **One lock and one log.** It uses `SHELL_LOCK` and `SHELL_LOG`. For the same edition, data folder and
 session, once start-up succeeds, only one shell runs: a second one exits 0.
 
+**Open again.** On Windows a plain launch finding the lock held signals one auto-reset event
+(`Local\` plus this edition's lock name and `-open`). The lock holder creates it for this
+logon SID only and never adopts an existing event. No arguments or paths cross. The caller
+asks Windows to allow foreground activation and exits without waiting, even if the first shell
+is stuck or hasn't created the event yet. No input is synthesized for this open. Flagged launches
+never signal; a plain launch from sign-in, Setup or crash recovery racing another start can.
+
+The event waits for the listener; the shell combines requests while waiting for settings and
+dock placement. On Mac, `on_reopen` restores a normal window as above or sends the same request
+when there isn't one. Keep an open Welcome on its page, resume unfinished setup at the saved
+step after Finish later, otherwise follow **Open Kumochi**. A new surface action or a lost
+connection cancels a waiting request. Ignore requests during Quit or its question, including
+Restart to update. As with tray Open, changing a Windows Settings pop-out to Chat dismisses
+an unconfirmed **Delete everything**; it can't confirm it. Restoring a Mac window keeps its page.
+
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
 `quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
 the link is now a way to quit. A repeated or out-of-range value, or an unrecognized argument, is refused

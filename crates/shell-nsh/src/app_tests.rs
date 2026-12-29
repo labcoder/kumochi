@@ -29,6 +29,7 @@ mod mac_switcher {
     thread_local! {
         static POLICIES: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
         static REFUSE: Cell<u8> = const { Cell::new(0) };
+        static OPEN_APP: Cell<bool> = const { Cell::new(false) };
     }
 
     fn applied(core: &mut Core<TextEngine>) -> Vec<Policy> {
@@ -61,7 +62,7 @@ mod mac_switcher {
                 },
                 Rc::default(),
             );
-            let show = app_shower(root, natives, settings, Rc::clone(&popout));
+            let show = app_shower(root, natives, settings, Rc::clone(&popout), || false);
             show(Screen {
                 page: Page::Welcome(Welcome::Greeting),
                 window: 1,
@@ -69,6 +70,9 @@ mod mac_switcher {
             });
             spawn(async move {
                 while let Ok(event) = reports.recv().await {
+                    if matches!(event, NativeEvent::ReopenApp) {
+                        OPEN_APP.set(true);
+                    }
                     if matches!(event, NativeEvent::Erase(Press::Close { window: 1 })) {
                         show(Screen::default());
                         break;
@@ -158,6 +162,14 @@ mod mac_switcher {
         assert!(reopen(&mut core).is_empty(), "neither window has arrived");
         assert_eq!(applied(&mut core), [Policy::Accessory]);
         (core, welcome, popout)
+    }
+
+    #[test]
+    fn a_dock_reopen_without_a_normal_window_asks_the_shell_to_open() {
+        OPEN_APP.set(false);
+        let (mut core, _, _) = mounted();
+        core.run_component_tasks();
+        assert!(OPEN_APP.take());
     }
 
     #[test]
@@ -4434,7 +4446,7 @@ impl Component for Shower {
             },
             Rc::default(),
         );
-        let show = app_shower(root, natives, settings, popout);
+        let show = app_shower(root, natives, settings, popout, || false);
         spawn(async move {
             while let Ok(screen) = screens.recv().await {
                 show(screen);

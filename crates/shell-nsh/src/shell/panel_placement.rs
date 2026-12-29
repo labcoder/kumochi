@@ -34,6 +34,7 @@ impl Shell {
     pub(super) fn place_panel_before_open(&mut self, ask: TypingAsk, at: usize, now: Instant) {
         let (opening, position) = match &ask {
             TypingAsk::Open { opening, position }
+            | TypingAsk::Reopen { opening, position }
             | TypingAsk::Back {
                 opening, position, ..
             }
