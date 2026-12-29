@@ -526,7 +526,6 @@ impl Shell {
         }
         let (control, stops) = self.control_or_warning(now);
         let local = self.chat.runs().answering_locally().map(str::to_owned);
-        let line = self.answer_line();
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -541,7 +540,7 @@ impl Shell {
         )
         .answered_by(local.as_deref())
         .answer(self.hold.answered.as_ref())
-        .glance_line(self.peek_notice(line), line)
+        .glance_line(self.peek_notice(), self.answer_line())
         .escape(control, self.escape_held(now))
         .stops(stops.as_deref())
         .on(self.peek.as_ref());

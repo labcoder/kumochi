@@ -203,13 +203,16 @@ impl Shell {
     }
 
     /// The peek's two-line notice: why the live hold's screen was left out, else a drawing's.
-    /// Last, and only while the answer has no `line` of its own, why the screen was left out of
+    /// Last, and only while the answer has no line of its own, why the screen was left out of
     /// the hold that answer is to.
-    pub(super) fn peek_notice(&self, line: Option<Text>) -> Option<Text> {
+    pub(super) fn peek_notice(&self) -> Option<Text> {
         // shortcut: this one is too long for the card even at 100% text, and nothing sends it now.
         // Give it shorter words here if a worker ever does.
         let fits = |why: &Text| *why != Text::ScreenNotIncludedUnreadable;
-        let kept = || self.answer_reason().filter(|_| line.is_none());
+        let kept = || {
+            self.answer_reason()
+                .filter(|_| self.answer_line().is_none())
+        };
         (self.chat.runs().hold_screen_text().filter(fits))
             .or_else(|| self.peek_drawing_notice())
             .or_else(|| kept().map(|(_, why)| why).filter(fits))

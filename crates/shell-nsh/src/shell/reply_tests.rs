@@ -474,7 +474,7 @@ fn a_kept_screen_reason_gives_way_to_what_went_wrong_with_the_answer() {
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
         under_a_kept_reason(|shell| answer(shell, Phase::Interrupted)),
-        under_a_kept_reason(|shell| end(shell)),
+        under_a_kept_reason(end),
     ];
     assert_eq!(seen, ["The answer broke off.", "", ""]);
 }
