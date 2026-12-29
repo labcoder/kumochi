@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 
 use self::drawing::{Drawing, ViewRead};
 pub(crate) use self::drawing::{DrawingIo, Ordered};
-use super::super::DRAIN;
 use super::super::conductor::{Assignment, Binding};
+use super::super::{DRAIN, PlaybackFailure};
 use super::backend::{self, Power, Reply, Request};
 use super::receipts::Receipts;
 use super::timeline::{Anchor, Engine, Observation, Opened, Phase, Tail};
@@ -490,6 +490,7 @@ impl Worker {
         self.engine
             .active_deadline(now)
             .into_iter()
+            .chain(self.engine.recovery_deadline().filter(|&at| at > now))
             .chain(self.drawing.as_ref().and_then(Drawing::deadline))
             .chain(
                 self.physical
@@ -607,8 +608,22 @@ impl Worker {
         if self.retired_route != retired {
             self.update_drawing(now);
         }
+        self.report_failure(port, now);
         self.finish_narration()?;
         Ok(false)
+    }
+
+    fn report_failure(&self, port: &Port, now: Duration) {
+        if self.engine.progress.virtual_since.is_none() || port.stopping() {
+            return;
+        }
+        if let Some(deadline) = self.engine.recovery_deadline() {
+            if self.virtual_route || self.route_closed || now >= deadline {
+                self.speech.failed(PlaybackFailure::Interrupted);
+            }
+        } else {
+            self.speech.failed(PlaybackFailure::Unavailable);
+        }
     }
 
     fn backend_reply(&mut self, now: Duration) {
@@ -664,6 +679,7 @@ impl Worker {
                     if ok {
                         route.power = play;
                     } else {
+                        tracing::warn!(kind = "power", "speech playback failed");
                         self.recover(now);
                         if play == Power::Playing
                             && let Some(route) = &mut self.physical
@@ -686,6 +702,9 @@ impl Worker {
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
+                if !self.route_closed {
+                    tracing::warn!(kind = "backend disconnected", "speech playback failed");
+                }
                 self.route_closed = true;
                 if let Some(Request::Open(generation, _)) = self.job.take() {
                     self.engine.opened(generation, Opened::Unavailable, now);
@@ -703,7 +722,8 @@ impl Worker {
             return;
         }
         match route.transport.take_event() {
-            Some(OutputEvent::Lost | OutputEvent::Rerouted) => {
+            Some(kind @ (OutputEvent::Lost | OutputEvent::Rerouted)) => {
+                tracing::warn!(?kind, "speech playback failed");
                 self.recover(now);
                 return;
             }
@@ -711,6 +731,7 @@ impl Worker {
             None => {}
         }
         if route.transport.control().overflowed() {
+            tracing::warn!(kind = "presentation overflow", "speech playback failed");
             self.recover(now);
             return;
         }
@@ -727,6 +748,7 @@ impl Worker {
                 continue;
             }
             let Some(at) = report.at else {
+                tracing::warn!(kind = "missing playback time", "speech playback failed");
                 self.recover(now);
                 return;
             };
@@ -772,6 +794,7 @@ impl Worker {
             && (resuming || observed == callbacks)
         {
             if at <= now {
+                tracing::warn!(kind = "stall", resuming, "speech playback failed");
                 self.recover(now);
             }
         } else {
@@ -804,9 +827,7 @@ impl Worker {
     }
 
     fn apply_stop(&mut self, port: &Port, give: &mut impl FnMut(Credit), now: Duration) {
-        if !self.engine.queue.stopped
-            && (port.stop.load(Ordering::Acquire) || port.closed.load(Ordering::Acquire))
-        {
+        if !self.engine.queue.stopped && port.stopping() {
             self.stop(now, &mut |credit| port.credit(credit, give));
         }
     }
@@ -871,10 +892,11 @@ impl Worker {
                 }
                 Err(OutputError::Full) => break,
                 Err(
-                    OutputError::Unavailable
+                    kind @ (OutputError::Unavailable
                     | OutputError::Unsupported
-                    | OutputError::PacketTooLarge,
+                    | OutputError::PacketTooLarge),
                 ) => {
+                    tracing::warn!(?kind, "speech playback failed");
                     self.recover(now);
                     break;
                 }
@@ -987,6 +1009,10 @@ impl Drop for Port {
 }
 
 impl Port {
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire)
+    }
+
     fn credit(&self, credit: Credit, give: &mut impl FnMut(Credit)) {
         self.busy.store(false, Ordering::Release);
         give(credit);

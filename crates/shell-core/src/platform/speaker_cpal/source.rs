@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{RunId, SegmentId};
 
-use super::{SOURCE_RATE, frame_time};
+use super::{Control, Producer, SOURCE_RATE, frame_time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Source {
@@ -26,6 +26,41 @@ impl Presented {
             && previous.source.generation == self.source.generation
             && previous.source.segment == self.source.segment
             && previous.through == self.first
+    }
+}
+
+pub(super) struct Presentations {
+    queue: Producer<Presented>,
+    last: Option<(Duration, Duration)>,
+}
+
+impl Presentations {
+    pub(super) fn new(queue: Producer<Presented>) -> Self {
+        Self { queue, last: None }
+    }
+
+    pub(super) fn has_room(&self) -> bool {
+        self.queue.has_room()
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        control: &Control,
+        start: Option<Duration>,
+        report: Option<Presented>,
+    ) {
+        let Some(mut report) = report else { return };
+        if let (Some(start), Some(end)) = (start, &mut report.at) {
+            if let Some((previous, until)) = self.last
+                && start >= previous
+            {
+                *end = (*end).max(until);
+            }
+            self.last = Some((start, *end));
+        }
+        if self.queue.push(report).is_err() {
+            control.overflow();
+        }
     }
 }
 

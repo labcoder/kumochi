@@ -144,6 +144,43 @@ fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
 }
 
 #[test]
+fn a_missed_reply_is_told_once_in_its_chat_but_a_stopped_reply_is_not() {
+    use kumochi_shell_core::speaker::PlaybackFailure;
+
+    for (reason, line) in [
+        (
+            PlaybackFailure::Interrupted,
+            "Couldn't play this reply aloud.",
+        ),
+        (
+            PlaybackFailure::Unavailable,
+            "Spoken replies need an available audio output.",
+        ),
+    ] {
+        let mut opened = chat_open();
+        opened.shell.apply(run_state(1, 7, Phase::Answering));
+        let pair = opened.shell.session.clone().unwrap();
+        let _publish = pair.speak_for_tests(RunId(7));
+        let before = opened.step().0;
+        pair.fail_playback_for_tests(reason);
+        opened.shell.apply(run_state(1, 7, Phase::Done));
+        let after = opened.step().0;
+        let words =
+            crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+        assert_eq!(words.iter().filter(|word| word.as_str() == line).count(), 1);
+        pair.fail_playback_for_tests(reason);
+        assert_eq!(opened.step().0, None);
+        opened.shell.apply(run_state(1, 8, Phase::Answering));
+        assert_eq!(opened.step().0.unwrap().reply_notice, None);
+        let _next = pair.speak_for_tests(RunId(8));
+        let stop = opened.stop_press();
+        opened.ask(stop);
+        pair.fail_playback_for_tests(reason);
+        assert_eq!(opened.step().0.unwrap().reply_notice, None);
+    }
+}
+
+#[test]
 fn a_finished_turn_whose_draws_were_all_refused_shows_one_chat_notice() {
     const LINE: &str = "No drawing came back.";
     let mut opened = chat_open();
@@ -189,10 +226,7 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
         }
         opened.shell.apply(run_state(1, 7, Phase::Done));
         let composer = opened.step().0.expect("the box gets the failure");
-        assert_eq!(
-            composer.drawing_notice,
-            Some(Text::DrawingReplacementFailed)
-        );
+        assert_eq!(composer.reply_notice, Some(Text::DrawingReplacementFailed));
         assert_eq!(
             opened.shell.peek_drawing_notice(),
             Some(Text::DrawingReplacementFailed)
@@ -201,7 +235,7 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
         opened
             .shell
             .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
-        assert_eq!(opened.step().0.expect("the next turn").drawing_notice, None);
+        assert_eq!(opened.step().0.expect("the next turn").reply_notice, None);
         for key in keys {
             opened.shell.apply(notice(7, key));
         }
@@ -296,14 +330,14 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
         .shell
         .apply(accepted_turn(1, 9, RunOrigin::Typed { turn: 2 }));
     let composer = opened.step().0.expect("the accepted turn updates the box");
-    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(composer.reply_notice, None);
     assert_eq!(opened.shell.peek_drawing_notice(), None);
     opened.shell.apply(notice(1, 1, 7));
     assert_eq!(opened.shell.peek_drawing_notice(), None, "no old duplicate");
     opened.shell.apply(LinkEvent::Connected(session(2)));
     opened.shell.apply(settings_at(2, DockPosition::Center));
     opened.shell.apply(notice(1, 1, 7));
-    assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
+    assert_eq!(opened.step().0.and_then(|shown| shown.reply_notice), None);
 }
 
 #[test]
@@ -374,7 +408,7 @@ fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
         },
     ));
     let composer = opened.step().0.expect("the accepted hold updates the box");
-    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(composer.reply_notice, None);
     assert_eq!(opened.shell.peek_drawing_notice(), None);
 }
 
@@ -627,7 +661,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             held_for: None,
             held_pictured: false,
             given_back: None,
-            drawing_notice: None,
+            reply_notice: None,
             image: image_checking(),
             app: None,
             screen: None,
@@ -1091,7 +1125,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             held_for: None,
             held_pictured: false,
             given_back: None,
-            drawing_notice: None,
+            reply_notice: None,
             image: image_checking(),
             app: None,
             screen: None,
@@ -1150,7 +1184,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         held_for: None,
         held_pictured: false,
         given_back: None,
-        drawing_notice: None,
+        reply_notice: None,
         image: None,
         app: Some(kumochi_protocol::message::AppName::new(MARK).expect("a name")),
         screen: None,

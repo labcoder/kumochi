@@ -405,6 +405,87 @@ fn stop_without_callback_timing_latches_unknown_not_quiet() {
 }
 
 #[test]
+fn remote_audio_keeps_source_deadlines_in_order_while_playback_starts_repeat() {
+    use std::time::Duration;
+
+    use kumochi_protocol::message::{RunId, SegmentId};
+
+    use super::Source;
+
+    for starts in [
+        [
+            0, 8602, 10598, 12620, 14593, 11597, 12614, 13620, 14645, 15621,
+        ],
+        [0, 3174, 5141, 7159, 9142, 6145, 7177, 8138, 9088, 10152],
+        [0, 3271, 5259, 7129, 9263, 6240, 7266, 8140, 9289, 10235],
+    ] {
+        for first in [0, 1] {
+            let (mut submit, mut playback) = pair(44_100, 2);
+            let mut start = Duration::ZERO;
+            let mut last = Duration::ZERO;
+            let mut through = 0;
+            for (i, raw) in starts.into_iter().enumerate() {
+                if i == first {
+                    for at in (0..2880).step_by(480) {
+                        let source = Source {
+                            run: RunId(1),
+                            generation: 1,
+                            segment: SegmentId(0),
+                            at,
+                        };
+                        submit
+                            .packet_for(&[123; 480], PacketKind::More, Some(source))
+                            .unwrap();
+                    }
+                }
+                start = start.max(Duration::from_micros(raw * 10));
+                let frames = if i == 0 { 970 } else { 441 };
+                playback.fill_at(&mut [0.0; 1940][..frames * 2], Some(start));
+                while let Some(span) = submit.observed.pop() {
+                    assert_eq!(span.first, through);
+                    through = span.through;
+                    let end = span.at.unwrap();
+                    assert!(end >= last, "{starts:?}, first {first}, callback {i}");
+                    last = end;
+                }
+            }
+            assert_eq!(through, if first == 0 { 2687 } else { 2160 });
+            assert!(last > start && last < start + Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn an_overlapping_copy_waits_for_its_predecessor_but_a_clock_reset_stays_visible() {
+    use std::time::Duration;
+
+    use kumochi_protocol::message::{RunId, SegmentId};
+
+    use super::Source;
+
+    let (mut submit, mut playback) = pair(SOURCE_RATE, 1);
+    let source = Source {
+        run: RunId(1),
+        generation: 1,
+        segment: SegmentId(0),
+        at: 0,
+    };
+    submit
+        .packet_for(&[123; 480], PacketKind::End, Some(source))
+        .unwrap();
+    for (start, frames, due) in [(20, 241, 30), (25, 1, 30), (24, 1, 24)] {
+        playback.fill_at(
+            &mut [0.0; 241][..frames],
+            Some(Duration::from_millis(start)),
+        );
+        assert_eq!(
+            submit.observed.pop().unwrap().at,
+            Some(Duration::from_millis(due))
+        );
+    }
+}
+
+#[test]
 fn callback_source_spans_follow_rendered_frames_not_converter_intake() {
     use std::time::Duration;
 

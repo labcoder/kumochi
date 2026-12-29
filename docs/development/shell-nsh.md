@@ -3055,6 +3055,9 @@ answer), or with `TYPED_SCREEN` off.
   the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.
+  The same chat line reports a reply that couldn't play aloud, once for the matching answer
+  and conversation, if no drawing notice takes precedence. An unavailable output keeps its
+  own wording. A muted reply, voice preview or requested stop doesn't produce this notice.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an

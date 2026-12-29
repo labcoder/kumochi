@@ -62,6 +62,14 @@ The sink accepts or refuses each report in order. Refusal keeps the accepted pre
 closes ingress, and stops the owner, which signals report failure once. It attempts
 no more reports and makes no quiet claim.
 
+On both WASAPI and Core Audio, cpal makes predicted buffer **starts** nondecreasing.
+Starts can repeat as a device catches up. The final frame that completes a source sample
+can then fall earlier than the previous one, even by just one frame at 44.1 kHz.
+For overlapping predictions with ordered starts, the callback keeps each report no earlier
+than the last reported frame. It adds no time to that floor. Several contiguous reports
+can therefore come due together. The drawing handoff and text pace use the same reports;
+Stop counts only those already due. A backwards clock isn't given a grace period.
+
 Only contiguous, generation-matched observations on a live route can extend the heard
 prefix. Loss keeps the last settled prefix; delivery time cannot prove pending estimates.
 The handed-off uncertain interval is consumed as unheard, leaving app-only PCM queued.
@@ -153,6 +161,14 @@ the run, in four `u64` words: a bit says that segment completed with no presenta
 any route, because it had no audio, was discarded, or its route went away. The timeline marks a
 segment presented before it consumes its first sample, so any observed part, however small,
 prevents the bit from being set. A later segment's speech never clears an earlier segment's bit.
+The worker also publishes the first playback failure for this run (`Session::playback_failure`)
+when source samples retire without an output. A lost handoff stays unheard but isn't a failure
+notice, even if it was the end of the reply. Virtual playback during recovery counts only if
+the replacement is unavailable or recovery stalls through the retry interval. A successful
+reopen clears that pending gap, not the unheard history. Intentionally discarded steps and
+Stop don't count. The worker logs the failure kind, including the size in nanoseconds
+of a backwards presentation it rejects, never the sound or words.
+
 The worker packs the high-water marks and flags into one atomic, and the four `unspoken` words
 into atomics of their own, beside the speech
 evidence after each step. It wakes the output owner's changes channel when any of them changed, a
