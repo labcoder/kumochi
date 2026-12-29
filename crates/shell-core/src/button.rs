@@ -12,12 +12,6 @@ impl Rgba {
     /// Nothing drawn.
     pub const CLEAR: Self = Self(0);
 
-    /// True if it draws nothing.
-    #[must_use]
-    pub const fn is_clear(self) -> bool {
-        self.0.to_be_bytes()[3] == 0
-    }
-
     /// The same colour with no alpha: what a fade to nothing ends on.
     #[must_use]
     pub const fn faded(self) -> Self {

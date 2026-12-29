@@ -1,44 +1,5 @@
 # Keyboard input and Esc
 
-## Overlay pointer ownership
-
-The presenter's `OverlayOwner` holds the rules for a drawing that takes the pointer. Nothing in the app
-registers a region or enters the selecting mode yet, so only its tests run them. Regions are
-physical screen rectangles by `RegionId`. Register/remove effects must be applied before the next input event.
-A pull would take a `DragLease` on press, then return it through its terminal event. An orbit, a drag lease and a selection cannot own the pointer together.
-
-```mermaid
-stateDiagram-v2
-    [*] --> PassThrough
-    PassThrough --> Regions: register rectangle
-    Regions --> PassThrough: remove last rectangle
-    PassThrough --> Selecting: select live GestureId
-    Regions --> Selecting: select live GestureId
-    Selecting --> PassThrough: ending / previous PassThrough or no regions remain
-    Selecting --> Regions: ending / previous Regions with current registrations
-```
-
-Selection entry is two-phase. Apply orbit cancellation and Kumo's `Preempted` ending first,
-then disable regions, raise the selection surface and take capture without activation.
-Only after those effects return does `selected` start its separate `DragOwner`, with an input
-stamp newer than the old capture loss. A failed raise/capture is fed back as `Err(())`:
-it restores the previous mode, emits `Failed`, and never emits `SelectionStarted`.
-
-Release, Esc, `GestureCancel`, brain loss, capture loss, window destruction, display change
-and `HoldEnded` each restore once. Restoration uses today's registry, not a saved copy;
-an empty registry restores PassThrough. A stale terminal event cannot end another gesture.
-`HoldEnded` covers key-up and the 120-second hold clock: a rectangle at least 4×4 physical
-pixels completes as a region; anything smaller cancels. B3a's low-level hook supplies Esc and
-swallows it only while Selecting is live. B3a/B3b will produce selection entry; B0 sends no hold.
-
-Native configuration always restacks, because placing or showing a presence window lifts it to
-the top of the topmost band. It skips only the style changes when the mode and registry match the
-last successful apply. That cache records what was last applied, not the windows' real state.
-Binding changes invalidate it, and a failed partial apply invalidates it so restoration retries.
-Restore errors don't drop selection notifications or Kumo's capture-loss/reconcile bridge:
-all effects run, then the first error is reported. New bindings prune dead native handles and
-skip duplicates within their layer.
-
 The shell recognizes one live shortcut: the saved custom chord, or else the platform's default,
 left Ctrl plus left Alt on Windows and left Control plus left Command on a Mac. Windows reads it
 with Raw Input and no low-level keyboard hook, the Mac with a listen-only event tap, so the keys

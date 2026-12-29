@@ -19,20 +19,6 @@ pub enum Refusal {
     Layout,
 }
 
-impl Refusal {
-    /// A gate run's diagnostic line for this refusal; it names no key.
-    pub fn line(self) -> &'static str {
-        match self {
-            Self::Unread => "rearm refused check=unread",
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::Chord => "rearm refused check=chord",
-            #[cfg(windows)]
-            Self::Foreground => "rearm refused check=foreground",
-            Self::Layout => "rearm refused check=layout",
-        }
-    }
-}
-
 #[cfg(not(windows))]
 #[cfg(any(test, feature = "test-support"))]
 pub use super::unsupported::detached_layout;

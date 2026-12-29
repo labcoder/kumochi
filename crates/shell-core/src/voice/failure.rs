@@ -3,7 +3,6 @@
 /// Where a held speech input failed or was refused, for its log line.
 #[derive(Debug)]
 pub enum FailureStage {
-    Input,
     Inhibit,
     Admission,
     CaptureStart,
@@ -17,7 +16,6 @@ pub enum FailureStage {
 /// Why it did, where the stage alone doesn't say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureReason {
-    GestureUnavailable,
     DismissPanels,
     CancelDrain,
     RecognitionSend,

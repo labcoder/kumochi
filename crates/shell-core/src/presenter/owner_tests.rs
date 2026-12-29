@@ -9,7 +9,7 @@ use kumochi_scene::display::TextMeasure;
 
 use super::{
     Port, ack_paint, completed, draw_changed, draw_changed_at, end_scene_connection,
-    forget_scene_connection, frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog,
+    forget_scene_connection, frame_at, overdue, scene_effects_at, stop_run, watchdog,
     watchdog_fired,
 };
 use crate::escape::stop_drawing;
@@ -48,7 +48,6 @@ struct Fake {
     armed: Option<Instant>,
     refuse_narration: bool,
     retries: usize,
-    repaints: bool,
     runs: Result<(), &'static str>,
     overdue: bool,
     refuse_control: bool,
@@ -65,7 +64,6 @@ impl Fake {
             armed: None,
             refuse_narration: false,
             retries: 0,
-            repaints: false,
             runs: Ok(()),
             overdue: false,
             refuse_control: false,
@@ -161,10 +159,6 @@ impl Port for Fake {
     fn sync(&mut self, _: Sample) -> Result<(), &'static str> {
         self.log.push(Event::Synced);
         Ok(())
-    }
-
-    fn repaint_line(&mut self) -> bool {
-        self.repaints
     }
 
     fn arm_frame(&mut self) -> bool {
@@ -484,17 +478,6 @@ fn esc_before_the_first_begin_cancels_the_late_step_and_allows_the_next_run() {
     );
     presenter.advance(GENERATION, now).expect("advance");
     assert!(presenter.sample_at(now).expect("sample").0.visible);
-}
-
-#[test]
-fn a_line_that_only_repaints_draws_nothing() {
-    let mut fake = Fake::new(presenter());
-    fake.repaints = true;
-    line_changed(&mut fake);
-    assert_eq!(fake.log, []);
-    fake.repaints = false;
-    line_changed(&mut fake);
-    assert_eq!(fake.count(&Event::Synced), 1);
 }
 
 #[test]

@@ -143,44 +143,11 @@ pub struct Lead {
     pub retry: bool,
 }
 
-/// How the shell's models follow a link state, read after its [`Lead`] applied.
-#[derive(PartialEq, Eq)]
-pub enum Models<'a, S> {
-    /// Connected to this pair: runs, presenter and histories meet it.
-    Up(&'a S),
-    /// Down: every model disconnects, and GitHub shows which way.
-    Down(GitHub),
-}
-
-impl<S> fmt::Debug for Models<'_, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Up(_) => f.write_str("Up"),
-            Self::Down(github) => f.debug_tuple("Down").field(github).finish(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GitHub {
-    Connecting,
-    Disconnected,
-}
-
 impl LinkState {
     pub fn lead(self) -> Lead {
         Lead {
             clears_refusal: self == Self::Connected,
             retry: matches!(self, Self::Failed | Self::StoreFull | Self::Busy),
-        }
-    }
-
-    /// Only a connected link's pair brings the models up.
-    pub fn models<S>(self, session: Option<&S>) -> Models<'_, S> {
-        match session.filter(|_| self == Self::Connected) {
-            Some(session) => Models::Up(session),
-            None if self == Self::Connecting => Models::Down(GitHub::Connecting),
-            None => Models::Down(GitHub::Disconnected),
         }
     }
 }
@@ -235,23 +202,6 @@ pub fn registered(
         Registration::Named(disposition) => presenter
             .has_held_frames()
             .then(|| presenter.registered(generation, run, disposition, Instant::now())),
-    }
-}
-
-/// The credit a current pair's removed or replaced scenes free in the runs.
-pub fn removed_scenes(
-    runs: &mut Runs,
-    current: Option<u64>,
-    generation: u64,
-    frame: &DataToShell,
-) -> u32 {
-    match frame {
-        DataToShell::ScenesRemoved { scenes } | DataToShell::ScenesReplaced { scenes, .. }
-            if current == Some(generation) =>
-        {
-            runs.remove_scenes(scenes)
-        }
-        _ => 0,
     }
 }
 
@@ -461,16 +411,15 @@ mod tests {
     };
 
     use super::{
-        GitHub, Lead, Models, Offered, RunStop, STOP_TRIES, Sent, SpeakerStops, Told, focus,
-        scene_disposition, settles,
+        Lead, Offered, RunStop, STOP_TRIES, Sent, SpeakerStops, Told, focus, scene_disposition,
+        settles,
     };
     use crate::link::output::Denied;
     use crate::link::{LinkEvent, LinkState};
     use crate::runs::{Applied, Registration, RunDisposition, Runs};
 
     #[test]
-    fn a_link_state_leads_and_brings_the_models_up_only_on_a_connected_pair() {
-        let pair = 1_u64;
+    fn a_connected_link_clears_the_refusal_and_only_a_failed_one_offers_retry() {
         assert_eq!(
             LinkState::Connected.lead(),
             Lead {
@@ -499,28 +448,6 @@ mod tests {
                     clears_refusal: false,
                     retry: false
                 },
-                "{state:?}"
-            );
-        }
-        assert_eq!(LinkState::Connected.models(Some(&pair)), Models::Up(&pair));
-        assert_eq!(
-            LinkState::Connected.models(None::<&u64>),
-            Models::Down(GitHub::Disconnected)
-        );
-        assert_eq!(
-            LinkState::Connecting.models(Some(&pair)),
-            Models::Down(GitHub::Connecting)
-        );
-        for state in [
-            LinkState::Reconnecting,
-            LinkState::Failed,
-            LinkState::OutputUnavailable,
-            LinkState::StoreFull,
-            LinkState::Busy,
-        ] {
-            assert_eq!(
-                state.models(Some(&pair)),
-                Models::Down(GitHub::Disconnected),
                 "{state:?}"
             );
         }
@@ -617,8 +544,7 @@ mod tests {
         stops.push(marker, RUN, Told::SpeakerOnly);
         let retry = stops.offered(Err(Denied::Busy), no_audio);
         let end = Offered::End(&marker);
-        let up = LinkState::Connected.models(Some(&marker));
-        for output in [format!("{retry:?}"), format!("{end:?}"), format!("{up:?}")] {
+        for output in [format!("{retry:?}"), format!("{end:?}")] {
             assert!(!output.contains(marker));
             assert!(!output.contains(&format!("{:?}", marker.as_bytes())));
         }

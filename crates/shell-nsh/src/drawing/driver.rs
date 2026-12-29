@@ -326,10 +326,6 @@ impl Port for Driver<'_> {
         Ok(())
     }
 
-    fn repaint_line(&mut self) -> bool {
-        false
-    }
-
     /// One tick at the stage's next refresh; false once the painter is closed.
     fn arm_frame(&mut self) -> bool {
         self.drawings.painter.want_tick();

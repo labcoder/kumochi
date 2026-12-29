@@ -41,7 +41,7 @@ pub enum Event<P = [f32; 2]> {
     Up { button: Button, at: P },
     /// `Escape::CancelPull`.
     Escape,
-    /// The overlay input authority takes the pointer for selection.
+    /// Another pointer mode takes over.
     Preempt,
     /// The native bridge's `CaptureLost`: stamped `seq` in the UI thread's input sequence when
     /// it was emitted, with the button whose release caused it, or `None` for a loss from outside.

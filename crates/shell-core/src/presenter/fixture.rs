@@ -6,8 +6,8 @@ use std::{
 };
 
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, GestureId, MAX_VISIBLE_SCENES, RunId, SceneDescriptorV1,
-    SceneFailure, SceneHeader, SceneId, SceneSnapshotChunk,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, RunId, SceneDescriptorV1, SceneFailure,
+    SceneHeader, SceneId, SceneSnapshotChunk,
 };
 use kumochi_scene::{
     Record, SceneEvent, SceneView, Step, StopCut,
@@ -22,9 +22,7 @@ use kumochi_scene::{
 
 use super::{
     AdmitJob, Broken, Effect, Frames, PrepareJob, Presenter, RecoveryJob, Sample, SceneCache,
-    Stage,
-    overlay_input::{self, OverlayOwner, RegionId},
-    window::ConsumedStep,
+    Stage, window::ConsumedStep,
 };
 
 pub const GENERATION: u64 = 1;
@@ -765,16 +763,6 @@ pub fn painted(frames: &Frames, scene: SceneId) -> Option<(u64, u32)> {
     frames
         .painted(scene)
         .map(|painted| (painted.epoch, painted.bound))
-}
-
-/// Starts the selection for `gesture`.
-pub fn select(owner: &mut OverlayOwner, gesture: GestureId) -> Vec<overlay_input::Effect> {
-    owner.select(gesture)
-}
-
-/// The region `id` names.
-pub fn region(id: u64) -> RegionId {
-    RegionId(id)
 }
 
 /// A consumed step, held so that dropping it returns its bytes.

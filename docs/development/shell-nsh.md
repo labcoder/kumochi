@@ -1469,7 +1469,7 @@ flowchart LR
   when the cursor read actually completed. It hands the painter the timed line
   (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
-  it runs, so `repaint_line` has nothing to do. The frozen clock records when the key handler
+  it runs. The frozen clock records when the key handler
   heard key-up. The two-refresh-interval receipt budget starts then, even if the pump handles a
   queued tick before the End event. Recognition shares a fresh release cell with the stage's sampler.
   Before queuing End, the keys publish that instant, not the event time used to recognize the

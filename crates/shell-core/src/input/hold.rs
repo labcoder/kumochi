@@ -11,7 +11,6 @@ use crate::platform::microphone::{CollectionGate, Generation, MicError};
 pub enum InputStage {
     Native,
     Gesture,
-    Delivery,
 }
 
 #[derive(Debug)]
@@ -27,16 +26,12 @@ pub enum InputReason {
     DeadlineOverdue,
     RawInputRead,
     CallbackMissing,
-    ClockUnavailable,
     ChordStarted,
     ChordSuppressed,
     HoldRecognized,
     Paused,
     Interrupted,
     Reset,
-    Deferred,
-    OwnerGone,
-    QueueClosed,
 }
 
 /// Which event reached the hold threshold.

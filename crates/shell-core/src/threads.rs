@@ -276,8 +276,6 @@ pub struct Threads {
     pub deleting: Vec<ThreadId>,
     /// Every delete slot is held, so no other thread can be deleted yet.
     pub deletes_full: bool,
-    /// The last delete answered that nothing changed; cleared by the next confirm.
-    pub delete_failed: bool,
     /// The open conversation's one line that isn't stored; see [`Self::screen_sees`].
     screen_note: Option<ScreenNote>,
     /// The note for what the default model last did with a hold's picture; none until it has
@@ -301,7 +299,6 @@ pub struct Threads {
     event_pending: Option<Pending>,
     list_needed: Option<Read>,
     event_needed: Option<Read>,
-    deferred_search: Option<u64>,
     cached: HashMap<ThreadId, ThreadRow>,
     /// Threads whose row was read on this connection.
     fresh: HashSet<ThreadId>,
@@ -845,7 +842,6 @@ impl Threads {
         if let Some(window) = &mut self.window {
             *window = HistoryWindow::default();
         }
-        self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
         self.forget_tasks();
@@ -854,7 +850,6 @@ impl Threads {
     pub fn refresh(&mut self) {
         self.restart_tasks();
         self.reread.clear();
-        self.deferred_search = None;
         self.list_revision = self.list_revision.wrapping_add(1);
         self.list_needed = self.search_error.is_none().then_some(Read::First);
     }
@@ -891,18 +886,6 @@ impl Threads {
         self.listed = false;
         self.forget_tasks();
         self.refresh();
-    }
-
-    pub fn defer_search(&mut self, words: &str) -> u64 {
-        self.search(words);
-        self.deferred_search = Some(self.list_revision);
-        self.list_revision
-    }
-
-    pub fn finish_search(&mut self, revision: u64) {
-        if self.deferred_search == Some(revision) {
-            self.deferred_search = None;
-        }
     }
 
     pub fn select(&mut self, thread: Option<ThreadId>) {
@@ -1193,11 +1176,7 @@ impl Threads {
 
     fn list_request(&mut self) -> Option<DataToBrain> {
         // A search too long to send claims no slot: nothing would answer it.
-        if self.list_pending.is_some()
-            || self.deferred_search.is_some()
-            || self.search_error.is_some()
-            || self.tasks_held()
-        {
+        if self.list_pending.is_some() || self.search_error.is_some() || self.tasks_held() {
             return None;
         }
         let renamed = self.reread.front().copied();
