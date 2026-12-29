@@ -645,10 +645,11 @@ pub(crate) use trust_roots::OFFLINE_ROOT;
 pub(crate) use trust_roots::client_tls_from_roots;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use trust_roots::trust_roots;
-pub use trust_roots::{NativeStream, TrustRoots, TrustRootsError};
 pub(crate) use trust_roots::{
-    NativeTlsError, TrustDiagnostics, connect_native_tls, native_client_tls, native_http_builder,
+    LookupError, NativeTlsError, TrustDiagnostics, connect_native_tls, native_client_tls,
+    native_http_builder,
 };
+pub use trust_roots::{NativeStream, TrustRoots, TrustRootsError};
 #[cfg(windows)]
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 

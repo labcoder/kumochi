@@ -1182,6 +1182,43 @@ async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     );
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn a_download_failure_names_the_step_and_byte_count_without_the_url_or_body() {
+    for (reply, expected) in [
+        (
+            format!("HTTP/1.1 503 {SENTINEL}\r\nContent-Length: 0\r\n\r\n"),
+            "step=Http bytes=0 status=503",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc".to_owned(),
+            "step=Body bytes=3 status=200",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc".to_owned(),
+            "step=Body bytes=3 status=200",
+        ),
+    ] {
+        let captured = Captured::default();
+        let _capture = captured.install();
+        let server = Server::start(vec![
+            Reply::redirect(&format!("/file?signed={SENTINEL}")),
+            Reply::raw(&reply),
+        ]);
+        let (_scratch, downloader) = server.downloader();
+        assert_eq!(fetch(&downloader).await.0, Err(DownloadError::Transport));
+        let text = captured.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("voice download stopped"))
+            .expect("download warning");
+        assert!(line.contains(expected));
+        for private in [SENTINEL, "127.0.0.1", "abc"] {
+            assert!(!line.contains(private));
+        }
+    }
+}
+
 #[tokio::test]
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
@@ -1501,6 +1538,8 @@ async fn cancellation_during_prefix_rehash_and_closed_cancel_channel() {
               `cargo test -p kumochi-brain --lib voice::download::tests::stalled_body_times_out_at_exactly_thirty_seconds`"
 )]
 async fn stalled_body_times_out_at_exactly_thirty_seconds() {
+    let captured = Captured::default();
+    let _capture = captured.install();
     let spinner = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
@@ -1545,6 +1584,7 @@ async fn stalled_body_times_out_at_exactly_thirty_seconds() {
         b"abc",
         "timeout keeps prefix"
     );
+    assert!(captured.text().contains("step=Timeout bytes=3 status=200"));
 }
 
 #[tokio::test(start_paused = true)]

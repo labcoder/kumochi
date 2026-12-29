@@ -182,6 +182,11 @@ bytes already on disk are hashed, and `Downloading` from the first request. A ph
 are coalesced to at most four updates a second, so a part that's already whole never shows
 `Downloading`. Tests use only injected loopback TLS fixtures.
 
+The download warning records the failing step, the file bytes received (including any
+retained prefix), and the HTTP status when there is one. Lookup and TLS failures are
+identified by error type, not by searching error messages. No URL, address, certificate,
+server text or response body is logged.
+
 ### The natives archive
 
 The GPU part's fetch first checks the twenty published libraries in place, each against its pinned
