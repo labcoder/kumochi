@@ -862,9 +862,22 @@ async fn handshake(
     case: Peer,
     version: &'static rustls::SupportedProtocolVersion,
 ) -> Result<(), rustls::Error> {
-    let _shared = SHARED_BOUNDARY.lock().await;
     let (root, server) = fixture(case, version);
-    let config = fixture_config((!matches!(case, Peer::UnknownIssuer)).then_some(root));
+    connect_peer(
+        name,
+        (!matches!(case, Peer::UnknownIssuer)).then_some(root),
+        server,
+    )
+    .await
+}
+
+async fn connect_peer(
+    name: &'static str,
+    root: Option<CertificateDer<'_>>,
+    server: rustls::ServerConfig,
+) -> Result<(), rustls::Error> {
+    let _shared = SHARED_BOUNDARY.lock().await;
+    let config = fixture_config(root);
     let (client, peer) = tokio::io::duplex(16 * 1024);
     let peer = tokio::spawn(async move {
         tokio_rustls::TlsAcceptor::from(Arc::new(server))
@@ -897,6 +910,10 @@ async fn handshake(
     drop(result);
     Ok(())
 }
+
+#[cfg(windows)]
+#[path = "../windows/tls_tests.rs"]
+mod windows;
 
 #[tokio::test]
 async fn tls_requires_the_leaf_name_native_chain_and_handshake_key() {

@@ -193,7 +193,7 @@ test-support = []
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["test-util"] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
 kumochi-storage = { path = "../storage", features = ["test-support"] }
 yasna = { version = "0.6", features = ["time"] }
 
@@ -209,4 +209,4 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-kumochi-storage = { path = "../storage", features = ["test-support"] }
+x509-parser = "0.18"

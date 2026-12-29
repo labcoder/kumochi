@@ -497,8 +497,10 @@ at each full handshake. Neither uses a fallback bundle or accepts an unverified 
 On Windows, `platform/windows/tls.rs` gives `CertGetCertificateChain` the peer's certificates
 in a temporary memory store, not as trust anchors. The current user's chain engine applies
 machine and user trust, dates, server authentication and explicit distrust (including
-Disallowed). The SSL server policy must also pass for the requested host. Unlike a snapshot
-of ROOT, this lets Windows obtain a missing trusted root on the first connection.
+Disallowed). Windows policy can allow older certificate signatures or short keys under a
+private root the machine trusts. The SSL server policy must also pass for the requested host;
+after rustls checks the name, Windows gets it without the final DNS dot. Unlike a snapshot
+of ROOT, the chain engine can obtain a missing trusted root on the first connection.
 
 Windows may retrieve trust lists and roots from Microsoft or a configured distribution point,
 and missing issuers from addresses in the chain. A root request can name its thumbprint, not
@@ -558,8 +560,10 @@ The caller and workers enforce cancellation and the earliest enclosing request d
 The Mac caps connection setup at ten seconds. Windows keeps each caller's connection timeout. An admitted
 job keeps the reactor alive and holds its worker through an in-flight DNS lookup. A stopped
 owner can't admit a lookup or native check, but can't retract one already admitted.
-A late answer never authorizes a connection. Windows gets up to ten seconds of the remaining time for URL
-retrieval, not a hard limit on how long the OS call itself can occupy a worker.
+A late answer never authorizes a connection. Kumochi sets `dwUrlRetrievalTimeout` to the
+remaining time, capped at ten seconds. Microsoft documents this as a timeout for revocation
+checks, which use only cached and stapled answers here. Windows sets its own limits on issuer
+and root retrieval, so the OS call can occupy a worker longer.
 
 On Windows all four workers may check trust concurrently. A fifth connection waits for a
 worker within its original deadline and can be cancelled. Windows keeps its existing idle

@@ -1,4 +1,4 @@
-//! Account HTTP: manual OS roots, HTTPS only, no redirects or proxies, and bounded bodies.
+//! Account HTTP: system trust, HTTPS only, no redirects or proxies, and bounded bodies.
 
 #[cfg(test)]
 mod tests;
