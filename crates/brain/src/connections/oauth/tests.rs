@@ -722,7 +722,7 @@ fn callback_pages_are_localized_nonreflecting_and_not_cached() {
         (
             spanish,
             callback::Page::Failed,
-            "El inicio de sesión falló. Vuelve a la app y empieza a iniciar sesión otra vez.",
+            "El inicio de sesión falló. Regresa a la app y vuelve a iniciar sesión.",
         ),
     ] {
         let response = callback::response(callback::pages_for(header), page);
