@@ -564,8 +564,8 @@ Function un.ShowBox
   Call un.ShowPage
   ; Five lines, in Spanish, down to the folder's label.
   !insertmacro PlaceControl $Page 1006 28 176 524 80
-  !insertmacro PlaceControl $Page 1029 28 260 106 16
-  !insertmacro PlaceControl $Page 1000 136 256 416 24
+  !insertmacro PlaceControl $Page 1029 28 260 136 16
+  !insertmacro PlaceControl $Page 1000 166 256 386 24
   !insertmacro Colour $Page 1029 000000 ${CREAM}
   StrCpy $6 "$(DeleteData)"
   !insertmacro AddBox 299
