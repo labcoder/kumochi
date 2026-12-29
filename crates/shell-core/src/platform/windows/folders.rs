@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use kumochi_protocol::constants;
 use kumochi_storage::{Today, local_app_data};
 
+use crate::instance::SessionLockError;
 use crate::link::{Refusal, RefusedFolder};
 use crate::platform::ProfileFolder;
 
@@ -30,6 +31,21 @@ fn profile_folder_in(root: &Path) -> Option<ProfileFolder> {
     let folder = root.join(constants::DATA_DIR);
     let held = kumochi_storage::existing_product_folder(&folder).ok()?;
     Some(ProfileFolder::new(folder, held))
+}
+
+/// Admits this edition's product folder at `folder`, the shell's first write, so it's owner-only
+/// from its creation. One that is a link, or that others may change, is named: the brain never
+/// starts to say so, and nothing is written under it.
+pub(crate) fn admit_data_dir(folder: &Path) -> Result<(), SessionLockError> {
+    use kumochi_storage::Untrusted;
+
+    kumochi_storage::product_folder(folder).map_err(|check| match check {
+        Untrusted::Io | Untrusted::Missing => SessionLockError::DataDirectory,
+        Untrusted::Reparse | Untrusted::Unsafe => SessionLockError::Folder(RefusedFolder {
+            path: folder.display().to_string(),
+            link: check == Untrusted::Reparse,
+        }),
+    })
 }
 
 /// `refusal` with the folder to name for it, as [`crate::platform::named_refusal`] says.
@@ -157,5 +173,50 @@ mod tests {
                 plain
             ]
         );
+    }
+
+    /// The shell's own data folder is named when it's a link or when others may change it, and
+    /// nothing is made in it; a missing one is made, and a place that can't be reached names
+    /// nothing (OSC-2132: the shell ended without a word). Mutations: answer `DataDirectory`
+    /// for a refused folder; call the junction no link; name a folder that couldn't be made.
+    #[test]
+    fn the_shells_own_refused_data_folder_is_named() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos();
+        let root = local_app_data(Today::Environment)
+            .expect("local application data")
+            .join(format!("admit-data-dir-{}-{nanos}", std::process::id()));
+        let [fresh, shared, link, file] =
+            ["fresh", "shared", "link", "file"].map(|name| root.join(name));
+        std::fs::create_dir_all(&shared).expect("a folder others may add files to");
+        kumochi_storage::set_dacl(&shared, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;;0x2;;;WD)")
+        });
+        std::fs::create_dir(&link).expect("the junction's folder");
+        kumochi_storage::set_junction(&link, &shared).expect("a junction for a data folder");
+        std::fs::write(&file, []).expect("a file where a folder would go");
+        let answers =
+            [&fresh, &shared, &link, &file.join("below")].map(|folder| admit_data_dir(folder));
+        let made = (
+            fresh.is_dir(),
+            std::fs::read_dir(&shared).expect("listed").count(),
+        );
+        std::fs::remove_dir(&link).expect("remove the junction");
+        std::fs::remove_dir_all(&root).expect("remove the fixture root");
+        let named = |answer: &Result<(), SessionLockError>, path: &Path, link| {
+            let path = path.display().to_string();
+            matches!(answer, Err(SessionLockError::Folder(folder)) if *folder == RefusedFolder { path, link })
+        };
+        assert!(answers[0].is_ok(), "a missing folder is made");
+        assert!(named(&answers[1], &shared, false), "{:?}", answers[1]);
+        assert!(named(&answers[2], &link, true), "{:?}", answers[2]);
+        assert!(
+            matches!(answers[3], Err(SessionLockError::DataDirectory)),
+            "{:?}",
+            answers[3]
+        );
+        assert_eq!(made, (true, 0), "only the missing folder is made");
     }
 }

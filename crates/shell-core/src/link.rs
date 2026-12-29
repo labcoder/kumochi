@@ -935,6 +935,18 @@ pub struct RefusedFolder {
     pub link: bool,
 }
 
+impl RefusedFolder {
+    /// The line that names it: the link that can't be used, or the folder to fix.
+    #[must_use]
+    pub const fn text(&self) -> crate::strings::Text {
+        if self.link {
+            crate::strings::Text::PeekFailedFolderLink
+        } else {
+            crate::strings::Text::PeekFailedFolderRights
+        }
+    }
+}
+
 /// Without the path.
 impl std::fmt::Debug for RefusedFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
