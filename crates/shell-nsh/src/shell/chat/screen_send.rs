@@ -82,6 +82,9 @@ pub(crate) struct ScreenShown {
     pub(crate) included: Option<ScreenCheck>,
     /// The screen this conversation's message included was dropped.
     pub(crate) gone: Option<Text>,
+    /// The system refused the last screenshot: the button says so and a press still ticks it,
+    /// since only a send finds out whether one goes now.
+    pub(crate) refused: bool,
 }
 
 /// What a pictured press pointed at. No `Debug`: it carries where the pointer was.
@@ -149,36 +152,6 @@ impl ScreenSend {
 }
 
 impl Model {
-    /// What the box shows of the screen while its settled context offers `offered`.
-    pub(super) fn screen_shown(
-        &self,
-        offered: Option<Result<ScreenCheck, ScreenWhy>>,
-    ) -> Option<ScreenShown> {
-        let slot = self.compose.boxes.custody.box_slot();
-        let image = self.compose.imaged(slot);
-        offered.map(|offer| ScreenShown {
-            offer: offer.and_then(|check| {
-                if image {
-                    let several =
-                        slot.is_some_and(|slot| self.compose.attached.shown(slot).len() > 1);
-                    Err(if several {
-                        ScreenWhy::Images
-                    } else {
-                        ScreenWhy::Image
-                    })
-                } else {
-                    Ok(check)
-                }
-            }),
-            included: self.compose.included(),
-            gone: slot
-                .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
-                .then_some(Text::TypedScreenRemoved),
-        })
-    }
-}
-
-impl Model {
     /// The words of a pictured send the person stopped came home: once they are the untouched draft
     /// again its check is back with them and nothing is said, as Esc before the write leaves both.
     /// Words that wait behind Restore, or beside an image or a check ticked elsewhere, lose it and
@@ -206,6 +179,35 @@ impl Model {
 }
 
 impl Shell {
+    /// What `m`'s box shows of the screen while its settled context offers `offered`.
+    pub(super) fn screen_shown(
+        &self,
+        m: &Model,
+        offered: Option<Result<ScreenCheck, ScreenWhy>>,
+    ) -> Option<ScreenShown> {
+        let slot = m.compose.boxes.custody.box_slot();
+        let image = m.compose.imaged(slot);
+        offered.map(|offer| ScreenShown {
+            offer: offer.and_then(|check| {
+                if image {
+                    let several = slot.is_some_and(|slot| m.compose.attached.shown(slot).len() > 1);
+                    Err(if several {
+                        ScreenWhy::Images
+                    } else {
+                        ScreenWhy::Image
+                    })
+                } else {
+                    Ok(check)
+                }
+            }),
+            included: m.compose.included(),
+            gone: slot
+                .is_some_and(|slot| m.compose.screen_gone.contains(&slot))
+                .then_some(Text::TypedScreenRemoved),
+            refused: self.recording_refused(),
+        })
+    }
+
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
         self.typed_offer().map(|offer| ScreenCheck {
@@ -269,7 +271,7 @@ impl Shell {
         let check = match input {
             ScreenInput::Include(check) => {
                 let offered = self.screen_offered();
-                let shown = self.chat.0.borrow().screen_shown(offered);
+                let shown = self.screen_shown(&self.chat.0.borrow(), offered);
                 if included.is_some() || shown.is_none_or(|shown| shown.offer != Ok(check)) {
                     return;
                 }

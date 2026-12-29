@@ -84,9 +84,10 @@ fn keys(state: RowState) -> GrantRow {
 /// Settings and Check again after a failed one; Allow only while macOS can still ask, else the
 /// path and Open Settings; Not now whenever an attempt is open; System Settings' handoff waits,
 /// dashed, with Ask macOS instead only while macOS can still ask; and on, with the reopen line
-/// only when the feature lost its hold for want of the grant. Mutations: offer Allow once macOS
+/// only when the feature lost its hold for want of the grant. A row whose use the system refused
+/// while it reads on says so, with the path and Open Settings. Mutations: offer Allow once macOS
 /// won't ask; drop Not now while checking; offer Ask macOS instead without a prompt; say Allowed
-/// when a reopen is needed.
+/// when a reopen is needed; say Allowed after a refusal.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -195,6 +196,23 @@ fn each_row_state_draws_its_line_and_buttons() {
             "{state:?} reopen {reopen}"
         );
     }
+
+    let screen = Grant::Screen;
+    let mut grants = Grants::new(&[screen]);
+    let [Effect::Read(_, id)] = grants.refresh(SETTINGS)[..] else {
+        panic!("one read");
+    };
+    let on = Some(seen(Access::On, Offer::Prompt));
+    assert_eq!(grants.read(screen, id, on, Page::Current), []);
+    assert_eq!(grants.refused(screen), []);
+    let refused = GrantRow {
+        grant: screen,
+        state: grants.row(screen).expect("the screen's row"),
+        reopen: false,
+    };
+    let buttons = [(Button::OpenSettings, false)];
+    let sentence = Some(Text::GrantScreenRefused);
+    assert_eq!(face(&refused), draws(sentence, true, false, &buttons));
 }
 
 /// What the machine saw of a row that reads off decides its line, and every such line comes with

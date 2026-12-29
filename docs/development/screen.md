@@ -457,7 +457,13 @@ its consent rules are that machine's:
   that is what's missing, since no screen watch starts without the keys. Screen Recording is
   named first, and neither is named while the model or the setting keeps the screen out. An
   unread or failed row offers the screen as before, and the worker's check at
-  the capture still decides.
+  the capture still decides. A typed message the worker refuses for want of the grant gives its
+  words back with a line that says macOS didn't allow the screenshot.
+- **On can be wrong.** macOS can go on telling the shell the grant is on after it was switched
+  off, so a capture that ends `CaptureFailed` with `NotPermitted` marks the row: while the read
+  still says on it stops saying Allowed, and the box's button says so. A hold or a message can
+  still try, and a capture that finishes clears the mark
+  ([permissions.md](permissions.md), "Screen Recording").
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›
   Screen & System Audio Recording**, shows whenever System Settings is involved. After a link
@@ -910,7 +916,8 @@ generation, on a channel the brain's hold loop selects beside audio and decoding
   `Held` fills in that part's generation and sends `CaptureDone` for empty and opaque releases.
   A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
   matching seal. If that part closes after `Held`, the raw capture has already ended, so
-  `CaptureFailed` discharges the lease without waiting for the seal.
+  `CaptureFailed` discharges the lease without waiting for the seal. A part the worker closes
+  `NotPermitted` sends `CaptureFailed` with `NotPermitted`, and any other `Unavailable`.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is

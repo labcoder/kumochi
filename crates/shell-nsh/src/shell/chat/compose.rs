@@ -869,7 +869,7 @@ impl Shell {
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing, self.pick_blocked(&m, now)));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
-        let screen = slot.and_then(|_| m.screen_shown(offered));
+        let screen = slot.and_then(|_| self.screen_shown(&m, offered));
         let drafts = &m.compose.boxes;
         let (slot, held, held_for, held_pictured, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),

@@ -363,6 +363,7 @@ impl Brain {
             }
             Outcome::Closed(Closed::Refused(Refusal::DisplayChanged)) => NoScreen::DisplayChanged,
             Outcome::Closed(Closed::Refused(Refusal::Mirrored)) => NoScreen::Mirrored,
+            Outcome::Closed(Closed::Refused(Refusal::NotPermitted)) => NoScreen::NotPermitted,
             Outcome::Closed(_) | Outcome::Unsupported => NoScreen::Uncaptured,
         };
         let capture = self.holds.typed.capture.take().expect("the live capture");

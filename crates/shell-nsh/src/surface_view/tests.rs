@@ -458,6 +458,7 @@ fn ticked() -> Seen {
         offer: Ok(check),
         included: Some(check),
         gone: None,
+        refused: false,
     };
     Composer {
         screen: Some(shown),

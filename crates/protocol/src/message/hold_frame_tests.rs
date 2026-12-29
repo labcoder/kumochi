@@ -240,10 +240,11 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ScreenDisplayChanged, 90),
         (ErrorKey::ScreenMirrored, 91),
         (ErrorKey::VoiceRuntimeMissing, 92),
+        (ErrorKey::ScreenNotPermitted, 93),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ScreenMirrored));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ScreenNotPermitted));
 }
 
 /// The two reasons a hold for the model on this computer is refused are appended: every older reason
@@ -761,6 +762,7 @@ fn capture_results_round_trip_fit_the_cap_and_stay_redacted() {
             CaptureFailure::ExclusionUnavailable,
             CaptureFailure::Cancelled,
             CaptureFailure::Unavailable,
+            CaptureFailure::NotPermitted,
         ] {
             let failed = ControlToShell::CaptureFailed {
                 capture_for,
@@ -770,6 +772,9 @@ fn capture_results_round_trip_fit_the_cap_and_stay_redacted() {
             redacted(&failed, Direction::ToShell, "CaptureFailed", 8);
         }
     }
+    // Appended: the three older reasons keep their bytes.
+    let appended = postcard::to_allocvec(&CaptureFailure::NotPermitted).unwrap();
+    assert_eq!(appended, [3]);
 }
 
 #[test]

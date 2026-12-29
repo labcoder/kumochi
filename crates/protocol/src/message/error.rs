@@ -215,6 +215,9 @@ pub enum ErrorKey {
     ScreenMirrored,
     /// The graphics card voice needs the Windows Visual C++ runtime. Appended.
     VoiceRuntimeMissing,
+    /// A typed message's screen wasn't captured because the system didn't permit it, so nothing
+    /// was sent on. Appended.
+    ScreenNotPermitted,
 }
 
 macro_rules! catalog {
@@ -340,6 +343,7 @@ impl ErrorKey {
         // A typed message's screen
         ScreenDisplayChanged,
         ScreenMirrored,
+        ScreenNotPermitted,
     }
 }
 

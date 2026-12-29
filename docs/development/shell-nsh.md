@@ -4370,6 +4370,9 @@ keys are lost for want of Input Monitoring, each with its own line; where Input 
 already reads on, that line says to quit and reopen Kumochi instead, since allowing it again
 wouldn't help. Either is named only while
 the model takes pictures and the setting is saved, so nobody is sent to grant what wouldn't help.
+After macOS refused a screenshot while Screen Recording still read on, the button stays on and its
+name adds that macOS didn't allow the last one (`ScreenShown::refused`), until one is taken: only a
+send finds out whether macOS allows them again ([permissions.md](permissions.md), "Screen Recording").
 The pump reads Screen Recording once as the box starts to show the button, with its visit or as
 the offer appears in one (`compose_settle`): a reused panel can take focus before its visit
 exists, so the view can't be the one to say so. The button adds only its window taking focus

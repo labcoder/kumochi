@@ -739,6 +739,49 @@ async fn abort_or_empty_speech_after_held_settles_the_frozen_publication_once() 
     }
 }
 
+/// A capture the system didn't permit says so with its own end, so the shell hears it though the
+/// hold caught no words and no run follows to say why. Any other refusal stays unnamed, and the
+/// hold that then caught nothing ends with no second answer. Mutations: call every refusal
+/// unavailable; call every refusal not permitted; answer the lease again when the hold ends.
+#[tokio::test]
+async fn a_capture_the_system_didnt_permit_says_so_though_the_hold_caught_nothing() {
+    for (refusal, reason) in [
+        (Refusal::NotPermitted, CaptureFailure::NotPermitted),
+        (Refusal::DisplayChanged, CaptureFailure::Unavailable),
+    ] {
+        let scratch = Scratch::new("screen-hold-not-permitted");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain.hold_control(&visible_release(2), &mut link).unwrap();
+        let _ = rig.next().await;
+        let closed = Outcome::Closed(Closed::Refused(refusal));
+        brain.hold_event(answer(None, closed), &mut link).unwrap();
+        let told = ControlToShell::CaptureFailed {
+            capture_for: CaptureFor::Gesture(KEY.gesture),
+            reason,
+        };
+        assert_eq!(capture_terminals(&mut output), [told], "{refusal:?}");
+        let empty = Event::Decoded(KEY, SttResult::Text(String::new()));
+        brain.hold_event(empty, &mut link).unwrap();
+        let status = HoldStatus::Empty;
+        let gesture = KEY.gesture;
+        assert_eq!(
+            controls(&mut output),
+            [ControlToShell::VoiceHoldStatus { gesture, status }],
+            "{refusal:?}"
+        );
+        brain.close().await;
+    }
+}
+
 #[tokio::test]
 async fn a_screen_hold_captures_the_display_under_its_checks() {
     use kumochi_protocol::message::{ModelSlug, ScreenHolds, ScreenOff};

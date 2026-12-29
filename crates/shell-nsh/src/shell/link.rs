@@ -91,6 +91,7 @@ impl Shell {
             return None;
         }
         self.connections_heard(&event);
+        self.capture_heard(&event);
         match event {
             LinkEvent::State(_) => self.hold_cancel(),
             LinkEvent::Connected(ref session) => self.hold_connected(session),

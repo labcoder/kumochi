@@ -296,6 +296,7 @@ texts! {
     TypedScreenOther => "typed-screen-other",
     TypedScreenRemoved => "typed-screen-removed",
     TypedScreenInclude => "typed-screen-include",
+    TypedScreenIncludeRefused => "typed-screen-include-refused",
     TypedScreenChip => "typed-screen-chip",
     TypedScreenRemove => "typed-screen-remove",
     TypedScreenReady => "typed-screen-ready",
@@ -1027,6 +1028,7 @@ texts! {
     GrantFinish => "grant-finish",
     GrantAllowed => "grant-allowed",
     GrantReopen => "grant-reopen",
+    GrantScreenRefused => "grant-screen-refused",
     GrantAllow => "grant-allow",
     GrantOpenSettings => "grant-open-settings",
     GrantCheckAgain => "grant-check-again",
@@ -2009,6 +2011,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
         ErrorKey::ScreenDisplayChanged => "error-screen-display-changed",
         ErrorKey::ScreenMirrored => "error-screen-mirrored",
+        ErrorKey::ScreenNotPermitted => "error-screen-not-permitted",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
         ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
@@ -2485,6 +2488,10 @@ mod tests {
         assert_eq!(
             text(ErrorKey::ScreenMirrored),
             "Your screen couldn't be included: screenshots don't work on a mirrored display yet. Nothing was sent."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenNotPermitted),
+            "Your screen couldn't be included: macOS didn't allow the screenshot. Nothing was sent."
         );
     }
 
