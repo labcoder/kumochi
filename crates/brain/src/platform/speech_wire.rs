@@ -288,6 +288,7 @@ mod tests {
                 pcm: Vec::new(),
             },
             SpeechRequest::Unload,
+            #[cfg(debug_assertions)]
             SpeechRequest::Fault(super::SpeechFault::Hang),
             SpeechRequest::LoadVoice { models: path() },
             SpeechRequest::Speak {
@@ -295,7 +296,11 @@ mod tests {
                 language: SpokenLanguage::Spanish,
             },
         ];
+        // An optimized build has no `Fault`; its brain and worker are one executable.
+        #[cfg(debug_assertions)]
         assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4, 5]);
+        #[cfg(not(debug_assertions))]
+        assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4]);
         let replies = [
             SpeechReply::Loaded,
             SpeechReply::Text(String::new()),

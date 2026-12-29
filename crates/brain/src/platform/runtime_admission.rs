@@ -107,8 +107,8 @@ mod tests {
         #[cfg(target_os = "macos")]
         let supported = objc2::available!(macos = 14.0)
             && !cfg!(any(
-                draw_replay,
-                speech_leaf_fixture,
+                feature = "first-light",
+                feature = "speech-leaf-fixture",
                 feature = "gate-fixture"
             ));
         #[cfg(not(target_os = "macos"))]

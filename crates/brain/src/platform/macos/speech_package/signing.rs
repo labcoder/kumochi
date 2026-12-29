@@ -122,11 +122,12 @@ mod tests {
 
     use super::*;
 
-    /// Each edition holds its helper and worker to its own certificate class, Dev to Apple
-    /// Development and Release to Developer ID Application, and neither rule names the other's:
-    /// code signed for one edition is refused by the other. Gate has no rule.
+    /// Each edition's sealed and live requirements parse and name its own certificate class, Dev's
+    /// Apple Development and Release's Developer ID Application, with its brain's identifier, and
+    /// never the other's class. Gate has none. Only the requirements' text is read here: no signed
+    /// code is checked against them.
     #[test]
-    fn each_edition_pins_its_own_certificate_class_and_never_the_others() {
+    fn each_editions_requirements_name_its_own_certificate_class_and_never_the_others() {
         const DEVELOPMENT: [&str; 2] = ["100.6.2.1]", "100.6.1.12]"];
         const DEVELOPER_ID: [&str; 2] = ["100.6.2.6]", "100.6.1.13]"];
         assert_eq!(edition(ProductIdentity::GATE), None);
