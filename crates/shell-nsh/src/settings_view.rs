@@ -231,6 +231,7 @@ pub(super) fn content(
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let editing = signal(None::<TextField>);
+    let page = element_ref();
     // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
     for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
         let select = select.clone();
@@ -274,17 +275,21 @@ pub(super) fn content(
             );
         },
     );
-    // Leaving a section, by the sidebar or a link from elsewhere such as Chat's Open Connections,
-    // ends a permission handoff it began; losing focus doesn't.
+    // Going to a section, by the sidebar or a link from elsewhere such as Chat's Open Connections,
+    // shows its top, since every section scrolls in one kept page. It also ends a permission handoff
+    // the one left began; losing focus doesn't.
     let leave = preference.clone();
     let shown_section = std::cell::Cell::new(None);
     effect(move || {
         let now = selected_section.get();
         if shown_section
             .replace(Some(now))
-            .is_some_and(|was| was != now)
-            && let Some(generation) = displayed_generation.get_untracked()
+            .is_none_or(|was| was == now)
         {
+            return;
+        }
+        page.scroll_to_offset(px(0.0), false);
+        if let Some(generation) = displayed_generation.get_untracked() {
             leave(generation, PreferencePress::Grant(GrantPress::Dismissed));
         }
     });
@@ -315,6 +320,7 @@ pub(super) fn content(
         ))
         .child(
             scroll()
+                .element_ref(&page)
                 .keep_content_mounted()
                 .flex_1()
                 .min_w(px(0.0))

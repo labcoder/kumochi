@@ -2602,6 +2602,49 @@ fn fire_keys(
     next
 }
 
+/// Every section scrolls in one kept page, so one gone to from another's end shows its top, and a
+/// change made inside a section leaves the page where it is. Mutations: drop the scroll; scroll at
+/// every change the section shows.
+#[test]
+fn a_settings_section_gone_to_from_anothers_end_opens_at_its_top() {
+    let extent = size(px(720.0), px(300.0));
+    let (mut core, mut items) = mount_at::<BareSettings<false, true>>(Os::Windows, extent, 1.0);
+    let moves = SECTION_MOVES.take().expect("the settings mounted");
+    let tab = path_from_root(&items, tab_node(&items, "General"));
+    let page = |items: &[MountItem]| {
+        (items.iter().rev())
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if !tab.contains(id) => {
+                    Some((*id, size.height - frame_of(items, *id).size.height))
+                }
+                _ => None,
+            })
+            .expect("the section scrolls")
+    };
+    let to_top = |next: &[MountItem], page: NodeId| {
+        next.iter().any(|item| {
+            matches!(item, MountItem::Command { id, command: Command::ScrollTo { y, .. } }
+                if *id == page && *y == px(0.0))
+        })
+    };
+    for section in [Section::Privacy, Section::Voice, Section::Appearance] {
+        let (id, end) = page(&items);
+        assert!(end > px(0.0), "the page before {section:?} is long enough");
+        core.set_scroll_offset(id, point(px(0.0), end), u32::MAX);
+        moves.try_send(section).expect("the settings are mounted");
+        let next = turn(&mut core);
+        assert!(to_top(&next, id), "{section:?} opens at its top");
+        items.extend(next);
+    }
+    let (id, end) = page(&items);
+    core.set_scroll_offset(id, point(px(0.0), end), u32::MAX);
+    let day = appearance_radio(&items, "Day");
+    activate_tab(&mut core, day);
+    let next = turn(&mut core);
+    assert_eq!(CHOSEN.take().len(), 1, "the choice was made");
+    assert!(!to_top(&next, id), "a choice leaves the page where it is");
+}
+
 #[test]
 fn ctrl_tab_steps_through_the_settings_sections_and_wraps() {
     let (mut core, mut items) = mount_panel::<true>();
@@ -2837,6 +2880,8 @@ enum Redock {
     DeliveryUnknown,
     /// Enter was pressed over that image.
     RefuseSend,
+    /// Enter was pressed with nothing connected that could answer.
+    NeedModel,
     /// The box's task will be linked to an app.
     LinkApp,
     /// Enter was pressed on an empty name.
@@ -3087,6 +3132,9 @@ fn redock_steps(
                 ),
                 Redock::RefuseSend => {
                     state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose);
+                }
+                Redock::NeedModel => {
+                    state.fixture_refuses(kumochi_shell_core::strings::Text::ChatNoModelTitle);
                 }
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
@@ -4628,6 +4676,7 @@ fn show_local_reminder(
         main: Some(ThreadId(1)),
         turn: 1,
         working: None,
+        connected: kumochi_shell_core::threads::chat::Connected::Something,
         needs_you: &[],
         to: Reader::Cloud(ScreenRecipient {
             connection: ConnectionKind::ChatGpt,

@@ -31,7 +31,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 use super::answer::{self, Note, Notes};
 use super::{Bottom, Conversation, Input, IssueRow, LIST_BOTTOM, List};
 use crate::platform::shell::chat::cause_fix;
-use crate::platform::shortcut::heard_chord;
+use crate::platform::shortcut::talk_chord;
 use crate::ui::button::{Kind, compact, compact_height, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::glyph;
@@ -174,9 +174,9 @@ pub(super) fn footer(list: List) -> impl IntoElement {
         .child(view().h(move || blank.get()).element_ref(&end))
 }
 
-/// The greeting's hint: the live talk keys while they're heard, else typing.
+/// The greeting's hint: the live talk keys while holding them talks, else typing.
 fn greeting_caption() -> impl IntoElement {
-    let chord = computed(heard_chord);
+    let chord = computed(talk_chord);
     caption(move || SharedString::from(with_catalog(|words| greeting_hint(words, chord.get()))))
 }
 
@@ -535,6 +535,7 @@ fn delivery_line(
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
+            RepeatRefusal::NoModel => Text::ChatNoModelTitle,
             RepeatRefusal::Busy => Text::ChatRepeatBusy,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,

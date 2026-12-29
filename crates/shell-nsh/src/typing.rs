@@ -579,7 +579,7 @@ pub(crate) struct BoxState {
     pub(crate) editor: BoxEditor,
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
-    pub(crate) refusal: Signal<Option<Text>>,
+    pub(crate) refusal: Memo<Option<Text>>,
     /// Advances when the box addresses another conversation: the box leaves, and at the next
     /// display frame the field is made again and the box enters, so every key the old field hears
     /// before it goes is late words for the draft it left.
@@ -650,7 +650,7 @@ impl BoxState {
                 online: true,
                 ..Composer::default()
             }),
-            refusal: nsh_core::element::signal(None),
+            refusal: computed(|| None),
             seat: computed(|| 0),
             hint: computed(|| catalog().get(Text::MessageHint)),
             presses: stored(Presses::default()),
@@ -1073,6 +1073,7 @@ impl FooterScroll {
             editor,
             admitted,
             composer,
+            refusal,
             ..
         } = *state;
         let focused = signal(false);
@@ -1101,8 +1102,15 @@ impl FooterScroll {
             following: computed(move || admitted.get() && focused.get()),
             reminder,
             reading: computed(move || shared.get() && reminder.with(Option::is_some)),
+            // The card over the box has the way out of having no model, so it is read first.
             notice: computed(move || {
-                (!typed.get() && said.get().contains(&true)).then(|| room.over_rows())
+                (!typed.get() && said.get().contains(&true)).then(|| {
+                    if refusal.get() == Some(Text::ChatNoModelTitle) {
+                        px(0.0)
+                    } else {
+                        room.over_rows()
+                    }
+                })
             }),
             typed,
             position: stored((px(0.0), px(0.0))),
@@ -1711,7 +1719,7 @@ fn images_cut(composer: &Composer) -> Option<Said> {
     composer.image.as_ref()?.cut.map(Said::ImagesCut)
 }
 
-/// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is
+/// Row two: the model chip on the left; on the right the talk keys (while they talk) when the box is
 /// empty, Send once it holds words, Stop while Kumo works, cross-fading in `LIGHT_MS`. Send is
 /// pressable only with words, a pair and no open question, and its name says why it can't be.
 /// A press hands the focus back to the field, since
@@ -1757,7 +1765,7 @@ fn send_row(
         }
         field.focus();
     });
-    let chord = computed(crate::platform::shortcut::heard_chord);
+    let chord = computed(crate::platform::shortcut::talk_chord);
     let keys = dynamic(move || {
         let Some(chord) = chord.get() else {
             return view().absolute().into_element();
@@ -2631,8 +2639,12 @@ pub(super) mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use crate::platform::{Host as _, Os};
+
             if ARMED.replace(false) {
                 crate::platform::shortcut::arm_keys();
+            } else {
+                crate::platform::shortcut::report_keys(Os::REPORT);
             }
             crate::platform::shortcut::lose_keys_later();
             let state = BoxState {
@@ -3267,6 +3279,7 @@ pub(super) mod tests {
                 main: Some(ThreadId(1)),
                 turn: 1,
                 working: Some(working),
+                connected: kumochi_shell_core::threads::chat::Connected::Something,
                 needs_you: &[],
                 to: Reader::Unknown { local: false },
             };
@@ -3464,12 +3477,16 @@ pub(super) mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let state = BoxState::fixture("kept draft", signal(true));
+            let refused = signal(None);
+            let state = BoxState {
+                refusal: computed(move || refused.get()),
+                ..BoxState::fixture("kept draft", signal(true))
+            };
             let updates = NOTICE_UPDATES.take().expect("one projection feed");
             nsh_core::element::spawn(async move {
                 while let Ok((online, refusal)) = updates.recv().await {
                     state.composer.update(|c| c.online = online);
-                    state.refusal.set(refusal);
+                    refused.set(refusal);
                 }
             });
             field(
@@ -4612,6 +4629,7 @@ pub(super) mod tests {
             main: Some(ThreadId(1)),
             turn: 1,
             working: None,
+            connected: kumochi_shell_core::threads::chat::Connected::Something,
             needs_you: &[],
             to: Reader::Cloud(ScreenRecipient {
                 connection: ConnectionKind::ChatGpt,

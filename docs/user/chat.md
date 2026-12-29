@@ -68,8 +68,8 @@ and in a new task before its first message, it's the same choice as **Chat** in
 **Chat** again. If your accounts no longer offer the model, the chip says **Pick another**.
 
 With nothing connected, a card says **I need a model to think with** and **Open Connections** takes
-you there; you can also [use a model on your computer](local-chat.md). If your ChatGPT plan is used
-up, a card offers **Manage usage** and, in Kumo's chat, **Pick another model**.
+you there; you can also [use a model on your computer](local-chat.md). Until then, Enter keeps your
+words in the box. If your ChatGPT plan is used up, a card offers **Manage usage** and, in Kumo's chat, **Pick another model**.
 
 ## Write and send
 

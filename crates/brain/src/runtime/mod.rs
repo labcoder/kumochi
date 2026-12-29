@@ -1863,6 +1863,11 @@ impl Brain {
         for frame in self.account.github_opened() {
             link.control(&frame).map_err(|Full| Ended::Lost)?;
         }
+        // Before the last of the accounts' states: with all of them empty, the shell takes it that
+        // no model can answer unless it knows of this one.
+        if self.config.local_server().is_some() {
+            self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
+        }
         let connected = self.account.connections.connected();
         link.control(&self.composed(&connected))
             .map_err(|Full| Ended::Lost)?;
@@ -1875,9 +1880,6 @@ impl Brain {
                 .map_err(|Full| Ended::Lost)?;
         }
         self.key_models(link).map_err(|Full| Ended::Lost)?;
-        if self.config.local_server().is_some() {
-            self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
-        }
         self.tell_update(Some(link)).map_err(|Full| Ended::Lost)?;
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;

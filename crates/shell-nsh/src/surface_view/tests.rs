@@ -412,9 +412,10 @@ fn a_sent_press_clears_the_last_refusal() {
     assert!(field.edited("hello"));
     state.told(Told::Box(BoxTold::Kept {
         editor,
+        slot: Some(slot),
         text: Text::TurnBusy,
     }));
-    assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
+    assert_eq!(state.refusal.get_untracked(), Some((slot, Text::TurnBusy)));
     field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
@@ -427,6 +428,7 @@ fn a_sent_press_clears_the_last_refusal() {
         working: None,
         needs_you: &[],
         to: Reader::Unknown { local: false },
+        connected: kumochi_shell_core::threads::chat::Connected::Something,
     };
     let Pressed::Send(permit) = custody.press(source, Kind::Plain, &facts) else {
         panic!("the press sends");
@@ -438,6 +440,51 @@ fn a_sent_press_clears_the_last_refusal() {
     }));
     assert_eq!(state.refusal.get_untracked(), None);
     assert_eq!(field.draft.get_untracked(), "");
+}
+
+/// Why a press sent nothing shows with the draft it was about, never on another conversation, and
+/// goes everywhere once it is over. Mutations: show the last refusal on any box; clear it with an
+/// edit elsewhere; keep a card's.
+#[test]
+fn a_refusal_stays_with_its_draft_until_it_is_over() {
+    use kumochi_shell_core::custody::{Custody, EditorId};
+
+    use crate::platform::shell::chat::boxed::BoxTold;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let pane = Custody::default().pane();
+    let on = |slot| {
+        state.composer(Composer {
+            slot: Some((slot, pane)),
+            ..Composer::default()
+        });
+    };
+    let task = ThreadId(4);
+    let shown = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .refusal;
+    on(SlotKey::Kumo);
+    state.told(Told::Box(BoxTold::Kept {
+        editor: EditorId(1),
+        slot: Some(SlotKey::Kumo),
+        text: Text::TurnOffline,
+    }));
+    state.told(Told::Box(BoxTold::Unsent {
+        thread: task,
+        text: Text::TurnOffline,
+        reason: None,
+    }));
+    assert_eq!(shown.get(), Some(Text::TurnOffline));
+    on(SlotKey::Task(task));
+    assert_eq!(shown.get(), None, "the task's draft was never refused");
+    state.edited();
+    on(SlotKey::Kumo);
+    assert_eq!(shown.get(), Some(Text::TurnOffline), "back with its draft");
+    state.told(Told::Box(BoxTold::Over(Text::TurnOffline)));
+    assert_eq!(shown.get(), None);
+    assert_eq!(state.tasks.notice.get(), None, "the card's goes too");
 }
 
 /// What a box with the screen ticked shows, as its press carries it.
@@ -479,6 +526,7 @@ fn to_the_cloud() -> kumochi_shell_core::custody::Facts<'static> {
         main: Some(ThreadId(1)),
         turn: 1,
         working: None,
+        connected: kumochi_shell_core::threads::chat::Connected::Something,
         needs_you: &[],
         to: Reader::Cloud(ScreenRecipient {
             connection: ConnectionKind::ChatGpt,

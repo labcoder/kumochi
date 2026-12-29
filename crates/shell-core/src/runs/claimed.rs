@@ -15,6 +15,7 @@ use super::{
 use crate::custody::{Audience, End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
+use crate::threads::chat::Connected;
 
 /// The frame a claimed turn goes as.
 pub enum Claimed {
@@ -200,6 +201,7 @@ impl Runs {
         admission: Admission,
         needs_you: &'a [ThreadId],
         to: Reader,
+        connected: Connected,
     ) -> Facts<'a> {
         Facts {
             pair: self.connection,
@@ -209,6 +211,7 @@ impl Runs {
             working: self.hold_warning(),
             needs_you,
             to,
+            connected,
         }
     }
 

@@ -26,6 +26,7 @@ use kumochi_shell_core::runs::{
 };
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
+use kumochi_shell_core::threads::chat::Connected;
 
 use super::super::hold::barge::SpeechCut;
 use super::attach::Seen;
@@ -228,11 +229,15 @@ pub(crate) enum BoxTold {
         sent: String,
     },
     Resume(Ticket),
-    /// A box's press sent nothing, and why; its words stay in the field.
+    /// A box's press sent nothing, and why; its words stay in the draft of `slot`, the only one
+    /// that says so.
     Kept {
         editor: EditorId,
+        slot: Option<SlotKey>,
         text: Text,
     },
+    /// What `text` told of a kept press is over: no box or card says it any more.
+    Over(Text),
     /// A press sent nothing: its words were for the model on this computer, and it would have
     /// sent them to `model`. They stay in the field, under a line that says so.
     Remind {
@@ -266,11 +271,13 @@ impl fmt::Debug for BoxTold {
                 .field("len", &sent.len())
                 .finish(),
             Self::Resume(ticket) => f.debug_tuple("Resume").field(ticket).finish(),
-            Self::Kept { editor, text } => f
+            Self::Kept { editor, slot, text } => f
                 .debug_struct("Kept")
                 .field("editor", editor)
+                .field("slot", slot)
                 .field("text", text)
                 .finish(),
+            Self::Over(text) => f.debug_tuple("Over").field(text).finish(),
             Self::Remind { editor, line, .. } => f
                 .debug_struct("Remind")
                 .field("editor", editor)
@@ -986,10 +993,11 @@ impl Model {
 
     /// A send that won't go: its permit goes back, and the box says why unless `text` is none.
     pub(super) fn unsent(&mut self, owed: OwedPermit, editor: EditorId, text: Option<Text>) {
+        let slot = self.compose.boxes.custody.slot_of_permit(owed.permit());
         let write = self.compose.boxes.custody.unsent(owed.take());
         self.box_write(write);
         if let Some(text) = text {
-            self.tell(BoxTold::Kept { editor, text });
+            self.tell(BoxTold::Kept { editor, slot, text });
         }
     }
 
@@ -997,13 +1005,48 @@ impl Model {
     /// also once that card's field closed, and never in the box.
     pub(super) fn keep(&mut self, route: Route, editor: EditorId, text: Text) {
         self.tell(match route {
-            Route::Box => BoxTold::Kept { editor, text },
+            Route::Box => BoxTold::Kept {
+                editor,
+                slot: self.compose.boxes.custody.slot_of(editor),
+                text,
+            },
             Route::Card(thread) => BoxTold::Unsent {
                 thread,
                 text,
                 reason: None,
             },
         });
+    }
+
+    /// What custody's `keep` says. A reason that ends by itself is remembered until it does.
+    pub(super) fn kept(&mut self, keep: custody::Keep) -> Text {
+        let passes = matches!(keep, custody::Keep::Offline | custody::Keep::NoModel);
+        if passes && !self.compose.passing.contains(&keep) {
+            self.compose.passing.push(keep);
+        }
+        kept(keep)
+    }
+
+    /// Once per settle: takes back each reason told for a kept press that no longer holds. The
+    /// words stay where they are, unsent.
+    pub(super) fn kept_settle(&mut self, pair: Option<u64>) {
+        let reached = pair.is_some() && self.threads.settings.is_some();
+        let answers = self.connected == Connected::Something;
+        let over = (self.compose.passing).extract_if(.., |keep| match keep {
+            custody::Keep::NoModel => answers,
+            _ => reached,
+        });
+        for text in over.map(kept).collect::<Vec<_>>() {
+            if self.compose.carried.is_some_and(|(_, said)| said == text) {
+                self.compose.carried = None;
+                self.overview.dirty = true;
+            }
+            if text == Text::ChatNoModelTitle {
+                self.runs.model_connected();
+            }
+            self.refresh();
+            self.tell(BoxTold::Over(text));
+        }
     }
 
     fn box_write(&mut self, write: Option<Write>) {
@@ -1107,7 +1150,8 @@ impl Model {
                 Decided::Nothing
             }
             Pressed::Kept(keep) => {
-                self.keep(route, editor, kept(keep));
+                let text = self.kept(keep);
+                self.keep(route, editor, text);
                 Decided::Nothing
             }
             Pressed::Waiting | Pressed::Stale => Decided::Nothing,
@@ -1298,6 +1342,7 @@ fn kept_busy(m: &mut Model, pressed: Pressed, source: Source) -> Pressed {
 pub(crate) fn kept(keep: custody::Keep) -> Text {
     match keep {
         custody::Keep::Offline => Text::TurnOffline,
+        custody::Keep::NoModel => Text::ChatNoModelTitle,
         custody::Keep::Busy => Text::TurnBusy,
         custody::Keep::Held => Text::TurnUnsentHeld,
         custody::Keep::Sent => Text::TurnAlreadySent,
@@ -1439,10 +1484,7 @@ impl Shell {
                 let editor = send.source.editor;
                 if !self.typed_wait(send, run, now) {
                     // Nothing to drain: the pair keeps turns out, refused busy at once as today.
-                    self.chat.0.borrow_mut().tell(BoxTold::Kept {
-                        editor,
-                        text: Text::TurnBusy,
-                    });
+                    (self.chat.0.borrow_mut()).keep(Route::Box, editor, Text::TurnBusy);
                 }
             }
             Decided::Lent {
@@ -1582,7 +1624,7 @@ impl Shell {
             Route::Card(thread) if m.overview.needs_you(thread) => &[thread],
             _ => &[],
         };
-        let mut facts = m.runs.facts(admission, needs_you, self.reader(m, route));
+        let mut facts = (m.runs).facts(admission, needs_you, self.reader(m, route), m.connected);
         if let Route::Card(thread) = route {
             // Read as input will target the card's task, which it lends only once custody decides.
             facts.working = m.runs.working_beside(Some(thread));

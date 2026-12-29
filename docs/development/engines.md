@@ -1194,7 +1194,8 @@ a server that wasn't running. So does a turn to one that isn't Ready, and so doe
 
 The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
 answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
-when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
+when a server is saved, before the accounts' states so the shell never takes it that no model can
+answer, and whenever a check starts or ends, and is `None` once the server is removed.
 `Ready.pictures` tells Settings what the server confirmed, independent of the saved yes.
 
 After it goes the saved model as the local route's [`Models`](ipc.md#account) list, when that list

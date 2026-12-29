@@ -4,9 +4,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use kumochi_protocol::message::{
     AssistantName, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS, DEFAULT_SHOW_SCREEN, DataToShell,
-    ErrorKey, Incarnation, MaxFrameRate, OnboardingStep, Phase, RunId, SceneDescriptor,
+    ErrorKey, Incarnation, MaxFrameRate, OnboardingStep, PartState, Phase, RunId, SceneDescriptor,
     SceneDescriptorV1, SceneId, SettingsOp, SettingsView, ShortcutView, SttUnload, TaskFact,
-    TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow,
+    TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, VoiceView,
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
@@ -3436,6 +3436,37 @@ fn a_backend_with_no_role_is_asked_nothing_and_its_keys_are_unwired() {
     );
     keyed(&mut shell, 1, KeyEffect::OpenInput);
     assert!(owed(&mut shell).is_empty(), "no backend");
+}
+
+/// What the pump last says of the keys once the profile's hold to talk is `on` and the brain says
+/// its speech input is `speech_input`.
+#[expect(clippy::fn_params_excessive_bools, reason = "the saved setting")]
+pub(in crate::platform) fn keys_when(on: bool, speech_input: PartState) -> ShortcutSection {
+    let mut shell = Shell::new(LinkHandle::detached());
+    shell.voice_models = VoiceModels::BOTH;
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.hold_to_talk = on;
+    shell.apply(settings);
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input,
+            spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    let mut newest = shell.owed.drain(..).rev();
+    newest
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Shortcut(keys)) => Some(keys),
+            _ => None,
+        })
+        .expect("the pump says what the keys do")
 }
 
 /// The newest peek copy the events so far owed, and the Settings shortcut section they gave.

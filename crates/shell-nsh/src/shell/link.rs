@@ -182,10 +182,13 @@ impl Shell {
             } => self.hold_data(generation, message),
             _ => {}
         }
-        // shortcut: local chat has no Connections state, so a local-only setup shows No model yet
-        // until its catalog arrives; give it one if that's seen.
+        // The brain tells of a saved local model before the accounts' states, so it counts from the
+        // first of them, its list still on the way.
         self.chat.set_connected(
-            if self.no_engine() && self.prefs.model_choices().next().is_none() {
+            if self.no_engine()
+                && !self.prefs.saves_local_model()
+                && self.prefs.model_choices().next().is_none()
+            {
                 Connected::Nothing
             } else {
                 Connected::Something

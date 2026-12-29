@@ -218,6 +218,7 @@ impl World {
             working,
             needs_you: &[A],
             to: CLOUD,
+            connected: Connected::Something,
         }
     }
 

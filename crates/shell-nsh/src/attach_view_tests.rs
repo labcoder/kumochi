@@ -47,9 +47,10 @@ impl Component for Boxed {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let refused = REFUSED.take();
         let mut state = BoxState {
             composer: signal(SHOWN.take()),
-            refusal: signal(REFUSED.take()),
+            refusal: computed(move || refused),
             ..BoxState::fixture(DRAFT.get(), signal(true))
         };
         if let Some(at) = WRITES_AT.take() {

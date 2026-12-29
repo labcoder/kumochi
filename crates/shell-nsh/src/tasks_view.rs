@@ -149,6 +149,13 @@ impl TasksState {
         }
     }
 
+    /// What `text` told of a kept reply is over.
+    pub(crate) fn over(self, text: Text) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(_, said, _)| said == text)) {
+            self.notice.set(None);
+        }
+    }
+
     /// Takes `thread`'s notice away, leaving another card's.
     fn unsay(self, thread: ThreadId) {
         if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
@@ -903,13 +910,14 @@ fn card_editor(
 fn reply<S: Fn(TasksInput) + Clone + 'static>(
     state: TasksState,
     card: ReadSignal<Card>,
-    strings: &Strings,
+    strings: &Rc<Strings>,
     send: S,
     part: ElementRef,
 ) -> impl IntoElement + use<S> {
     let TasksState { cards, editors, .. } = state;
-    let (thread, hint) =
-        card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
+    let thread = card.with_untracked(|card| card.id);
+    let words = Rc::clone(strings);
+    let hint = computed(move || card.with(|card| words.with_task(Text::TasksReply, &card.title)));
     let editor = card_editor(editors, cards, thread, send.clone());
     let draft = editor.draft;
     let writes = move || editor.phase.get() == Writing::Writes;
@@ -964,8 +972,8 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                             },
                         )
                         .element_ref(&field)
-                        .label(hint.clone())
-                        .placeholder(hint)
+                        .label(move || SharedString::from(hint.get()))
+                        .placeholder(move || hint.get())
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)

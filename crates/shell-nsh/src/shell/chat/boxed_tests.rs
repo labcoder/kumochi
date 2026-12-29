@@ -1,7 +1,10 @@
 //! The message box through input custody, driven at the pump: a box mounts as an editor, its
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
-use kumochi_protocol::message::{AppName, ErrorKey, UserError};
+use kumochi_protocol::message::{
+    AccountView, AppName, ClaudeCodeView, ConnectionsView, ErrorKey, KeyView, LocalModelId,
+    LocalServer, LocalServerState, LocalServerView, LoopbackAddress, UserError,
+};
 use kumochi_shell_core::custody::{
     Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
 };
@@ -1559,6 +1562,121 @@ fn a_press_with_no_brain_keeps_its_words_as_offline() {
     );
 }
 
+/// Nothing is connected that could answer, but for a key that is as `anthropic` says.
+fn accounts(chat: &mut Opened, anthropic: KeyView) {
+    let _ = chat.shell.apply(LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedOut {
+            revocation_unconfirmed: false,
+        },
+    });
+    let _ = chat.shell.apply(LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic,
+            anthropic_revision: None,
+            claude_code: ClaudeCodeView::NotFound,
+        },
+    });
+}
+
+fn enter(field: Source, words: &str) -> BoxInput {
+    BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: words.into(),
+        seen: Seen::default(),
+    }
+}
+
+/// With no model, Enter sends nothing and says so; a model that comes takes the line away and
+/// sends nothing by itself, and the next Enter goes. Mutations: decide the press as any other;
+/// leave the line to an edit.
+#[test]
+fn enter_with_no_model_keeps_the_words_until_one_is_connected() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    accounts(&mut chat, KeyView::Missing);
+    let told = chat.boxed(enter(field, "hello"));
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                slot: Some(SlotKey::Kumo),
+                text: Text::ChatNoModelTitle,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    accounts(&mut chat, KeyView::Missing);
+    let told = chat.box_told();
+    assert!(told.is_empty(), "still no model: {told:?}");
+    accounts(&mut chat, KeyView::Ready);
+    let told = chat.box_told();
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Over(Text::ChatNoModelTitle)]),
+        "{told:?}"
+    );
+    assert_eq!(chat.turns(), [], "nothing went by itself");
+    let told = chat.boxed(enter(field, "hello"));
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+}
+
+/// A model saved on this computer can answer before its list arrives and while its server doesn't.
+/// Mutation: wait for the list.
+#[test]
+fn enter_sends_to_a_saved_local_model_whose_list_has_not_come() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.shell.apply(LinkEvent::LocalServer {
+        generation: 1,
+        saved: Some(LocalServerView {
+            server: LocalServer {
+                address: LoopbackAddress::OLLAMA,
+                model: LocalModelId::new("qwen3:4b").expect("an id"),
+                pictures: false,
+            },
+            state: LocalServerState::Checking,
+        }),
+    });
+    accounts(&mut chat, KeyView::Missing);
+    chat.sent(field, "hello");
+    assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+}
+
+/// The reason a press was kept offline ends as the brain is back, and the words wait for another
+/// Enter. Mutations: leave the reason to an edit; send the words on reconnect.
+#[test]
+fn an_offline_refusal_ends_with_the_reconnect_and_nothing_goes() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Connecting));
+    let told = chat.boxed(enter(field, "later"));
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                slot: Some(SlotKey::Kumo),
+                text: Text::TurnOffline,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    let told = chat.box_told();
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Over(Text::TurnOffline)]),
+        "{told:?}"
+    );
+    assert_eq!(chat.turns(), []);
+}
+
 #[test]
 fn esc_on_a_drawing_shell_leaves_the_words_to_the_brains_word_too() {
     let (painter, _stage) = stage::painter();
@@ -2616,6 +2734,7 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
             main: Some(ThreadId(1)),
             turn: 1,
             working: None,
+            connected: kumochi_shell_core::threads::chat::Connected::Something,
             needs_you: &[],
             to: Reader::Unknown { local: false },
         };

@@ -74,7 +74,8 @@ pub(super) struct ViewState {
     writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
     composer: Signal<Composer>,
-    refusal: Signal<Option<Text>>,
+    /// Why the last press sent nothing, and the draft that keeps its words.
+    refusal: Signal<Option<(SlotKey, Text)>>,
     tasks: TasksState,
     presses: Stored<Presses>,
 }
@@ -103,7 +104,8 @@ impl ViewState {
 
     #[cfg(test)]
     pub(super) fn fixture_refuses(self, text: Text) {
-        self.refusal.set(Some(text));
+        let slot = self.composer.with_untracked(|c| c.slot);
+        self.refusal.set(slot.map(|(slot, _)| (slot, text)));
     }
 
     /// Each host's box and each card's reply field, as custody's editors.
@@ -136,7 +138,7 @@ impl ViewState {
             editor,
             admitted,
             composer: self.composer,
-            refusal: self.refusal,
+            refusal: computed(move || self.refused()),
             seat: seat(navigation, cards),
             presses: self.presses,
             image_height: signal(px(0.0)),
@@ -219,6 +221,16 @@ impl ViewState {
     /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
         let Told::Box(told) = told;
+        if let chat::boxed::BoxTold::Over(text) = told {
+            if (self.refusal).with_untracked(|r| r.is_some_and(|(_, said)| said == text)) {
+                self.refusal.set(None);
+            }
+            return self.tasks.over(text);
+        }
+        let slot = match told {
+            chat::boxed::BoxTold::Kept { slot, .. } => slot,
+            _ => None,
+        };
         // An accepted send takes the last refusal with it, as an edit does, and so does the line
         // that says whose the words were.
         let sent = matches!(
@@ -229,16 +241,24 @@ impl ViewState {
             return self.tasks.told(told);
         }
         let refusal = match self.tasks.editors.told(told) {
-            Some(text) => Some(text),
+            Some(text) => slot.map(|slot| (slot, text)),
             None if sent => None,
             None => return,
         };
         self.refusal.set(refusal);
     }
 
-    /// An edit clears the last refusal.
+    /// Why the shown draft's last press sent nothing. Another conversation's stays with its own.
+    fn refused(self) -> Option<Text> {
+        let shown = self.composer.with(|c| c.slot.map(|(slot, _)| slot));
+        (self.refusal.get())
+            .filter(|(slot, _)| Some(*slot) == shown)
+            .map(|(_, text)| text)
+    }
+
+    /// An edit clears the shown draft's refusal.
     fn edited(self) {
-        if self.refusal.with_untracked(Option::is_some) {
+        if untracked(|| self.refused()).is_some() {
             self.refusal.set(None);
         }
     }
@@ -746,7 +766,7 @@ fn crash_offer(
             if !header.admitted.get()
                 || header.navigation.get().tab() != Tab::Chat
                 || !caught_up.get()
-                || state.refusal.with(Option::is_some)
+                || state.refused().is_some()
                 || chat.covered()
                 || !chat.ready_for_report()
                 || state.composer.with(|c| {

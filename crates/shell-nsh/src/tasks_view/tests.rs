@@ -575,6 +575,7 @@ fn card_facts() -> Facts<'static> {
         main: Some(ThreadId(1)),
         turn: 1,
         working: None,
+        connected: kumochi_shell_core::threads::chat::Connected::Something,
         needs_you: &[ThreadId(2)],
         to: Reader::Unknown { local: false },
     }
@@ -1008,6 +1009,40 @@ fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
         [(String::new(), 1)],
         "the empty draft replaces the refused edit"
     );
+}
+
+/// An open reply field is named for its task's title as it is now. Mutation: read the title once,
+/// as the field opens.
+#[test]
+fn a_renamed_tasks_open_reply_field_takes_the_new_name() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let field = reply_field(&core.commit().expect("the overview mounted").items);
+    let rename: CardStep = Box::new(|state| {
+        state.cards.update(|cards| {
+            let held = cards.groups.iter_mut().flat_map(|(_, held)| held);
+            held.filter(|card| card.id == ThreadId(2))
+                .for_each(|card| card.title = "canary".into());
+        });
+    });
+    let steps = CARD_STEPS.take().expect("mounted");
+    steps.try_send(rename).expect("the view runs steps");
+    core.run_component_tasks();
+    let items = core.commit().expect("the card changed").items;
+    let named = items.iter().find_map(|item| match item {
+        MountItem::AccessibilityLabel { id, label } if *id == field => label.clone(),
+        _ => None,
+    });
+    let hint = items.iter().find_map(|item| match item {
+        MountItem::Input { id, config } if *id == field => Some(config.placeholder.clone()),
+        _ => None,
+    });
+    assert_eq!(named.as_deref(), Some("Reply to canary"));
+    assert_eq!(hint.as_deref(), Some("Reply to canary"));
 }
 
 /// A card's reply field that left its task's slot still takes keys, since each is late words for
