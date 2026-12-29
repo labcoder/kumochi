@@ -1520,6 +1520,7 @@ impl Runs {
         self.hold_cancel = None;
         self.detach_preview();
         self.answered = RunId(0);
+        self.answered_line = None;
         self.registrations.clear();
         self.selected_admission = None;
         self.fence = RunId(0);

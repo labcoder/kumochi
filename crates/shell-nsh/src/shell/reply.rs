@@ -115,9 +115,15 @@ fn say(
 
 impl Shell {
     /// Why the screen was left out of the hold whose answer the peek shows: the hold is gone by
-    /// then, and its reason stays readable for as long as its answer does.
+    /// then, and its reason stays readable while the card has that answer, coming or said, on
+    /// its open pair. An answer that was stopped, failed, came back empty or broke off says that
+    /// instead, and the reason doesn't come back.
     pub(super) fn answer_reason(&self) -> Option<(GestureId, Text)> {
-        let answer = (self.hold.answered.as_ref()).filter(|answer| !answer.closed)?;
+        let answer = (self.hold.answered.as_ref()).filter(|answer| {
+            !answer.closed
+                && matches!(answer.outcome, None | Some(Outcome::Said))
+                && answer.open_on(self.session.as_ref()).is_some()
+        })?;
         self.chat.runs().answer_screen_reason(answer.run)
     }
 

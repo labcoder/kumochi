@@ -1272,6 +1272,9 @@ fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_
         let kept = runs.answer_screen_reason(RunId(1));
         assert_eq!(kept, Some((GestureId(1), text)), "{class:?}");
         assert_eq!(runs.answer_screen_reason(RunId(2)), None, "another answer");
+        // Another brain can give the run's number to a new run, which never had this line.
+        runs.met(Incarnation(9));
+        assert_eq!(runs.answer_screen_reason(RunId(1)), None, "{class:?}");
     }
 
     // A picture that was taken leaves no line: history's icon speaks for it.

@@ -1031,7 +1031,11 @@ reply as it is written, on the same two lines, with one line of the reply over t
 takes it with the card. Only a line that came at the hold's release or later, or that says the
 setting was turned off under the hold, is kept. One that stood from the hold's start, as "the model
 can't take screenshots" does on a voice hold, could be read while the keys were down, so it goes
-with the hold and every answer on such a model keeps both of its lines. At the default text size every such line is whole there at the Small,
+with the hold and every answer on such a model keeps both of its lines. Once the hold is over the
+kept line has the last claim on the card: a drawing's notice takes the two lines, "The answer broke
+off" or "Marks skipped" takes the second, and an answer that was stopped, failed or came back empty
+says that with nothing under it. The line is there only while the card has that answer, coming or
+said, on its open pair, and doesn't come back after it. At the default text size every such line is whole there at the Small,
 Medium and Large widths. At larger text the card grows and it still fits; on a work area too
 narrow for the grown card, where one line of the reply and the two lines no longer both fit, the
 reply keeps the card and the reason isn't under it. Chat has it under the message either way.
