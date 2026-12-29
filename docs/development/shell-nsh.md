@@ -96,7 +96,10 @@ the parent has reaped its brain; if it cannot confirm the reap, the user reopens
 When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
-store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
+store keep their own states. On Windows a 78 comes with the folder its chain stops at
+(`LinkHandle::failure`), and the line names it: "Check the permissions of" and the folder, or
+"can't use a linked folder:" and the junction or link. Above Retry it's one line cut at its end;
+a screen reader hears it whole. The path goes to the card only, never to a log. A link without Retry that fails with such a recovery doesn't quit:
 the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
 shows and says the line with nothing offered, until the owner quits. The link's channel ends right
 after its Failed. The shell holds the recovery (`Recovery::Held`) from the moment it shows the
@@ -4763,7 +4766,9 @@ up without making anything, as the Mac's `Support::product_folder` does. The ans
 answers, or for 5 s if it doesn't, so Explorer or Finder shows that one path. On Windows the
 held handle may list the folder and shares read and write but not delete, so the folder itself
 can't be renamed or removed before the open, while Explorer can still list it and open what's in
-it; folders above it aren't pinned, so a moved or junctioned application data folder still works.
+it; folders above it aren't pinned or checked here. The brain's start holds the whole chain, so
+a junctioned application data folder is refused at start, and the peek says it can't use a linked
+folder and names the junction.
 A Mac descriptor can't pin a name, so there the open follows the admission by one hop off the
 blocking pool. The file manager looks the name up again itself in either case. Nothing else can be named,
 and the path isn't logged.

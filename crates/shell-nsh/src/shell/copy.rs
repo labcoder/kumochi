@@ -6,7 +6,7 @@ use std::fmt;
 use kumochi_protocol::message::{ErrorKey, ModelName, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
-use kumochi_shell_core::link::Refusal;
+use kumochi_shell_core::link::{Refusal, RefusedFolder};
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::settings::Error;
@@ -219,6 +219,8 @@ pub(super) struct Key<'a> {
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
+    /// The folder a refused data folder's line names.
+    folder: Cow<'a, str>,
     model: Cow<'a, str>,
     action: Option<Action>,
     destructive: bool,
@@ -251,6 +253,7 @@ impl<'a> Key<'a> {
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
+            folder: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
             action: None,
             destructive: mood == Mood::Failed,
@@ -484,6 +487,7 @@ impl<'a> Key<'a> {
         *previous = Key {
             reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
             detail: Cow::Owned(self.detail.into_owned()),
+            folder: Cow::Owned(self.folder.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
             ..self
@@ -510,14 +514,28 @@ impl<'a> Key<'a> {
     }
 
     fn status_in(&self, words: &Strings) -> String {
-        if matches!(
-            self.first,
-            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted
-        ) {
-            words.with_app(self.first)
-        } else {
-            words.get(self.first)
+        match self.first {
+            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted => words.with_app(self.first),
+            Text::PeekFailedFolderRights | Text::PeekFailedFolderLink => {
+                words.with_folder(self.first, &self.folder)
+            }
+            _ => words.get(self.first),
         }
+    }
+
+    /// A refused data folder's line names the folder its chain stops at, where that's known.
+    pub(super) fn naming(mut self, folder: Option<&'a RefusedFolder>) -> Self {
+        if self.first == Text::PeekFailedFolder
+            && let Some(folder) = folder
+        {
+            self.first = if folder.link {
+                Text::PeekFailedFolderLink
+            } else {
+                Text::PeekFailedFolderRights
+            };
+            self.folder = Cow::Borrowed(&folder.path);
+        }
+        self
     }
 
     fn render(&self) -> PeekCopy {
@@ -598,6 +616,8 @@ pub(super) fn link_failure(word: Text) -> bool {
         word,
         Text::Failed
             | Text::PeekFailedFolder
+            | Text::PeekFailedFolderRights
+            | Text::PeekFailedFolderLink
             | Text::PeekFailedStoreRetired
             | Text::PeekFailedEraseOwed
             | Text::PeekStoreFull

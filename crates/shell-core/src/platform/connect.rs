@@ -179,8 +179,9 @@ impl LinkError {
     }
 
     /// The refusal a brain we started names by its exit code, on every launch route. Each route's
-    /// brain exits with only its own codes: the detached one a busy profile or a full store, the
-    /// parent-bound one a busy profile, an untrusted folder, a retired store or an owed erase.
+    /// brain exits with only its own codes: the detached one a busy profile, a full store or an
+    /// untrusted folder, the parent-bound one a busy profile, an untrusted folder, a retired store
+    /// or an owed erase.
     fn exited(code: i32) -> Option<Self> {
         use kumochi_protocol::constants::{
             BRAIN_EXIT_BUSY, BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED,

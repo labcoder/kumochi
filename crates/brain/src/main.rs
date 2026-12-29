@@ -417,8 +417,8 @@ fn start_logging() -> bool {
 }
 
 /// The detached brain's exit code for how `run` ended, after starting a fresh shell an erase
-/// owes: a busy profile and a full credential store are refusals with codes of their own, which
-/// the shell that started it reads.
+/// owes: a busy profile, a full credential store and an untrusted folder chain are refusals with
+/// codes of their own, which the shell that started it reads.
 fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
     match ran {
         Ok(restart) => {
@@ -433,10 +433,10 @@ fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
         }
         Err(error) => {
             log_brain_stopped(&error);
-            if matches!(error, BrainError::CredentialStoreFull) {
-                BRAIN_EXIT_STORE_FULL
-            } else {
-                1
+            match error {
+                BrainError::CredentialStoreFull => BRAIN_EXIT_STORE_FULL,
+                BrainError::FolderUntrusted => BRAIN_EXIT_FOLDER_UNTRUSTED,
+                _ => 1,
             }
         }
     }

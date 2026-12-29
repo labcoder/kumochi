@@ -888,9 +888,10 @@ struct Shared {
     spawn: Arc<platform::SpawnWord>,
     /// How Quit ended for the attempt it ended, once the link has settled that attempt's child.
     quit_end: OnceLock<QuitEnd>,
-    /// The latest attempt's reason: replaced by each failure, kept through the attempts after it,
-    /// cleared by a connect. Only the link worker writes it.
-    reason: Mutex<Option<Refusal>>,
+    /// The latest attempt's reason, and the folder to name for it when one refused: replaced by
+    /// each failure, kept through the attempts after it, cleared by a connect. Only the link
+    /// worker writes it.
+    reason: Mutex<Option<(Refusal, Option<RefusedFolder>)>>,
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
     /// The erase a connection sent and its brain hasn't settled: that connection takes only
@@ -923,6 +924,24 @@ pub enum Refusal {
     Connect,
     /// The connection was lost once connected.
     Lost,
+}
+
+/// The folder the brain's data folder chain stops at, for the peek to name. A path names the
+/// person's account, so it's shown on screen and goes nowhere else: no log, panic note or report.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefusedFolder {
+    pub path: String,
+    /// It's a link or a junction; otherwise someone else may change it.
+    pub link: bool,
+}
+
+/// Without the path.
+impl std::fmt::Debug for RefusedFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefusedFolder")
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether a link starts the brain again on its own.
@@ -1082,7 +1101,11 @@ impl Shared {
     }
 
     fn set_reason(&self, reason: Option<Refusal>) {
-        *self.reason.lock().unwrap_or_else(PoisonError::into_inner) = reason;
+        self.set_failure(reason.map(|reason| (reason, None)));
+    }
+
+    fn set_failure(&self, failure: Option<(Refusal, Option<RefusedFolder>)>) {
+        *self.reason.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
     fn close_legacy_voice(&self, generation: u64) {
@@ -1889,11 +1912,17 @@ impl LinkHandle {
     /// Why the latest attempt failed, until an attempt connects.
     #[must_use]
     pub fn reason(&self) -> Option<Refusal> {
-        *self
-            .shared
+        self.failure().map(|(reason, _)| reason)
+    }
+
+    /// [`Self::reason`] with the folder to name for it, when a folder refused and is known.
+    #[must_use]
+    pub fn failure(&self) -> Option<(Refusal, Option<RefusedFolder>)> {
+        self.shared
             .reason
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The control writer's test hold: set 1 and the writer parks unwritten at its next
@@ -2453,6 +2482,12 @@ impl LinkHandle {
     /// Sets the latest attempt's reason, as the link thread does before it reports Failed.
     pub fn set_reason(&self, reason: Option<Refusal>) {
         self.shared.set_reason(reason);
+    }
+
+    /// [`Self::set_reason`] for a refused data folder whose chain stops at `folder`.
+    pub fn set_refused_folder(&self, folder: RefusedFolder) {
+        self.shared
+            .set_failure(Some((Refusal::FolderUntrusted, Some(folder))));
     }
 
     /// Marks the restart an erase decides, as the link thread does before it reports one.
@@ -3023,11 +3058,12 @@ impl Link {
                         });
                     }
                     error.log_unreachable();
+                    let failure = platform::named_refusal(error.refusal());
                     if self.relaunch == Relaunch::Never {
-                        self.refuse(events, error.refusal());
+                        self.refuse(events, failure);
                         return;
                     }
-                    self.shared.set_reason(Some(error.refusal()));
+                    self.shared.set_failure(Some(failure));
                     if !wait_for_retry(events, retries, error.state()) {
                         return;
                     }
@@ -3075,7 +3111,7 @@ impl Link {
                 tracing::warn!("lost the brain");
             }
             if self.relaunch == Relaunch::Never {
-                self.refuse(events, Refusal::Lost);
+                self.refuse(events, (Refusal::Lost, None));
                 return;
             }
             let Some(next) = self.after_loss(events, retries, attended, last_loss, previous) else {
@@ -3127,8 +3163,8 @@ impl Link {
 
     /// Ends a link that doesn't relaunch on `refusal`. Failed is offered without waiting: the
     /// refusal is already kept, and a full or unread channel can't hold the thread.
-    fn refuse(&self, events: &Sender<LinkEvent>, refusal: Refusal) {
-        self.shared.set_reason(Some(refusal));
+    fn refuse(&self, events: &Sender<LinkEvent>, failure: (Refusal, Option<RefusedFolder>)) {
+        self.shared.set_failure(Some(failure));
         let _offered = events.try_send(LinkEvent::State(LinkState::Failed));
     }
 

@@ -826,3 +826,28 @@ fn an_uninstall_refuses_folders_that_are_not_the_accounts() {
         assert!(!admitted(scope, r"D:\Elsewhere\Kumochi", roaming()));
     }
 }
+
+/// The start gate names a refused folder chain apart from markers it can't trust, so the shell
+/// can say which folder to fix (OSC-2124: both ended the brain with exit 1 and no cause).
+/// Mutations: answer `EraseOwed` for a refused chain; answer `FolderUntrusted` for the markers.
+#[test]
+fn the_start_gate_names_a_refused_chain_apart_from_untrusted_markers() {
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("gate-refusal");
+    let parent = scratch.dir().join("parent");
+    let local = parent.join("local");
+    std::fs::create_dir_all(&local).expect("a profile folder");
+    for models in [Models::Keep, Models::Remove] {
+        erase::mark(&local, models).expect("a marker for each choice");
+    }
+    assert!(erase::owed(&local).is_err(), "both choices are marked");
+    assert!(matches!(gate_refusal(&local), BrainError::EraseOwed));
+
+    platform::set_dacl(&parent, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
+    });
+    let refused = gate_refusal(&local);
+    platform::set_dacl(&parent, |user| format!("D:P(A;OICI;FA;;;{user})"));
+    assert!(matches!(refused, BrainError::FolderUntrusted));
+}

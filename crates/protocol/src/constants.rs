@@ -475,8 +475,9 @@ pub const SESSION_READY: u8 = b'R';
 /// refusal the shell backs off from, not a crash.
 pub const BRAIN_EXIT_BUSY: u8 = 75;
 
-/// A parent-bound brain's exit code when custody refused this edition's data folder, a folder
-/// above it or its lock as not this user's private folder: the shell says so and ends.
+/// A brain's exit code when this edition's data folder, a folder above it or its lock isn't
+/// trusted: custody's refusal for a parent-bound brain, the start gate's folder chain for a
+/// detached one. The shell says so.
 pub const BRAIN_EXIT_FOLDER_UNTRUSTED: u8 = 78;
 
 /// A parent-bound brain found a missing or empty store whose old copy may remain after a purge.

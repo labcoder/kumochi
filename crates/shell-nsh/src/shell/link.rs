@@ -251,7 +251,8 @@ impl Shell {
             LinkEvent::State(state) => {
                 self.linked = *state;
                 if *state == LinkState::Failed {
-                    self.failed = self.link.reason();
+                    let (reason, folder) = self.link.failure().unzip();
+                    (self.failed, self.failed_folder) = (reason, folder.flatten());
                 }
             }
             _ => {}

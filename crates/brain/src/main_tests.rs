@@ -413,6 +413,16 @@ fn only_a_full_credential_store_exits_with_its_own_code() {
     assert_eq!(detached_exit(Err(BrainError::Authority)), 1);
 }
 
+/// The shell names the folder only when the brain says the chain refused (OSC-2124: it exited
+/// with 1, like any failure). Mutation: exit with 1.
+#[test]
+fn an_untrusted_folder_chain_exits_with_its_own_code() {
+    assert_eq!(
+        detached_exit(Err(BrainError::FolderUntrusted)),
+        constants::BRAIN_EXIT_FOLDER_UNTRUSTED
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_publish_refused_with_os_8_exits_store_full_and_logs_only_its_kind() {
