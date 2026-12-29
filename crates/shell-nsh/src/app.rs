@@ -402,7 +402,7 @@ impl Component for EmptyApp {
         }
         let poster = natives.clone();
         let marker = element_ref();
-        let copy = signal(shell::PeekCopy::default());
+        let copy = shared_view.copy;
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
         let quit_panel = Rc::clone(&panel);

@@ -148,6 +148,30 @@ fn opened_popout() -> (
     (core, channels, id, batch)
 }
 
+#[test]
+fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
+    use crate::platform::shell::PeekCopy;
+    use kumochi_shell_core::strings::Text;
+
+    let (mut core, (actions, _), _, _) = opened_popout();
+    for (failure, expected) in [
+        (Text::HoldEmpty, "No speech detected. Try again."),
+        (Text::HoldFailed, "Something failed"),
+    ] {
+        slot_turn(&mut core, &actions, move |popout| {
+            popout.view.copy.set(PeekCopy::refused_for_tests(failure));
+            popout.mood.set(Mood::Failed);
+        });
+        let batch = core.commit().unwrap();
+        assert!(
+            batch.items.iter().any(|item| matches!(item,
+                MountItem::Text { text, .. } if text.text == expected
+            )),
+            "{expected}"
+        );
+    }
+}
+
 fn shown_state(
     core: &mut Core<crate::platform::TextEngine>,
     id: NodeId,

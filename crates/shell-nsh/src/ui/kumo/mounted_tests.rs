@@ -169,6 +169,7 @@ impl Component for Peek {
             effect(move || BAR_FACTS.set(facts.get()));
         }
         let copy = signal(PEEK_COPY.take().unwrap_or_else(|| PeekCopy {
+            status: Mood::Failed.word(),
             first: "Test failure".into(),
             reply: None,
             state: None,

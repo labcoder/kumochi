@@ -2016,7 +2016,9 @@ surface present, not when the window system first composed the panel and drawing
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. Above default text a full-height dock (`short_for_text` is false) reserves
+while he is ready. A silent hold shows the peek's “No speech detected. Try again.” instead
+of the generic failure in both headers, without putting any reply text there.
+Above default text a full-height dock (`short_for_text` is false) reserves
 eight em for the longest state, even when empty, taking the second row with the button if needed.
 A short dock keeps the room for the box and its notices. Beyond that the state gives way first: it is cut to one line with an
 ellipsis, down to nothing if need be, while the host's button keeps its width. The panel's is an
