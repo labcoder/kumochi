@@ -953,7 +953,7 @@ impl Mount {
             }
             if mood == Mood::Failed && peek.with(|copy| copy.status == Text::HoldEmpty) {
                 return Some((
-                    named.get(Text::HoldEmptyHeader),
+                    named.get(Text::KumoNoSpeech),
                     Some(named.get(Text::HoldEmpty).into()),
                 ));
             }
