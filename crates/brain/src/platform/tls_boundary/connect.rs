@@ -14,7 +14,7 @@ use tower_service::Service;
 
 use super::{Attempt, CONNECTING, establish};
 
-/// A macOS TLS stream released only after its guarded handshake finishes.
+/// A TLS stream released only after its guarded handshake finishes.
 pub type NativeStream = TlsStream<HandshakeIo<TcpStream>>;
 
 pub(in crate::platform) async fn direct(
@@ -137,9 +137,11 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HandshakeIo<I> {
 }
 
 pub(in crate::platform) fn http(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    builder
+    #[cfg(target_os = "macos")]
+    let builder = builder
         .pool_max_idle_per_host(0)
-        .retry(reqwest::retry::never())
+        .retry(reqwest::retry::never());
+    builder
         .dns_resolver(Arc::new(Resolver))
         .connector_layer(Boundary)
 }

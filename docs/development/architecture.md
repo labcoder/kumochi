@@ -771,8 +771,8 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 - Kumochi itself sends no telemetry. Network calls are limited to the accounts you set up,
   model downloads you authorize, and a link preview you ask for by clicking "Load preview" on a
   link, which fetches only that page's Open Graph title and description from a public http(s)
-  address. During those HTTPS handshakes, including setup, macOS trust
-  services may fetch certificate status or missing certificates. An OS trust evaluation admitted
+  address. During those HTTPS handshakes, including setup, Windows and macOS may fetch
+  missing certificates and trust lists. macOS may also fetch certificate status. An OS trust evaluation admitted
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.

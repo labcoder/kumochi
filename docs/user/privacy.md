@@ -48,8 +48,10 @@ other apps.
   [keep or forward](local-chat.md#what-stays-on-this-computer) what you send it.
 - **Link previews:** only when you choose **Load preview** on a link. Kumochi contacts that site, may
   follow redirects to other public addresses, and reads only the page's title and description.
-- **To connect by name,** your computer looks the name up. On a Mac, the system may also contact
-  certificate services to check the connection.
+- **To connect by name,** your computer looks the name up. To check a secure connection, your
+  system may contact certificate services: Apple's, Microsoft's or one named in the site's
+  certificate. They can see your internet address and may learn which certificate your system
+  needs, never your sign-ins, messages or files.
 
 Links, sign-in pages, your mail app and the file window belong to you and your system, and can go
 online on their own when you use them.

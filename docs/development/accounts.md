@@ -490,20 +490,30 @@ sequenceDiagram
 
 `connections::http_client::build()` is the account client's only production constructor.
 It gets its TLS config from `platform::native_client_tls`, the factory shared with the direct
-model connectors and voice downloader. On Windows the factory still loads the current user's
-public ROOT store through `platform::trust_roots`, including machine-supplied roots. The loader
-keeps only time-valid roots allowed for server authentication or all uses.
-An unrestricted-use result requires a successful EKU call, zero identifiers and immediately
-captured `CRYPT_E_NOT_FOUND`; unreadable usage isn't treated as unrestricted. Enumeration owns
-one context at a time and transfers that ownership back to the next Win32 enumeration call.
-Early returns free the held context and close the store. Nothing is installed or fetched.
+model connectors, voice and update downloads, update checks and HTTPS previews. On Windows
+and macOS rustls checks the leaf name and handshake signatures, and the system decides trust
+at each full handshake. Neither uses a fallback bundle or accepts an unverified chain.
+
+On Windows, `platform/windows/tls.rs` gives `CertGetCertificateChain` the peer's certificates
+in a temporary memory store, not as trust anchors. The current user's chain engine applies
+machine and user trust, dates, server authentication and explicit distrust (including
+Disallowed). The SSL server policy must also pass for the requested host. Unlike a snapshot
+of ROOT, this lets Windows obtain a missing trusted root on the first connection.
+
+Windows may retrieve trust lists and roots from Microsoft or a configured distribution point,
+and missing issuers from addresses in the chain. A root request can name its thumbprint, not
+necessarily the site. System policy, caching and proxy settings govern those lookups, not
+the app's direct HTTP settings. If policy or a network failure prevents building a trusted
+chain, the connection fails. Unlike the Mac, Windows checks revocation for the leaf and
+intermediates using only cached status and stapled responses. A known revocation refuses;
+unknown status alone doesn't. This avoids introducing a wait or failure for a blocked
+status server on a platform that previously didn't check revocation.
 
 On Linux, `rustls-native-certs` reads the system bundle and certificate directories. A set
 `SSL_CERT_FILE` or nonempty `SSL_CERT_DIR` overrides the default locations; unreadable entries
-are left out and counted. Windows and Linux validate with rustls and ring against the resulting
+are left out and counted. Linux validates with rustls and ring against the resulting
 DER roots without fetching certificates. Empty or entirely unparsable roots fail as
-`TrustStoreUnavailable`, without a fallback bundle or permissive verifier. The normal
-Windows test reads bounded public certificates without writing to its store.
+`TrustStoreUnavailable`.
 
 On macOS, each new TLS connection uses SecTrust's SSL server policy with the connection's
 exact hostname. There is no flattened anchor list: the brain delegates trust domains, SSL
@@ -542,25 +552,30 @@ most ten days, unless SecTrust's own sources report the revocation. No trust ove
 exceptions are installed. An OS trust evaluation admitted before refusal or cancellation can
 still make certificate lookups.
 
-The handshake executor and connectors live in `platform/tls_boundary`; SecTrust and the
-staple check stay in `platform/macos/tls_boundary`. Only the Mac uses the executor.
-It prestarts four bounded handshake workers and a separate I/O reactor. The
-brain and reactor do not poll SecTrust. The caller and workers enforce cancellation and the
-earliest enclosing request deadline, capped at ten seconds for connection setup. An admitted
+Windows and macOS share the handshake executor and connectors in `platform/tls_boundary`.
+Four handshake workers run separately from the brain and the I/O reactor.
+The caller and workers enforce cancellation and the earliest enclosing request deadline.
+The Mac caps connection setup at ten seconds. Windows keeps each caller's connection timeout. An admitted
 job keeps the reactor alive and holds its worker through an in-flight DNS lookup. A stopped
-owner can't admit a lookup or native check, but can't retract one already admitted. Only one
-SecTrust check can run at a time. A competing handshake can wait for the slot on its own
-worker until its original deadline or cancellation. An admitted check keeps the slot until
-it returns; a boundary timeout always refuses, even under soft-fail revocation. If all four
-workers are occupied, new connections refuse without queuing. The deadline and cancellation come
+owner can't admit a lookup or native check, but can't retract one already admitted.
+A late answer never authorizes a connection. Windows gets up to ten seconds of the remaining time for URL
+retrieval, not a hard limit on how long the OS call itself can occupy a worker.
+
+On Windows all four workers may check trust concurrently. A fifth connection waits for a
+worker within its original deadline and can be cancelled. Windows keeps its existing idle
+pool, retry settings and TLS session resumption. A reused connection or resumed session
+doesn't repeat the certificate check. On the Mac only one SecTrust check runs at a time;
+another can wait on its worker until its deadline or cancellation. With all four workers
+busy a new Mac connection fails immediately. Mac reqwest clients disable idle pooling and
+retries, and Mac TLS disables resumption.
+
+The deadline and cancellation come
 from the brain's connect control (`platform/tls_control.rs`), shared by every platform: each
 connect path runs under a task-local scope that keeps the earliest enclosing deadline, the
 download's cancel and up to three connect cuts. `connect_with_cut` refuses a repeated or fourth
 cut with `Interrupted` before the connect runs. `connect_owned_scope` instead marks the control
-invalid and still runs its work; only `Control::current` then refuses it, and only the Mac
-boundary calls that, so on Windows and Linux rustls connects under the control unread. Mac
-reqwest clients disable
-the idle pool and retries. Offline fixtures use synthetic certificates with in-memory or
+invalid and still runs its work; `Control::current` then refuses it on Windows and macOS.
+Offline fixtures use synthetic certificates with in-memory or
 loopback transport and never change the user or system trust settings.
 
 The client enforces HTTPS, refuses redirects, disables proxy discovery, and exposes neither
@@ -571,17 +586,9 @@ only `127.0.0.1:0`, generate CA and leaf keys in memory, and never install a cer
 
 **Local policies:** 15 s connect, 60 s read and 120 s total request limits; discovery and JWKS
 requests have a 10 s limit. All success and error bodies are capped at 1 MiB, and a request-id
-header is retained only as at most 256 graphic ASCII bytes. The Windows root loader keeps at most
-1,024 roots, caps each DER certificate and EKU buffer at 16 KiB, and counts skipped and unreadable entries separately.
-Proxied networks cannot sign in until a user-set proxy setting exists. Each exchange builds its
-own client on a blocking thread (`spawn_blocking`), so Windows and Linux can reload their root
-stores without blocking the brain. On Windows, a root the OS hasn't installed yet fails as
-`UnknownIssuer`; the Windows verifier never invokes an online OS chain builder.
-ROOT entries present in Windows' Disallowed store or carrying a due disallowed-time property
-are excluded. A Disallowed store that doesn't exist (`ERROR_FILE_NOT_FOUND`) counts as empty;
-any other failure to open it fails closed. Distrusted server-supplied intermediates, root not-before/usage policies and revocation
-checking remain outside this offline verifier. Client construction logs only root counts
-and the loader's typed OS error, never certificate data; counts are unavailable on loader failure.
+header is retained only as at most 256 graphic ASCII bytes. Networks requiring an HTTP proxy
+for provider traffic cannot sign in until a user-set proxy setting exists. Each exchange builds
+its own client on a blocking thread (`spawn_blocking`). Certificate data never enters the log.
 
 ### Stateless code exchange
 

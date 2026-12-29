@@ -45,8 +45,9 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
   user asks for by clicking "Load preview" on that link: it
   contacts that site, may follow checked redirects to other public http(s) addresses, extracts
   only the page's Open Graph title and description as text, and requests no image, favicon or
-  other subresource. During those HTTPS handshakes, including setup, macOS trust services may fetch
-  certificate status and missing chain certificates. An OS trust evaluation admitted before refusal
+  other subresource. During those HTTPS handshakes, including setup, Windows and macOS may fetch
+  missing chain certificates and trust lists. macOS may also fetch certificate status.
+  An OS trust evaluation admitted before refusal
   or cancellation can still make those lookups; Kumochi sends no credentials or application data to them.
 - Secrets live only in Windows Credential Manager: never in logs, command lines, files or the
   environment. Hold them in `Secret`, which prints `***`.

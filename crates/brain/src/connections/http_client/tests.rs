@@ -756,6 +756,27 @@ fn empty_and_unparsable_root_sets_fail_closed() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn the_first_request_can_use_a_root_unavailable_when_the_client_was_built() {
+    use crate::platform;
+
+    let root = Arc::new(std::sync::OnceLock::new());
+    let client = platform::OFFLINE_ROOT
+        .sync_scope(Arc::clone(&root), super::build)
+        .expect("account client");
+    let server = Server::start(reply("200 OK", b"{}", ""));
+    root.set(server.root.clone()).expect("new offline root");
+    let result = platform::connect_scope(
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        None,
+        client.0.get(server.url()).send(),
+    )
+    .await;
+    assert_eq!(result.expect("first TLS request").status(), 200);
+    server.finish().expect("fixture completed");
+}
+
 #[tokio::test]
 async fn unknown_issuer_is_rejected_and_the_same_ca_is_a_positive_control() {
     let untrusted = Server::start(reply("200 OK", b"{}", ""));
@@ -1168,15 +1189,11 @@ fn proxy_probe_child() {
         .build()
         .expect("test runtime");
     let result = runtime.block_on(async {
-        let client = super::build().expect("real public ROOT store");
-        client
-            .0
-            .get(url)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
+        let client = super::build().expect("account client");
+        let by = tokio::time::Instant::now() + Duration::from_secs(2);
+        crate::platform::connect_scope(by, None, client.0.get(url).send()).await
     });
-    let error = result.expect_err("the generated fixture CA isn't in the real ROOT store");
+    let error = result.expect_err("the generated fixture CA isn't trusted");
     assert!(
         unknown_issuer(&error),
         "the request reached the TLS target directly, not the dead proxy"
