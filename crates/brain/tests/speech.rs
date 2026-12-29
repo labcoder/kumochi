@@ -189,9 +189,9 @@ fn start(job: &Arc<Job>) -> SpeechHandle {
 
 async fn serves(speech: &SpeechHandle) {
     assert_eq!(
-        speech.load("\0".into(), "\0".into()).await,
+        speech.load("\0".into()).await,
         Err(SpeechError::Native(NativeError::Input)),
-        "the worker refuses the model path before native storage"
+        "the worker refuses the model path before calling the engine"
     );
 }
 
@@ -216,6 +216,11 @@ async fn fresh_worker_fixture() {
         "refused before anything is sent"
     );
     serves(&speech).await;
+    assert_eq!(
+        speech.load_voice("\0".into()).await,
+        Err(SpeechError::Native(NativeError::Input)),
+        "the voice also refuses an invalid path before calling the engine"
+    );
     drop(speech);
     tokio::task::yield_now().await;
     job.terminate().expect("end job");
@@ -306,22 +311,18 @@ fn throwing_dll(dir: &std::path::Path) -> PathBuf {
 }
 
 /// A C++ exception thrown through the worker's `C-unwind` boundary ends the worker; the brain gets
-/// a content-free loss, and a fresh worker loads the real natives and Parakeet and decodes.
+/// a content-free loss, and a fresh worker loads the linked engine and Parakeet and decodes.
 #[tokio::test]
-#[ignore = "manual, on Windows: needs cl, the pinned natives (SHERPA_NATIVES) and Parakeet (VOICE_MODELS)"]
+#[ignore = "manual, on Windows: needs cl, --features windows-speech and Parakeet (VOICE_MODELS)"]
 async fn measure_a_native_throw_costs_only_the_worker() {
     let dir = scratch::dir("speech-throw");
     let dll = throwing_dll(dir.path());
-    let natives = PathBuf::from(std::env::var_os("SHERPA_NATIVES").expect("set SHERPA_NATIVES"));
     let models = PathBuf::from(std::env::var_os("VOICE_MODELS").expect("set VOICE_MODELS"));
     let job = Arc::new(Job::new().expect("job"));
     let dir = ManuallyDrop::new(dir);
     let speech = start(&job);
     let mut losses = speech.lost();
-    assert_eq!(
-        speech.load(natives.clone(), models.clone()).await,
-        Ok(Generation(0))
-    );
+    assert_eq!(speech.load(models.clone()).await, Ok(Generation(0)));
     let thrown = std::time::Instant::now();
     assert_eq!(
         speech.fault(SpeechFault::Throw(dll)).await,
@@ -338,7 +339,7 @@ async fn measure_a_native_throw_costs_only_the_worker() {
         Err(SpeechError::NotLoaded),
         "the model went with the worker"
     );
-    assert_eq!(speech.load(natives, models).await, Ok(Generation(1)));
+    assert_eq!(speech.load(models).await, Ok(Generation(1)));
     assert!(speech.decode(16_000, &vec![0; 16_000]).await.is_ok());
     drop(speech);
     tokio::task::yield_now().await;

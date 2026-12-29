@@ -1,19 +1,20 @@
 //! Device ownership for one Mac hold, behind a narrow seam so its failure paths run without a
-//! device: open pins the default input and registers the IO block, check compares the device
-//! with that pin, and stop tears the registration down exactly once.
+//! device: open pins the input and registers the IO block, check compares the device with that
+//! pin, and stop tears the registration down exactly once.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::MicrophoneId;
 use objc2_core_audio::AudioObjectID;
 use objc2_core_audio_types::AudioStreamBasicDescription;
 
 use super::block::{Context, IoBlock};
 use super::{read_format, stall_after};
 use crate::platform::macos::permission::{Permission, admit};
-use crate::platform::microphone::stream::Stream;
+use crate::platform::microphone::stream::{self, Stream};
 use crate::platform::microphone::{Format, Generation, MicError, Mode, POLL};
 
 /// How long teardown waits for an IO cycle in progress to let go of the ring; tests shorten it.
@@ -49,6 +50,10 @@ pub(super) trait Hal {
     fn permission(&self) -> Permission;
     /// The system default input; `Unavailable` when there is none.
     fn default_input(&self) -> Result<AudioObjectID, MicError>;
+    /// The device with this UID; `None` only when Core Audio says there is none.
+    fn translate(&self, uid: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError>;
+    /// Live, not hidden, and with an input stream, as the Voice settings' list requires.
+    fn connected(&self, device: AudioObjectID) -> Result<bool, MicError>;
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError>;
     fn create(&self, device: AudioObjectID, block: &IoBlock) -> Result<Self::Proc, MicError>;
     /// Turns every output stream off and the one input stream on for `proc`, and reads it back.
@@ -89,6 +94,19 @@ fn pin(device: &Device) -> Result<(Pin, Format), MicError> {
     Ok((pin, format))
 }
 
+/// The connected input whose UID is `saved`. A failed read is absence only once Core Audio no
+/// longer knows the UID.
+fn find<H: Hal>(hal: &H, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+    let Some(device) = hal.translate(saved)? else {
+        return Ok(None);
+    };
+    match hal.connected(device) {
+        Ok(connected) => Ok(connected.then_some(device)),
+        Err(_) if hal.translate(saved)?.is_none() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether the hold may keep opening: neither released nor failed.
 pub(super) fn live(token: &Generation, session: &AtomicBool) -> Result<(), MicError> {
     match token.mode(session, Instant::now())? {
@@ -120,48 +138,63 @@ pub(super) struct Source<'h, H: Hal> {
 }
 
 impl<'h, H: Hal> Source<'h, H> {
-    /// Pins the default input and registers a block for it, without starting IO. Nothing is
-    /// touched unless the permission is granted, and the generation is checked between steps;
-    /// a failure after registration tears it down before returning.
+    /// Opens the `saved` input or the default one, without starting IO. Nothing is touched unless
+    /// the permission is granted.
     pub(super) fn open(
         hal: &'h H,
+        saved: Option<&MicrophoneId>,
         token: &Generation,
         session: &Arc<AtomicBool>,
     ) -> Result<Self, MicError> {
         live(token, session)?;
         admit(hal.permission(), || {
-            let device = hal.default_input()?;
-            let (pin, format) = pin(&hal.read(device)?)?;
-            live(token, session)?;
-            let context = Arc::new(Context::new(
-                token.clone(),
-                Arc::clone(session),
-                format.rate,
-                format.channels,
-                pin.cycle_frames,
-            )?);
-            let block = IoBlock::new(Arc::clone(&context));
-            let proc = hal.create(device, &block)?;
-            let mut source = Self {
-                hal,
-                device,
-                pin,
-                format,
-                context,
-                _block: block,
-                registration: Registration::Created(proc),
-            };
-            match hal
-                .use_input_only(device, proc)
-                .and_then(|()| live(token, session))
-            {
-                Ok(()) => Ok(source),
-                Err(error) => Err(match source.stop() {
-                    Err(MicError::Unconfirmed) => MicError::Unconfirmed,
-                    _ => error,
-                }),
-            }
+            stream::open_saved(
+                saved,
+                |id| find(hal, id),
+                || hal.default_input(),
+                |device| Self::open_device(hal, device, token, session),
+            )
         })
+    }
+
+    /// Pins `device` and registers a block for it. The generation is checked between steps, and a
+    /// failure after registration tears it down before returning.
+    fn open_device(
+        hal: &'h H,
+        device: AudioObjectID,
+        token: &Generation,
+        session: &Arc<AtomicBool>,
+    ) -> Result<Self, MicError> {
+        let (pin, format) = pin(&hal.read(device)?)?;
+        live(token, session)?;
+        let context = Arc::new(Context::new(
+            token.clone(),
+            Arc::clone(session),
+            format.rate,
+            format.channels,
+            pin.cycle_frames,
+        )?);
+        let block = IoBlock::new(Arc::clone(&context));
+        let proc = hal.create(device, &block)?;
+        let mut source = Self {
+            hal,
+            device,
+            pin,
+            format,
+            context,
+            _block: block,
+            registration: Registration::Created(proc),
+        };
+        match hal
+            .use_input_only(device, proc)
+            .and_then(|()| live(token, session))
+        {
+            Ok(()) => Ok(source),
+            Err(error) => Err(match source.stop() {
+                Err(MicError::Unconfirmed) => MicError::Unconfirmed,
+                _ => error,
+            }),
+        }
     }
 
     pub(super) fn context(&self) -> &Context {

@@ -1,5 +1,6 @@
 //! The worker's capture operation: ticket checks, the platform seam and the frame's validity.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,32 @@ pub(crate) struct Acquired {
     pub(crate) dpi: u32,
 }
 
+/// Where one capture job stands: live, ended, or at a stage of the platform's own, such as a
+/// screenshot it has committed to. The job's end (the platform's own expiry, or a drop or
+/// retirement the worker took while the job was out) and the platform's last step before it
+/// submits a screenshot each move it from live, and only the first does: nothing is submitted
+/// for a job that has ended.
+#[derive(Default)]
+pub(crate) struct JobPhase(AtomicU8);
+
+impl JobPhase {
+    pub(crate) const LIVE: u8 = 0;
+    const ENDED: u8 = u8::MAX;
+
+    /// Moves a live job to `to`; false when it wasn't live. Moving it to [`Self::LIVE`] changes
+    /// nothing and says whether it is.
+    pub(crate) fn moves(&self, to: u8) -> bool {
+        self.0
+            .compare_exchange(Self::LIVE, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Ends the job unless the platform already moved it on.
+    pub(crate) fn end(&self) {
+        self.moves(Self::ENDED);
+    }
+}
+
 /// One display capture. Windows: Windows Graphics Capture. macOS: `ScreenCaptureKit`'s
 /// `SCScreenshotManager`, with Kumochi excluded from the display's content filter.
 pub(crate) trait Capturer {
@@ -50,13 +77,16 @@ pub(crate) trait Capturer {
     /// sampling and while waiting; a wake clock that pauses during sleep cannot stand in for its
     /// stamp. `display` is the monitor the shell read under `point`: a capture refuses unless it is
     /// the one there. macOS also refuses a release that names none.
+    /// `phase` is the job's: macOS commits on it right before it submits the screenshot, so a
+    /// job the worker ended meanwhile takes none. Windows waits for no callback and ignores it.
     /// `excluded` is the stamp the shell took once Kumochi's windows were kept out of capture, and
     /// `shell` is the connected shell's process. How a platform keeps Kumochi out of the frame
     /// differs:
     ///
     /// - Windows: the frame must be drawn at least one compositor redraw after `excluded`, a
     ///   performance-counter stamp. `shell` is ignored.
-    /// - macOS (built, not active while the Mac worker route is closed): `excluded` must be
+    /// - macOS (one signed build's screenshot had nothing of the shell's in it, by the model's
+    ///   account; no pixels were inspected): `excluded` must be
     ///   nonzero, and the frame comes through a content filter that excludes exactly the
     ///   application whose process is `shell`. When that process can't be identified or the
     ///   filter can't be built exactly, the capture refuses `Excluded` before any screenshot.
@@ -69,6 +99,10 @@ pub(crate) trait Capturer {
     /// arrived in time; `Excluded` on macOS as above; `DisplayChanged` when the monitor's
     /// geometry moved, none holds `point` or it isn't the one named; `Mirrored` on macOS for a
     /// mirrored one; a numeric fault; or `Retire` when it can't show its capture stopped.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one capture's where, whose, by when and into what, and its job's phase"
+    )]
     fn capture_display(
         &mut self,
         _point: PhysicalPoint,
@@ -76,6 +110,7 @@ pub(crate) trait Capturer {
         _shell: u32,
         _excluded: u64,
         _deadline: Deadline,
+        _phase: &Arc<JobPhase>,
         _frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         Err(Failure::Fault(NO_DISPLAY_CAPTURE))

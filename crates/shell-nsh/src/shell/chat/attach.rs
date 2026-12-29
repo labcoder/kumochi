@@ -1,11 +1,13 @@
-//! The pump's half of attaching an image: the box's presses, the file window's answer, the seal and
-//! what the box shows of it. What each does to a conversation's image is shell-core's (`attach`).
+//! The pump's half of attaching images: the box's presses, the file window's answer, the seal and
+//! what the box shows of them. What each does to a conversation's images is shell-core's (`attach`).
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_shell_core::attach::{
-    self, AttachId, Attachment, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
+    self, AttachId, Attachment, Blocked, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
 };
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::presence::typing::ScreenCheck;
@@ -14,16 +16,16 @@ use kumochi_shell_core::strings::Text;
 use super::super::{Next, Owed, Shell};
 use super::Model;
 
-/// What the box asks about its conversation's image. Each names the conversation and the chip it
+/// What the box asks about its conversation's images. Each names the conversation and the image it
 /// was drawn for, so a late press on another one does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachInput {
-    /// The picture button or "Choose an image…".
+    /// The picture button or "Choose an image…": to add some, or to replace what failed or went.
     Choose {
         slot: SlotKey,
         over: Option<AttachId>,
     },
-    /// The chip's remove button or "Continue without it".
+    /// A chip's remove button or "Continue without it".
     Remove { slot: SlotKey, id: AttachId },
 }
 
@@ -31,7 +33,8 @@ pub(crate) enum AttachInput {
 pub(crate) enum FilePicked {
     Cancelled,
     Failed,
-    File(PathBuf),
+    Lost,
+    Files(Vec<PathBuf>),
 }
 
 impl fmt::Debug for FilePicked {
@@ -39,14 +42,14 @@ impl fmt::Debug for FilePicked {
         f.write_str(match self {
             Self::Cancelled => "Cancelled",
             Self::Failed => "Failed",
-            Self::File(_) => "File",
+            Self::Lost => "Lost",
+            Self::Files(_) => "Files",
         })
     }
 }
 
 /// A picked file to read and seal off the pump's thread. `Debug` prints no path.
 pub(crate) struct SealImage {
-    id: AttachId,
     path: PathBuf,
     ask: SealAsk,
 }
@@ -58,25 +61,41 @@ impl SealImage {
         if let Err(error) = &sealed {
             tracing::info!(?error, "a picked image wasn't attached");
         }
-        (self.id, sealed)
+        (self.ask.id, sealed)
     }
 
     #[cfg(test)]
     pub(crate) fn id_for_tests(&self) -> AttachId {
-        self.id
+        self.ask.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_for_tests(&self) -> String {
+        let name = self.path.file_name().expect("a file");
+        name.to_string_lossy().into_owned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_for_tests(&self) -> attach::SealCancel {
+        self.ask.cancel.clone()
     }
 }
 
 impl fmt::Debug for SealImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SealImage").field(&self.id).finish()
+        f.debug_tuple("SealImage").field(&self.ask.id).finish()
     }
 }
 
-/// The box's image and its button.
+/// The box's images and their button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageShown {
-    pub(crate) chip: Option<(AttachId, Chip)>,
+    /// In the order they were added.
+    pub(crate) chips: Vec<(AttachId, Chip)>,
+    /// Changes as any comes or goes.
+    pub(crate) stamp: Option<AttachId>,
+    /// How many of the files last chosen were added, when not all fitted.
+    pub(crate) cut: Option<usize>,
     /// A file window is open, for this conversation or another.
     pub(crate) picking: bool,
     /// Why the button is off.
@@ -86,22 +105,32 @@ pub(crate) struct ImageShown {
 }
 
 impl ImageShown {
+    /// The first that failed, or the line that all are gone: what waits for the user to choose.
+    pub(crate) fn blocked(&self) -> Option<&(AttachId, Chip)> {
+        (self.chips.iter()).find(|(_, chip)| matches!(chip, Chip::Blocked { .. }))
+    }
+
     pub(crate) fn seen(&self) -> Seen {
         Seen {
-            id: self.chip.as_ref().map(|(id, _)| *id),
+            id: self.stamp,
             press: self.press,
             screen: None,
+            aim: None,
         }
     }
 }
 
-/// The image or included screen a box showed as its press was made, and what that press would be.
+/// The images or included screen a box showed as its press was made, and what that press would be.
 /// The pump sends only what the user saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(super) id: Option<AttachId>,
     pub(super) press: Press,
     pub(super) screen: Option<ScreenCheck>,
+    /// The input counter, then the pointer and its display, as a press with the screen ticked
+    /// was posted ([`BoxInput::aimed`](super::boxed::BoxInput::aimed)); none before that, or when
+    /// either couldn't be read.
+    pub(super) aim: Option<(u64, ReleasePointer, Option<DisplayId>)>,
 }
 
 /// A box that shows no picture.
@@ -111,6 +140,7 @@ impl Default for Seen {
             id: None,
             press: Press::Plain,
             screen: None,
+            aim: None,
         }
     }
 }
@@ -121,7 +151,7 @@ impl Seen {
     pub(super) fn holds(self, now: Self) -> Press {
         match (self.press, now.press) {
             (Press::Kept(why), _) | (_, Press::Kept(why)) => Press::Kept(why),
-            _ if self == now => now.press,
+            _ if (Self { aim: None, ..self }) == now => now.press,
             _ if self.screen != now.screen => Press::Kept(Text::TypedScreenOther),
             _ => Press::Kept(Text::AttachOther),
         }
@@ -130,28 +160,45 @@ impl Seen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Chip {
-    Preparing,
+    Preparing(FileLabel),
     Ready(FileLabel),
-    /// Why there's no image, until the user chooses.
-    Blocked(Text),
+    /// Why an image, or with no file all of them, isn't there, until the user chooses.
+    Blocked {
+        why: Text,
+        file: Option<FileLabel>,
+        /// Several went.
+        several: bool,
+    },
 }
 
 impl Model {
-    /// What the box shows of `slot`'s image; none where no image can be attached.
-    pub(super) fn image_shown(&self, slot: SlotKey, now: &attach::Context) -> Option<ImageShown> {
+    /// What the box shows of `slot`'s images; none where no image can be attached.
+    pub(super) fn image_shown(
+        &self,
+        slot: SlotKey,
+        now: &attach::Context,
+        off: Option<NoPick>,
+    ) -> Option<ImageShown> {
         let attached = &self.compose.attached;
-        let screen = (self.compose.included()).map(|_| NoPick::Screen);
         attached.offered().then(|| ImageShown {
-            chip: attached.shown(slot).map(|(id, shown)| {
-                let chip = match shown {
-                    Shown::Preparing => Chip::Preparing,
-                    Shown::Ready(name) => Chip::Ready(name.clone()),
-                    Shown::Blocked(why) => Chip::Blocked(why.text()),
-                };
-                (id, chip)
-            }),
+            chips: (attached.shown(slot).into_iter())
+                .map(|(id, shown)| {
+                    let chip = match shown {
+                        Shown::Preparing(name) => Chip::Preparing(name.clone()),
+                        Shown::Ready(name) => Chip::Ready(name.clone()),
+                        Shown::Blocked(why, file) => Chip::Blocked {
+                            why: why.text(),
+                            file: file.cloned(),
+                            several: matches!(why, Blocked::Removed { several: true, .. }),
+                        },
+                    };
+                    (id, chip)
+                })
+                .collect(),
+            stamp: attached.stamp(slot),
+            cut: attached.cut(slot),
             picking: attached.picking(),
-            off: screen.or_else(|| attached.pickable(now).err()),
+            off: off.or_else(|| attached.pickable(now).err()),
             press: attached.press(slot, now),
         })
     }
@@ -163,7 +210,21 @@ impl Shell {
         self.chat.0.borrow().compose.attached.picking()
     }
 
-    pub(super) fn attach_input(&mut self, input: AttachInput) {
+    pub(in crate::platform::shell) fn images_quit(&mut self) {
+        self.chat.0.borrow_mut().compose.attached = attach::Attachments::default();
+    }
+
+    pub(super) fn pick_blocked(&self, m: &Model, now: Instant) -> Option<NoPick> {
+        m.compose
+            .included()
+            .map(|_| NoPick::Screen)
+            .or_else(|| self.capture.blocks_picker(now).then_some(NoPick::Capturing))
+    }
+
+    pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {
+        if self.inert() {
+            return;
+        }
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
             return;
@@ -171,11 +232,12 @@ impl Shell {
         match input {
             AttachInput::Choose { slot, over } => {
                 let now = self.attach_now(&m);
-                if m.compose.included().is_none()
+                if self.pick_blocked(&m, at).is_none()
                     && let Some(id) = m.compose.attached.pick(slot, over, &now)
                 {
                     m.attach_changed(slot);
-                    self.owed.push(Owed::Next(Next::PickImage(id)));
+                    let room = m.compose.attached.room();
+                    self.owed.push(Owed::Next(Next::PickImage { id, room }));
                 }
             }
             AttachInput::Remove { slot, id } => {
@@ -193,15 +255,23 @@ impl Shell {
         let picked = match &answer {
             FilePicked::Cancelled => attach::Picked::Cancelled,
             FilePicked::Failed => attach::Picked::Failed,
-            FilePicked::File(path) => attach::Picked::File(path),
+            FilePicked::Lost => {
+                self.capture.route_lost();
+                attach::Picked::Failed
+            }
+            FilePicked::Files(files) => attach::Picked::Files(files),
         };
-        let ask = m.compose.attached.picked(id, picked, &now);
+        let asks = m.compose.attached.picked(id, picked, &now);
         if let Some(slot) = m.compose.attached.slot_of(id) {
             m.attach_changed(slot);
         }
-        if let (Some(ask), FilePicked::File(path)) = (ask, answer) {
-            let seal = SealImage { id, path, ask };
-            self.owed.push(Owed::Next(Next::SealImage(seal)));
+        if let FilePicked::Files(files) = answer
+            && !asks.is_empty()
+        {
+            let seals = (files.into_iter().zip(asks))
+                .map(|(path, ask)| SealImage { path, ask })
+                .collect();
+            self.owed.push(Owed::Next(Next::SealImages(seals)));
         }
     }
 
@@ -216,6 +286,14 @@ impl Shell {
 }
 
 #[cfg(test)]
+impl Seen {
+    /// The counter, pointer and display its press read as it was posted.
+    pub(crate) fn aim_for_tests(self) -> Option<(u64, ReleasePointer, Option<DisplayId>)> {
+        self.aim
+    }
+}
+
+#[cfg(test)]
 impl Shell {
     /// The box's picture as its view would show it now.
     pub(crate) fn seen_for_tests(&self) -> Seen {
@@ -224,12 +302,12 @@ impl Shell {
         slot.map_or_else(Seen::default, |slot| m.seen_now(slot, &self.attach_now(&m)))
     }
 
-    /// Lets this shell attach images on any system, as `ATTACH_IMAGES` does on Windows.
+    /// Offers images even in a test build without picture workers.
     pub(crate) fn offer_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.offer_for_tests();
     }
 
-    /// Attaches no image, as with `ATTACH_IMAGES` off or on a system that can't cap the worker.
+    /// Hides the picker as in a build without picture workers.
     pub(crate) fn refuse_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.refuse_for_tests();
     }

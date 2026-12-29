@@ -24,7 +24,7 @@ use nsh_core::{
     EdgeInsets, KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
-use time::{Date, UtcDateTime, macros::format_description};
+use time::{Date, UtcDateTime};
 
 use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
@@ -100,7 +100,7 @@ fn day_at(ms: i64, local_date: impl FnOnce(UtcDateTime) -> Option<Date>) -> Day 
     clippy::cast_possible_truncation,
     reason = "a wall clock in milliseconds fits i64, and `as` saturates past it"
 )]
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     nsh_core::time::unix_ms() as i64
 }
 
@@ -114,12 +114,7 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
             .ok()
             .and_then(|days| EPOCH_DAY.checked_add(days))
             .and_then(|julian| Date::from_julian_day(julian).ok())
-            .and_then(|date| {
-                date.format(format_description!(
-                    "[month repr:short] [day padding:none], [year]"
-                ))
-                .ok()
-            })
+            .and_then(crate::words::date_label)
             .unwrap_or_default()
     }
 }
@@ -147,6 +142,7 @@ struct Page {
     alias: Option<AnswerHandoff>,
     list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
+    read_failed: bool,
     older: bool,
     newer: bool,
     assistant: String,
@@ -304,27 +300,36 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
+    pub(crate) fn ready_for_report(self) -> bool {
+        self.page
+            .with(|p| !p.read_failed && p.card.is_none() && p.tail != Tail::Unknown)
+    }
+
     fn page(chat: &Chat, previous: Option<&Page>) -> Page {
-        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
-            let tail = threads.chat_tail();
-            let ready = !threads.reading()
-                && !rows
-                    .rows()
-                    .iter()
-                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
-            (
-                rows.mapping(),
-                rows.rows().to_vec(),
-                tail,
-                ready && tail != Tail::Unknown && threads.before.is_some(),
-                ready && tail == Tail::Evicted,
-                threads
-                    .settings
-                    .as_ref()
-                    .map_or(DEFAULT_ASSISTANT_NAME, |s| s.assistant_name.as_str())
-                    .to_owned(),
-            )
-        });
+        let (mapping, rows, tail, read_failed, older, newer, assistant) =
+            chat.read(|threads, rows, _| {
+                let tail = threads.chat_tail();
+                let reading = threads.reading();
+                let read_failed = !reading
+                    && rows
+                        .rows()
+                        .iter()
+                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
+                let ready = !reading && !read_failed;
+                (
+                    rows.mapping(),
+                    rows.rows().to_vec(),
+                    tail,
+                    read_failed,
+                    ready && tail != Tail::Unknown && threads.before.is_some(),
+                    ready && tail == Tail::Evicted,
+                    threads
+                        .settings
+                        .as_ref()
+                        .map_or(DEFAULT_ASSISTANT_NAME, |s| s.assistant_name.as_str())
+                        .to_owned(),
+                )
+            });
         let life = chat.reading_life();
         let alias = chat.handoff();
         let mut list_keys = HashMap::new();
@@ -344,6 +349,7 @@ impl Conversation {
             mapping,
             rows,
             tail,
+            read_failed,
             older,
             newer,
             assistant,
@@ -353,6 +359,10 @@ impl Conversation {
             slow: chat.slow(),
             card: chat.card(),
         }
+    }
+
+    pub(crate) fn erase_status(self, status: kumochi_shell_core::runs::EraseStatus) {
+        self.pictures.erase_status(status);
     }
 
     pub(crate) fn changed(self) {

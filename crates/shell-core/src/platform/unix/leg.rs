@@ -194,6 +194,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl PipeClient {
+    #[cfg(target_os = "macos")]
+    pub(in crate::platform) fn bound_control(&self) -> bool {
+        self.pipe == Pipe::Control && !self.is_aborted()
+    }
+
     fn new(stream: UnixStream, pipe: Pipe, sealer: Sealer, pair: Arc<Pair>) -> Self {
         Self {
             stream,

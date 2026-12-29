@@ -109,6 +109,8 @@ impl Tapped for ControlToBrain {
             Self::WithdrawAttached { .. } => "WithdrawAttached",
             Self::HoldApp { .. } => "HoldApp",
             Self::StopSpeech { .. } => "StopSpeech",
+            Self::Ollama(_) => "Ollama",
+            Self::RestartToUpdate => "RestartToUpdate",
         }
     }
 
@@ -156,6 +158,7 @@ impl Tapped for ControlToBrain {
                 | Self::ClearScenes { scene_ids: _ }
                 | Self::WithdrawAttached { turn: _ }
                 | Self::StopSpeech { run: _ }
+                | Self::RestartToUpdate
         )
     }
 }
@@ -215,6 +218,8 @@ impl Tapped for ControlToShell {
             Self::LocalModels { .. } => "LocalModels",
             Self::MovedToLocal { .. } => "MovedToLocal",
             Self::LocalSlow { .. } => "LocalSlow",
+            Self::Ollama(_) => "Ollama",
+            Self::Update(_) => "Update",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",

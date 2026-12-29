@@ -33,7 +33,7 @@ pub(crate) use control::{Control, TailAck};
 use control::{CopyDenied, frame_time};
 use handoff::{Consumer, Producer};
 use lifetime::{OwnedStream, Owner, Permit, Shared, cleanup_sender};
-use source::{Conversion, Stamp};
+use source::{Conversion, Presentations, Stamp};
 pub(crate) use source::{Presented, Source};
 
 const SOURCE_RATE: u32 = 24_000;
@@ -365,7 +365,7 @@ struct Submit {
 struct Playback {
     free: Producer<usize>,
     ready: Consumer<ReadyBlock>,
-    observed: Producer<Presented>,
+    observed: Presentations,
     sound: Producer<SoundSpan>,
     current: Option<ReadyBlock>,
     recycle: Option<usize>,
@@ -412,7 +412,7 @@ fn pair(rate: u32, channels: usize, control: Arc<Control>) -> (Submit, Playback)
     let playback = Playback {
         free: recycle,
         ready: render,
-        observed: record,
+        observed: Presentations::new(record),
         sound,
         current: None,
         recycle: None,
@@ -584,7 +584,7 @@ impl Playback {
             });
             if let Some((_, span)) = copied {
                 if report.is_some_and(|previous| !span.is_some_and(|next| next.follows(previous))) {
-                    Self::publish(&mut self.observed, &self.control, report.take());
+                    self.observed.publish(&self.control, start, report.take());
                 }
                 if report.is_none() && !self.observed.has_room() {
                     break self.control.interruption();
@@ -625,7 +625,7 @@ impl Playback {
             worked = true;
             after_copy();
         };
-        Self::publish(&mut self.observed, &self.control, report);
+        self.observed.publish(&self.control, start, report);
         if interruption == Some(CopyDenied::Stop) && !self.shared.cancelled.load(Ordering::Acquire)
         {
             let at = (total - out.len()) / self.channels;
@@ -639,14 +639,6 @@ impl Playback {
         if worked {
             sound.publish(&mut self.sound);
             self.control.wake();
-        }
-    }
-
-    fn publish(observed: &mut Producer<Presented>, control: &Control, report: Option<Presented>) {
-        if let Some(report) = report
-            && observed.push(report).is_err()
-        {
-            control.overflow();
         }
     }
 

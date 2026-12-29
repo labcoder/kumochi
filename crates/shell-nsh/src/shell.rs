@@ -38,7 +38,9 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::Listener;
 #[cfg(test)]
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::link::{LinkHandle, LinkState, Refusal as LinkRefusal, Session};
+use kumochi_shell_core::link::{
+    LinkHandle, LinkState, Refusal as LinkRefusal, RefusedFolder, Session,
+};
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun};
 use kumochi_shell_core::platform::screen_watch::Changed;
 #[cfg(test)]
@@ -265,6 +267,8 @@ pub(crate) struct Shell {
     linked: LinkState,
     /// The link's reason, read once as it last reported Failed.
     failed: Option<LinkRefusal>,
+    /// The folder that refusal names, where the link found one: shown on the peek only.
+    failed_folder: Option<RefusedFolder>,
     /// The failed link's recovery the pump serves after the link's channel ended.
     recovery: Recovery,
     /// Kumo's facts as the root last heard them.
@@ -396,6 +400,7 @@ impl Shell {
             allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
             failed: None,
+            failed_folder: None,
             recovery: Recovery::Unheld,
             kumo: Told::UNLINKED,
             heard: None,
@@ -538,6 +543,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
+        .naming(self.failed_folder.as_ref())
         .answered_by(local.as_deref())
         .answer(self.hold.answered.as_ref())
         .glance_line(self.peek_notice(), self.answer_line())
@@ -568,9 +574,8 @@ impl Shell {
         let unsaved = self.unsaved_to_say(&key);
         let spoken = (self.voice).announce(&key, event, reason, &mut self.hold.reasoned, unsaved);
         let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
-        let spoken = spoken.map(Next::Announce);
-        self.owed
-            .extend(lines.into_iter().chain(spoken).map(Owed::Next));
+        let nexts = lines.into_iter().chain(spoken.map(Next::Announce));
+        self.owed.extend(nexts.map(Owed::Next));
     }
 
     /// The request for the UI thread, with its deadline; a placement, which can make the dock's
@@ -602,7 +607,9 @@ impl Shell {
     }
 
     fn end(&mut self, act: Act) -> Option<Act> {
+        self.connections.retire_key();
         self.voice.quit();
+        self.images_quit();
         self.hold_quit();
         self.check_end();
         let released = self.grants_quit();

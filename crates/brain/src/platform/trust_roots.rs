@@ -1,22 +1,33 @@
-//! The root certificates the account client trusts, read from the operating system's store.
+//! TLS configuration for HTTP clients and direct model connections.
 
 use std::fmt;
 use std::io;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 use std::sync::Arc;
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 use rustls::pki_types::CertificateDer;
 use tokio_rustls::TlsConnector;
 
+#[cfg(all(windows, test))]
+tokio::task_local! {
+    pub(crate) static OFFLINE_ROOT: Arc<std::sync::OnceLock<Vec<u8>>>;
+}
+
 #[cfg(target_os = "macos")]
-#[path = "macos/tls_boundary/mod.rs"]
+#[path = "tls_boundary/mod.rs"]
 mod mac_tls;
 
 #[cfg(target_os = "macos")]
-pub use mac_tls::NativeStream;
+use mac_tls as native_tls;
+#[cfg(windows)]
+#[path = "tls_boundary/mod.rs"]
+mod native_tls;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub use native_tls::NativeStream;
 /// A TLS stream from the platform's normal connector.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub type NativeStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
 /// Root certificates as owned public DER, plus how many the store held that weren't kept.
@@ -24,11 +35,9 @@ pub type NativeStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 pub struct TrustRoots {
     /// Each kept root's DER encoding.
     pub certificates: Vec<Vec<u8>>,
-    /// Roots left out: not valid now, not for server authentication, distrusted by Windows,
-    /// unreadable, oversized or past the cap. Off Windows, the entries that failed to load.
+    /// Entries that failed to load.
     pub skipped: usize,
-    /// The skipped roots whose validity, key usage or distrust data couldn't be read; a healthy
-    /// store has none.
+    /// The skipped roots that couldn't be read.
     pub unreadable: usize,
 }
 
@@ -45,12 +54,9 @@ impl fmt::Debug for TrustRoots {
 /// The roots couldn't be loaded. Carries OS error codes only, never certificate data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TrustRootsError {
-    /// The OS refused to open the ROOT or Disallowed store with this error code.
+    /// The OS refused to open a trust store with this error code.
     #[error("root store open failed ({0})")]
     Open(i32),
-    /// Walking the store stopped early with this error code.
-    #[error("root store read failed ({0})")]
-    Enumerate(i32),
     /// No root was usable, so no server could be verified.
     #[error("no usable root certificate")]
     Empty,
@@ -61,6 +67,13 @@ pub enum TrustRootsError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NativeTlsError {
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(
+            dead_code,
+            reason = "Windows checks trust at the handshake, not at client construction"
+        )
+    )]
     #[error("native TLS trust store unavailable")]
     TrustStoreUnavailable,
     #[error("native TLS configuration failed")]
@@ -73,31 +86,32 @@ pub(crate) enum TrustDiagnostics {
     Quiet,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn native_client_tls(
     diagnostics: TrustDiagnostics,
 ) -> Result<rustls::ClientConfig, NativeTlsError> {
     client_tls_from_roots(super::trust_roots(), diagnostics)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn native_client_tls(
     _: TrustDiagnostics,
 ) -> Result<rustls::ClientConfig, NativeTlsError> {
+    #[cfg(target_os = "macos")]
     reject_mac_overrides(|name| std::env::var_os(name).is_some())
         .map_err(|_| NativeTlsError::TrustStoreUnavailable)?;
-    mac_tls::config().map_err(|_| NativeTlsError::Configuration)
+    native_tls::config().map_err(|_| NativeTlsError::Configuration)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn connect_native_tls<'a>(
     tls: &'a TlsConnector,
     host: &'static str,
 ) -> impl Future<Output = io::Result<NativeStream>> + Send + 'a {
-    Box::pin(mac_tls::direct(tls, host))
+    Box::pin(native_tls::direct(tls, host))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) async fn connect_native_tls(
     tls: &TlsConnector,
     host: &'static str,
@@ -116,12 +130,12 @@ pub(crate) fn native_http_builder(
 
 fn http_builder(tls: rustls::ClientConfig) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder().use_preconfigured_tls(tls);
-    #[cfg(target_os = "macos")]
-    let builder = mac_tls::http(builder);
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = native_tls::http(builder);
     builder
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 pub(crate) fn client_tls_from_roots(
     roots: Result<TrustRoots, TrustRootsError>,
     diagnostics: TrustDiagnostics,
@@ -149,8 +163,6 @@ pub(crate) fn client_tls_from_roots(
     if usable == 0 {
         return Err(NativeTlsError::TrustStoreUnavailable);
     }
-    // shortcut: a root Windows hasn't fetched yet fails as UnknownIssuer; revisit if users hit it
-    // shortcut: server-supplied intermediate distrust, usage-specific not-before and revocation aren't checked; revisit before broad release
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

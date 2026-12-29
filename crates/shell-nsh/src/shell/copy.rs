@@ -6,9 +6,10 @@ use std::fmt;
 use kumochi_protocol::message::{ErrorKey, ModelName, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
-use kumochi_shell_core::link::Refusal;
+use kumochi_shell_core::link::{Refusal, RefusedFolder};
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::reply::Written;
 
@@ -23,15 +24,21 @@ use crate::words::with_catalog;
     reason = "independent facts of one card, each read by a different part of it"
 )]
 pub(crate) struct PeekCopy {
+    pub status: Text,
     pub first: String,
     /// Line one is a hold's reply, being written over two lines, and how much of it is.
     pub reply: Option<Written>,
+    /// While Kumo still has some of the reply to speak: the state, which takes its place on a card
+    /// with no room for both.
+    pub state: Option<String>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
     /// The second line is a sentence that takes two lines.
     pub notice: bool,
+    /// The second line says Kumo is speaking the reply over it.
+    pub speaking: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
@@ -83,6 +90,15 @@ impl PeekCopy {
     /// Whether a failure's sentence has the card to itself, with no second line under it.
     pub(crate) fn failed_alone(&self) -> bool {
         self.destructive && self.second.is_empty()
+    }
+
+    /// The card with the state in the place of a reply still being spoken.
+    pub(crate) fn state_alone(&self) -> Option<Self> {
+        self.state.clone().map(|first| Self {
+            first,
+            reply: None,
+            ..self.clone()
+        })
     }
 
     pub(crate) fn first_parts(&self) -> (&str, &str) {
@@ -156,7 +172,8 @@ impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
         let unread = Self {
             chord: prefs.shortcut.named(),
-            unsaved: prefs.dock_notice() == Some(Text::SettingsNotSaved),
+            unsaved: prefs.dock_notice() == Some(Text::SettingsNotSaved)
+                || matches!(prefs.help_error(), Some(Error::Help(_) | Error::Offline)),
             ..Self::default()
         };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {
@@ -197,9 +214,13 @@ pub(super) struct Key<'a> {
     first: Text,
     /// A hold's unspoken reply, in the state's place.
     reply: Option<(Cow<'a, str>, Written)>,
+    /// Kumo still has some of the reply to speak.
+    unsaid: bool,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
+    /// The folder a refused data folder's line names.
+    folder: Cow<'a, str>,
     model: Cow<'a, str>,
     action: Option<Action>,
     destructive: bool,
@@ -228,9 +249,11 @@ impl<'a> Key<'a> {
         Self {
             first: mood.word(),
             reply: None,
+            unsaid: false,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
+            folder: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
             action: None,
             destructive: mood == Mood::Failed,
@@ -355,8 +378,13 @@ impl<'a> Key<'a> {
     )]
     pub(super) fn escape(self, control: Option<(Escape, u64)>, held: bool) -> Self {
         if held && self.first == Text::KumoSpeaking {
+            let second = (self.second).map(|word| match word {
+                Text::KumoSpeaking => Text::PeekSpeakingEscape,
+                word => word,
+            });
             return Self {
                 first: Text::PeekSpeakingEscape,
+                second,
                 ..self
             };
         }
@@ -374,8 +402,8 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// Shows a hold's unspoken reply, or the word it came to, in the state's place. A new hold's
-    /// warning takes the card back.
+    /// Shows a hold's reply, or the word it came to, in the state's place, and that state under it
+    /// while Kumo speaks it. A new hold's warning takes the card back.
     pub(super) fn answer(self, answered: Option<&'a Answered>) -> Self {
         let word = answered.and_then(Answered::word);
         let reply = answered.and_then(Answered::words);
@@ -383,11 +411,13 @@ impl<'a> Key<'a> {
         if warned || (word.is_none() && reply.is_none()) {
             return self;
         }
+        let speaking = self.first == Text::KumoSpeaking && answered.is_some_and(Answered::spoken);
         Self {
             first: word.unwrap_or(self.first),
             reply,
+            unsaid: answered.is_some_and(Answered::unsaid),
             hint: None,
-            second: None,
+            second: speaking.then_some(self.first),
             detail: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
             ..self
@@ -457,6 +487,7 @@ impl<'a> Key<'a> {
         *previous = Key {
             reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
             detail: Cow::Owned(self.detail.into_owned()),
+            folder: Cow::Owned(self.folder.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
             ..self
@@ -483,14 +514,24 @@ impl<'a> Key<'a> {
     }
 
     fn status_in(&self, words: &Strings) -> String {
-        if matches!(
-            self.first,
-            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted
-        ) {
-            words.with_app(self.first)
-        } else {
-            words.get(self.first)
+        match self.first {
+            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted => words.with_app(self.first),
+            Text::PeekFailedFolderRights | Text::PeekFailedFolderLink => {
+                words.with_folder(self.first, &self.folder)
+            }
+            _ => words.get(self.first),
         }
+    }
+
+    /// A refused data folder's line names the folder its chain stops at, where that's known.
+    pub(super) fn naming(mut self, folder: Option<&'a RefusedFolder>) -> Self {
+        if self.first == Text::PeekFailedFolder
+            && let Some(folder) = folder
+        {
+            self.first = folder.text();
+            self.folder = Cow::Borrowed(&folder.path);
+        }
+        self
     }
 
     fn render(&self) -> PeekCopy {
@@ -518,8 +559,10 @@ impl<'a> Key<'a> {
                 }
             });
             PeekCopy {
+                status: self.first,
                 first,
                 reply: (self.reply.as_ref()).map(|(_, written)| *written),
+                state: self.unsaid.then(|| self.status_in(words)),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {
@@ -541,9 +584,14 @@ impl<'a> Key<'a> {
                             | Text::ScreenNotIncludedCantShare
                             | Text::ScreenNotIncludedPictureTooLarge
                             | Text::ScreenNotIncludedMirrored
+                            | Text::ScreenNotIncludedNotPermitted
                             | Text::ScreenNotIncludedTurnedOff
                             | Text::ShowScreenChanged
                     )
+                ),
+                speaking: matches!(
+                    self.second,
+                    Some(Text::KumoSpeaking | Text::PeekSpeakingEscape)
                 ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: if local {
@@ -565,6 +613,8 @@ pub(super) fn link_failure(word: Text) -> bool {
         word,
         Text::Failed
             | Text::PeekFailedFolder
+            | Text::PeekFailedFolderRights
+            | Text::PeekFailedFolderLink
             | Text::PeekFailedStoreRetired
             | Text::PeekFailedEraseOwed
             | Text::PeekStoreFull

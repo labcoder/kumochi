@@ -20,6 +20,21 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Logger;
 
+#[cfg(any(windows, target_os = "macos"))]
+pub use crash::{claim_panics, system_version};
+
+#[cfg(not(any(windows, target_os = "macos")))]
+/// No native panic records on this target.
+pub const fn claim_panics(_: &Path) -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+/// No native version reader on this target.
+pub fn system_version() -> String {
+    "unknown".to_owned()
+}
+
 /// Installs location-only panic logging. Only the two main detached logs also get a record.
 pub fn install_panic_hook(
     #[cfg_attr(

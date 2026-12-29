@@ -41,6 +41,7 @@ pub enum NativeError {
     /// A module the native libraries import is already loaded from another folder.
     #[error("a module the native libraries import is already loaded from another folder")]
     Conflict,
+    // Keep these two retired DLL errors so later wire tags stay put.
     /// A system library the native libraries need is missing.
     #[error("a system library the native libraries need is missing")]
     Dependency,
@@ -146,19 +147,34 @@ pub(crate) fn check_speech(rate: u32, samples: usize) -> Result<(), NativeError>
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeechUse {
+    Input,
+    Voice,
+}
+
+impl SpeechUse {
+    pub(crate) const fn fixed(self) -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum SpeechRequest {
-    /// Stage the natives from `natives`, load them, create Parakeet's recognizer from `models`
-    /// and warm it up. Any model already loaded is dropped first.
-    Load { natives: PathBuf, models: PathBuf },
+    /// Load and warm Parakeet. A Mac leaf resolves the model folder itself and requires an empty path.
+    Load { models: PathBuf },
     /// Transcribe mono 16-bit little-endian PCM at `rate`.
     Decode { rate: u32, pcm: Vec<u8> },
-    /// Drop the model and the natives.
+    /// Drop the model.
     Unload,
     #[cfg(debug_assertions)]
     Fault(SpeechFault),
     /// As `Load`, but Supertonic's voice instead: a worker holds one model.
-    LoadVoice { natives: PathBuf, models: PathBuf },
+    LoadVoice { models: PathBuf },
     /// Speak `text` whole.
     Speak {
         text: String,
@@ -266,26 +282,25 @@ mod tests {
         }
         let path = std::path::PathBuf::new;
         let requests = [
-            SpeechRequest::Load {
-                natives: path(),
-                models: path(),
-            },
+            SpeechRequest::Load { models: path() },
             SpeechRequest::Decode {
                 rate: 0,
                 pcm: Vec::new(),
             },
             SpeechRequest::Unload,
+            #[cfg(debug_assertions)]
             SpeechRequest::Fault(super::SpeechFault::Hang),
-            SpeechRequest::LoadVoice {
-                natives: path(),
-                models: path(),
-            },
+            SpeechRequest::LoadVoice { models: path() },
             SpeechRequest::Speak {
                 text: String::new(),
                 language: SpokenLanguage::Spanish,
             },
         ];
+        // An optimized build has no `Fault`; its brain and worker are one executable.
+        #[cfg(debug_assertions)]
         assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4, 5]);
+        #[cfg(not(debug_assertions))]
+        assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4]);
         let replies = [
             SpeechReply::Loaded,
             SpeechReply::Text(String::new()),
@@ -310,7 +325,6 @@ mod tests {
     #[test]
     fn debug_shows_no_audio_text_or_paths() {
         let request = SpeechRequest::Load {
-            natives: "C:\\private\\natives".into(),
             models: "C:\\private\\models".into(),
         };
         assert_eq!(format!("{request:?}"), "SpeechRequest(***)");

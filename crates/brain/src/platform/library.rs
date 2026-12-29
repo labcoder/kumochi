@@ -1,7 +1,7 @@
 //! Loading a pinned native library, on every target: the OS loader behind [`Library`]
 //! (`LoadLibraryExW` on Windows, `dlopen` on unix) and the size and SHA-256 check a pin's bytes
 //! pass, through a held handle, before anything loads them. Where a pin may load from and what
-//! else may already be loaded stay each platform's load policy (see `sherpa/staging.rs`).
+//! else may already be loaded stay each platform's load policy.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -130,8 +130,7 @@ pub(crate) mod tests {
         let error = Library::load(&dir.join("absent"))
             .map(drop)
             .expect_err("nothing is there to load");
-        // Windows reports a missing file as a missing module, which is why staging checks a name
-        // is staged before it loads.
+        // Windows reports a missing file as a missing module.
         #[cfg(windows)]
         assert!(super::super::windows::missing_dependency(&error));
         #[cfg(unix)]

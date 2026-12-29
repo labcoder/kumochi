@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 use objc2::runtime::{AnyClass, Sel};
 
-use crate::screen::{Acquired, Capturer, Deadline, Failure, RawFrame, Refusal, byte_len};
+use crate::screen::{Acquired, Capturer, Deadline, Failure, JobPhase, RawFrame, Refusal, byte_len};
 
 mod chain;
 mod layout;
@@ -83,6 +83,7 @@ impl<S: Sck> Capturer for ScreenCaptureKit<S> {
         shell: u32,
         excluded: u64,
         deadline: Deadline,
+        phase: &Arc<JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if let Ok(mut captured) = CAPTURED.lock() {
@@ -111,7 +112,7 @@ impl<S: Sck> Capturer for ScreenCaptureKit<S> {
                 size,
                 shell,
             };
-            let image = chain::run(&self.sck, deadline, request, self.clock)?;
+            let image = chain::run(&self.sck, deadline, phase, request, self.clock)?;
             let arrived = Instant::now();
             if layout::display_at(&self.sck.displays()?, point, named) != Ok(display) {
                 return Err(Refusal::DisplayChanged.into());
@@ -174,6 +175,11 @@ fn admit(
 }
 
 fn os_major() -> Option<u32> {
+    major(&os_version()?)
+}
+
+/// This system's product version, NUL-terminated, such as `26.5.1`.
+pub(super) fn os_version() -> Option<Vec<u8>> {
     let mut version = [0_u8; 32];
     let mut len = version.len();
     // SAFETY: The name is NUL-terminated, `version` and `len` describe one writable buffer, and
@@ -187,10 +193,7 @@ fn os_major() -> Option<u32> {
             0,
         )
     };
-    if status != 0 {
-        return None;
-    }
-    major(version.get(..len)?)
+    (status == 0).then(|| version.get(..len).map(<[u8]>::to_vec))?
 }
 
 /// The major number of a NUL-terminated product version such as `26.5.1`.

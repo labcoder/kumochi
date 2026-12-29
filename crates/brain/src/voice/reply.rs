@@ -126,11 +126,6 @@ impl End {
     }
 }
 
-enum Source {
-    Text(Range<usize>),
-    Say(StepRef),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportMode {
     Legacy,
@@ -152,7 +147,8 @@ enum Decision {
 }
 
 struct Segment {
-    source: Source,
+    range: Range<usize>,
+    step: Option<StepRef>,
     /// Until it's handed to TTS.
     text: Option<String>,
     sent: u32,
@@ -175,7 +171,6 @@ pub(crate) struct Reply {
     rate: u32,
     generation: OutputGeneration,
     segmenter: Segmenter,
-    unsegmented_bytes: usize,
     segments: Vec<Segment>,
     /// In-flight synthesis sample debt, independent of hearing.
     unplayed: u64,
@@ -206,7 +201,6 @@ impl Reply {
             rate,
             generation,
             segmenter: Segmenter::default(),
-            unsegmented_bytes: 0,
             segments: Vec::new(),
             unplayed: 0,
             credit: 0,
@@ -240,15 +234,12 @@ impl Reply {
     }
 
     pub(crate) fn reply_end(&self, segment: SegmentId) -> Option<usize> {
-        match &self.segments.get(index(segment))?.source {
-            Source::Text(range) => Some(range.end),
-            Source::Say(_) => None,
-        }
+        Some(self.segments.get(index(segment))?.range.end)
     }
 
-    /// Counts reply text placed after the segmenter was flushed for an unspoken say.
+    /// Counts reply text placed after the segmenter was flushed, without sending it to speech.
     pub(crate) fn unspoken_text(&mut self, bytes: usize) {
-        self.unsegmented_bytes += bytes;
+        self.segmenter.skip(bytes);
     }
 
     /// The engine's text delta.
@@ -308,7 +299,16 @@ impl Reply {
             id(self.segments.len()),
             "reply text must wait for the drawing receipt"
         );
-        let published = self.append(Source::Say(step), start, say.to_owned(), out);
+        let range = self.segmenter.skip(say.len());
+        let published = self.append(
+            Cut {
+                range,
+                text: say.to_owned(),
+            },
+            Some(step),
+            start,
+            out,
+        );
         if self.synthesis == Synthesis::Stopped {
             self.finals(out);
         }
@@ -408,7 +408,7 @@ impl Reply {
         let mut changed = false;
         for at in 0..self.segments.len() {
             let segment = &mut self.segments[at];
-            let Source::Say(step) = segment.source else {
+            let Some(step) = segment.step else {
                 continue;
             };
             if segment.end.finished() || !matches(step, segment) {
@@ -776,13 +776,11 @@ impl Reply {
             if segment.played == 0 {
                 continue;
             }
-            if let Source::Text(range) = &segment.source {
-                text = if segment.end == End::Played && !segment.failed {
-                    range.end
-                } else {
-                    text.max(range.start)
-                };
-            }
+            text = if segment.end == End::Played && !segment.failed {
+                segment.range.end
+            } else {
+                text.max(segment.range.start)
+            };
             heard = Some(Heard {
                 segment: id(at),
                 sample: segment.played,
@@ -794,31 +792,20 @@ impl Reply {
 
     fn add_cuts(&mut self, cuts: Vec<Cut>, out: &mut Vec<Speech>) {
         for cut in cuts {
-            let range =
-                cut.range.start + self.unsegmented_bytes..cut.range.end + self.unsegmented_bytes;
-            self.add(Source::Text(range), cut.text, out);
+            if self.synthesis != Synthesis::Open || self.segments.len() >= max_segments() {
+                break;
+            }
+            self.append(cut, None, SegmentStart::Plain, out);
         }
-    }
-
-    /// Past [`MAX_SEGMENTS_PER_RUN`], or once synthesis stopped, the rest stays text.
-    fn add(&mut self, source: Source, text: String, out: &mut Vec<Speech>) {
-        if self.synthesis != Synthesis::Open || self.segments.len() >= max_segments() {
-            return;
-        }
-        self.append(source, SegmentStart::Plain, text, out);
     }
 
     fn append(
         &mut self,
-        source: Source,
+        Cut { range, text }: Cut,
+        step: Option<StepRef>,
         start: SegmentStart,
-        text: String,
         out: &mut Vec<Speech>,
     ) -> SpeechPromise {
-        let step = match source {
-            Source::Say(step) => Some(step),
-            Source::Text(_) => None,
-        };
         let segment = id(self.segments.len());
         let output_generation = self.generation;
         out.push(Speech::Queued {
@@ -828,7 +815,8 @@ impl Reply {
             output_generation,
         });
         self.segments.push(Segment {
-            source,
+            range,
+            step,
             text: Some(text),
             sent: 0,
             played: 0,

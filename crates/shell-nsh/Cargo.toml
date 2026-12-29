@@ -91,10 +91,9 @@ kumochi-process.workspace = true
 nsh-platform-windows = { workspace = true, features = ["test-support"] }
 
 [features]
-# The Mac debug build's drawing replay and draw timing flag, and the key row's Paste with
-# `key-paste-acceptance`. Debug builds only.
+# The Mac debug build's drawing replay and draw timing flag.
 first-light = ["kumochi-shell-core/first-light"]
-# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+# Legacy Mac stage writer, not inline key entry. Debug builds only.
 key-paste-acceptance = ["kumochi-shell-core/key-paste-acceptance"]
 
 [lints]

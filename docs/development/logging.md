@@ -10,16 +10,31 @@ The first panic writes synchronously, before the ordinary location line. Only th
 location crosses the hook boundary, never the payload. Both files use the crate directory
 and path from `src`, `tests` or `build.rs` (for example `core/src/option.rs`), falling back
 to the file name when there is no safe crate path. The record adds the role, UTC Unix milliseconds,
-build, system version, architecture and up to 32 hexadecimal return offsets relative to
+build, system version, architecture, image identifier when available and up to 32 hexadecimal return offsets relative to
 the executable. Windows captures addresses in the recorder's executable region; macOS
-asks for image offsets and keeps the recorder's image UUID only. Neither writes absolute
+asks for image offsets and keeps the recorder's image only. At startup, Windows reads the
+CodeView GUID and age from the loaded executable; Mac uses its Mach-O UUID. These select
+the [private release symbols](release.md#private-symbols). Neither writes absolute
 addresses, arguments, other images, symbols or memory.
 
+`platform::system_version` supplies the same OS version to About's optional problem report
+draft without opening any log or panic file.
+
 `kumochi-storage` replaces `shell-panic.txt` or `brain-panic.txt` in `logs` from a checked
-`.tmp` sibling. Each is under 1 KiB. Windows checks the original folder identity and private
+`.tmp` sibling. Each new record is under 1 KiB. Windows checks the original folder identity and private
 access; the Mac requires a live, still-named admitted log. An early panic, a contended or
 retired sink or a failed write can leave no new record. Delete everything sweeps these files
 with the logs. There is no upload.
+
+`constants::REPORTS_ENABLED` is on, so the shell asks once per healthy connection, from
+visible Chat, whether either file contains an unoffered `panic-v1` record. Storage opens only existing
+private files and reads at most 1 KiB each. Logging checks the role, header, optional image
+and location, stack and final newline. Storage appends one more newline through the same
+handle and flushes before returning success. The blank line leaves the record readable
+but no longer eligible. A new record starts unmarked even if it replaces the file while
+the shell is checking it. Both files are checked even when the first succeeds. Only a
+yes or no reaches the view. Losing the view or the process after marking can lose an
+offer, never queue one for a later visit.
 
 ## Mac daily files
 

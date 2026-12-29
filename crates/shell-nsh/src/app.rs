@@ -20,8 +20,7 @@ use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
-use kumochi_shell_core::link::LinkHandle;
-use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
+use kumochi_shell_core::link::{LinkHandle, LinkState};
 use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -38,16 +37,17 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path,
+    open_url, px, reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::file_dialog::PickControl;
 use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Reply};
-use crate::platform::chat_view::LINK_SCHEMES;
+use crate::platform::chat_view::{Conversation, LINK_SCHEMES};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::grant_helper::Helper as GrantHelper;
 use crate::platform::grants_view;
@@ -272,6 +272,7 @@ impl Component for EmptyApp {
         reason = "one root owns the pump and native routes"
     )]
     fn view(props: EmptyAppProps, _: Scope<NoEvent>) -> impl IntoElement {
+        crate::words::select_language();
         let backstop = BACKSTOP
             .get()
             .cloned()
@@ -401,7 +402,7 @@ impl Component for EmptyApp {
         }
         let poster = natives.clone();
         let marker = element_ref();
-        let copy = signal(shell::PeekCopy::default());
+        let copy = global::<shell::PeekCopy>();
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
         let quit_panel = Rc::clone(&panel);
@@ -410,6 +411,7 @@ impl Component for EmptyApp {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
             Act::Quit => ask_quit(&owner, root, &natives, &quit_panel, &cleanups),
+            Act::Update => leave(owner.update(), None, root, &natives, &quit_panel, &cleanups),
             Act::TrayQuit(generation) => leave(
                 owner.begin(),
                 Some(generation),
@@ -440,6 +442,26 @@ impl Component for EmptyApp {
                 }));
             }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
+            // The box waits for the person, so the attempt limit does too. Kumochi quits
+            // whatever they choose there.
+            Act::Repair => {
+                backstop.tell(Order::Offered(Instant::now()));
+                let sentence = catalog().get(kumochi_shell_core::strings::Text::UpdateRepair);
+                let page = constants::UPDATE_SOURCE.map_or(constants::SOURCE_URL, |from| from.page);
+                let quit = (Rc::clone(&owner), natives.clone(), Rc::clone(&quit_panel));
+                let cleanups = cleanups.clone();
+                root.run(|| {
+                    drop(spawn(async move {
+                        if blocking(move || Os::repair(&sentence))
+                            .await
+                            .is_ok_and(|ok| ok)
+                        {
+                            open_url(page).await;
+                        }
+                        ask_quit(&quit.0, root, &quit.1, &quit.2, &cleanups);
+                    }));
+                });
+            }
             Act::Retry(link) => drop(blocking(move || link.retry())),
             Act::RetryNarration(session, retry) => {
                 let report = natives.clone();
@@ -449,6 +471,7 @@ impl Component for EmptyApp {
                 }));
             }
         };
+        let mut picker = None;
         spawn(shell::serve(
             link,
             chat,
@@ -465,15 +488,17 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
-                Next::PickImage(id) => {
+                Next::PickImage { id, room } => {
                     let natives = poster.clone();
-                    root.run(|| shared_view.pick_image(id, natives));
+                    picker = root.run(|| shared_view.pick_image(id, room, natives));
                 }
-                Next::SealImage(seal) => {
+                Next::SealImages(seals) => {
                     let route = poster.clone();
                     drop(blocking(move || {
-                        let (id, sealed) = seal.run();
-                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        for seal in seals {
+                            let (id, sealed) = seal.run();
+                            route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        }
                     }));
                 }
                 Next::DockPlaced(placed) => {
@@ -513,7 +538,10 @@ impl Component for EmptyApp {
                     chords.update(|count| *count += 1);
                     conversation.hush();
                 }
-                Next::Screen(next) => show(next),
+                Next::Screen(next) => {
+                    picture_screen(&next, &mut picker, conversation);
+                    show(*next);
+                }
                 Next::Connections(next) => {
                     if settings
                         .connections
@@ -524,19 +552,6 @@ impl Component for EmptyApp {
                     settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
-                Next::ReadKey(shell::connections::ReadKey(attempt)) => {
-                    let (captured, route) = (KeyClipboardRead::capture(), poster.clone());
-                    drop(blocking(move || {
-                        let (at, result) = attempt.read(captured);
-                        route.try_send(NativeEvent::KeyClipboard(at, result)).ok();
-                    }));
-                }
-                Next::WriteKey(shell::connections::WriteKey(job)) => {
-                    let route = poster.clone();
-                    drop(blocking(move || {
-                        route.try_send(NativeEvent::KeyWritten(job.run())).ok();
-                    }));
-                }
                 Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
                 Next::Microphone(_) => {}
                 Next::Grant(effect) => grant(effect, &poster, &grant_helper),
@@ -630,8 +645,8 @@ impl Component for EmptyApp {
                 Next::ReadKeptWindow => reopen_left_window(&poster),
                 Next::KeepWindow(true) => keep_window(),
                 Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
-                Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
-                    Os::tray_menu(ticket, at, escape, root, &poster);
+                Next::Tray(shell::tray::Ask::Menu(ticket, at, shows)) => {
+                    Os::tray_menu(ticket, at, shows, root, &poster);
                 }
                 Next::TrayGiveBack => drop(run_on_main_thread(Os::tray_give_back)),
                 Next::Tray(ask) => quit_question.ask(ask),
@@ -693,6 +708,21 @@ impl AppWindow {
             self.admitted.set(true);
         }
         self.admitted.get().then(|| (state, self.window.clone()))
+    }
+}
+
+pub(super) fn picture_screen(
+    screen: &Screen,
+    picker: &mut Option<PickControl>,
+    conversation: Conversation,
+) {
+    if erase_view::inert(screen.status)
+        && let Some(control) = picker.take()
+    {
+        control.cancel();
+    }
+    if screen.link != LinkState::Restarting {
+        conversation.erase_status(screen.status);
     }
 }
 
@@ -1123,10 +1153,11 @@ fn leave(
     let cleanups = cleanups.clone();
     root.run(|| {
         spawn(async move {
+            let update = matches!(begun, Begun::Update(_));
             // A restart the link decides while the quit is under way still ends as one.
             let restart = match begun {
                 Begun::Restart => true,
-                Begun::Finish(link) => {
+                Begun::Finish(link) | Begun::Update(link) => {
                     let decided = link.clone();
                     // Quit goes on however the wait ended.
                     let _ended = blocking(move || match GATE_DEADLINE.get() {
@@ -1149,6 +1180,19 @@ fn leave(
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
                 Os::restart();
+            } else if update {
+                // The install has its own limit, past the quit's grace; then the app opens again.
+                let installing = || {
+                    if let Some(backstop) = BACKSTOP.get() {
+                        backstop.tell(Order::Installing(Instant::now()));
+                    }
+                };
+                if matches!(
+                    blocking(move || Os::install_now(installing)).await,
+                    Ok(true)
+                ) {
+                    nsh_core::element::desktop::restart();
+                }
             }
             quit();
         })

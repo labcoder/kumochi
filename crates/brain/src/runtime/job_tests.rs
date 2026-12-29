@@ -2,7 +2,7 @@
 //! runtime's engine under the job's own lease, the model's title reaches the store, and the shell
 //! is nudged. Neither the title nor the ask reaches the logs.
 
-use kumochi_protocol::message::{ControlToShell, Phase, RunId};
+use kumochi_protocol::message::{ControlToShell, Phase, RunId, ThreadId};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -75,26 +75,31 @@ async fn a_tasks_first_done_run_takes_the_models_title_and_nudges_the_shell() {
     assert!(!logs.contains("zqxfirstask"), "{logs}");
 }
 
+fn task_over_history_budget(scratch: &Scratch) -> ThreadId {
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let (high_thread, high_run) = store.high_water().expect("ids");
+    let task = ThreadId(high_thread.0 + 1);
+    for n in 1..=9 {
+        let run = RunId(high_run.0 + n);
+        let title = (n == 1).then_some("zqxoldask");
+        let ask = if n == 2 {
+            "\"".repeat(48_000)
+        } else {
+            format!("zqxoldask {n}")
+        };
+        store.begin_turn(task, title, run, &ask).expect("turn");
+        store
+            .end_run(task, run, &[], crate::store::RunEnd::Done)
+            .expect("ended");
+    }
+    task
+}
+
 #[tokio::test]
-async fn a_long_tasks_done_run_titles_it_then_stores_a_summary_of_its_oldest_runs() {
+async fn a_long_cloud_task_notes_the_gap_then_stores_its_title_and_summary() {
     let scratch = Scratch::new("compact-job");
-    let task = {
-        let mut store = Store::open(&scratch.db()).expect("store");
-        store.recover().expect("recover");
-        let (high_thread, high_run) = store.high_water().expect("ids");
-        let task = kumochi_protocol::message::ThreadId(high_thread.0 + 1);
-        for n in 1..=9 {
-            let run = RunId(high_run.0 + n);
-            let title = (n == 1).then_some("zqxoldask");
-            store
-                .begin_turn(task, title, run, &format!("zqxoldask {n}"))
-                .expect("turn");
-            store
-                .end_run(task, run, &[], crate::store::RunEnd::Done)
-                .expect("ended");
-        }
-        task
-    };
+    let task = task_over_history_budget(&scratch);
     let captured = Captured::default();
     let _logs = captured.install();
     let mut brain = patient_brain_with(&scratch, Box::new(Titles));
@@ -145,6 +150,15 @@ async fn a_long_tasks_done_run_titles_it_then_stores_a_summary_of_its_oldest_run
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let store = Store::open(&scratch.db()).expect("reopen");
+    let notices: i64 = store
+        .conn_for_tests()
+        .query_row(
+            "SELECT count(*) FROM events WHERE thread = ?1 AND kind = 'older_left_out'",
+            [i64::try_from(task.0).expect("small")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 1);
     let oldest: (i64, i64) = store
         .conn_for_tests()
         .query_row(
@@ -155,20 +169,20 @@ async fn a_long_tasks_done_run_titles_it_then_stores_a_summary_of_its_oldest_run
         )
         .expect("oldest run");
     assert_eq!(found.2, SENTINEL);
-    let second_end: i64 = store
+    let third_end: i64 = store
         .conn_for_tests()
         .query_row(
             "SELECT max(id) FROM events WHERE run =
-             (SELECT run FROM events WHERE thread = ?1 GROUP BY run ORDER BY min(id) LIMIT 1 OFFSET 1)",
+             (SELECT run FROM events WHERE thread = ?1 GROUP BY run ORDER BY min(id) LIMIT 1 OFFSET 2)",
             [i64::try_from(task.0).expect("small")],
             |row| row.get(0),
         )
-        .expect("second run");
+        .expect("third run");
     assert_eq!(found.0, oldest.0, "it covers from the oldest event");
-    assert!(second_end > oldest.1);
+    assert!(third_end > oldest.1);
     assert_eq!(
-        found.1, second_end,
-        "through the second run, the last one outside the window"
+        found.1, third_end,
+        "through the third run, the last one outside the window"
     );
     let logs = captured.text();
     crate::test_support::assert_no_preview(&logs, SENTINEL);

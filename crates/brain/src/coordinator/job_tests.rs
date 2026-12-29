@@ -114,6 +114,7 @@ fn read_job(key: JobKey, kind: JobKind) -> Effect {
             Origin::Task(key.thread)
         },
         snapshot: None,
+        picture_models: Vec::new(),
         compact_at: COMPACT_AT,
     }))
 }
@@ -274,6 +275,52 @@ fn kumo_is_compacted_never_titled_and_a_signed_out_brain_starts_no_job() {
         ],
         "Kumo is never titled, only compacted"
     );
+}
+
+#[test]
+fn cancelling_our_summary_defers_the_gap_notice_for_only_this_answer() {
+    let mut core = signed_in();
+    run_done(&mut core, Some(MAIN), R);
+    for (turn, run, attempt, notice) in [(2, R2, 3, false), (3, RunId(12), 5, true)] {
+        core.handle(Input::Turn {
+            turn,
+            thread: Some(MAIN),
+            text: "next".into(),
+        })
+        .unwrap();
+        core.handle(Input::TurnStored { run }).unwrap();
+        let Input::ContextBuilt(mut done) = built(run, attempt, &[MAIN]) else {
+            unreachable!()
+        };
+        done.result.as_mut().unwrap().left_out = true;
+        let effects = core.handle(Input::ContextBuilt(done)).unwrap();
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::StartEngine { .. }))
+        );
+        assert_eq!(
+            effects.contains(&Effect::Store(StoreOp::NoteOlderLeftOut {
+                thread: MAIN,
+                run
+            })),
+            notice
+        );
+        core.handle(engine(
+            super::engine_key(&core, run),
+            TurnEvent::Finished(Finish::Completed),
+        ))
+        .unwrap();
+        core.handle(Input::RunStored { run }).unwrap();
+        core.handle(Input::JobBuilt(JobBuilt {
+            key: JobKey {
+                thread: MAIN,
+                serial: attempt + 1,
+            },
+            result: Ok(None),
+        }))
+        .unwrap();
+    }
 }
 
 #[test]
@@ -1002,7 +1049,11 @@ fn run_done_on(
             attempt,
         },
         snapshot: Some(RunSnapshot {
-            origin: Origin::Task(T),
+            origin: if thread == Some(MAIN) {
+                Origin::Kumo
+            } else {
+                Origin::Task(T)
+            },
             assistant: AssistantName::new("Kumo").expect("name"),
             user: None,
             choice: Some(choice),
@@ -1024,28 +1075,19 @@ fn run_done_on(
     core.handle(Input::RunStored { run }).expect("ending")
 }
 
-/// A local task's `Done` titles nothing, on the same path that titles a Claude Code task.
 #[test]
 fn a_local_runs_done_starts_no_job() {
-    for (kind, expected) in [
-        (CLAUDE, done_starting(R, 2)),
-        (
-            ConnectionKind::LocalChat,
-            vec![state(R, T, Phase::Done), run_end(R)],
-        ),
-    ] {
-        let mut core = Coordinator::new(MAIN, ThreadId(3), RunId(9), Vec::new());
-        core.handle(ready_on(kind, 7)).expect("never stale");
-        let choice = ModelChoice {
-            connection: kind,
-            ..haiku()
-        };
-        assert_eq!(
-            run_done_on(&mut core, None, R, choice),
-            expected,
-            "{kind:?}"
-        );
-    }
+    let kind = ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(MAIN, ThreadId(3), RunId(9), Vec::new());
+    core.handle(ready_on(kind, 7)).expect("never stale");
+    let choice = ModelChoice {
+        connection: kind,
+        ..haiku()
+    };
+    assert_eq!(
+        run_done_on(&mut core, None, R, choice),
+        vec![state(R, T, Phase::Done), run_end(R)]
+    );
 }
 
 /// A local turn over the bound fails its budget: nothing summarizes a local task inline.
@@ -1108,12 +1150,21 @@ fn an_oversized_local_turn_fails_its_budget_and_compacts_nothing() {
     }
 }
 
-/// Only Claude Code is ready, as sign-in 7, and `ChatGPT` never signed in: run 10 in new task 4
-/// ended `Done` on haiku, and job 2's read is out.
-fn claude_reading() -> Coordinator {
+fn key_choice() -> ModelChoice {
+    ModelChoice {
+        connection: ConnectionKind::AnthropicKey,
+        ..haiku()
+    }
+}
+
+fn key_reading() -> Coordinator {
     let mut core = Coordinator::new(MAIN, ThreadId(3), RunId(9), Vec::new());
-    core.handle(ready_on(CLAUDE, 7)).expect("never stale");
-    assert_eq!(claude_run_done(&mut core, None, R), done_starting(R, 2));
+    core.handle(ready_on(ConnectionKind::AnthropicKey, 7))
+        .expect("never stale");
+    assert_eq!(
+        run_done_on(&mut core, None, R, key_choice()),
+        done_starting(R, 2)
+    );
     core
 }
 
@@ -1344,16 +1395,16 @@ fn start_job_on(key: JobKey, run: RunId, choice: Option<ModelChoice>) -> Effect 
     Effect::StartJob { job, kind, request }
 }
 
-/// Test 1: a Claude Code run's `Done` starts its title job with no `ChatGPT` account, and the
-/// job's request goes out on the run's own Claude Code choice and is granted.
 #[test]
-fn a_claude_code_runs_done_titles_it_on_claude_code_with_no_chatgpt_account() {
-    let mut core = claude_reading();
-    assert_eq!(
-        core.handle(job_built_on(key(2), Some(haiku()))),
-        Ok(vec![start_job_on(key(2), R, Some(haiku()))])
-    );
-    assert_eq!(core.handle(ready(key(2))), Ok(granted(lease(key(2), 1))));
+fn claude_code_starts_no_background_job_for_a_task_or_kumo() {
+    for thread in [None, Some(MAIN)] {
+        let mut core = signed_in();
+        core.handle(ready_on(CLAUDE, 7)).expect("never stale");
+        assert_eq!(
+            claude_run_done(&mut core, thread, R),
+            vec![state(R, thread.unwrap_or(T), Phase::Done), run_end(R)]
+        );
+    }
 }
 
 /// Test 2: a `ChatGPT` run's `Done` starts no job while no `ChatGPT` account is signed in, even
@@ -1368,17 +1419,12 @@ fn a_chatgpt_runs_done_starts_no_job_signed_out_while_claude_code_is_ready() {
     );
 }
 
-/// Test 3: a Claude Code job whose read names another connection, because the thread's choice
+/// A direct-key job whose read names another connection, because the thread's choice
 /// changed since its run, ends unsent and frees the slot.
 #[test]
-fn a_claude_code_job_whose_read_names_another_connection_ends_unsent() {
-    let luna = ModelChoice {
-        connection: ConnectionKind::ChatGpt,
-        model: ModelSlug::new("gpt-6-luna").expect("slug"),
-        effort: Effort::Low,
-    };
-    for choice in [None, Some(luna)] {
-        let mut core = claude_reading();
+fn a_key_job_whose_read_names_another_connection_ends_unsent() {
+    for choice in [None, Some(haiku())] {
+        let mut core = key_reading();
         assert_eq!(
             core.handle(job_built_on(key(2), choice.clone())),
             Ok(vec![compacts(3)]),
@@ -1397,11 +1443,12 @@ fn a_claude_code_job_whose_read_names_another_connection_ends_unsent() {
     }
 }
 
-/// Test 4: a Claude Code job ends when Claude Code becomes unavailable or draws another sign-in,
+/// A direct-key job ends when its key becomes unavailable or changes generations,
 /// never on `ChatGPT`'s sign-in or sign-out, and it takes no `ChatGPT` bearer.
 #[test]
-fn a_claude_code_job_follows_claude_codes_fences_and_not_chatgpts() {
-    let mut core = claude_reading();
+fn a_key_job_follows_its_connections_fences_and_not_chatgpts() {
+    let kind = ConnectionKind::AnthropicKey;
+    let mut core = key_reading();
     assert_eq!(
         core.handle(Input::SignedIn { generation: 1 }),
         Ok(Vec::new()),
@@ -1425,37 +1472,37 @@ fn a_claude_code_job_follows_claude_codes_fences_and_not_chatgpts() {
         "ChatGPT's sign-out leaves it"
     );
     assert_eq!(
-        core.handle(job_built_on(key(2), Some(haiku()))),
-        Ok(vec![start_job_on(key(2), R, Some(haiku()))]),
+        core.handle(job_built_on(key(2), Some(key_choice()))),
+        Ok(vec![start_job_on(key(2), R, Some(key_choice()))]),
         "it's still in the slot"
     );
     assert_eq!(
         core.handle(Input::Engines(
-            CLAUDE,
+            kind,
             Availability::Unavailable(model_unavailable())
         )),
         Ok(vec![Effect::CancelJob(key(2))])
     );
 
-    let mut core = claude_reading();
+    let mut core = key_reading();
     assert_eq!(
-        core.handle(ready_on(CLAUDE, 7)),
+        core.handle(ready_on(kind, 7)),
         Ok(Vec::new()),
         "the same sign-in keeps it"
     );
     assert_eq!(
-        core.handle(ready_on(CLAUDE, 8)),
+        core.handle(ready_on(kind, 8)),
         Ok(vec![Effect::CancelJob(key(2))]),
         "another sign-in ends it"
     );
 }
 
-/// Test 8: a Claude Code job's held send past its hold ends only that job; sends didn't fail
+/// A direct-key job's held send past its hold ends only that job; sends didn't fail
 /// closed, so the next run's title job still starts.
 #[tokio::test(start_paused = true)]
-async fn a_claude_code_jobs_held_send_past_its_hold_ends_only_the_job() {
-    let mut core = claude_reading();
-    core.handle(job_built_on(key(2), Some(haiku())))
+async fn a_key_jobs_held_send_past_its_hold_ends_only_the_job() {
+    let mut core = key_reading();
+    core.handle(job_built_on(key(2), Some(key_choice())))
         .expect("current");
     let hold = Duration::from_secs(60);
     let at = tokio::time::Instant::now() + hold;
@@ -1479,7 +1526,7 @@ async fn a_claude_code_jobs_held_send_past_its_hold_ends_only_the_job() {
         Ok(vec![Effect::CancelJob(key(2))])
     );
     assert_eq!(
-        claude_run_done(&mut core, Some(T), R2),
+        run_done_on(&mut core, Some(T), R2, key_choice()),
         done_starting(R2, 4),
         "the next run's job starts"
     );

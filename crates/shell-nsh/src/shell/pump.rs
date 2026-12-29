@@ -553,6 +553,8 @@ pub(crate) struct Quit {
 pub(crate) enum Begun {
     /// `finish_quit` on this link, off the engine thread, since it can take 13 s.
     Finish(LinkHandle),
+    /// As `Finish`, for Restart to update: a shell that installs by itself does so after it.
+    Update(LinkHandle),
     /// Nothing: quit now.
     Now,
     /// An erase ended the link: no Quit is marked or sent, and the process ends with
@@ -592,6 +594,14 @@ impl Quit {
         Some(match &self.link {
             Some(link) if link.begin_quit() => Begun::Finish(link.clone()),
             _ => Begun::Now,
+        })
+    }
+
+    /// [`Self::begin`] for Restart to update, once the brain was told.
+    pub(crate) fn update(&self) -> Option<Begun> {
+        self.begin().map(|begun| match begun {
+            Begun::Finish(link) => Begun::Update(link),
+            begun => begun,
         })
     }
 

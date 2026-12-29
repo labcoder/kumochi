@@ -194,15 +194,14 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
 
     let capable = "With screen sharing on, releasing the talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
-    for (drawing, counter, expected) in [
-        (false, Some(false), save_only),
-        (false, Some(true), save_only),
-        (true, Some(false), save_only),
-        (true, Some(true), capable),
-        #[cfg(windows)]
-        (true, None, capable),
-        #[cfg(target_os = "macos")]
-        (true, None, save_only),
+    for (drawing, counter, hears, expected) in [
+        (false, Some(false), true, save_only),
+        (false, Some(true), true, save_only),
+        (true, Some(false), true, save_only),
+        (true, Some(true), false, save_only),
+        (true, Some(true), true, capable),
+        #[cfg(any(windows, target_os = "macos"))]
+        (true, None, true, capable),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -214,6 +213,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         } else {
             Shell::new(link)
         };
+        shell.voice_models.speech_input = hears;
         if let Some(counter) = counter {
             shell.counter = counter.then_some::<fn() -> i64>(|| 0);
         } else {
@@ -247,7 +247,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         assert_eq!(
             copy,
             [expected, expected],
-            "drawing={drawing}, counter={counter:?}"
+            "drawing={drawing}, counter={counter:?}, hears={hears}"
         );
         assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
         assert!(!texts.iter().any(|text| text.contains("Try it here")));
@@ -763,7 +763,7 @@ fn welcome_with_grant_rows_records_permissions_without_waiting_for_access() {
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.grants = Grants::new(&[Grant::Keys]);
+    shell.grants = Grants::new(&[Grant::Keys, Grant::Screen]);
     connect(&mut shell, 1);
     let LinkEvent::Settings { mut view, .. } = fresh(1) else {
         unreachable!("fixture settings");
@@ -1836,10 +1836,10 @@ fn a_press_about_an_earlier_window_changes_nothing() {
 #[test]
 fn the_screen_never_prints_the_assistant_s_name() {
     let marker = "SENTINEL-NAME";
-    let next = Next::Screen(Screen {
+    let next = Next::Screen(Box::new(Screen {
         assistant: marker.to_owned(),
         ..Screen::default()
-    });
+    }));
     let printed = format!("{next:?}");
     assert!(!printed.contains(marker), "as text");
     let bytes = format!("{:?}", marker.as_bytes());
@@ -2068,6 +2068,7 @@ impl Shell {
             super::chat::Chat::default(),
             super::CutView::default(),
         );
+        shell.voice_models = super::VoiceModels::NONE;
         connect(&mut shell, 1);
         let mut event = fresh(1);
         let LinkEvent::Settings { view, .. } = &mut event else {
@@ -2194,12 +2195,84 @@ fn welcome_checks_the_allowed_mac_microphone_locally_without_a_model() {
     assert_eq!(sent(&heard), []);
 }
 
+/// Speech input is offered only in the builds whose brain starts its worker; any other Mac build
+/// says it has none and refuses a hold with that sentence. Replies install in all of them.
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_offers_speech_input_only_where_its_worker_runs() {
+    use kumochi_protocol::message::{PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+    use kumochi_shell_core::strings::Text;
+
+    let hears = kumochi_protocol::constants::ProductIdentity::ACTIVE.mac_speech()
+        && cfg!(not(feature = "first-light"));
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    let refused = shell.prefs.hold_to_talk_notice(shell.voice_models);
+    assert_eq!(refused == Some(Text::VoiceInputUnsupported), !hears);
+    let section = shell.prefs.voice_section(shell.voice_host());
+    assert_eq!(section.hearing_you.supported, hears);
+    let hearing = section.hearing_you.setup.map(|setup| setup.action);
+    assert_eq!(hearing, hears.then_some(VoiceAction::Install));
+    let install = section
+        .talking_back
+        .setup
+        .expect("replies can be installed");
+    assert_eq!(install.action, VoiceAction::Install);
+}
+
+/// The brain's switch alone would leave these rows hidden.
+#[test]
+#[cfg(target_os = "macos")]
+fn mac_voice_shows_the_languages_once_the_brain_offers_their_voice() {
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    for multilingual in [None, Some(PartState::NotInstalled)] {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::NotInstalled,
+                multilingual,
+                gpu: None,
+            },
+        });
+        let section = shell.prefs.voice_section(shell.voice_host());
+        let shown = section.languages.map(|languages| {
+            let install = languages.model.setup.expect("the voice can be installed");
+            (languages.language.choice, install.action)
+        });
+        let expected = (Some(SpokenLanguage::English), VoiceAction::Install);
+        assert_eq!(shown, multilingual.map(|_| expected));
+    }
+}
+
 #[test]
 #[cfg(windows)]
 fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::{PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceAction;
+    use kumochi_shell_core::strings::Text;
 
+    let hears = kumochi_protocol::voice::WINDOWS_SPEECH;
     let (link, _) = recording();
     let mut shell = Shell::new(link);
     connect(&mut shell, 1);
@@ -2214,13 +2287,17 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
             gpu: None,
         },
     });
+    let refused = shell.prefs.hold_to_talk_notice(shell.voice_models);
+    assert_eq!(refused == Some(Text::VoiceInputUnsupported), !hears);
     let section = shell.prefs.voice_section(shell.voice_host());
-    for model in [section.hearing_you, section.talking_back] {
-        assert_eq!(
-            model.setup.expect("setup").action,
-            kumochi_shell_core::settings::VoiceAction::Install
-        );
-    }
+    assert_eq!(section.hearing_you.supported, hears);
+    let hearing = section.hearing_you.setup.map(|setup| setup.action);
+    assert_eq!(hearing, hears.then_some(VoiceAction::Install));
+    let install = section
+        .talking_back
+        .setup
+        .expect("replies can be installed");
+    assert_eq!(install.action, VoiceAction::Install);
     let window = shell.window;
     press(
         &mut shell,

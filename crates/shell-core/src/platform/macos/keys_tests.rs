@@ -12,9 +12,9 @@ use super::{
 };
 use crate::input::hold::{Fence, Intent};
 use crate::input::shortcut::{self, Wants};
-use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey};
+use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{EventTime, Refusal};
-use crate::platform::mac_focused::Focused;
+use crate::platform::mac_focused::{Focused, Seen};
 use crate::platform::microphone::CollectionGate;
 
 #[test]
@@ -168,6 +168,117 @@ fn a_lost_release_does_not_swallow_the_next_pair_of_flag_changes() {
     assert_eq!(tick(last, 0), None);
     tick(press(last), 9);
     assert_eq!(gate.latest(), 2);
+}
+
+/// The default chord through keys with no tap: each raw event goes through the decoder, the fence
+/// and the gesture. Gives the keys and, for each hold that ended, whether it was cancelled.
+fn held() -> (Rc<Tap>, Rc<RefCell<Vec<bool>>>) {
+    let fence = RefCell::new(Fence::new(CollectionGate::default()));
+    let state = RefCell::new(NativeKeys::default());
+    let ends: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let log = Rc::clone(&ends);
+    let tap = Tap::new(
+        Box::new(move |event, at| {
+            let mut keys = state.borrow_mut();
+            let at = at.with_keyboard_read(Ok);
+            let result = fence
+                .borrow_mut()
+                .reduce_native(&mut keys, event, at, || Some(1));
+            for intent in result.intents.into_iter().flatten() {
+                match intent {
+                    Intent::Recognized { generation, .. } => {
+                        generation.unwrap().discard_unstarted().unwrap();
+                    }
+                    Intent::End { cancelled, .. } => log.borrow_mut().push(cancelled),
+                    _ => {}
+                }
+            }
+            keys.deadline()
+        }),
+        Box::new(|_| unreachable!()),
+        Flags(0),
+        Box::new(|| true),
+        || true,
+    );
+    (tap, ends)
+}
+
+/// The keyboard's modifier change for `keycode` at `at`, leaving `flags`; the next deadline.
+fn change(tap: &Tap, keycode: u16, flags: u64, at: Instant) -> Option<Instant> {
+    let raw = Raw::FlagsChanged {
+        keycode,
+        flags: Flags(flags),
+        posted: false,
+    };
+    tap.dispatch(raw, Some(2), at, || false, || unreachable!());
+    tap.deadline.get()
+}
+
+/// The deadline at `at`, whose fresh read of the keyboard gives `flags`; the next deadline.
+fn sample(tap: &Tap, at: Instant, flags: u64) -> Option<Instant> {
+    tap.dispatch(Raw::Deadline, None, at, || false, || Flags(flags));
+    tap.deadline.get()
+}
+
+/// Left Control and left Command go down at `at`; the hold's deadline.
+fn press(tap: &Tap, at: Instant) -> Instant {
+    change(tap, 59, 0x1, at);
+    change(tap, 55, 0x9, at).expect("the second key starts the chord")
+}
+
+/// Left Control's release is lost while left Command stays down. Command's own release then shows
+/// both keys up, which proves Control rose but not when, so the hold ends cancelled and nothing
+/// it heard is sent: whether the release was lost before the hold's first check, when the
+/// microphone opens after the person let go, or after a check had seen the whole chord and
+/// within the grace a queued release gets. Mutation: take any cleared flag for a release.
+#[test]
+fn a_release_that_only_another_keys_event_shows_cancels_the_hold() {
+    for confirmed in [false, true] {
+        let (tap, ends) = held();
+        let due = press(&tap, Instant::now());
+        let check = if confirmed {
+            sample(&tap, due, 0x9).expect("a hold is checked again")
+        } else {
+            due
+        };
+        sample(&tap, check, 0x8).expect("a key read up waits for its release");
+        assert!(ends.borrow().is_empty(), "{confirmed}: the hold is on");
+        change(&tap, 55, 0, check + Duration::from_millis(10));
+        assert_eq!(*ends.borrow(), [true], "{confirmed}");
+    }
+}
+
+/// A chord key that goes down again while it reads down lost its release too, so its next
+/// release can't send what the microphone heard in between. Mutation: ignore a chord key's event
+/// that changes no flag.
+#[test]
+fn a_chord_key_pressed_again_without_its_release_cancels_the_hold() {
+    let (tap, ends) = held();
+    let due = press(&tap, Instant::now());
+    sample(&tap, due, 0x8).expect("a key read up waits for its release");
+    change(&tap, 59, 0x9, due + Duration::from_millis(10));
+    assert_eq!(*ends.borrow(), [true]);
+    change(&tap, 59, 0x8, due + Duration::from_millis(20));
+    assert_eq!(*ends.borrow(), [true], "its release ends nothing more");
+}
+
+/// A chord key's own release still ends the hold as one: when a check read the key up before its
+/// event was heard, and when both keys come up one event after the other. Mutation: reset on a
+/// release a check saw first.
+#[test]
+fn a_chord_keys_own_release_still_releases_the_hold() {
+    for queued in [false, true] {
+        let (tap, ends) = held();
+        let due = press(&tap, Instant::now());
+        let check = sample(&tap, due, 0x9).expect("a hold is checked again");
+        if queued {
+            sample(&tap, check, 0x8).expect("a key read up waits for its release");
+        }
+        let at = check + Duration::from_millis(10);
+        change(&tap, 59, 0x8, at);
+        change(&tap, 55, 0, at);
+        assert_eq!(*ends.borrow(), [false], "{queued}");
+    }
 }
 
 #[test]
@@ -355,7 +466,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
 }
 
 /// What a focused attempt told, and when, in order.
-type Told = Rc<RefCell<Vec<(shortcut::Event, Instant)>>>;
+type Told = Rc<RefCell<Vec<(shortcut::Event, Instant, Instant)>>>;
 
 /// A focused attempt reading the keys for a window that stays key, telling `told` each event and
 /// asking for no deadline after it.
@@ -366,11 +477,33 @@ fn focused(told: &Told, deadline: Option<Instant>) -> Scope {
         focused,
         front: Box::new(|| true),
         tell: Box::new(move |event, at| {
-            heard.borrow_mut().push((event, at.instant));
+            heard.borrow_mut().push((event, at.instant, at.heard_at));
             Wants::Keys(None)
         }),
         wants: Wants::Keys(deadline),
     }
+}
+
+#[test]
+fn a_queued_release_keeps_both_the_gesture_time_and_the_handler_time() {
+    let told = Told::default();
+    let mut scope = focused(&told, None);
+    let release = shortcut::Event::Key {
+        id: PhysicalKey::new(0x61).unwrap(),
+        key: shortcut::Key::Function(6),
+        edge: Edge::Up,
+        held: TalkHeld::default(),
+    };
+    let seen = Seen {
+        front: true,
+        secure: false,
+        stamp: Some(10_000_000),
+        now: 30_000_000,
+    };
+    let occurred = Instant::now();
+    let heard = occurred + Duration::from_millis(20);
+    scope.tell(release, seen, heard);
+    assert_eq!(*told.borrow(), [(release, occurred, heard)]);
 }
 
 /// A claimed plain Esc disarms both deadlines, retires the focused attempt with `Uncertain` and
@@ -401,7 +534,7 @@ fn a_claimed_plain_escape_retires_the_deadline_and_scope_without_ordinary_delive
         assert_eq!(tap.prev.get(), Flags(0x9), "the flags last seen are kept");
         assert_eq!(
             *told.borrow(),
-            [(shortcut::Event::Uncertain, at)],
+            [(shortcut::Event::Uncertain, at, at)],
             "the attempt told Uncertain once"
         );
         cancelled.set(Some(at));

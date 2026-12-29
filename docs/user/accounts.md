@@ -1,4 +1,4 @@
-# Accounts
+# Connections
 
 Open **Settings → Connections** to connect ChatGPT, Claude Code or an Anthropic API key. Welcome's
 **Connect** step has the same controls, except **Disconnect**. GitHub is connected from Settings
@@ -10,11 +10,9 @@ Choose **Continue with ChatGPT** to sign in using your browser. Finish there, th
 While it waits, **Cancel** stops the attempt and **Open again** replaces it. Once you've finished in
 the browser, the sign-in completes even if you press Cancel.
 
-The panel hides when your browser or Claude Code's window comes to the front. Hiding it, pressing Esc
-in it or closing the window from **Open as window** doesn't cancel a sign-in you started there: it
-ends when you finish it, press **Cancel**, it fails, or it times out. Open Connections again to see it.
-In Welcome, **Finish later**, Esc or closing the window cancels a sign-in you started on its Connect
-step, and continuing past Connect keeps it running.
+The panel hides when your browser or Claude Code's window comes to the front. That doesn't cancel
+the sign-in; open Connections again to see it. In Welcome, **Finish later**, Esc or closing the
+window cancels a sign-in you started on its **Connect** step; continuing past it keeps it running.
 
 The connected account shows its email, when provided, and **Using ChatGPT plan** when plan
 use is enabled. If plan use is off, **Enable** asks for permission in your browser. If the
@@ -23,8 +21,6 @@ account or workspace can't use its plan here, the row says so.
 **Retry** tries the account again after a temporary failure. It never starts a sign-in or signs you out,
 and it doesn't send a message again. **Sign in again** means your session ended and needs a new browser
 sign-in. If another copy of the app has the account in use, close that copy, then choose **Try again**.
-If the background process disconnects, the controls wait until it reconnects and reports the current
-state.
 
 If earlier sessions still need to end, new sign-in stays unavailable. Choose **Retry** to end them now.
 Kumochi also tries each time it starts, and the row explains when they expire and how ChatGPT's own
@@ -69,8 +65,7 @@ Local cleanup and OpenAI's confirmation are separate. The row labels what's left
 computer**, and a session OpenAI hasn't confirmed as ended **At OpenAI**. You can also disconnect the
 app in ChatGPT settings.
 
-Your sign-in is held in the system credential store, never in the settings file. Development
-builds use their own account storage, separate from an installed copy.
+Your sign-in is held in the system credential store, never in the settings file.
 
 ## Turning off Claude Code
 
@@ -87,7 +82,7 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 ## Claude Code
 
-Connections shows Claude Code as **Claude plan**. It isn't available on macOS. **Connect…** becomes
+In Connections, look for **Via Claude Code**. This connection isn't available on a Mac yet. **Connect…** becomes
 available only after an installation is found and signed out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
 reason. If Claude Code doesn't start correctly, the question says so; update Claude Code or try
 again.
@@ -97,27 +92,24 @@ your Team or Enterprise organization's server-managed Claude Code settings, and 
 settings files on this PC, apply to Kumochi's questions too. Kumochi can't see those settings.
 Personal plans have no organization-managed settings.
 
-Then choose **Connect Claude Code** to open Claude Code's own window. If it asks how to sign in,
-choose **Claude account with subscription**, not the Anthropic Console API option. If your
-browser doesn't open, open the link shown in that window yourself, sign in and authorize access.
-Copy the code from the page,
-paste it into the Claude Code window, and press Enter. This paste-code fallback is the expected
-path for now (OSC-244); Kumochi never reads or relays the link or code. During sign-in, Claude
+Choose **Sign in…** to open Claude Code’s own window. You can use a Claude subscription or choose
+a Console or API-key sign-in there. If your browser doesn't open, open the link shown in that
+window yourself, sign in and authorize access. Only if Claude Code asks for a code, copy it from
+the page, paste it into the Claude Code window and press Enter. Kumochi never
+reads or relays the link or code. During sign-in, Claude
 Code runs with your own Windows profile folders so it can open your browser, so it may leave its
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
-
-A Console or API-key sign-in chosen in Claude Code's window also works.
 
 Kumochi points Claude Code's sign-in stores at its own Claude Code folder, and Disconnect removes
 that folder. Some Claude Code versions keep a sign-in in Windows Credential Manager instead,
 which Disconnect doesn't remove. Disconnect never signs out with Anthropic, and an API key Claude
 Code created stays valid in the Console until you delete it there.
 
-Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
-Cancel does not sign it out. **Disconnect** asks for confirmation and removes
-Kumochi's Claude Code folder, with the sign-in kept there. Your other apps' sign-ins are not
-changed.
+Sign-in stops after five minutes. **Cancel** stops it sooner: it ends Claude Code, not the browser
+it opened. If a sign-in was already saved, Cancel does not sign it out. **Disconnect** asks for
+confirmation and removes Kumochi's Claude Code folder, with the sign-in kept there. Your other
+apps' sign-ins are not changed.
 
 If removing the folder doesn't finish, choose **Disconnect** again to retry it; Kumochi also retries
 at startup.
@@ -141,13 +133,21 @@ provider keep.
 
 ## Anthropic API key
 
-If Connections offers **Paste and check key**, copy a workspace-scoped API key from the
-Anthropic Console, then choose that button. **This replaces any saved key before Anthropic
-checks the new one.** To recheck the saved key instead, use **Check connection**.
-Kumochi reads text from your clipboard. On Windows it saves the key in Credential Manager.
-It checks the key with Anthropic when you paste it and each time Kumochi starts.
-Anthropic bills your account for model usage. Some builds don't support key paste.
-You can't type a key into the row yet.
+In Welcome or **Settings → Connections**, type or paste a workspace-scoped API key from
+the Anthropic Console. The eye shows only what you entered, never a saved key. Escape
+clears your draft. Press Enter or choose **Submit** to check it with Anthropic.
+**Kumochi checks the key before saving it.** If Anthropic refuses the new key or the
+check can't finish, your previous key stays in place.
+Escape or closing Connections cancels a check in progress. Switching to another app
+while the panel is open also cancels the check. Once saving starts, closing the panel
+won't undo the save.
+
+Kumochi stores the key in Windows Credential Manager or the macOS Keychain and checks it
+again at startup. Dots stand for a saved key; **Verified** means it passed the check.
+If a saved key fails its check, choose **Check connection** to try again.
+“Kumochi can't accept a key right now.” means the app can't reach its background
+process or can't protect the key on the way to it. Wait for it to reconnect or restart Kumochi.
+Anthropic bills your account for model usage.
 
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to
 use appear in the model picker, under **Chat** in **Settings → Models**. A model Kumochi doesn't know yet isn't listed,
@@ -156,15 +156,9 @@ the picker offers no Anthropic model to choose. A new model is added in a Kumoch
 version knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
 saved default the key doesn't offer stays your default, and replies that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
-and their messages go to Anthropic with that key. Screen sharing is on by default. When you
-release a screen hold, Kumochi sends a picture of the display under your pointer with your words
-to the Anthropic model you chose, if the key's current model list says it accepts pictures.
-To stop holds sharing screenshots, turn off **Kumo can see what you see** in **Settings → Privacy**.
-If a hold's picture can't be included, Kumochi can still send the words on their own.
-A message you type sends your screen only when you include it. If that picture can't be taken,
-nothing is sent and your words are kept.
-If the reply uses tools, Kumochi sends the picture again in each follow-up round, up to eight
-pictured rounds in all. Anthropic bills for the picture each time it's sent.
+and their messages go to Anthropic with that key. A [screenshot](screen.md) goes only to a model the
+key's list says accepts pictures. If the reply uses tools, it goes again in each follow-up round, up
+to eight in all, and Anthropic bills for it each time.
 
 Fable 5.2, Opus 5.6 and Fable 5.1 work only where Anthropic keeps your prompts and its replies for at
 least 30 days. An ordinary Anthropic account already allows that. If your organization or workspace
@@ -172,7 +166,7 @@ has zero data retention, those three refuse every message unless Anthropic has e
 Kumochi says why; the other models on this list don't need it. Anthropic explains this on its
 [data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
-Kumochi refuses some pastes before saving anything, and the row says why: a Claude subscription
+Kumochi refuses some entries before contacting Anthropic, and the row says why: a Claude subscription
 token, an admin key or text
 that isn't an Anthropic API key. If Anthropic declines a saved key when it checks it, for example
 a key that needs a workspace header, the row says that instead.
@@ -221,6 +215,9 @@ out with providers or revoke keys; manage those keys with their providers. A Cla
 that some versions keep in Credential Manager stays, and so do files Claude Code wrote in your own
 folders (see [Claude Code](#claude-code)).
 
+On a Mac, the file chooser may remember the last folder you opened. Delete everything doesn't
+clear that history or change the permissions you gave Kumochi in System Settings.
+
 Downloaded voice models can be kept only while the settings file can be read, since it lists
 them. If it can't, a request to keep them changes nothing and Kumochi says so; reopen Kumochi and
 choose **Also remove downloaded voice models**. If a deletion can't finish because of that, check the same option
@@ -230,7 +227,9 @@ beside **Try again**.
 
 A profile made by an older version of Kumochi can't use Delete everything. Every copy of that
 profile's folder holds the same records of its saved sign-ins, so Kumochi can't tell this copy's
-sign-ins from another copy's. It deletes nothing and says the profile is too old to erase.
+sign-ins from another copy's. It deletes nothing and says the profile is too old to erase. Uninstalling
+can't remove those saved sign-ins either and lists them as left, but it does remove Kumochi's Claude Code
+sign-in folder.
 
 To start over, start a fresh profile:
 
@@ -253,7 +252,7 @@ be one an older version saved, one left from before this profile's data was lost
 one that belongs to another Kumochi profile on this computer. Kumochi can't tell which,
 so it can't tell you whose it is either.
 
-If another Kumochi profile on this computer, for example a copy in another folder, still
+If another saved Kumochi profile on this computer, for example one you renamed to start over, still
 has connections you want to keep, leave the entries as they are: Delete everything still finishes
 and says how many it left, and nothing of the other profile's is lost. That count covers only
 saved connections whose names start with `Kumochi/gen/`; the other names below are never counted.

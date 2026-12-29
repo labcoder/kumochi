@@ -207,7 +207,9 @@ early, and a release allows it either way. A key outside the chord, right Alt ab
 exactly, and so must every key at the 300 ms deadline. fn counts as outside on the Mac, unless the
 chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
-from when it happened.
+from when it happened. `EventTime` keeps that gesture time separate from when the native
+handler heard the edge. A screen hold uses the latter for the cursor cutoff and frozen
+frame deadline. Coarse Windows keyboard ticks can otherwise make a timely read look late.
 
 A key-up can go untold. Both the default and a saved chord check their keys every 250 ms
 while holding. The check counts only after one read has seen the whole chord down. Windows'
@@ -216,6 +218,13 @@ can return zero for a key that's up **or** when access to the foreground thread 
 A remapping tool can also make the state disagree with the raw keys. If no read ever confirms
 the chord, its ordinary release, reset and speech limit still apply. This hasn't been tried
 with a real administrator window or remapping tool.
+
+On the Mac that leaves one gap. If a key's release is lost before the first read, that read
+shows the key up and the hold starts all the same, so the microphone can stay open until the
+next keyboard event, which resets the keys (below), or the 60-second limit. Nothing it hears
+is sent. The start isn't refused on such a read: Apple doesn't document whether the keyboard's
+flag state carries the sided bits, or shows a modifier remapped in System Settings as the
+events do, so a read that never shows the pair can't be told from a lost release.
 
 An administrator window that comes to the front during a confirmed hold and blocks the key
 read ends the hold, since its release can't be heard reliably either.
@@ -227,6 +236,8 @@ none can undo a lost release. A cancelled hold sends nothing. Only a lost releas
 “Speech input cancelled.” Esc, another key and a reset still cancel quietly.
 On the Mac, a saved chord's release can also show that another release was lost: the event's
 flags no longer include a modifier still recorded as down. A release still queued doesn't count.
+A saved chord's key that goes down again while it was last told down lost its release too, since
+an autorepeat never reaches the chord, and ends the gesture quietly.
 
 When a check cancels either chord, Windows forgets only that chord's keys seen up, so the
 next try needn't release them again. A failed proof or a newer raw key event leaves the saved
@@ -355,7 +366,14 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 
 - **The chord's edges are flag changes.** The chord's two keys (left Control `0x1` and left
   Command `0x8`) go down or up when their device-dependent bit changes, so
-  any keyboard event that carries flags, a key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
+  any keyboard event that carries flags, a key's included, repairs a missed press.
+- **A missed release resets.** One keyboard event is one key's edge. A chord key that reads up
+  in another key's event, or goes down again while it reads down, lost its release: the flags
+  prove the key rose, not when. The chord's events then become `Reset`, which cancels a hold
+  quietly, where a release would send what the microphone heard after the person let go. Only
+  the key's own modifier change, named by its keycode, releases. Two keys let go together are
+  taken to bring one event each, with the flags changing one bit at a time; that isn't measured
+  here.
 - **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
   Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
   would fake a release of a held chord, so it keeps the flags last seen and gives only its own

@@ -30,6 +30,7 @@ use super::row::caption;
 use crate::platform::shell::chat::Input;
 use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::platform::surface_view::HostKind;
+use crate::ui::text::{link_classes, link_menu};
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
@@ -372,7 +373,7 @@ pub(super) fn rich<S>(
 where
     S: Fn(Input) + 'static,
 {
-    styles();
+    styles(None);
     let notes = Notes::new(NOTE_FOR);
     let links = computed(move || document.with(link_urls));
     let preview_strings = Rc::clone(strings);
@@ -403,7 +404,7 @@ pub(super) fn prefix(
     read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
-    styles();
+    styles(None);
     let notes = Notes::new(NOTE_FOR);
     let caption = notes.caption(Rc::clone(&strings));
     view()
@@ -426,6 +427,130 @@ pub(super) fn prefix(
                 )),
         )
         .child(caption)
+}
+
+pub(super) fn streaming() -> MarkdownOptions {
+    MarkdownOptions {
+        streaming: true,
+        ..options()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Open(Document);
+
+impl std::fmt::Debug for Open {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Open")
+            .field("blocks", &self.0.blocks.len())
+            .field("footnotes", &self.0.footnotes.len())
+            .finish()
+    }
+}
+
+impl Open {
+    pub(super) fn new(mut document: Document, strings: &Strings) -> Self {
+        fn blocks(list: &mut [Block], strings: &Strings) {
+            for block in list {
+                match block {
+                    Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                        spans(content, strings, None);
+                    }
+                    Block::Blockquote { children, .. } => blocks(children, strings),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            blocks(&mut item.children, strings);
+                        }
+                    }
+                    Block::Table(table) => {
+                        for cell in table.head.iter_mut().chain(table.rows.iter_mut().flatten()) {
+                            spans(&mut cell.content, strings, None);
+                        }
+                    }
+                    Block::Details {
+                        summary, children, ..
+                    } => {
+                        spans(summary, strings, None);
+                        blocks(children, strings);
+                    }
+                    Block::CodeBlock(code) => spans(&mut code.content, strings, None),
+                    Block::Custom(node) => {
+                        spans(&mut node.content, strings, None);
+                        blocks(&mut node.children, strings);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fn spans(list: &mut [Inline], strings: &Strings, target: Option<&str>) {
+            for inline in list {
+                match inline {
+                    Inline::Link { content, url, .. } => {
+                        spans(content, strings, Some(url));
+                        *inline = Inline::Underline {
+                            content: std::mem::take(content),
+                        };
+                    }
+                    Inline::Image(image) => {
+                        let address = shown_address(target.unwrap_or(&image.src));
+                        *inline = Inline::Underline {
+                            content: vec![Inline::text(format!(
+                                "{} {address}",
+                                strings.picture(&image.alt)
+                            ))],
+                        };
+                    }
+                    Inline::FootnoteReference { index, .. } => {
+                        *inline = Inline::Superscript {
+                            content: vec![Inline::text(index.to_string())],
+                        };
+                    }
+                    Inline::Strong { content }
+                    | Inline::Emphasis { content }
+                    | Inline::Strikethrough { content }
+                    | Inline::Underline { content }
+                    | Inline::Highlight { content, .. }
+                    | Inline::TextStyle { content, .. }
+                    | Inline::Superscript { content }
+                    | Inline::Subscript { content }
+                    | Inline::Small { content } => spans(content, strings, target),
+                    Inline::Custom(node) => {
+                        spans(&mut node.content, strings, target);
+                        blocks(&mut node.children, strings);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        blocks(&mut document.blocks, strings);
+        for note in &mut document.footnotes {
+            blocks(&mut note.children, strings);
+        }
+        Self(document)
+    }
+}
+
+pub(super) fn writing(
+    source: Memo<Open>,
+    top: f32,
+    indent: Option<f32>,
+    caret: impl IntoElement,
+) -> nsh_core::element::View {
+    styles(indent);
+    view().mt(px(top)).child(
+        text_view()
+            .document(move || Some(source.get().0))
+            .selectable(true)
+            .streaming_caret(caret)
+            .classes(TextViewClasses {
+                underline: Some("text-info".into()),
+                ..TextViewClasses::default()
+            })
+            .gap(|| px(length(Size::LeadingBody, 20.0)))
+            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .line_height(|| px(length(Size::LeadingBody, 20.0)))
+            .text_color(|| theme().foreground),
+    )
 }
 
 #[derive(Clone, PartialEq)]
@@ -461,10 +586,13 @@ pub(super) fn reading_width<S: Styled>(prose: S) -> S {
     }
 }
 
-fn styles() {
-    let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
+fn styles(indent: Option<f32>) {
+    let mut parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, reading_width)
     });
+    if let Some(indent) = indent {
+        parts = parts.part(TextViewPart::Paragraph, move |style| style.ps(px(indent)));
+    }
     provide_context(
         parts
             .part(TextViewPart::CodeBlockHeader, |style| {
@@ -497,13 +625,7 @@ fn styles() {
                     })
                     .group_focus_visible_named("link", |s| s.bg(link_ink))
             })
-            // A link and its underline read in `info`, apart from the accent the controls use.
-            .part(TextViewPart::Link, |style| {
-                style
-                    .group_named("link")
-                    .text_color(link_ink)
-                    .text_decoration_color(link_ink)
-            })
+            .part(TextViewPart::Link, |style| style.group_named("link"))
             // The library's places for a list's number, its indent of 21 points and its box of 45,
             // grow with the text. A task's box shares the marker's style and keeps its own width.
             .part(TextViewPart::OrderedList, |style| {
@@ -559,12 +681,11 @@ where
     S: Fn(String) + 'static,
 {
     let pictures = Rc::clone(strings);
+    let [open_link, copy_link] = link_menu(strings);
     let mut menu = vec![
         TextViewMenuItem::new(TextViewMenuItem::COPY),
-        TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
-            .with_label(strings.get(Text::ChatOpenLink)),
-        TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
-            .with_label(strings.get(Text::ChatCopyLink)),
+        open_link,
+        copy_link,
     ];
     let body = match source {
         Source::Settled(document, row) => {
@@ -602,21 +723,16 @@ where
                 .document(Some(doc))
         }
     };
-    body
-        .selectable(true)
+    body.selectable(true)
         .links(TextViewLinks::Report)
         // A link tints under the pointer, deepens while pressed and fills when Tab reaches it.
         // Copy code shows quietly at rest and in full under the pointer or with the focus.
         // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
         // its header would also follow a click, until the pin rings the action (OSC-1477).
         .classes(|| TextViewClasses {
-            link: Some(
-                "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
-                    .into(),
-            ),
             code_block_header: Some("focus-within:opacity-100".into()),
             table_grid: Some(format!("auto-cols-[minmax({}px,auto)]", 14.0 * font_scale()).into()),
-            ..TextViewClasses::default()
+            ..link_classes()
         })
         // shortcut: nsh shows an app's menu items everywhere in the view, so Load
         // preview also appears on plain text and does nothing there; scoping items to a
@@ -897,6 +1013,13 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debugging_an_open_answer_omits_its_words() {
+        let marker = "private phrase";
+        let open = super::Open::new(super::read(marker), &super::Strings::english());
+        assert_eq!(format!("{open:?}"), "Open { blocks: 1, footnotes: 0 }");
+    }
+
     /// Mutations: the look for a diagram's name minds its case, or skips a name written with a
     /// character reference.
     #[test]

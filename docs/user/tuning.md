@@ -62,6 +62,8 @@ longer. Checking an API key keeps its built-in waits.
 [tuning.model]
 # 3–10 seconds: connecting and sending one request.
 send_s = 10
+# 3–9 seconds: added to send_s for each more large image a request carries.
+send_image_s = 9
 # 15–240 seconds: the longest pause between parts of a reply. At most content_idle_s.
 idle_s = 60
 # 3–40 seconds: reading the explanation when a service refuses a request.
@@ -74,6 +76,8 @@ pool_idle_s = 50
 backpressure_s = 60
 # 150–2400 seconds: Anthropic: the longest a reply may go without a recognized reply event.
 content_idle_s = 600
+# 600–86400 seconds: the maximum wait for one Ollama model download.
+ollama_download_s = 14400
 ```
 
 ## Runs
@@ -95,6 +99,7 @@ wall_clock_s = 120
 # How long a message to Claude Code waits while Kumochi is still looking for it, and how long
 # spoken words wait for ChatGPT's model list: 8–60 seconds.
 finding_wait_s = 30
+# Kumochi adds 9 seconds to this for each image after the first.
 # 11–15 seconds: how long a direct model send has to settle after being granted.
 send_lease_s = 15
 # 60–150 seconds: the maximum lifetime of a Claude Code launch, including warm-up.
@@ -159,16 +164,22 @@ last_retry_ms = 30000
 
 These change how much history goes into requests. They don't delete stored history or let a
 model read anything it couldn't read before. A saved recall result keeps its original selection.
+On cloud connections, `compact_at_token_count` sets how much older history fits beyond the newest
+turns and when Kumochi starts a background summary on connections that allow one.
+By default the current turn and seven earlier exchanges come first. Then Kumochi adds whole
+exchanges, newest first, up to 96,000 more bytes or the request limit, whichever comes first.
+The estimate counts four bytes per token, including formatting. It isn't a provider token count.
+With an API key, you also pay for the longer history sent with each question.
 The background compaction budget estimates JSON-escaped text and request overhead. It doesn't
 apply to a summary rewritten during an answer.
 
 ```toml
 [tuning.context]
-# 24000–48000 estimated tokens: uncovered history required to start background compaction.
+# 24000–48000 estimated tokens of extra history.
 compact_at_token_count = 24000
 # 49152–98304 estimated bytes: background compaction input, including instructions and the previous summary.
 summary_input_bytes = 98304
-# 2–8: the newest runs kept raw when they fit.
+# 2–8: turns kept before counting extra history, including the current one.
 raw_runs_count = 8
 # 16–32: the newest deletion notes considered by the context builder.
 notes_count = 32
@@ -190,4 +201,22 @@ outside the range are clamped.
 start_ms = 10000
 # 500–2000 milliseconds: time to finish draining the last audio.
 drain_ms = 2000
+```
+
+## Update checks
+
+These apply to a version that updates itself. The waits can only lengthen, and the time one
+check may take can only shorten. To stop the checks and the downloads, use **Settings → About →
+Update automatically**.
+
+```toml
+[tuning.update]
+# 300–3600 seconds: from Kumochi's start to its first update check, at the earliest.
+first_check_s = 300
+# 86400–604800 seconds: from one update check to the next.
+check_every_s = 86400
+# 5–30 seconds: one whole update check, from connecting to the last byte of the answer.
+answer_s = 30
+# 1–1024 MiB: the largest newer version Kumochi downloads.
+download_mb = 200
 ```

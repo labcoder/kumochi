@@ -43,6 +43,8 @@ mod keys;
     reason = "reads and writes this edition's Run value in the user's registry"
 )]
 mod login;
+#[expect(unsafe_code, reason = "shows Windows' own message box")]
+mod repair;
 #[expect(
     unsafe_code,
     reason = "reads the apps' and taskbar's color scheme from the registry"
@@ -76,10 +78,10 @@ use std::process::ExitCode;
 use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{AudioSession, Narration};
-use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::instance::{InstanceLock, SessionLockError};
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::{GateRun, data_dir};
+use kumochi_shell_core::platform::{GateRun, data_dir, run_brain};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
@@ -88,6 +90,7 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, run_app};
 
 use super::app::ask;
 use crate::launch::{Launch, LaunchError};
+use crate::words::with_catalog;
 
 /// The Windows backend's process edges.
 pub(crate) struct Windows;
@@ -99,7 +102,10 @@ impl super::Grants for Windows {}
 
 impl super::Host for Windows {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
-        kumochi_shell_core::settings::VoiceModels::BOTH;
+        kumochi_shell_core::settings::VoiceModels {
+            speech_input: kumochi_protocol::voice::WINDOWS_SPEECH,
+            spoken_replies: true,
+        };
 
     const SET_TASKBAR: Option<super::SetTaskbar> = Some(|attempt| {
         use kumochi_shell_core::settings::TaskbarApplication::{Applied, Refused};
@@ -155,6 +161,10 @@ impl super::Host for Windows {
         }
     }
 
+    fn repair(sentence: &str) -> bool {
+        repair::ask(sentence)
+    }
+
     fn run(root: Root) -> ExitCode {
         run(root)
     }
@@ -171,10 +181,30 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     {
         return Err(ExitCode::FAILURE);
     }
-    startup::start(InstanceLock::admit_current_session, launch, || {
-        logging::init(constants::SHELL_LOG)
-    })
-    .map_err(Refused::exit_code)
+    // A refused data folder is said in Windows' own box, before the log or the lock opens. A
+    // Gate run or a start with a deadline has no one to answer a box, so it ends as before.
+    let answered = !constants::SCOPED_GATE
+        && (launch.as_ref()).is_ok_and(|launch| launch.quit_after.is_none());
+    let admit = || {
+        InstanceLock::admit_current_session().inspect_err(|refused| {
+            if let (true, SessionLockError::Folder(folder)) = (answered, refused) {
+                let line = with_catalog(|words| words.with_folder(folder.text(), &folder.path));
+                repair::tell(&line);
+            }
+        })
+    };
+    let (launch, held) = startup::start(admit, launch, || logging::init(constants::SHELL_LOG))
+        .map_err(Refused::exit_code)?;
+    // The first act, with the lock held and no brain started: a copy that updates itself hands
+    // a newer version it holds to the brain's one-shot. Every copy ends while Setup runs.
+    if let (Some(asked), Some(data)) = (launch.install, data_dir()) {
+        let wait = constants::UPDATE_INSTALL_WAIT;
+        let install = constants::UPDATE_SOURCE.map(|_| || run_brain(asked.args(), wait));
+        if startup::installing(&data, constants::UPDATE_SETUP, install) {
+            return Err(ExitCode::SUCCESS);
+        }
+    }
+    Ok((launch, held))
 }
 
 fn claim_shell(set: impl Fn(&str) -> bool, claim: impl FnOnce() -> bool) -> bool {
@@ -227,6 +257,11 @@ mod tests {
 
     use super::*;
     use crate::platform::Host as _;
+
+    #[test]
+    fn the_panel_grows_from_placement_without_waiting_for_admission() {
+        crate::platform::panel::assert_panel_growth(nsh_core::platform::Os::Windows);
+    }
 
     #[cfg(debug_assertions)]
     #[test]

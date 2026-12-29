@@ -3,46 +3,11 @@
 
 use std::cell::RefCell;
 
-use kumochi_protocol::key_submission::BODY_LEN;
 use tokio::io::AsyncRead;
 
 use super::Ended;
 use super::connections::replacement::delivery::Receiver;
-
-/// What opens this pair's private key frames, minted when the pair is admitted. No production
-/// pair mints one yet, so every pair refuses a key check.
-#[derive(Debug)]
-pub(crate) enum KeyOpener {
-    /// Opens nothing: the frame is already plain.
-    #[cfg(test)]
-    Plain,
-    /// Fails every open.
-    #[cfg(test)]
-    Refusing,
-}
-
-/// The pair's opener failed; the pair ends.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum OpenError {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no production opener exists yet")
-    )]
-    #[error("the key frame didn't open")]
-    Refused,
-}
-
-impl KeyOpener {
-    fn open(&self, body: &mut [u8; BODY_LEN]) -> Result<(), OpenError> {
-        let _ = body;
-        match *self {
-            #[cfg(test)]
-            Self::Plain => Ok(()),
-            #[cfg(test)]
-            Self::Refusing => Err(OpenError::Refused),
-        }
-    }
-}
+pub(crate) use crate::platform::key_opener::{KeyOpener, OpenError};
 
 /// The pair's armed receiver and opener, shared by the core (which arms) and the reader.
 pub(super) struct Intercept {

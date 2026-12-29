@@ -723,9 +723,10 @@ sequenceDiagram
 - **The line says only what's known.** `Unreachable` means no connection to the provider could be
   opened. The errors that read as offline also cover replies nobody could use, so a failed model
   list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
-  cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
-  saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
-  key that changed, or whose check never ran, gives no reason, so its message doesn't move.
+  cause is certain. `Outage` means the message itself was turned away. `SignedOut` includes a
+  confirmed missing key, at startup or after Disconnect. An unreadable key, an expired read or
+  an unconfirmed change leaves the route `Unavailable` if no verified key remains. Both reasons
+  allow a move when the cloud never received the words.
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
   model is told no picture came even if it has screenshot permission, and the line says "without your screenshot". A message that had only a
@@ -877,8 +878,8 @@ flowchart LR
   then each call's result in call order. `Input::RoundStored { run, round }` answers it, and only
   then does the next round's build go out through admission, so it reads what was just stored.
   Ordinary reply text enters the attempt's buffer on acceptance, even if live delivery waits
-  for a drawing receipt. An accepted receipt for the current attempt inserts unspoken narration
-  in that same buffer before the deferred suffix.
+  for a drawing receipt. An accepted receipt for the current attempt inserts the step's nonblank
+  `say` in that same buffer before the deferred suffix, whether or not it is spoken.
   One paragraph state on the run decides every break, in the order the shell receives the text:
   text after a closed text item or a narrated say, in this round or a later one, starts with one
   blank line unless it already starts with whitespace or the text before it ended on one, and a

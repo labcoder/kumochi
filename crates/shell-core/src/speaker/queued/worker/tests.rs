@@ -464,6 +464,109 @@ fn late_worker_publication_does_not_revive_expired_speech() {
 }
 
 #[test]
+fn only_lost_audio_reports_playback_failure_not_a_stop_or_a_recovered_open() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    for stop in [true, false] {
+        let (mut worker, input, port, requests, replies) = fake();
+        let (mut playback, _) =
+            stage_receipts(&mut worker, &input, &port, &requests, &replies, &OCCUPIED);
+        playback.fill(&mut [0.0; 24], Duration::from_millis(30));
+        if stop {
+            assert!(input.stop());
+        } else {
+            playback.lose();
+            drop(replies);
+        }
+        worker
+            .step(&port, &mut [0; 480], &mut |_| {}, INSTANT)
+            .unwrap();
+        worker
+            .step(&port, &mut [0; 480], &mut |_| {}, Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(
+            worker.speech.failure(),
+            (!stop).then_some(PlaybackFailure::Interrupted)
+        );
+    }
+    let (mut worker, input, port, requests, replies) = fake();
+    input.submit(packet(7, 0, 480, Some(480))).unwrap();
+    let mut step = |now| {
+        worker.step(&port, &mut [0; 480], &mut |_| {}, now).unwrap();
+        worker.speech.failure()
+    };
+    assert_eq!(step(INSTANT), None);
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    assert_eq!(step(INSTANT), None);
+    assert_eq!(
+        step(Duration::from_millis(20)),
+        Some(PlaybackFailure::Unavailable)
+    );
+}
+
+#[test]
+fn losing_output_reports_only_speech_that_could_not_resume() {
+    static FIRST: AtomicBool = AtomicBool::new(false);
+    static SECOND: AtomicBool = AtomicBool::new(false);
+    let ms = Duration::from_millis;
+    let interrupted = Some(PlaybackFailure::Interrupted);
+    for (handed, replacement, expected) in [
+        (24, Some(Opened::Physical), None),
+        (24, Some(Opened::Unavailable), interrupted),
+        (24, None, interrupted),
+        (480, Some(Opened::Unavailable), None),
+    ] {
+        let (mut worker, input, port, requests, replies) = fake();
+        let (mut old, _) = stage_receipts(&mut worker, &input, &port, &requests, &replies, &FIRST);
+        let step = |worker: &mut Worker, at| {
+            worker
+                .step(&port, &mut [0; 480], &mut |_| {}, ms(at))
+                .unwrap();
+        };
+        old.fill(&mut [0.0; 480][..handed], ms(1010));
+        old.lose();
+        step(&mut worker, 1000);
+        assert_eq!(worker.engine.progress.first_gap, Some(0));
+        assert_eq!(worker.speech.failure(), None, "a loss can still recover");
+        old.fill(&mut [0.0; 125], ms(1001));
+        drop(old);
+        step(&mut worker, 1001);
+        let Request::Retire(first) = requests.try_recv().unwrap() else {
+            panic!("expected retirement");
+        };
+        replies.send(Reply::Retired(first)).unwrap();
+        step(&mut worker, 1002);
+        let Request::Open(next, control) = requests.try_recv().unwrap() else {
+            panic!("expected replacement");
+        };
+        assert_eq!(worker.speech.failure(), None, "the replacement is pending");
+        match replacement {
+            Some(Opened::Physical) => {
+                let (transport, mut new) = FakePlayback::open(control, &SECOND);
+                replies.send(Reply::Opened(next, Some(transport))).unwrap();
+                step(&mut worker, 1003);
+                let mut out = [0.0; 480];
+                new.fill(&mut out, ms(1004));
+                assert!(out[0] > 0.0);
+            }
+            Some(Opened::Unavailable) => replies.send(Reply::Opened(next, None)).unwrap(),
+            None => {
+                step(&mut worker, 1030);
+                assert_eq!(worker.deadline(ms(1030)), Some(ms(2002)));
+                step(&mut worker, 2001);
+                assert_eq!(worker.speech.failure(), None);
+            }
+        }
+        step(&mut worker, if replacement.is_some() { 1030 } else { 2002 });
+        assert_eq!(worker.engine.progress.consumed, 480);
+        assert_eq!(worker.engine.progress.heard, 0);
+        assert_eq!(worker.speech.failure(), expected);
+    }
+}
+
+#[test]
 fn lost_output_cannot_turn_a_scheduled_nonzero_frame_into_speech() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
     let (mut worker, input, port, requests, replies) = fake();

@@ -67,9 +67,10 @@ impl std::fmt::Debug for Voice {
 /// One owner's handle, if it started, and its own reports.
 pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
 
-pub(crate) type Speech = Started<SttHandle>;
+/// What a late start brings: speech input and Supertonic.
+pub(crate) type Speech = (Started<SttHandle>, Started<Supertonic>);
 
-pub(super) fn absent<T>() -> Started<T> {
+pub(crate) fn absent<T>() -> Started<T> {
     (None, crate::voice::Reports::new().1)
 }
 
@@ -264,6 +265,8 @@ pub(super) fn sweep(
     removing: Vec<VoicePart>,
     profile: &Arc<platform::SessionLock>,
 ) -> Vec<(VoicePart, Folder)> {
+    #[cfg(all(test, target_os = "macos"))]
+    platform::paused(models);
     removing
         .into_iter()
         .map(|part| (part, delete(models, part, Arc::clone(profile))))
@@ -373,7 +376,7 @@ impl Brain {
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn attached_voice(&self) -> VoiceView {
         self.voice
             .as_ref()
@@ -750,7 +753,7 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let language = self.config.view().spoken_language;
+        let language = voice.installer.spoken(self.config.view().spoken_language);
         let loaded = voice.installer.ready(VoicePart::speaking(language))
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
@@ -778,16 +781,11 @@ impl Brain {
         self.apply(effects, Some(link))
     }
 
-    /// The sample in the saved language, once the voice that speaks it is ready.
+    /// The sample in the language answers are spoken in, once its voice is ready.
     pub(super) fn preview_sentence(&self) -> Option<(String, SpokenLanguage)> {
-        let language = self.config.view().spoken_language;
-        let part = VoicePart::speaking(language);
-        if self.pump.is_none()
-            || !self
-                .voice
-                .as_ref()
-                .is_some_and(|voice| voice.installer.ready(part))
-        {
+        let installer = &self.voice.as_ref()?.installer;
+        let language = installer.spoken(self.config.view().spoken_language);
+        if self.pump.is_none() || !installer.ready(VoicePart::speaking(language)) {
             return None;
         }
         let line = match language {

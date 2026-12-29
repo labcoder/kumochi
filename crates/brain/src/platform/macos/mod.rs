@@ -36,14 +36,18 @@ pub(super) mod memory;
 )]
 pub(super) mod parent;
 pub(super) mod settings;
+#[cfg(not(speech_leaf_fixture))]
+mod speech;
+#[cfg(not(speech_leaf_fixture))]
+pub use speech::serve_speech_leaf;
 #[cfg(speech_leaf_fixture)]
 pub mod speech_fixture;
-#[cfg(speech_leaf_fixture)]
 #[expect(
     unsafe_code,
     reason = "Security validates signed speech code and its live status"
 )]
 mod speech_package;
+pub(super) mod update;
 
 /// Serves the screen worker once the brain that started it has admitted it on `socket`, the
 /// inherited admission socket. A refused admission exits without serving. The seat is held while

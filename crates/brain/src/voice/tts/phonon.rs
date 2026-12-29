@@ -3,7 +3,9 @@
 //! shortcut: xn, xn-gemm and tokenizers read the nonsecret numeric tuning variables
 //! `XN_SPIN_BUDGET`, `XN_Q8_REPACK`, `GEMM_PACKED_LHS_CACHE`, `GEMM_PACKED_LHS_CACHE_MB` and
 //! `TOKENIZERS_PARALLELISM` from the process environment (an exception the owner granted).
-//! Kumochi never sets or unsets them. Upgrade when upstream takes explicit configuration for each.
+//! Kumochi never sets or unsets them. On the Mac, `platform::skip_packed_weights` overrides
+//! `GEMM_PACKED_LHS_CACHE_MB` in the library. Upgrade when upstream takes explicit configuration
+//! for each.
 
 use std::cell::Cell;
 use std::io;
@@ -15,12 +17,14 @@ use ptts::preprocess::Lang;
 use ptts::synth::{DeviceKind, Quant, SpeechStream, Synth};
 use xn::threadpool::PoolConfig;
 
-use crate::platform::ModelFiles;
+use kumochi_protocol::voice::VoicePart;
+
+use crate::platform::{ModelFiles, Unpinned, Untrusted};
 
 use super::TtsError;
 use super::{CONFIG, Engine, SAMPLE_RATE, TOKENIZER, VOICE, WEIGHTS};
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 const POOL_WIDTH: usize = 8;
@@ -32,8 +36,9 @@ pub(super) type Job = Box<dyn FnOnce() + Send + 'static>;
 /// a pool that came up short can't be rebuilt by a later handle.
 static POOL: OnceLock<Result<(), TtsError>> = OnceLock::new();
 
-fn pool() -> Result<(), TtsError> {
+pub(super) fn pool() -> Result<(), TtsError> {
     *POOL.get_or_init(|| {
+        crate::platform::skip_packed_weights();
         start_pool(
             |config, spawn| xn::threadpool::start_pool_with(config, spawn),
             xn::threadpool::size,
@@ -81,14 +86,13 @@ pub(super) struct Phonon {
 
 impl Phonon {
     pub(super) fn load(dir: &Path) -> Result<Self, TtsError> {
-        let models = ModelFiles::open(dir, &[CONFIG, WEIGHTS, TOKENIZER, VOICE]).map_err(
-            |error| match error {
-                crate::platform::Untrusted::Reparse | crate::platform::Untrusted::Unsafe => {
-                    TtsError::ModelPath
-                }
-                _ => TtsError::Load,
-            },
-        )?;
+        let pins: Vec<_> = VoicePart::SpokenReplies.files().collect();
+        let names = [CONFIG, WEIGHTS, TOKENIZER, VOICE];
+        let models = ModelFiles::pinned(dir, &names, &pins).map_err(|error| match error {
+            Unpinned::Path(Untrusted::Reparse | Untrusted::Unsafe) => TtsError::ModelPath,
+            Unpinned::Changed => TtsError::Corrupt,
+            Unpinned::Path(_) | Unpinned::Io => TtsError::Load,
+        })?;
         pool()?;
         let config = read_config(dir.join(CONFIG)).map_err(|_| TtsError::Load)?;
         let synth = Synth::builder(config, dir.join(WEIGHTS), Lang::En)

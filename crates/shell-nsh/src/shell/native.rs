@@ -90,14 +90,6 @@ impl Shell {
                 self.connections_input(host, input, now);
                 None
             }
-            NativeEvent::KeyClipboard(at, result) => {
-                self.key_clipboard(at, result, now);
-                None
-            }
-            NativeEvent::KeyWritten(result) => {
-                self.key_written(&result, now);
-                None
-            }
             NativeEvent::MicrophoneObserved(ticket, observation) => {
                 self.microphone_observed(ticket, observation);
                 None

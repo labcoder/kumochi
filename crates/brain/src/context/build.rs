@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumochi_protocol::constants::DISPLAY_NAME;
-use kumochi_protocol::message::{ConnectionKind, EventId, RunId, ThreadId, ThreadKind};
+use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 use serde_json::{Value, json};
 
 use super::bound::{fixed_bytes, item_bytes};
@@ -19,7 +19,7 @@ use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
 use crate::engines::{CallId, Opaque};
 use crate::store::Reader;
 use crate::store::StoreError;
-use crate::store::context::Snapshot;
+use crate::store::context::{Note, Snapshot};
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
@@ -85,7 +85,7 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let mut items = snapshot.conversation(turn.thread, reader(run, turn.run), after, bound)?;
+    let (mut items, stopped) = snapshot.newest(turn.thread, reader(run, turn.run), after, bound)?;
     items.extend(
         supplied
             .items
@@ -114,49 +114,40 @@ fn assemble(
     append_app(&mut current, snapshot, turn.thread, reader(run, turn.run))?;
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
-    let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
+    let total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
     if total > bound {
         let room = summary.and_then(|_| bound.checked_sub(unsummarized));
         return Err(BuildError::TooLarge { room });
     }
-    // A deletion note follows the last run that began before it, never splitting one, and is
-    // dropped with that run; notes older than every run stay only while no run left the window.
     let tuning = snapshot.tuning();
     let mut notes = snapshot.notes(turn.thread, after, tuning.notes)?;
-    let whole = older.len() < tuning.raw_runs;
-    let mut segments = older.iter().rev().take(tuning.raw_runs - 1);
+    let mut room = bound - total;
+    let mut window = HistoryWindow::new(tuning.raw_runs, tuning.compact_at);
     let mut kept = Vec::new();
-    loop {
-        let segment = segments.next();
-        if segment.is_none() && !whole {
-            break;
-        }
+    for segment in older.iter().rev() {
+        snapshot.check()?;
         let mut reached = BTreeSet::new();
-        let mut rendered = if let Some(segment) = segment {
-            render(
-                snapshot,
-                run,
-                segment,
-                None,
-                turn.picture,
-                &[],
-                &mut reached,
-            )?
-        } else {
-            Vec::new()
-        };
-        let start = segment.map_or(EventId(0), |segment| segment[0].id);
-        let at = notes.partition_point(|note| note.id <= start);
-        rendered.extend(notes.drain(at..).map(|note| note_item(&note)));
+        let rendered = earlier(
+            snapshot,
+            run,
+            segment,
+            turn.picture,
+            &mut notes,
+            &mut reached,
+        )?;
         let bytes = rendered.iter().map(item_bytes).sum::<usize>();
-        if total + bytes > bound {
+        if bytes > room || !window.take(bytes) {
             break;
         }
-        total += bytes;
+        room -= bytes;
         sources.append(&mut reached);
         kept.push(rendered);
-        if segment.is_none() {
-            break;
+    }
+    let left_out = stopped || kept.len() < older.len();
+    if !left_out && !notes.is_empty() {
+        let leading: Vec<_> = notes.iter().map(note_item).collect();
+        if leading.iter().map(item_bytes).sum::<usize>() <= room {
+            kept.push(leading);
         }
     }
     let input = summary
@@ -165,7 +156,7 @@ fn assemble(
         .chain(current)
         .collect();
     Ok(Built {
-        left_out: false,
+        left_out,
         request: ModelRequest {
             choice: run.choice.clone(),
             instructions,
@@ -174,6 +165,53 @@ fn assemble(
         },
         sources: sources.into_iter().collect(),
     })
+}
+
+/// The current run counts toward `raw_runs`. Only history beyond that floor spends the budget.
+pub(super) struct HistoryWindow {
+    protected: usize,
+    extra: usize,
+}
+
+impl HistoryWindow {
+    pub(super) fn protected(raw_runs: usize) -> usize {
+        raw_runs.saturating_sub(1)
+    }
+
+    pub(super) fn new(raw_runs: usize, tokens: u64) -> Self {
+        Self {
+            protected: Self::protected(raw_runs),
+            extra: usize::try_from(tokens)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(4),
+        }
+    }
+
+    pub(super) fn take(&mut self, bytes: usize) -> bool {
+        if self.protected > 0 {
+            self.protected -= 1;
+        } else if bytes > self.extra {
+            return false;
+        } else {
+            self.extra -= bytes;
+        }
+        true
+    }
+}
+
+/// A deletion note follows the last run that began before it, never splitting one.
+pub(super) fn earlier(
+    snapshot: &Snapshot<'_>,
+    run: &RunSnapshot,
+    segment: &[Item],
+    picture: Option<&PictureRecipient>,
+    notes: &mut Vec<Note>,
+    sources: &mut BTreeSet<ThreadId>,
+) -> Result<Vec<InputItem>, StoreError> {
+    let mut rendered = render(snapshot, run, segment, None, picture, &[], sources)?;
+    let at = notes.partition_point(|note| note.id <= segment[0].id);
+    rendered.extend(notes.drain(at..).map(|note| note_item(&note)));
+    Ok(rendered)
 }
 
 /// Says in the turn which `drawings` are on screen: those `picture` sees, or `unseen`.
@@ -238,7 +276,7 @@ pub(super) fn runs(
     let mut seen = BTreeSet::new();
     let mut open: Option<CallId> = None;
     let mut previous = None;
-    for (at, item) in items.into_iter().enumerate() {
+    for (at, mut item) in items.into_iter().enumerate() {
         if at % CHECK_EVERY == 0 {
             snapshot.check()?;
         }
@@ -251,7 +289,10 @@ pub(super) fn runs(
             }
             runs.push(Vec::new());
         }
-        match &item.body {
+        match &mut item.body {
+            Body::Result { output, .. } if item.run != current => {
+                crate::drawing::CallEnd::omit_live_screen_note(output);
+            }
             Body::Call { call, .. } if open.is_none() => open = Some(call.clone()),
             Body::History { call, .. } if open.as_ref() == Some(call) => open = None,
             Body::Call { .. } | Body::History { .. } => return Err(BuildError::InvalidCut),

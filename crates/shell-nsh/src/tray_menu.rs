@@ -8,6 +8,7 @@ use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::Text;
 
 use crate::platform::shell::Pick;
+use crate::platform::shell::tray::MenuShows;
 use crate::words::catalog;
 
 pub(crate) struct Labels {
@@ -19,6 +20,7 @@ pub(crate) struct Labels {
     stop: String,
     clear: String,
     retry: String,
+    update: String,
     quit: String,
 }
 
@@ -34,6 +36,7 @@ impl Labels {
             stop: strings.get(Text::Stop),
             clear: strings.get(Text::Clear),
             retry: strings.get(Text::Retry),
+            update: strings.get(Text::AboutUpdateRestart),
             quit: strings.with_app(Text::QuitApp),
         }
     }
@@ -44,7 +47,7 @@ impl Labels {
         &self,
         position: usize,
         retry: Option<u64>,
-        escape: Option<(Escape, u64)>,
+        shows: MenuShows,
     ) -> TrayMenu<'_> {
         TrayMenu {
             open: Some(&self.open),
@@ -52,12 +55,13 @@ impl Labels {
             settings: Some(&self.settings),
             position_menu: &self.position_menu,
             positions: &self.positions,
-            escape: escape.and_then(|(escape, _)| match escape {
+            escape: shows.escape.and_then(|(escape, _)| match escape {
                 Escape::Stop => Some(self.stop.as_str()),
                 Escape::Clear => Some(self.clear.as_str()),
                 _ => None,
             }),
             retry: retry.map(|_| self.retry.as_str()),
+            update: shows.update.then_some(self.update.as_str()),
             quit: &self.quit,
             position,
             retry_enabled: retry.is_some(),
@@ -79,6 +83,7 @@ pub(crate) fn picked(
         TrayPick::Position(index) => Pick::Position(*DockPosition::ALL.get(index)?),
         TrayPick::Escape => escape.map(|(shown, pair)| Pick::escape(shown, pair))?,
         TrayPick::Retry => Pick::Retry(offer?),
+        TrayPick::Update => Pick::Update,
         TrayPick::Quit => Pick::Quit,
     })
 }
@@ -105,7 +110,7 @@ mod tests {
     #[test]
     fn retry_shows_enabled_only_while_offered_and_the_position_is_kept() {
         let labels = Labels::english();
-        let offered = labels.menu(2, Some(7), None);
+        let offered = labels.menu(2, Some(7), MenuShows::default());
         assert_eq!(
             (
                 offered.retry.is_some(),
@@ -114,7 +119,7 @@ mod tests {
             ),
             (true, true, 2)
         );
-        let withdrawn = labels.menu(usize::MAX, None, None);
+        let withdrawn = labels.menu(usize::MAX, None, MenuShows::default());
         assert_eq!(
             (withdrawn.retry, withdrawn.retry_enabled, withdrawn.position),
             (None, false, usize::MAX)
@@ -125,14 +130,37 @@ mod tests {
     fn the_peeks_esc_control_is_mirrored_with_its_word() {
         let labels = Labels::english();
         let words = [Escape::Stop, Escape::Clear, Escape::Dismiss]
-            .map(|escape| labels.menu(0, None, Some((escape, 1))).escape);
+            .map(|escape| Some((escape, 1)))
+            .map(|escape| MenuShows {
+                escape,
+                update: false,
+            })
+            .map(|shows| labels.menu(0, None, shows).escape);
         assert_eq!(words, [Some("Stop"), Some("Clear"), None]);
-        assert_eq!(labels.menu(0, None, None).escape, None);
+        assert_eq!(labels.menu(0, None, MenuShows::default()).escape, None);
         assert!(matches!(
             picked(TrayPick::Escape, None, Some((Escape::Clear, 1))),
             Some(Pick::Escape(Escape::Clear, 1))
         ));
         assert!(picked(TrayPick::Escape, Some(7), None).is_none());
+    }
+
+    #[test]
+    fn restart_to_update_is_in_the_menu_only_while_it_is_offered() {
+        let labels = Labels::english();
+        let offered = MenuShows {
+            escape: None,
+            update: true,
+        };
+        assert_eq!(
+            labels.menu(0, None, offered).update,
+            Some("Restart to update")
+        );
+        assert_eq!(labels.menu(0, None, MenuShows::default()).update, None);
+        assert!(matches!(
+            picked(TrayPick::Update, None, None),
+            Some(Pick::Update)
+        ));
     }
 
     /// Stop on the peek or in the tray ends the holds recognized by its press, before the pump hears

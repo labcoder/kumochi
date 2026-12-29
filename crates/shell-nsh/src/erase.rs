@@ -46,6 +46,13 @@ pub(crate) enum Page {
     Welcome(Welcome),
 }
 
+pub(crate) fn inert(status: EraseStatus) -> bool {
+    matches!(
+        status,
+        EraseStatus::Requesting | EraseStatus::Maintenance(_)
+    )
+}
+
 /// The app window's page and what the Settings hosts read, as the pump last decided them.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Screen {
@@ -80,6 +87,8 @@ pub(crate) struct Screen {
     /// The permission rows, for every page that shows them.
     pub(crate) grants: Arc<GrantsDisplay>,
     pub(crate) about: AboutDisplay,
+    /// Where this copy stands with updates, when it updates itself.
+    pub(crate) update: Option<Arc<kumochi_protocol::message::UpdateView>>,
 }
 
 impl Default for Screen {
@@ -105,6 +114,7 @@ impl Default for Screen {
             privacy: Arc::default(),
             grants: Arc::default(),
             about: AboutDisplay::default(),
+            update: None,
         }
     }
 }
@@ -687,10 +697,9 @@ pub(super) fn delete_button(
         disabled,
         open,
     )
-    .accessibility_label(format!(
-        "{}, {}",
-        strings.get(Text::EraseTitle),
-        strings.get(Text::EraseOpen)
+    .accessibility_label(strings.row_action(
+        &strings.get(Text::EraseTitle),
+        &strings.get(Text::EraseOpen),
     ))
     .into_element()
 }

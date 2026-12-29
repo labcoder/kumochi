@@ -18,12 +18,14 @@ use kumochi_protocol::message::{
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
     ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
+use kumochi_protocol::update::Version;
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
 
 use crate::connections::github::device::DefaultRepo;
 use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
+    UpdateTuning,
 };
 
 pub(crate) mod local_server;
@@ -42,6 +44,13 @@ const DEFAULT_REPO: &str = "default_repo";
 const DOCK_POSITION: &str = "dock_position";
 const SHOW_IN_TASKBAR: &str = "show_in_taskbar";
 const WARN_ON_WORKING_QUIT: &str = "warn_on_working_quit";
+const AUTO_UPDATE: &str = "auto_update";
+const UPDATE: &str = "update";
+const SERIAL: &str = "serial";
+const CHECKED: &str = "checked";
+const NEWER: &str = "newer";
+const TRIED: &str = "tried";
+const TRIES: &str = "tries";
 const HELP_INSTRUCTIONS: &str = "help_instructions";
 const SHORTCUT: &str = "shortcut";
 const APPEARANCE: &str = "appearance";
@@ -164,6 +173,20 @@ pub(crate) struct Pending {
     path: PathBuf,
     table: Table,
     view: SettingsView,
+}
+
+/// What update answers left in `[update]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UpdateState {
+    /// The highest serial of an answer this profile accepted.
+    pub(crate) serial: u64,
+    /// When an answer was last read, in Unix seconds.
+    pub(crate) checked: Option<u64>,
+    /// The version the last answer offered this computer, if it offered one. Kept so a copy
+    /// that restarts doesn't call itself up to date.
+    pub(crate) newer: Option<Version>,
+    /// The SHA-256 of the file an install was last started for, and how many times it was.
+    pub(crate) tried: Option<(String, u8)>,
 }
 
 /// Only the table's shape: its values and the path can hold names.
@@ -452,6 +475,69 @@ impl Config {
         }
     }
 
+    /// `auto_update`: whether to check once a day for a newer version and download it. On unless
+    /// it's `false`; anything else there, or a file that couldn't be read, turns it off, because
+    /// it may have said so.
+    pub(crate) fn auto_update(&self) -> bool {
+        self.table
+            .as_ref()
+            .is_ok_and(|table| matches!(table.get(AUTO_UPDATE), None | Some(Value::Boolean(true))))
+    }
+
+    /// `[update]`, which only the brain writes. Nothing else of an answer is kept.
+    pub(crate) fn update_state(&self) -> UpdateState {
+        let update = self.table.as_ref().ok().and_then(|table| table.get(UPDATE));
+        let number = |key| {
+            let value = update?.get(key)?.as_integer()?;
+            u64::try_from(value).ok()
+        };
+        UpdateState {
+            serial: number(SERIAL).unwrap_or(0),
+            checked: number(CHECKED),
+            newer: update
+                .and_then(|update| update.get(NEWER)?.as_str())
+                .and_then(|version| Version::parse(version).ok()),
+            tried: update
+                .and_then(|update| update.get(TRIED)?.as_str())
+                .zip(number(TRIES))
+                .map(|(file, tries)| (file.to_owned(), u8::try_from(tries).unwrap_or(u8::MAX))),
+        }
+    }
+
+    /// Stages what a read update answer leaves behind.
+    ///
+    /// # Errors
+    /// As [`Config::stage`].
+    pub(crate) fn stage_update(&self, state: &UpdateState) -> Result<Pending, ConfigError> {
+        let (path, mut table) = self.editable()?;
+        let mut update = Table::new();
+        for (key, value) in [(SERIAL, Some(state.serial)), (CHECKED, state.checked)] {
+            // TOML holds no integer above i64's, so a higher serial is kept as that one: still a
+            // floor under every answer the profile accepted before.
+            if let Some(value) = value {
+                let value = i64::try_from(value).unwrap_or(i64::MAX);
+                update.insert(key.to_owned(), Value::Integer(value));
+            }
+        }
+        if let Some(newer) = &state.newer {
+            update.insert(NEWER.to_owned(), Value::String(newer.to_string()));
+        }
+        if let Some((file, tries)) = &state.tried {
+            update.insert(TRIED.to_owned(), Value::String(file.clone()));
+            update.insert(TRIES.to_owned(), Value::Integer((*tries).into()));
+        }
+        table.insert(UPDATE.to_owned(), Value::Table(update));
+        let view = view_of(&table, self.view.main_thread, self.in_use);
+        Ok(Pending { path, table, view })
+    }
+
+    /// `[tuning.update]`, or the defaults when the file couldn't be read.
+    pub(crate) fn update_tuning(&self) -> UpdateTuning {
+        self.table
+            .as_ref()
+            .map_or_else(|_| UpdateTuning::default(), UpdateTuning::from_table)
+    }
+
     /// The saved repository and its account, only when both values are valid.
     pub(crate) fn github_default(&self) -> Option<DefaultRepo> {
         let github = self.table.as_ref().ok()?.get(GITHUB)?.as_table()?;
@@ -551,6 +637,9 @@ impl Config {
             SettingsOp::SetWarnOnWorkingQuit(enabled) => {
                 table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
             }
+            SettingsOp::SetAutoUpdate(on) => {
+                table.insert(AUTO_UPDATE.to_owned(), Value::Boolean(on));
+            }
             SettingsOp::SetHelpInstructions(help) => set_help(&mut table, help),
             SettingsOp::SetLocalServer(server) => local_server::set(&mut table, server),
             SettingsOp::SetShortcut(Some(chord)) => {
@@ -583,7 +672,9 @@ impl Config {
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
             // Taken before they're staged: neither writes anything.
-            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
+            SettingsOp::CheckLocalServer
+            | SettingsOp::ListLocalModels(_)
+            | SettingsOp::CheckForUpdates => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })

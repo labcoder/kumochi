@@ -1411,11 +1411,17 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 
 #[test]
 fn a_drawing_replay_never_offers_a_late_speech_start() {
-    assert!(
-        Ordinary::production(StartMode::Draw.into())
-            .speech_start()
-            .is_none()
-    );
+    use platform::SpeechMode::{Leaf, Off, Replies};
+
+    let mut draw = Ordinary::production(StartMode::Draw.into());
+    let mut normal = Ordinary::production(StartMode::Normal.into());
+    assert!(draw.speech_start().is_none());
+    assert!(draw.speech(Off).is_none());
+    for on in [Replies, Leaf] {
+        assert!(draw.speech(on).is_none());
+        assert!(normal.speech(on).is_some());
+    }
+    assert!(normal.speech_start().is_some());
 }
 
 #[test]
@@ -1538,7 +1544,7 @@ mod ordinary {
         erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
         let moved = support.join("moved");
         let result = erase::run(
-            &profile,
+            &Arc::clone(&profile).for_erase().unwrap(),
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
@@ -1609,7 +1615,7 @@ mod ordinary {
         erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
         assert_eq!(
             erase::run(
-                &profile,
+                &Arc::clone(&profile).for_erase().unwrap(),
                 &Profile {
                     settings: Settings::Local,
                     claude: profile.data_dir().to_owned(),
@@ -2350,6 +2356,40 @@ mod ordinary {
     }
 
     #[test]
+    fn a_speech_start_without_an_admitted_image_returns_no_input() {
+        use tokio::sync::mpsc::error::TryRecvError::Disconnected;
+
+        let normal = Ordinary::production(StartMode::Normal.into());
+        for mode in [platform::SpeechMode::Replies, platform::SpeechMode::Leaf] {
+            let start = normal.speech(mode).unwrap();
+            let job = Arc::new(platform::HelpersJob::new().unwrap());
+            let ((input, mut reports), (voice, mut heard)) = start(Arc::clone(&job));
+            assert!(input.is_none() && voice.is_none());
+            assert!(matches!(reports.try_recv(), Err(Disconnected)));
+            assert!(matches!(heard.try_recv(), Err(Disconnected)));
+            job.all_reaped().unwrap();
+        }
+    }
+
+    /// Runs outside a runtime, so a start that reached for the speech worker would panic.
+    #[test]
+    fn an_ordinary_start_offers_voice_before_there_is_speech_input() {
+        let scratch = Scratch::new("voice-before-input");
+        std::fs::create_dir_all(scratch.dir()).unwrap();
+        let lock = std::fs::File::create(scratch.dir().join("helpers.lock")).unwrap();
+        let claim = live().claim_commit().expect("the one claim");
+        let launch = LeafLaunch::committed(claim, Incarnation(42));
+        let job = platform::admit_helpers(lock, "/usr/bin/true".into(), launch)
+            .unwrap()
+            .unwrap();
+        let start = Ordinary::production(StartMode::Normal.into())
+            .speech(platform::SpeechMode::Off)
+            .expect("spoken replies need a late start");
+        let ((input, _), (voice, _)) = start(Arc::new(job));
+        assert!(input.is_none() && voice.is_none());
+    }
+
+    #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
         let mut pre = Ordinary::new(counted());
@@ -2362,6 +2402,26 @@ mod ordinary {
         assert!(!acquired);
         assert!(refused_root(&pre.open(&custody, &mut acquired)));
         assert!(!acquired);
+    }
+
+    /// The drawing replay opens no helpers' gate, so nothing can start a screen worker under it,
+    /// while a normal start goes on to ask custody for the helpers lock. Mutation: open the gate
+    /// whatever the mode.
+    #[test]
+    fn a_draw_start_opens_no_helpers_gate() {
+        let custody = SessionCustody::fixture(Arc::new(()));
+        let claim = live().claim_commit().expect("the one claim");
+        let launch = LeafLaunch::committed(claim, Incarnation(42));
+        let mut draw = Ordinary {
+            mode: StartMode::Draw,
+            ..Ordinary::new(counted())
+        };
+        assert!(matches!(draw.containment(&custody, launch), Ok(None)));
+        let mut normal = Ordinary::new(counted());
+        assert!(matches!(
+            normal.containment(&custody, launch),
+            Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
     }
 
     /// A draw start on a custody that lends nothing opens no replay and no receipt.

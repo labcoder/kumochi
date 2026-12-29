@@ -105,12 +105,14 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Opened) => "opened",
         Some(Act::Reconnecting) => "reconnecting",
         Some(Act::Quit) => "quit",
+        Some(Act::Update) => "update",
         Some(Act::TrayQuit(_)) => "tray quit",
         Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
         Some(Act::RetryNarration(..)) => "retry narration",
         Some(Act::Preview(..)) => "voice preview",
         Some(Act::Waiting) => "waiting",
+        Some(Act::Repair) => "repair",
         Some(Act::Retry(_)) => "retry",
     }
 }
@@ -1064,11 +1066,9 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Renamed(..)) => "renamed".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
-            Owed::Next(Next::PickImage(_)) => "pick image".to_owned(),
-            Owed::Next(Next::SealImage(_)) => "seal image".to_owned(),
+            Owed::Next(Next::PickImage { .. }) => "pick image".to_owned(),
+            Owed::Next(Next::SealImages(_)) => "seal images".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
-            Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
-            Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),
@@ -3941,6 +3941,66 @@ fn a_failed_links_peek_says_its_latest_refusals_recovery() {
             "{reason:?}: said in the same opening"
         );
     }
+}
+
+/// Where the link knows which folder stopped the start, the peek names it: the folder to fix when
+/// someone else may change it, and the link when it is one. The line is shown and said whole
+/// (OSC-2124: "Can't reach Kumochi's background process." named no cause). Mutations: keep the
+/// line that calls it the data folder; one line for both; leave the path out.
+#[test]
+fn a_refused_data_folders_peek_names_the_folder_that_stopped_it() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    for (folder_link, word, line) in [
+        (
+            false,
+            Text::PeekFailedFolderRights,
+            r"Check the permissions of D:\Users",
+        ),
+        (
+            true,
+            Text::PeekFailedFolderLink,
+            &*format!(
+                r"{} can't use a linked folder: D:\Users",
+                kumochi_protocol::constants::DISPLAY_NAME
+            ),
+        ),
+    ] {
+        link.set_refused_folder(RefusedFolder {
+            path: r"D:\Users".to_owned(),
+            link: folder_link,
+        });
+        assert!(shell.apply(failed()).is_none(), "{word:?}");
+        link.set_reason(None);
+        shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+        assert_eq!(shell.copy.status_word(), word);
+        assert_eq!(
+            said(&mut shell),
+            (vec![line.to_owned()], Some(line.to_owned())),
+            "{word:?}: shown and said whole"
+        );
+    }
+}
+
+/// A brain beside the shell that is another build is what a power cut between an install's two
+/// renames leaves. Retry would start that same brain again, so none is offered, in the peek or
+/// the tray: the root is asked for the box that says to run Setup. Any other failure of the
+/// same link still offers Retry. Mutation: a mixed pair is one more failed link.
+#[test]
+fn a_mixed_pair_asks_for_the_repair_box_and_offers_no_retry() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::MixedPair));
+    assert_eq!(name(shell.apply(failed()).as_ref()), "repair");
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+    assert!(owed(&mut shell).iter().all(|owed| !owed.contains("offer")));
+
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::Connect));
+    assert!(shell.apply(failed()).is_none(), "an ordinary failure");
+    assert_ne!(shell.offer, Offer::None, "Retry is asked of the tray");
 }
 
 /// A link that can't retry, as the Mac's ships, doesn't quit on a failure that names a recovery:

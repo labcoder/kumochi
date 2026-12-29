@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
@@ -8,19 +9,39 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kumochi_process::{SigningInfo, sandbox_only, spawn_lock_until};
-use kumochi_protocol::constants::{AppleIds, PICTURE_EXE, ProductIdentity};
+use kumochi_process::{AppleSigner, SigningInfo, sandbox_only, spawn_lock_until};
+use kumochi_protocol::constants::{AppleIds, DATA_DIR, ProductIdentity};
 
 use super::child::Darwin;
 use super::pair::{self, ShellEnds};
 use crate::platform::child::{Exit, Observation, Os};
-use crate::platform::{ContainedChild, ContainedWorker, Unreaped, macos::bundle_contents};
+use crate::platform::{ContainedChild, ContainedWorker, Unreaped, picture_path};
 
 mod footprint;
 
 const SAMPLE: Duration = Duration::from_millis(1);
 const REAP: Duration = Duration::from_secs(2);
-const ENABLED: bool = false;
+
+pub(crate) fn picture_workers() -> bool {
+    picture_identity().is_some()
+}
+
+fn picture_identity() -> Option<(AppleIds, AppleSigner)> {
+    if cfg!(any(test, feature = "test-support")) || cfg!(feature = "first-light") {
+        return None;
+    }
+    supported(ProductIdentity::ACTIVE)
+}
+
+fn supported(edition: ProductIdentity) -> Option<(AppleIds, AppleSigner)> {
+    let ids = AppleIds::admitted(edition)?;
+    let signer = if edition == ProductIdentity::DEV {
+        AppleSigner::Development
+    } else {
+        AppleSigner::DeveloperIdApplication
+    };
+    objc2::available!(macos = 14.0).then_some((ids, signer))
+}
 
 #[derive(Debug)]
 pub(crate) struct Ender {
@@ -36,7 +57,9 @@ impl Ender {
             (&self.pipes.control, Shutdown::Write),
             (&self.pipes.data, Shutdown::Read),
         ] {
-            if let Err(error) = pipe.shutdown(open) {
+            if let Err(error) = pipe.shutdown(open)
+                && error.kind() != io::ErrorKind::NotConnected
+            {
                 tracing::error!(kind = ?error.kind(), "picture pipe shutdown failed");
             }
         }
@@ -55,28 +78,39 @@ impl Ender {
     }
 }
 
+pub(crate) fn picture_lock() -> io::Result<File> {
+    let support =
+        kumochi_storage::application_support_dir().map_err(|_| io::ErrorKind::PermissionDenied)?;
+    kumochi_storage::admit_support(&support)
+        .and_then(|anchor| anchor.share_pictures(DATA_DIR))
+        .map_err(|_| io::ErrorKind::PermissionDenied.into())
+}
+
 pub(crate) fn start(
     worker: &ContainedWorker<'_>,
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<ContainedChild> {
-    if !ENABLED || ProductIdentity::ACTIVE != ProductIdentity::DEV {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;
+    let (ids, signer) = picture_identity().ok_or(io::ErrorKind::Unsupported)?;
     let exe = std::env::current_exe()?;
-    let nested = format!("Helpers/{PICTURE_EXE}.app/Contents/MacOS/{PICTURE_EXE}");
-    let path = bundle_contents(&exe)
-        .ok_or(io::ErrorKind::NotFound)?
-        .join(nested);
+    let path = picture_path(&exe)?;
     if worker.exe != path {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let args = [OsStr::new(worker.arg)];
-    start_with(&path, &args, worker.memory, remaining, |pid| {
-        SigningInfo::development_child(pid, ids.shell, ids.picture)
-            .and_then(|info| info.entitlements())
-            .is_some_and(|grants| sandbox_only(&grants))
-    })
+    start_with(
+        &path,
+        &args,
+        worker.memory,
+        remaining,
+        picture_lock()?,
+        |pid| {
+            SigningInfo::signed_child(pid, signer, ids.shell, ids.picture)?
+                .entitlements()
+                .is_some_and(|grants| sandbox_only(&grants))
+                .then_some(())
+                .ok_or("grants")
+        },
+    )
 }
 
 fn start_with(
@@ -84,7 +118,8 @@ fn start_with(
     args: &[&OsStr],
     memory: usize,
     remaining: &dyn Fn() -> Option<Duration>,
-    admit: impl FnOnce(libc::pid_t) -> bool,
+    lock: File,
+    admit: impl FnOnce(libc::pid_t) -> Result<(), &'static str>,
 ) -> io::Result<ContainedChild> {
     let spawn = spawn_lock_until(remaining)?;
     let (pipes, ends) = pair::pairs()?;
@@ -94,7 +129,8 @@ fn start_with(
     let stdout = OwnedFd::from(pipes.data.try_clone()?).into();
     let mut child = Darwin::new(path, args, ends)?;
     remaining().ok_or(io::ErrorKind::Interrupted)?;
-    let pid = child.spawn_picture()?;
+    let pid = child.spawn_picture(&lock)?;
+    drop(lock);
     let mut owner = Owner {
         child,
         pid,
@@ -103,8 +139,8 @@ fn start_with(
         detached: false,
     };
     drop(spawn);
-    let live = || owner.within_budget().is_some_and(|n| n > 0);
-    let admitted = live() && admit(pid) && live();
+    let live = || owner.within_budget().filter(|&n| n > 0).ok_or("footprint");
+    let admitted = live().and_then(|_| admit(pid)).and_then(|()| live());
     let (stop, requested) = mpsc::sync_channel(1);
     let end = Ender {
         stop,
@@ -114,15 +150,19 @@ fn start_with(
     let started = thread::Builder::new()
         .name("picture worker".into())
         .spawn(move || owner.watch(&requested, Owner::within_budget));
-    if started.is_ok() && admitted && remaining().is_some() {
+    if started.is_ok() && admitted.is_ok() && remaining().is_some() {
         return Ok(ContainedChild { stdin, stdout, end });
     }
     end.end();
-    if !end.ended_within(REAP) {
+    let reaped = end.ended_within(REAP);
+    if let Err(rule) = admitted {
+        tracing::warn!(rule, "picture worker refused");
+    }
+    if !reaped {
         return Err(io::Error::other(Unreaped(end)));
     }
     started?;
-    if admitted {
+    if admitted.is_ok() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     Err(io::ErrorKind::PermissionDenied.into())

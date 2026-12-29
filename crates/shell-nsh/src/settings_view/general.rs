@@ -273,6 +273,12 @@ pub(crate) enum GeneralPress {
     OpenAtLogin(bool),
     /// General shows: read the system's sign-in entry again, since Startup apps can change it.
     ReadLogin,
+    /// About's switch: check once a day for a newer version and download it, or do neither.
+    AutoUpdate(bool),
+    /// About's Check for updates.
+    CheckForUpdates,
+    /// About's Restart to update.
+    RestartToUpdate,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -318,6 +324,9 @@ impl fmt::Debug for GeneralPress {
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
             Self::OpenAtLogin(on) => write!(f, "OpenAtLogin({on})"),
             Self::ReadLogin => f.write_str("ReadLogin"),
+            Self::AutoUpdate(on) => write!(f, "AutoUpdate({on})"),
+            Self::CheckForUpdates => f.write_str("CheckForUpdates"),
+            Self::RestartToUpdate => f.write_str("RestartToUpdate"),
         }
     }
 }

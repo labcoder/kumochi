@@ -239,10 +239,13 @@ fn purge_files(db: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_newer_schema_is_refused() {
     let scratch = Scratch::new("newer");
+    assert!(super::fits(&scratch.db()), "no store yet");
     drop(Store::open(&scratch.db()).expect("fresh store"));
+    assert!(super::fits(&scratch.db()), "this build's own");
     let conn = Connection::open(scratch.db()).expect("raw open");
     conn.pragma_update(None, "user_version", 99).expect("bump");
     drop(conn);
+    assert!(!super::fits(&scratch.db()), "a newer one");
     assert!(matches!(
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {

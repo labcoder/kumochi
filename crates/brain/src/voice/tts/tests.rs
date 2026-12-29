@@ -485,6 +485,16 @@ fn model_paths_spoken_reply_owner_reports_the_path_reason_without_retrying() {
 }
 
 #[test]
+fn a_changed_file_is_reported_corrupt_without_retrying() {
+    let failing = Harness::new(Err(TtsError::Corrupt));
+    failing.handle.load("models".into(), 1);
+    assert_eq!(failing.reports(1), [report(1, LoadEvent::Corrupt)]);
+    let mut events = failing.speak("hello", 4);
+    assert_eq!(failing.next(&mut events), Some(failed(TtsError::NotLoaded)));
+    assert_eq!(failing.loads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_speak_that_arrives_during_a_load_waits_for_its_outcome() {
     let (started, loading) = std_mpsc::channel();
     let (release, released) = std_mpsc::channel();
@@ -823,6 +833,13 @@ fn phonon_loads_only_manifest_files() {
             "{name}"
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_voice_keeps_no_packed_weights() {
+    assert_eq!(super::phonon::pool(), Ok(()));
+    assert_eq!(xn_gemm::packed_cache::budget_bytes(), 0);
 }
 
 /// Speaks to nobody: no sound, window or network. `PHONON_MODELS` names a folder holding the pinned

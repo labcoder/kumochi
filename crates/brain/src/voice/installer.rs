@@ -10,7 +10,7 @@ mod removal_tests;
 #[cfg(test)]
 mod tests;
 
-use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, VoiceView};
+use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, SpokenLanguage, VoiceView};
 use kumochi_protocol::voice::VoicePart;
 
 use super::download::{DownloadError, FetchPhase, Progress};
@@ -213,6 +213,15 @@ pub(crate) struct Installer {
 }
 
 impl Installer {
+    /// Offers `part`, which isn't installed, as a start that brought its handle would.
+    #[cfg(test)]
+    pub(crate) fn offer(&mut self, part: VoicePart) {
+        let entry = &mut self.parts[index(part)];
+        assert_eq!(entry.durable, Durable::Absent);
+        entry.available = true;
+        entry.phase = Phase::Idle;
+    }
+
     #[cfg(test)]
     pub(crate) fn diagnostics(&self) -> [Diagnostic<'_>; VoicePart::COUNT] {
         self.parts.each_ref().map(Diagnostic)
@@ -221,8 +230,6 @@ impl Installer {
     /// The state at brain start, with no network. `whole` says every file of a part has its
     /// size, and `available` that its handle started. `stuck` names the removals whose folders
     /// couldn't be deleted; any other `Removing` part has its `RemoveDone` write queued.
-    /// shortcut: a corrupt file of the right size still loads until the next install re-hashes
-    /// it; hash at start once load failures point there.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the committed input residency choice"
@@ -325,6 +332,17 @@ impl Installer {
     pub(crate) fn activating(&self, part: VoicePart, token: u64) -> bool {
         let entry = &self.parts[index(part)];
         entry.available && entry.token == token && matches!(entry.phase, Phase::Committing { .. })
+    }
+
+    /// The language answers are spoken in: the saved one, or English while the voice that speaks it
+    /// isn't offered.
+    pub(crate) fn spoken(&self, saved: SpokenLanguage) -> SpokenLanguage {
+        match VoicePart::speaking(saved) {
+            VoicePart::SpokenRepliesMultilingual if self.view().multilingual.is_none() => {
+                SpokenLanguage::English
+            }
+            _ => saved,
+        }
     }
 
     /// Whether `part` is loaded with its install committed. A removal intent still being
@@ -670,7 +688,8 @@ impl Installer {
                 | LoadEvent::Failed
                 | LoadEvent::NoRoom
                 | LoadEvent::Lost
-                | LoadEvent::ModelPath,
+                | LoadEvent::ModelPath
+                | LoadEvent::Corrupt,
             )
             | (Phase::Ready { ask: current }, LoadEvent::NoRoom)
                 if current == ask =>
@@ -716,6 +735,9 @@ impl Installer {
             }
             (Phase::Loading { ask: current, .. }, LoadEvent::ModelPath) if current == ask => {
                 entry.phase = Phase::Failed(ErrorKey::VoiceModelPath);
+            }
+            (Phase::Loading { ask: current, .. }, LoadEvent::Corrupt) if current == ask => {
+                entry.phase = Phase::Failed(ErrorKey::VoiceCorrupt);
             }
             (
                 Phase::Loading { ask: current, .. },
@@ -989,12 +1011,9 @@ impl Installer {
     }
 }
 
-/// Whether `part`'s worker keeps its model files held until it has exited, so a fetch waits for it.
+/// Whether a fetch must wait for the worker's terminal report to know the files are free.
 fn holds_its_files(part: VoicePart) -> bool {
-    matches!(
-        part,
-        VoicePart::SpokenRepliesGpu | VoicePart::SpokenRepliesMultilingual
-    )
+    part != VoicePart::SpokenReplies
 }
 
 /// A part's place in `VoicePart::ALL`.
@@ -1090,5 +1109,6 @@ fn fetch_key(error: DownloadError) -> ErrorKey {
         DownloadError::Size | DownloadError::Hash => ErrorKey::VoiceCorrupt,
         DownloadError::Io => ErrorKey::VoiceStorage,
         DownloadError::ModelPath => ErrorKey::VoiceModelPath,
+        DownloadError::RuntimeMissing => ErrorKey::VoiceRuntimeMissing,
     }
 }

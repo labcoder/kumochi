@@ -11,7 +11,7 @@ use kumochi_shell_core::strings::Text;
 use super::{DockGeometry, Shell, copy};
 use crate::words::with_catalog;
 
-/// The status, never the task or connection detail, with a screen or unsaved-name notice; or
+/// The status, never the task or connection detail, with a screen or unsaved-settings notice; or
 /// a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
@@ -119,11 +119,14 @@ pub(super) enum PeekVoice {
 
 impl Shell {
     /// Why the live hold's screen was left out, once its keys are up: said sooner, its open
-    /// microphone could take the words down as the person's own.
+    /// microphone could take the words down as the person's own. An answer that started first
+    /// still has it to say.
     pub(super) fn reason_to_say(&self) -> Option<(GestureId, Text)> {
-        let pending = self.hold.state.pending.as_ref()?;
-        let released = pending.released().map(|_| pending.token().gesture());
-        (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
+        let pending = self.hold.state.pending.as_ref();
+        let released = pending.and_then(|hold| hold.released().map(|_| hold.token().gesture()));
+        (self.chat.runs().hold_screen_reason())
+            .filter(|(hold, _)| released == Some(*hold))
+            .or_else(|| self.answer_reason())
     }
 
     pub(super) fn unsaved_to_say(&self, key: &copy::Key<'_>) -> Option<Text> {
@@ -176,7 +179,7 @@ impl PeekVoice {
         })
     }
 
-    /// A screen reason speaks once per hold, an unsaved name once per opening.
+    /// A screen reason speaks once per hold, a settings warning once per opening.
     pub(super) fn announce(
         &mut self,
         key: &copy::Key<'_>,

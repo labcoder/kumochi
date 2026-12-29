@@ -100,11 +100,12 @@ fn kumo_checking() -> ChipShown {
     }
 }
 
-/// The picture button while the model is being checked, only on Windows, where the sealing worker's
-/// memory can be capped.
+/// The picture button while the model is being checked. Mac test builds disable picture workers.
 fn image_checking() -> Option<ImageShown> {
     cfg!(windows).then_some(ImageShown {
-        chip: None,
+        chips: Vec::new(),
+        stamp: None,
+        cut: None,
         picking: false,
         off: Some(NoPick::ModelUnknown),
         press: Press::Plain,
@@ -139,6 +140,43 @@ fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
         phase: Phase::Thinking,
         error: None,
         origin: Some(origin),
+    }
+}
+
+#[test]
+fn a_missed_reply_is_told_once_in_its_chat_but_a_stopped_reply_is_not() {
+    use kumochi_shell_core::speaker::PlaybackFailure;
+
+    for (reason, line) in [
+        (
+            PlaybackFailure::Interrupted,
+            "Couldn't play this reply aloud.",
+        ),
+        (
+            PlaybackFailure::Unavailable,
+            "Spoken replies need an available audio output.",
+        ),
+    ] {
+        let mut opened = chat_open();
+        opened.shell.apply(run_state(1, 7, Phase::Answering));
+        let pair = opened.shell.session.clone().unwrap();
+        let _publish = pair.speak_for_tests(RunId(7));
+        let before = opened.step().0;
+        pair.fail_playback_for_tests(reason);
+        opened.shell.apply(run_state(1, 7, Phase::Done));
+        let after = opened.step().0;
+        let words =
+            crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+        assert_eq!(words.iter().filter(|word| word.as_str() == line).count(), 1);
+        pair.fail_playback_for_tests(reason);
+        assert_eq!(opened.step().0, None);
+        opened.shell.apply(run_state(1, 8, Phase::Answering));
+        assert_eq!(opened.step().0.unwrap().reply_notice, None);
+        let _next = pair.speak_for_tests(RunId(8));
+        let stop = opened.stop_press();
+        opened.ask(stop);
+        pair.fail_playback_for_tests(reason);
+        assert_eq!(opened.step().0.unwrap().reply_notice, None);
     }
 }
 
@@ -188,10 +226,7 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
         }
         opened.shell.apply(run_state(1, 7, Phase::Done));
         let composer = opened.step().0.expect("the box gets the failure");
-        assert_eq!(
-            composer.drawing_notice,
-            Some(Text::DrawingReplacementFailed)
-        );
+        assert_eq!(composer.reply_notice, Some(Text::DrawingReplacementFailed));
         assert_eq!(
             opened.shell.peek_drawing_notice(),
             Some(Text::DrawingReplacementFailed)
@@ -200,7 +235,7 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
         opened
             .shell
             .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
-        assert_eq!(opened.step().0.expect("the next turn").drawing_notice, None);
+        assert_eq!(opened.step().0.expect("the next turn").reply_notice, None);
         for key in keys {
             opened.shell.apply(notice(7, key));
         }
@@ -295,14 +330,14 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
         .shell
         .apply(accepted_turn(1, 9, RunOrigin::Typed { turn: 2 }));
     let composer = opened.step().0.expect("the accepted turn updates the box");
-    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(composer.reply_notice, None);
     assert_eq!(opened.shell.peek_drawing_notice(), None);
     opened.shell.apply(notice(1, 1, 7));
     assert_eq!(opened.shell.peek_drawing_notice(), None, "no old duplicate");
     opened.shell.apply(LinkEvent::Connected(session(2)));
     opened.shell.apply(settings_at(2, DockPosition::Center));
     opened.shell.apply(notice(1, 1, 7));
-    assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
+    assert_eq!(opened.step().0.and_then(|shown| shown.reply_notice), None);
 }
 
 #[test]
@@ -373,7 +408,7 @@ fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
         },
     ));
     let composer = opened.step().0.expect("the accepted hold updates the box");
-    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(composer.reply_notice, None);
     assert_eq!(opened.shell.peek_drawing_notice(), None);
 }
 
@@ -626,7 +661,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             held_for: None,
             held_pictured: false,
             given_back: None,
-            drawing_notice: None,
+            reply_notice: None,
             image: image_checking(),
             app: None,
             screen: None,
@@ -1090,7 +1125,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             held_for: None,
             held_pictured: false,
             given_back: None,
-            drawing_notice: None,
+            reply_notice: None,
             image: image_checking(),
             app: None,
             screen: None,
@@ -1149,7 +1184,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         held_for: None,
         held_pictured: false,
         given_back: None,
-        drawing_notice: None,
+        reply_notice: None,
         image: None,
         app: Some(kumochi_protocol::message::AppName::new(MARK).expect("a name")),
         screen: None,
@@ -1394,7 +1429,7 @@ mod picker {
     use kumochi_shell_core::threads::chat::{Answer, Row};
 
     use super::*;
-    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked};
+    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, SealImage};
     use crate::platform::shell::chat::pick::{ModelRow, PickInput};
 
     fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice {
@@ -1575,6 +1610,7 @@ mod picker {
         drawings.primary = || None;
         opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
         opened.shell.counter = Some(|| 1);
+        opened.shell.voice_models.speech_input = true;
         opened.shell.watch_failed = false;
         stage
     }
@@ -1711,6 +1747,54 @@ mod picker {
         );
     }
 
+    /// The chat's line that a hold could send a screenshot waits while Screen Recording's row
+    /// read off, and shows once it reads on. Mutation: say it by the model and the setting alone.
+    #[test]
+    fn the_could_send_line_waits_while_screen_recording_reads_off() {
+        use kumochi_protocol::message::ScreenOff;
+        use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+        use crate::platform::GrantReport;
+
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let _stage = screen_wired(&mut opened);
+        opened.noted();
+        opened.shell.grants = Grants::new(&[Grant::Screen]);
+        let reads = |opened: &mut Opened, access| {
+            let [Effect::Read(_, read)] = opened.shell.grants.refresh(&[Grant::Screen])[..] else {
+                panic!("one read");
+            };
+            let offer = Offer::Prompt;
+            let seen = Some(Seen { access, offer });
+            (opened.shell).grant_told(GrantReport::Read(Grant::Screen, read, seen));
+            settle(&mut opened.shell, &mut drop, &mut drop);
+        };
+        let local = ConnectionKind::LocalChat;
+        default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
+        let _ = opened
+            .shell
+            .apply(catalog_seeing(local, &[("here", "Here", &[])], Some(&[])));
+        let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+        default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
+        history_read(&mut opened, ThreadId(1));
+        let cant = Some((Text::ScreenNoteCant, "Here".into()));
+        assert_eq!(screen_line(&opened), cant);
+        let revisit = |opened: &mut Opened| {
+            for input in [chat::Input::Leave, chat::Input::Enter] {
+                let event = NativeEvent::Chat(opened.visit.clone(), input);
+                let _ = opened.shell.native(event, Instant::now());
+            }
+            history_read(opened, ThreadId(1));
+        };
+        reads(&mut opened, Access::Off);
+        default_pictures(&mut opened, takes_pictures("here", "Here", local));
+        assert_eq!(screen_line(&opened), cant, "no hold could send one");
+        reads(&mut opened, Access::On);
+        revisit(&mut opened);
+        let can = Some((Text::ScreenNoteCan, "Here".into()));
+        assert_eq!(screen_line(&opened), can, "allowing it says so");
+    }
+
     /// Moving to a task whose own model can't see and back is no change of the default. Mutation:
     /// follow an `own` target's answer too.
     #[test]
@@ -1805,8 +1889,9 @@ mod picker {
         );
     }
 
-    /// A shell that can't show a hold the screen, from the start or since it lost its screen watch or
-    /// its keys for good, never says a hold could. Once it can again, the change is still said.
+    /// A shell that can't show a hold the screen, from the start, in a build that can't hear, or
+    /// since it lost its screen watch or its keys for good, never says a hold could. Once it can
+    /// again, the change is still said.
     /// Mutations: drop the `screen_hold_lasts` check; leave the check out of `screen_stamp`.
     #[test]
     fn a_shell_that_cannot_take_the_screen_leaves_no_line_about_it() {
@@ -1815,10 +1900,14 @@ mod picker {
         use crate::platform::shell::keys::{KeysLoss, KeysState};
 
         type Break = fn(&mut Shell);
-        let breaks: [(Break, Break); 3] = [
+        let breaks: [(Break, Break); 4] = [
             (
                 |shell| shell.counter = None,
                 |shell| shell.counter = Some(|| 1),
+            ),
+            (
+                |shell| shell.voice_models.speech_input = false,
+                |shell| shell.voice_models.speech_input = true,
             ),
             (
                 |shell| shell.watch_failed = true,
@@ -2677,25 +2766,27 @@ mod picker {
     /// Mutation: read the recipient from the model list alone.
     #[test]
     fn an_image_has_no_recipient_while_its_key_is_being_replaced() {
-        use kumochi_protocol::Secret;
         use kumochi_protocol::message::{
-            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyStageId, KeyStagePlan, KeyView,
+            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyCheckOutcome, KeyView,
         };
         use kumochi_shell_core::attach::Recipient;
-        use kumochi_shell_core::connections::{ActionKind, Surface};
+        use kumochi_shell_core::connections::{Surface, Taken};
+        use std::sync::Arc;
 
-        const PLAN: KeyStageId = KeyStageId([17; 16]);
-        let ready = || LinkEvent::Connections {
+        let ready = |revision| LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
                 anthropic: KeyView::Ready,
-                anthropic_revision: Some(1),
+                anthropic_revision: Some(revision),
                 claude_code: ClaudeCodeView::NotFound,
             },
         };
-        let key_stage = |reply| LinkEvent::KeyStage {
+        let key_stage = |outcome| LinkEvent::KeyStage {
             generation: 1,
-            reply,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
         };
         let sonnet = || catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
         let known = Recipient::Known(ScreenRecipient {
@@ -2706,48 +2797,38 @@ mod picker {
         let mut opened = offered(choice("sonnet", High, AnthropicKey));
         let shell = &mut opened.shell;
         let _ = shell.apply(sonnet());
-        let _ = shell.apply(ready());
+        let _ = shell.apply(ready(1));
         assert_eq!(shell.recipient_for_tests(), known);
 
+        let link = shell.link.clone();
+        let pair = shell.session.clone().unwrap();
+        let owner = Arc::new(());
         let model = shell.connections_for_tests();
-        model.admit_key_paste();
+        model.admit_key_entry_for_test();
         model.open(Surface::Settings, |_| true);
-        let paste = (model.rows(now)[2].actions.iter())
-            .find(|action| action.kind() == ActionKind::PasteKey)
-            .expect("the admitted Paste")
-            .clone();
-        let key = Secret::new(format!("sk-ant-api{}", "a".repeat(90)).into());
-        assert!(model.enter_key(&paste, key, now, |_| true).is_some());
-        shell.owed.clear();
-        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStage {
-            request: 1,
-            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
-        }));
-        let job = (shell.owed.drain(..))
-            .find_map(|owed| match owed {
-                Owed::Next(Next::WriteKey(write)) => Some(write.0),
-                _ => None,
-            })
-            .expect("a write");
+        let (ticket, mut frame) = model
+            .lend_key(&link, &pair, Arc::downgrade(&owner), now)
+            .unwrap();
+        let marker = b"sk-ant-api-SENTINEL";
+        frame.as_mut()[..marker.len()].copy_from_slice(marker);
+        model.key_returned(&ticket, Taken::Draft(frame, marker.len()), now);
+        let _ = shell.apply(key_stage(KeyCheckOutcome::ReadyToSubmit));
         drop(controls_of(&opened.controls));
         let account = shell.link.account_revision();
-        let _ = shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+        let _ = shell.apply(key_stage(KeyCheckOutcome::Checked));
         assert_eq!(
             controls_of(&opened.controls),
             [ControlToBrain::Connection(
-                ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+                ConnectionOp::CommitAnthropicKey { request: 1 }
             )]
         );
         assert_eq!(shell.link.account_revision(), account + 1);
         assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "saving");
-        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStageDone {
-            plan: PLAN,
-            result: Ok(()),
-        }));
+        let _ = shell.apply(key_stage(KeyCheckOutcome::Committed(2)));
         let _ = shell.apply(catalog(AnthropicKey, &[]));
         let _ = shell.apply(sonnet());
         assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "checking");
-        let _ = shell.apply(ready());
+        let _ = shell.apply(ready(2));
         assert_eq!(shell.recipient_for_tests(), known);
     }
 
@@ -2992,6 +3073,49 @@ next"
         assert_eq!(kumo_press(&mut opened), Press::Plain);
     }
 
+    /// Several go as one turn, in order, and a press on fewer than the box holds now sends none.
+    /// Mutations: send the first; name the set by its first image.
+    #[test]
+    fn several_images_go_as_one_turn_and_only_as_they_were_shown() {
+        let mut opened = kumo_with_image();
+        opened.shell.offer_images_for_tests();
+        drop(opened.step());
+        let one = opened.shell.seen_for_tests();
+        let second = attach::sealed_of(&[7, 8]);
+        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(second)));
+        drop(opened.step());
+        let two = opened.shell.seen_for_tests();
+        while opened.sent.try_recv().is_ok() {}
+        opened.press_on("look", one, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one more");
+        assert!(opened.sent.try_recv().is_err());
+        let third = attach::sealed_of(&[9]);
+        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(third)));
+        drop(opened.step());
+        let slot = SlotKey::Kumo;
+        let (id, _) = image_of(&opened).chips[2].clone();
+        opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+        drop(opened.step());
+        opened.press_on("look", two, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one gone");
+        assert!(opened.sent.try_recv().is_err());
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
+        let [
+            DataToBrain::ImageBegin { lens, .. },
+            DataToBrain::ImageChunk { bytes: first, .. },
+            DataToBrain::ImageChunk { bytes: second, .. },
+            DataToBrain::TextSubmit { .. },
+        ] = sent.as_slice()
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(lens, &[3, 2]);
+        assert_eq!(first.0.as_slice(), attach::sealed_for_tests().jpeg());
+        assert_eq!(second.0.as_slice(), [7, 8]);
+        assert_eq!(kumo_press(&mut opened), Press::Plain);
+    }
+
     /// Kumo's chat following Luna with its box mounted, on a shell that can attach images.
     fn attaching() -> Opened {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
@@ -3008,11 +3132,11 @@ next"
     /// Presses the picture button on the chip shown now: the file window it opens.
     fn choose(opened: &mut Opened) -> Option<AttachId> {
         drop(opened.step());
-        let over = image_of(opened).chip.map(|(id, _)| id);
+        let over = image_of(opened).blocked().map(|(id, _)| *id);
         let slot = SlotKey::Kumo;
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
         let owed = opened.shell.owed.iter().find_map(|owed| match owed {
-            Owed::Next(Next::PickImage(id)) => Some(*id),
+            Owed::Next(Next::PickImage { id, .. }) => Some(*id),
             _ => None,
         });
         drop(opened.step());
@@ -3023,9 +3147,9 @@ next"
     fn answered(opened: &mut Opened, id: AttachId, answer: FilePicked) -> Option<AttachId> {
         let _ = (opened.shell).native(NativeEvent::ImagePicked(id, answer), Instant::now());
         let owed = opened.shell.owed.iter().find_map(|owed| match owed {
-            Owed::Next(Next::SealImage(seal)) => {
-                assert!(!format!("{seal:?}").contains("plans"));
-                Some(seal.id_for_tests())
+            Owed::Next(Next::SealImages(seals)) => {
+                assert!(!format!("{seals:?}").contains("plans"));
+                Some(seals[0].id_for_tests())
             }
             _ => None,
         });
@@ -3041,7 +3165,139 @@ next"
     }
 
     fn a_file() -> FilePicked {
-        FilePicked::File("plans/chart.png".into())
+        FilePicked::Files(vec!["plans/chart.png".into()])
+    }
+
+    #[test]
+    fn erase_cancels_the_image_sheet_and_seal_even_when_the_brain_refuses() {
+        use kumochi_protocol::message::EraseState;
+        use kumochi_shell_core::runs::Models;
+
+        // One image, then several of a choice, each with a seal of its own.
+        let cases = [(true, false), (true, true), (false, false)];
+        for ((picked, ready), count) in cases.into_iter().flat_map(|c| [(c, 1), (c, 3)]) {
+            let files = || {
+                let files = (0..count).map(|at| format!("plans/{at}.png").into());
+                FilePicked::Files(files.collect())
+            };
+            let mut opened = attaching();
+            let id = choose(&mut opened).unwrap();
+            let mut seals: Vec<(AttachId, attach::SealCancel)> = Vec::new();
+            if picked {
+                let answer = NativeEvent::ImagePicked(id, files());
+                let _ = opened.shell.native(answer, Instant::now());
+                for owed in &opened.shell.owed {
+                    if let Owed::Next(Next::SealImages(job)) = owed {
+                        let each =
+                            |seal: &SealImage| (seal.id_for_tests(), seal.cancel_for_tests());
+                        seals.extend(job.iter().map(each));
+                    }
+                }
+                drop(opened.step());
+                assert_eq!(seals.len(), count);
+            }
+            let shell = &mut opened.shell;
+            let opening = shell.opening.unwrap();
+            shell.confirm_erase(opening + 1, Models::Keep);
+            assert!(!shell.inert());
+            assert!(!seals.iter().any(|(_, cancel)| cancel.cancelled()));
+            if ready {
+                for (id, _) in &seals {
+                    sealed(&mut opened, *id);
+                }
+                assert_eq!(kumo_press(&mut opened), Press::Attached);
+            }
+            let shell = &mut opened.shell;
+            shell.confirm_erase(opening, Models::Keep);
+            assert!(shell.inert());
+            shell.erase_screen();
+            assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::Screen(screen)) if crate::platform::erase::inert(screen.status))));
+            drop(opened.step());
+            assert!(seals.iter().all(|(_, cancel)| cancel.cancelled()));
+            let shell = &mut opened.shell;
+            assert_eq!(shell.picking_image(), !picked);
+            let _ = shell.apply(LinkEvent::ProfileErase {
+                generation: 1,
+                request: Some(1),
+                state: EraseState::Busy,
+                maintenance: false,
+            });
+            assert!(!shell.inert());
+            let back = NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter);
+            assert!(shell.native(back, Instant::now()).is_none());
+            drop(opened.step());
+            if !picked {
+                assert_eq!(choose(&mut opened), None);
+                assert_eq!(answered(&mut opened, id, files()), None);
+            } else if !ready {
+                for (id, _) in &seals {
+                    sealed(&mut opened, *id);
+                }
+            }
+            assert_eq!(kumo_press(&mut opened), CHOOSE);
+            let removed = if seals.len() > 1 {
+                Text::AttachSeveralRemovedChanged
+            } else {
+                Text::AttachRemovedChanged
+            };
+            assert!(matches!(
+                image_of(&opened).blocked(),
+                Some((
+                    _,
+                    Chip::Blocked {
+                        why,
+                        ..
+                    }
+                )) if *why == removed
+            ));
+            assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+            assert_eq!(opened.turns(), []);
+            assert_ne!(choose(&mut opened).unwrap(), id);
+        }
+    }
+
+    #[test]
+    fn an_unsent_erase_keeps_the_current_image_sheet() {
+        use kumochi_shell_core::runs::Models;
+
+        let mut opened = attaching();
+        opened.shell.link = LinkHandle::detached();
+        let id = choose(&mut opened).unwrap();
+        let shell = &mut opened.shell;
+        shell.confirm_erase(shell.opening.unwrap(), Models::Keep);
+        assert!(!shell.inert());
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+    }
+
+    #[test]
+    fn quit_discards_a_late_image_sheet_answer() {
+        let mut picking = attaching();
+        let id = choose(&mut picking).unwrap();
+        assert!(picking.shell.ask_quit().is_some());
+        assert_eq!(answered(&mut picking, id, a_file()), None);
+    }
+
+    #[test]
+    fn quit_cancels_the_image_sheet_seal_and_discards_its_answer() {
+        let mut sealing = attaching();
+        let id = choose(&mut sealing).unwrap();
+        let pick = NativeEvent::ImagePicked(id, a_file());
+        assert!(sealing.shell.native(pick, Instant::now()).is_none());
+        let cancel = sealing
+            .shell
+            .owed
+            .iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::SealImages(seals)) => Some(seals[0].cancel_for_tests()),
+                _ => None,
+            })
+            .unwrap();
+        drop(sealing.step());
+        assert!(!cancel.cancelled());
+        assert!(sealing.shell.ask_quit().is_some());
+        assert!(cancel.cancelled());
+        sealed(&mut sealing, id);
+        assert_eq!(kumo_press(&mut sealing), Press::Plain);
     }
 
     /// From the button to a sent image: one file window, one seal, and the chip and Send's press at
@@ -3052,7 +3308,9 @@ next"
         let mut opened = attaching();
         drop(opened.step());
         let empty = ImageShown {
-            chip: None,
+            chips: Vec::new(),
+            stamp: None,
+            cut: None,
             picking: false,
             off: None,
             press: Press::Plain,
@@ -3069,25 +3327,95 @@ next"
         assert_eq!(choose(&mut opened), None, "one window at a time");
 
         assert_eq!(answered(&mut opened, id, a_file()), Some(id));
-        let preparing = ImageShown {
-            chip: Some((id, Chip::Preparing)),
-            picking: false,
-            off: Some(NoPick::Preparing),
-            press: NOT_READY,
-        };
-        assert_eq!(image_of(&opened), preparing);
+        let shown = image_of(&opened);
+        assert!(matches!(&shown.chips[..], [(at, Chip::Preparing(_))] if *at == id));
+        assert_eq!((shown.stamp, shown.picking), (Some(id), false));
+        assert_eq!(
+            (shown.off, shown.press),
+            (Some(NoPick::Preparing), NOT_READY)
+        );
         assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
 
         sealed(&mut opened, id);
         let shown = image_of(&opened);
-        let Some((shown_id, Chip::Ready(name))) = &shown.chip else {
+        let [(shown_id, Chip::Ready(name))] = &shown.chips[..] else {
             panic!("{shown:?}");
         };
         assert_eq!((*shown_id, name.as_str()), (id, "chart.png"));
         assert_eq!((shown.off, shown.press), (None, Press::Attached));
         assert_eq!(cleared(&opened.send("look")), ["look"]);
         drop(opened.step());
-        assert_eq!(image_of(&opened).chip, None);
+        assert_eq!(image_of(&opened).chips, []);
+    }
+
+    /// The window is told how many files there's room for, and those it gives are sealed by one job, in
+    /// order, each file for the chip that names it. Mutations: tell it five each time; a job for each
+    /// file; seal the last files under the first chips; drop the count.
+    #[test]
+    fn files_chosen_together_are_sealed_by_one_job_as_far_as_there_is_room() {
+        let mut opened = attaching();
+        let window = |opened: &mut Opened| {
+            let (slot, over) = (SlotKey::Kumo, None);
+            opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
+            let owed = opened.shell.owed.iter().find_map(|owed| match owed {
+                Owed::Next(Next::PickImage { id, room }) => Some((*id, *room)),
+                _ => None,
+            });
+            drop(opened.step());
+            owed.expect("a file window")
+        };
+        let give = |opened: &mut Opened, id, count| {
+            let files = (0..count).map(|at| format!("plans/{at}.png").into());
+            let answer = NativeEvent::ImagePicked(id, FilePicked::Files(files.collect()));
+            let _ = opened.shell.native(answer, Instant::now());
+            let jobs: Vec<Vec<_>> = (opened.shell.owed.iter())
+                .filter_map(|owed| match owed {
+                    Owed::Next(Next::SealImages(seals)) => {
+                        let each = |seal: &SealImage| (seal.id_for_tests(), seal.file_for_tests());
+                        Some(seals.iter().map(each).collect())
+                    }
+                    _ => None,
+                })
+                .collect();
+            drop(opened.step());
+            let [job] = &jobs[..] else {
+                panic!("one job, got {}", jobs.len());
+            };
+            let chips: Vec<_> = (image_of(opened).chips.into_iter())
+                .filter_map(|(id, chip)| match chip {
+                    Chip::Preparing(name) => Some((id, name.as_str().to_owned())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(chips, *job);
+            for (id, _) in job {
+                assert_eq!(image_of(opened).off, Some(NoPick::Preparing));
+                sealed(opened, *id);
+            }
+        };
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 5);
+        give(&mut opened, id, 4);
+        assert_eq!(image_of(&opened).cut, None);
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 1);
+        give(&mut opened, id, 1);
+        let last = image_of(&opened);
+        assert_eq!((last.chips.len(), last.off), (5, Some(NoPick::Full)));
+
+        let slot = SlotKey::Kumo;
+        for (id, _) in &last.chips[3..] {
+            opened.ask(Input::Attach(AttachInput::Remove { slot, id: *id }));
+            drop(opened.step());
+        }
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 2);
+        give(&mut opened, id, 3);
+        let shown = image_of(&opened);
+        assert_eq!((shown.chips.len(), shown.cut), (5, Some(2)));
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        drop(opened.step());
+        assert_eq!(image_of(&opened).cut, None);
     }
 
     /// Closing the window keeps the image held; a failed one, a refused file and a model that changed
@@ -3095,8 +3423,8 @@ next"
     /// clear the chip as the window closes; read a file picked for another model; ignore the id.
     #[test]
     fn the_file_windows_other_answers_leave_the_image_or_say_why() {
-        let blocked = |opened: &Opened| match image_of(opened).chip {
-            Some((id, Chip::Blocked(why))) => (id, why),
+        let blocked = |opened: &Opened| match image_of(opened).blocked() {
+            Some((id, Chip::Blocked { why, .. })) => (*id, *why),
             chip => panic!("{chip:?}"),
         };
         let mut opened = attaching();
@@ -3125,7 +3453,7 @@ next"
         for (id, left) in [(next, true), (last, false)] {
             opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
             drop(opened.step());
-            assert_eq!(image_of(&opened).chip.is_some(), left);
+            assert_eq!(!image_of(&opened).chips.is_empty(), left);
         }
     }
 
@@ -3230,7 +3558,7 @@ next"
         assert_eq!(shown.image, None);
         let (slot, over) = (SlotKey::Kumo, None);
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
-        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage { .. }));
         assert!(!opened.shell.owed.iter().any(window));
     }
 
@@ -3244,7 +3572,7 @@ next"
         let opens = |opened: &mut Opened| {
             let (slot, over) = (SlotKey::Kumo, None);
             opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
-            let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+            let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage { .. }));
             opened.shell.owed.iter().any(window)
         };
         let check = ScreenCheck {

@@ -51,7 +51,7 @@ Each crate resolves its data folder behind its own `platform` interface, and on 
 shell and the brain ask one resolver in `kumochi-storage`. An ordinary release build keeps each
 row's route: the store, logs, voice models, session lock, settings and the shell read
 `LOCALAPPDATA` or `APPDATA` and require an absolute path, so missing, empty or relative values
-never put data under the working directory, and the Claude Code base and sherpa staging read the
+never put data under the working directory, and the Claude Code base reads the
 Known Folder. It never reads the override variables.
 
 Gate-identity and debug builds take one root pair from one source, so a run can't land in the
@@ -76,19 +76,34 @@ only an early refusal; admission holds the chain of each half as spelled, so a j
 on it refuses at its own component, and nothing is created at its target. The first row a
 process resolves admits the pair, which in every process is the log folder, before its first
 write. The shell checks its instance lock the same way before it opens it. The Claude Code
-folder, the voice models and the staging pins were already made by the checked create under a
-held parent; the Claude Code base and the staging root now hold their parent's chain while they
-create the product folder, in every build. An existing local or roaming product folder, and the
+folder and the voice models use checked creation under a held parent; the Claude Code base
+holds its parent's chain while it creates the product folder, in every build.
+An existing local or roaming product folder, and the
 logs folder, must also be a folder and pass the product-folder check below: no one untrusted may add to them or
 inherit write on what's made in them. Both halves pass before the logs folder is made under the
 local one. A refusal ends startup with the fixed data-root error.
 
 The chain check itself (`hold_chain`, the checked create and the checks they're built from)
 lives in `kumochi-storage`'s Windows module, shared by the shell and the brain, beside the
-markers, private trees, deletion and model storage built on it. The handle's final path must match
+markers, private trees, deletion and model storage built on it. It refuses a folder whose
+integrity label is below medium or lacks no-write-up. The handle's final path must match
 the requested drive path. Only the plain requested path treats `/` like `\`; Windows' verbatim
 result does not. The brain's session lock uses the same local data root. It is the profile's one
 writer lock: the brain takes it before it opens the store and holds it for its whole run.
+
+A folder on the chain is also refused when anyone but this user, SYSTEM, Administrators or
+`TrustedInstaller` may rename or delete it, add files to it, delete what's in it, write its
+attributes or change its permissions or owner. A volume's root answers to a shorter list: only
+deleting what's in it, changing its permissions and taking its ownership refuse. Every caller's
+promise rests on each name staying bound to the folder that was checked, and at a root the other
+rights can't rebind one: a root can't be renamed or removed, a new entry takes nothing from one
+already there, and a junction, a symbolic link or case sensitivity needs an empty folder. Windows
+Sandbox's `C:\` gives signed-in users Modify on its root, so such a root passes for every caller
+alike. A root others fully control still refuses, and so does a folder below the root that
+inherits its rights: that one can be renamed. The root's owner, label, reparse point and final
+path are checked like any other folder's. When the start gate's chain refuses, the detached
+brain exits 78 and the shell names the folder it stops at ([processes.md](processes.md), "Folder
+refused").
 
 The ordinary shell asks its instance-lock owner to acquire the lock. Windows holds one lock
 per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing data folder.
@@ -102,7 +117,7 @@ too. Platforms without an
 admitted lock target still refuse before opening a file, with no fallback location.
 
 Every first write to a product folder goes through one check: the Shell's instance lock and
-log, every Brain process's log and lock, the Claude Code and speech staging folders, and the
+log, every Brain process's log and lock, the Claude Code folder, and the
 settings folder, which settings also check before they're read. It creates any missing parent as
 an ordinary folder, then the product folder owner-only. An existing folder is checked, not
 repaired. On Windows, it must be a plain folder with a trusted owner and no write access for
@@ -449,8 +464,8 @@ What this layer does not guarantee on its own, which is why it runs only in the 
   the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
 - **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
   pixels and the resize buffers are freed without zeroing, and the worker excludes none of them
-  from dumps. The shell's own copies, the picked bytes and the sealed JPEG, are excluded
-  (processes.md).
+  from dumps. The shell wipes its own copies, the picked bytes and the sealed JPEG, on both
+  systems and [excludes them from dumps on Windows](processes.md#reading-a-picked-file).
 - **The transient memory peak is larger than the 160 MiB allocation limit.** That limit reaches
   PNG and GIF only, and PNG keeps its own 160 MiB budget besides. A 16-million-pixel 16-bit
   RGBA PNG holds the 25 MiB input, up to 160 MiB of PNG buffers and the 128 MiB decoded image,
@@ -462,9 +477,11 @@ What this layer does not guarantee on its own, which is why it runs only in the 
 - **A truncated JPEG is sealed as a partial picture.** The decoder runs in non-strict mode, so
   a file cut short comes out with the missing part gray instead of being refused.
 
-The sealing worker is that memory-capped, killable process, so a codec abort or a memory bomb
-takes down only the worker. The largest images its test makes peaked at 187 MiB on the reference
-machine, under its 512 MiB commit cap. The `shortcut:` comment on `seal_to_fit` names the WebP gap the cap covers.
+On Windows the sealing worker's job caps committed memory at 512 MiB. The largest images
+its test makes peaked at 187 MiB on the reference machine. The `shortcut:` comment on
+`seal_to_fit` names the WebP gap the cap covers. On Mac the shell kills the
+[picture helper](processes.md#the-mac-picture-helper) if its physical footprint goes over
+512 MiB. It can exceed that between samples; there is no hard cap.
 
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
@@ -542,6 +559,9 @@ builds, packaging and release clippy (`--lib --bins`) select no test targets. A 
 could turn debug assertions back on for one crate alone, so `package-windows` and `mac-bundle` also
 refuse test, bench and example target selectors, read the resolved features of what they build
 first, and refuse when any of those crates' `test-support` is on.
+In an arm64 Mac beta, `kumochi-protocol` also checks at compile time that the
+speech library feature and the running edition's speech admission agree.
+The edition of the task building the bundle is not evidence about the app.
 
 Tests that need files use the shared scratch guard in `tests/support/scratch.rs`. It creates
 a new child of Temp (or of an existing trusted root for fixtures that need one), skips
@@ -749,8 +769,8 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 - Kumochi itself sends no telemetry. Network calls are limited to the accounts you set up,
   model downloads you authorize, and a link preview you ask for by clicking "Load preview" on a
   link, which fetches only that page's Open Graph title and description from a public http(s)
-  address. During those HTTPS handshakes, including setup, macOS trust
-  services may fetch certificate status or missing certificates. An OS trust evaluation admitted
+  address. During those HTTPS handshakes, including setup, Windows and macOS may fetch
+  missing certificates and trust lists. macOS may also fetch certificate status. An OS trust evaluation admitted
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.
@@ -759,4 +779,4 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 
 ## Where to read next
 
-`processes.md`, `ipc.md`, `settings.md`, [frame-rate.md](frame-rate.md), `scene.md`, [engines.md](engines.md), `store.md`, [accounts.md](accounts.md), [voice.md](voice.md), `screen.md`, [claude-code.md](claude-code.md), [onboarding.md](onboarding.md), [buttons.md](buttons.md), [permissions.md](permissions.md), each added with its module.
+`processes.md`, `ipc.md`, `settings.md`, [frame-rate.md](frame-rate.md), `scene.md`, [engines.md](engines.md), `store.md`, [accounts.md](accounts.md), [voice.md](voice.md), `screen.md`, [claude-code.md](claude-code.md), [onboarding.md](onboarding.md), [buttons.md](buttons.md), [permissions.md](permissions.md), [updates.md](updates.md), each added with its module.

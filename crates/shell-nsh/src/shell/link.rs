@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
-use kumochi_shell_core::link::{LinkEvent, LinkState, Session, policy, scene_naming};
+use kumochi_shell_core::link::{LinkEvent, LinkState, Refusal, Session, policy, scene_naming};
 use kumochi_shell_core::onboarding::NameAdvance;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Run;
@@ -18,7 +18,7 @@ use kumochi_shell_core::settings::{Error, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 
-use super::general::NAMES;
+use super::general::FIELDS;
 use super::{Act, Next, Owed, Scenes, Shell, chat, copy};
 use crate::drawing::SavedDrawingNotice;
 
@@ -28,8 +28,8 @@ impl Shell {
             return;
         }
         let appearance = view.appearance;
-        let unsent = NAMES
-            .map(|field| (self.prefs.field(field).error == Some(Error::Offline)).then_some(field));
+        let unsent = FIELDS
+            .map(|field| (field.error(&self.prefs) == Some(&Error::Offline)).then_some(field));
         let pair = self
             .session
             .as_ref()
@@ -50,7 +50,7 @@ impl Shell {
             }
             let now = Instant::now();
             self.sync_welcome(now);
-            self.save_edited_names(unsent.into_iter().flatten());
+            self.save_edited_fields(unsent.into_iter().flatten());
             self.reopen_window(now);
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
@@ -91,6 +91,7 @@ impl Shell {
             return None;
         }
         self.connections_heard(&event);
+        self.capture_heard(&event);
         match event {
             LinkEvent::State(_) => self.hold_cancel(),
             LinkEvent::Connected(ref session) => self.hold_connected(session),
@@ -251,7 +252,8 @@ impl Shell {
             LinkEvent::State(state) => {
                 self.linked = *state;
                 if *state == LinkState::Failed {
-                    self.failed = self.link.reason();
+                    let (reason, folder) = self.link.failure().unzip();
+                    (self.failed, self.failed_folder) = (reason, folder.flatten());
                 }
             }
             _ => {}
@@ -330,8 +332,11 @@ impl Shell {
                 self.session = None;
                 self.forget_scenes();
                 self.prefs.disconnected();
-                self.save_edited_names(NAMES);
+                self.save_edited_fields(FIELDS);
                 match state {
+                    // No Retry is offered for a pair an install left mixed: it would start the
+                    // same brain again.
+                    LinkState::Failed if self.failed == Some(Refusal::MixedPair) => Some(Act::Repair),
                     // A link that can't retry ends the shell on its failure, unless that names a
                     // recovery of its own: the dock shows it with nothing offered, and the user quits.
                     LinkState::Failed if !self.link.retries() && copy::has_recovery(self.failed) => {
@@ -424,6 +429,20 @@ impl Shell {
                 self.prefs.set_local_server(saved);
                 None
             }
+            LinkEvent::Update { generation, view } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_update(view);
+                None
+            }
+            LinkEvent::Ollama { generation, reply } => {
+                if let Some(session) = self.session.as_ref().filter(|s| s.generation() == generation && s.open()) {
+                    self.prefs.ollama_reply(reply, |op| self.link.send_control(session, ControlToBrain::Settings(op)));
+                }
+                None
+            }
             LinkEvent::LocalModels {
                 generation,
                 address,
@@ -473,11 +492,13 @@ impl Shell {
                 None
             }
             LinkEvent::Voice { generation, view } => {
-                self.prefs.receive_voice(
+                if self.prefs.receive_voice(
                     self.session.as_ref().filter(|s| s.open()).map(Session::generation),
                     generation,
                     view,
-                );
+                ) && self.prefs.finish_talk_back_setup() {
+                    self.offer_deferred_talk_back(generation);
+                }
                 self.ask_fixture();
                 None
             }
@@ -544,6 +565,7 @@ impl Shell {
             // Another connection's.
             | LinkEvent::LocalServer { .. }
             | LinkEvent::LocalModels { .. }
+            | LinkEvent::Update { .. }
             // These control events were offered to their mounted owners above.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }

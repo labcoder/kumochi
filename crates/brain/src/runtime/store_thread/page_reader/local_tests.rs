@@ -8,7 +8,8 @@ use kumochi_protocol::message::{
 };
 
 use crate::config::tuning::ContextTuning;
-use crate::context::{ConnectionTag, InputItem, Origin, Role, Route, RunSnapshot};
+use crate::context::bound::request_bytes;
+use crate::context::{BOUND, ConnectionTag, InputItem, Origin, Role, Route, RunSnapshot};
 use crate::coordinator::{
     BuildContext, BuildKey, CompactContext, JobKey, JobKind, ReadJob, Unbuilt,
 };
@@ -118,6 +119,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
         )],
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     }
 }
 
@@ -152,6 +154,21 @@ fn a_local_tasks_build_is_its_own_text_alone() {
     assert_eq!(offered, ["draw"]);
     assert_eq!(built.request.choice, Some(on(ConnectionKind::LocalChat)));
     assert_eq!(built.sources, vec![TASK]);
+}
+
+/// A run's pictures reach the bound of its local request. Mutation: drop the count on the way.
+#[test]
+fn a_local_build_whose_pictures_fill_the_context_is_too_large() {
+    let scratch = Scratch::new("page-local-pictures");
+    let store = task_on(&scratch, ConnectionKind::LocalChat);
+    let side = store.side();
+    let mut asked = build(control(), ConnectionKind::LocalChat);
+    asked.pictures = 40;
+    let built = super::context::read(Some(&side), asked, ContextTuning::default(), || ());
+    assert!(matches!(
+        built.result,
+        Err(Unbuilt::TooLarge { room: None })
+    ));
 }
 
 /// A cancel that lands once the read began still ends a local task's build.
@@ -192,6 +209,57 @@ fn the_same_task_on_a_cloud_route_builds_as_usual() {
     );
 }
 
+/// A cloud message may fill the whole bound with no picture or with one, as before several could go,
+/// and only several keep 1 KiB of it for the lines added once the request is built. Mutations:
+/// reserve it for every build; reserve it for one picture; reserve it for none.
+#[test]
+fn only_several_pictures_take_room_from_a_cloud_message() {
+    const HELD: usize = 1024;
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+    ] {
+        let built = |words: usize, counts: &[usize]| -> Vec<_> {
+            let scratch = Scratch::new("page-cloud-pictures");
+            let mut store = Store::open(&scratch.db()).expect("store");
+            store.recover().expect("recovered");
+            store
+                .begin_turn(TASK, Some("task"), RunId(2), &"a".repeat(words))
+                .expect("turn");
+            store.set_model(TASK, Some(&on(connection))).expect("saved");
+            let side = store.side();
+            let read = |&pictures| {
+                let mut asked = build(control(), connection);
+                asked.pictures = pictures;
+                let built =
+                    super::context::read(Some(&side), asked, ContextTuning::default(), || ());
+                match built.result {
+                    Ok(built) => Some(request_bytes(&built.request)),
+                    Err(Unbuilt::TooLarge { room: None }) => None,
+                    Err(other) => panic!("{connection:?} {pictures}: {other:?}"),
+                }
+            };
+            counts.iter().map(read).collect()
+        };
+        let around = built(1, &[0])[0].expect("built") - 1;
+        let most = BOUND - around;
+        for (words, fits) in [
+            (most + 1, [false, false, false, false]),
+            (most, [true, true, false, false]),
+            (most - HELD + 1, [true, true, false, false]),
+            (most - HELD, [true, true, true, true]),
+        ] {
+            assert_eq!(
+                built(words, &[0, 1, 2, 5]),
+                fits.map(|fits| fits.then_some(around + words)),
+                "{connection:?} {}",
+                words + around
+            );
+        }
+    }
+}
+
 #[test]
 fn no_title_or_summary_is_read_for_a_local_task() {
     for (connection, titled) in [
@@ -210,6 +278,7 @@ fn no_title_or_summary_is_read_for_a_local_task() {
             kind: JobKind::Title,
             origin: Origin::Task(TASK),
             snapshot: Some(snapshot()),
+            picture_models: Vec::new(),
             compact_at: 0,
         };
         let job = super::context::read_job(Some(&side), read, ContextTuning::default(), || ());
@@ -286,6 +355,7 @@ fn a_cloud_job_reads_a_mixed_tasks_cloud_turns_alone() {
                 kind,
                 origin: Origin::Task(TASK),
                 snapshot: Some(snapshot()),
+                picture_models: Vec::new(),
                 compact_at: 0,
             };
             let tuning = ContextTuning {

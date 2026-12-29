@@ -24,7 +24,8 @@ use kumochi_protocol::message::{
     HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
     SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UpdateView, UserError, VoicePreviewAction,
+    VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -171,11 +172,20 @@ pub enum LinkEvent {
         generation: u64,
         saved: Option<LocalServerView>,
     },
+    /// Where this copy stands with updates, from a brain whose copy updates itself.
+    Update {
+        generation: u64,
+        view: UpdateView,
+    },
     /// What the server at `address` lists, or why that wasn't read.
     LocalModels {
         generation: u64,
         address: LoopbackAddress,
         result: Result<LocalModelList, UserError>,
+    },
+    Ollama {
+        generation: u64,
+        reply: kumochi_protocol::message::OllamaReply,
     },
     HistoryCleanupPending {
         generation: u64,
@@ -459,6 +469,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn key_sealer(&self) -> Option<&platform::key_sealer::KeySealer> {
+        self.io.key_sealer.as_ref()
+    }
+
     /// The snapshot authenticated for this connection, never a later connection's values.
     pub fn shell_tuning(&self) -> ShellTuning {
         self.io.tuning
@@ -505,6 +519,13 @@ impl Session {
             .load()
             .as_deref()
             .map(|(run, speech)| speech.frontier(*run))
+    }
+
+    /// The first missed playback for this answer, not a mute or a requested stop.
+    pub fn playback_failure(&self, run: RunId) -> Option<crate::speaker::PlaybackFailure> {
+        let active = self.io.speaking.load();
+        let (_, speech) = active.as_deref().filter(|(id, _)| *id == run)?;
+        speech.failure()
     }
 
     /// A read-only handle on the same evidence, for code that holds no session.
@@ -621,6 +642,7 @@ impl SessionIo {
 /// One connection's send endpoints, weak so a session the UI holds keeps no writer alive.
 #[derive(Debug)]
 struct SessionIo {
+    key_sealer: Option<platform::key_sealer::KeySealer>,
     link: Weak<Shared>,
     tuning: ShellTuning,
     queued: bool,
@@ -866,9 +888,10 @@ struct Shared {
     spawn: Arc<platform::SpawnWord>,
     /// How Quit ended for the attempt it ended, once the link has settled that attempt's child.
     quit_end: OnceLock<QuitEnd>,
-    /// The latest attempt's reason: replaced by each failure, kept through the attempts after it,
-    /// cleared by a connect. Only the link worker writes it.
-    reason: Mutex<Option<Refusal>>,
+    /// The latest attempt's reason, and the folder to name for it when one refused: replaced by
+    /// each failure, kept through the attempts after it, cleared by a connect. Only the link
+    /// worker writes it.
+    reason: Mutex<Option<(Refusal, Option<RefusedFolder>)>>,
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
     /// The erase a connection sent and its brain hasn't settled: that connection takes only
@@ -895,10 +918,42 @@ pub enum Refusal {
     EraseOwed,
     /// The attempt's deadline passed.
     Expired,
+    /// The brain beside this shell is another build: an install stopped between the two.
+    MixedPair,
     /// Any other connection failure.
     Connect,
     /// The connection was lost once connected.
     Lost,
+}
+
+/// The folder the brain's data folder chain stops at, for the peek to name. A path names the
+/// person's account, so it's shown on screen and goes nowhere else: no log, panic note or report.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefusedFolder {
+    pub path: String,
+    /// It's a link or a junction; otherwise someone else may change it.
+    pub link: bool,
+}
+
+impl RefusedFolder {
+    /// The line that names it: the link that can't be used, or the folder to fix.
+    #[must_use]
+    pub const fn text(&self) -> crate::strings::Text {
+        if self.link {
+            crate::strings::Text::PeekFailedFolderLink
+        } else {
+            crate::strings::Text::PeekFailedFolderRights
+        }
+    }
+}
+
+/// Without the path.
+impl std::fmt::Debug for RefusedFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefusedFolder")
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether a link starts the brain again on its own.
@@ -1058,7 +1113,11 @@ impl Shared {
     }
 
     fn set_reason(&self, reason: Option<Refusal>) {
-        *self.reason.lock().unwrap_or_else(PoisonError::into_inner) = reason;
+        self.set_failure(reason.map(|reason| (reason, None)));
+    }
+
+    fn set_failure(&self, failure: Option<(Refusal, Option<RefusedFolder>)>) {
+        *self.reason.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
     fn close_legacy_voice(&self, generation: u64) {
@@ -1865,11 +1924,17 @@ impl LinkHandle {
     /// Why the latest attempt failed, until an attempt connects.
     #[must_use]
     pub fn reason(&self) -> Option<Refusal> {
-        *self
-            .shared
+        self.failure().map(|(reason, _)| reason)
+    }
+
+    /// [`Self::reason`] with the folder to name for it, when a folder refused and is known.
+    #[must_use]
+    pub fn failure(&self) -> Option<(Refusal, Option<RefusedFolder>)> {
+        self.shared
             .reason
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The control writer's test hold: set 1 and the writer parks unwritten at its next
@@ -2431,6 +2496,12 @@ impl LinkHandle {
         self.shared.set_reason(reason);
     }
 
+    /// [`Self::set_reason`] for a refused data folder whose chain stops at `folder`.
+    pub fn set_refused_folder(&self, folder: RefusedFolder) {
+        self.shared
+            .set_failure(Some((Refusal::FolderUntrusted, Some(folder))));
+    }
+
     /// Marks the restart an erase decides, as the link thread does before it reports one.
     pub fn mark_restarting(&self) {
         self.shared.restart.store(true, Ordering::SeqCst);
@@ -2476,12 +2547,25 @@ impl LinkHandle {
 impl Session {
     /// A session with no connection behind it: its grants only add up here.
     pub fn detached(generation: u64, incarnation: Incarnation) -> Self {
+        Self::detached_with_sealer(
+            generation,
+            incarnation,
+            Some(platform::key_sealer::KeySealer::Detached(Ok(()))),
+        )
+    }
+
+    pub(crate) fn detached_with_sealer(
+        generation: u64,
+        incarnation: Incarnation,
+        key_sealer: Option<platform::key_sealer::KeySealer>,
+    ) -> Self {
         let (wake, _sleeping) = async_channel::bounded::<DataOut>(1);
         Self {
             alive: Arc::new(AtomicBool::new(true)),
             closing: Arc::default(),
             generation,
             io: Arc::new(SessionIo {
+                key_sealer,
                 link: Weak::new(),
                 tuning: ShellTuning::default(),
                 queued: false,
@@ -2534,6 +2618,17 @@ impl Session {
             .speaking
             .store(Some(Arc::new((run, speech.clone()))));
         move |level| speech.reached(level)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_playback_for_tests(&self, reason: crate::speaker::PlaybackFailure) {
+        self.io
+            .speaking
+            .load()
+            .as_ref()
+            .expect("bound speech")
+            .1
+            .failed(reason);
     }
 
     /// The credit granted and not yet sent.
@@ -2975,11 +3070,12 @@ impl Link {
                         });
                     }
                     error.log_unreachable();
+                    let failure = platform::named_refusal(error.refusal());
                     if self.relaunch == Relaunch::Never {
-                        self.refuse(events, error.refusal());
+                        self.refuse(events, failure);
                         return;
                     }
-                    self.shared.set_reason(Some(error.refusal()));
+                    self.shared.set_failure(Some(failure));
                     if !wait_for_retry(events, retries, error.state()) {
                         return;
                     }
@@ -3027,7 +3123,7 @@ impl Link {
                 tracing::warn!("lost the brain");
             }
             if self.relaunch == Relaunch::Never {
-                self.refuse(events, Refusal::Lost);
+                self.refuse(events, (Refusal::Lost, None));
                 return;
             }
             let Some(next) = self.after_loss(events, retries, attended, last_loss, previous) else {
@@ -3079,8 +3175,8 @@ impl Link {
 
     /// Ends a link that doesn't relaunch on `refusal`. Failed is offered without waiting: the
     /// refusal is already kept, and a full or unread channel can't hold the thread.
-    fn refuse(&self, events: &Sender<LinkEvent>, refusal: Refusal) {
-        self.shared.set_reason(Some(refusal));
+    fn refuse(&self, events: &Sender<LinkEvent>, failure: (Refusal, Option<RefusedFolder>)) {
+        self.shared.set_failure(Some(failure));
         let _offered = events.try_send(LinkEvent::State(LinkState::Failed));
     }
 
@@ -3207,6 +3303,7 @@ impl Link {
         let narrated =
             (queued && self.shared.narrated).then(|| Arc::new(narrated::Narrated::new()));
         let credit = Arc::new(SessionIo {
+            key_sealer: platform::key_sealer::KeySealer::admitted(&control),
             link: Arc::downgrade(&self.shared),
             tuning,
             queued,
@@ -4271,6 +4368,14 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::Update(view))) => {
+                if events
+                    .send_blocking(LinkEvent::Update { generation, view })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::LocalModels { address, result })) => {
                 if events
                     .send_blocking(LinkEvent::LocalModels {
@@ -4278,6 +4383,14 @@ fn watch<const SCOPED: bool>(
                         address,
                         result,
                     })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::Ollama(reply))) => {
+                if events
+                    .send_blocking(LinkEvent::Ollama { generation, reply })
                     .is_err()
                 {
                     return;
@@ -4320,6 +4433,7 @@ pub mod credit_fixture {
     pub fn counted_legacy_fixture(data: impl Read) -> Vec<LinkEvent> {
         let (events, received) = async_channel::unbounded();
         let credit = SessionIo {
+            key_sealer: None,
             link: Weak::new(),
             tuning: ShellTuning::default(),
             queued: false,

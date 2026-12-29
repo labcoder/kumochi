@@ -17,12 +17,13 @@ use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{Applied, TaskReplacement};
+use kumochi_shell_core::speaker::PlaybackFailure;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, Chip, ImageShown, Seen};
+use super::attach::{AttachInput, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -157,8 +158,8 @@ pub(crate) struct Composer {
     pub(crate) held_pictured: bool,
     /// What to say of that slot's draft while it is words that came back, untouched.
     pub(crate) given_back: Option<Said>,
-    pub(crate) drawing_notice: Option<Text>,
-    /// That slot's image and the picture button; none where no image can be attached.
+    pub(crate) reply_notice: Option<Text>,
+    /// That slot's images and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
     /// The app that slot's new task is linked to.
     pub(crate) app: Option<AppName>,
@@ -173,6 +174,8 @@ pub(crate) enum Said {
     Error(ErrorKey),
     /// The same of a hold's words, whose picture wasn't kept.
     ErrorPictured(ErrorKey),
+    /// Only this many of the chosen images were added.
+    ImagesCut(usize),
 }
 
 impl From<Text> for Said {
@@ -187,20 +190,21 @@ impl Said {
             Self::Text(text) => strings.get(text),
             Self::Error(key) => strings.error(&key.into()),
             Self::ErrorPictured(key) => and_picture(strings, &strings.error(&key.into())),
+            Self::ImagesCut(added) => strings.images_cut(added),
         }
     }
 }
 
 /// `said` of a hold's words, then that its picture wasn't kept.
 pub(crate) fn and_picture(strings: &Strings, said: &str) -> String {
-    format!("{said} {}", strings.get(Text::PictureNotKept))
+    strings.notice_pair(said, &strings.get(Text::PictureNotKept))
 }
 
 /// `text` about words that are kept, then the brain's reason for turning them down.
 pub(crate) fn kept_line(strings: &Strings, text: Text, reason: Option<ErrorKey>) -> String {
     let kept = strings.get(text);
     match reason {
-        Some(key) => format!("{kept} {}", strings.error(&key.into())),
+        Some(key) => strings.notice_pair(&kept, &strings.error(&key.into())),
         None => kept,
     }
 }
@@ -238,13 +242,12 @@ impl Composer {
     fn holds_image(&self) -> bool {
         self.image
             .as_ref()
-            .is_some_and(|image| image.chip.is_some())
+            .is_some_and(|image| !image.chips.is_empty())
     }
 
     /// Whether an image is there, or nearly, for words that aren't.
     pub(crate) fn awaits_words(&self) -> bool {
-        let chip = self.image.as_ref().and_then(|image| image.chip.as_ref());
-        matches!(chip, Some((_, Chip::Preparing | Chip::Ready(_))))
+        self.holds_image() && self.image.as_ref().is_some_and(|i| i.blocked().is_none())
     }
 }
 
@@ -281,7 +284,7 @@ impl fmt::Debug for Composer {
             .field("held_for", &self.held_for)
             .field("held_pictured", &self.held_pictured)
             .field("given_back", &self.given_back)
-            .field("drawing_notice", &self.drawing_notice)
+            .field("reply_notice", &self.reply_notice)
             .field("image", &self.image)
             .field("app", &self.app)
             .field("screen", &self.screen)
@@ -337,7 +340,7 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
-    /// Each conversation's attached image.
+    /// Each conversation's attached images.
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
@@ -380,7 +383,7 @@ impl Compose {
     /// Whether `slot`'s message has an image, or a file window is choosing one: a message carries
     /// one picture, so not the screen too.
     pub(super) fn imaged(&self, slot: Option<SlotKey>) -> bool {
-        let shown = slot.is_some_and(|slot| self.attached.shown(slot).is_some());
+        let shown = slot.is_some_and(|slot| self.attached.stamp(slot).is_some());
         self.attached.picking() || shown
     }
 }
@@ -456,7 +459,7 @@ impl Shell {
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::Screen(input) => self.screen_input(input),
-            Input::Attach(input) => self.attach_input(input),
+            Input::Attach(input) => self.attach_input(input, now),
             Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) | Input::Looked => {}
         }
@@ -822,7 +825,8 @@ impl Shell {
 
     /// Owes the box what changed, after input returned to the visible conversation.
     pub(super) fn compose_settle(&mut self, now: Instant) {
-        let open = self.open_session().map(|session| session.generation());
+        let session = self.open_session();
+        let open = session.as_ref().map(Session::generation);
         let online = open.is_some();
         let stops = !matches!(
             self.escape_decision(escape::Panel::Open, now),
@@ -839,7 +843,7 @@ impl Shell {
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
-        let drawing_notice = slot
+        let reply_notice = slot
             .filter(|_| !m.runs.maintenance_connection())
             .and_then(|slot| {
                 let thread = match slot {
@@ -851,11 +855,21 @@ impl Shell {
                     SlotKey::Task(thread) => Some(thread),
                     SlotKey::New(_) => None,
                 };
-                self.drawing_notice(thread)
+                self.drawing_notice(thread).or_else(|| {
+                    let answer = m.phase.filter(|a| {
+                        Some(a.thread) == thread
+                            && a.answer != super::Answer::Stopped
+                            && !m.runs.output_fenced(a.run)
+                    })?;
+                    match session.as_ref()?.playback_failure(answer.run)? {
+                        PlaybackFailure::Unavailable => Some(Text::SpokenPlaybackUnavailable),
+                        PlaybackFailure::Interrupted => Some(Text::SpokenPlaybackFailed),
+                    }
+                })
             });
-        let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let image = slot.and_then(|slot| m.image_shown(slot, &backing, self.pick_blocked(&m, now)));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
-        let screen = slot.and_then(|_| m.screen_shown(offered));
+        let screen = slot.and_then(|_| self.screen_shown(&m, offered));
         let drafts = &m.compose.boxes;
         let (slot, held, held_for, held_pictured, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
@@ -892,7 +906,7 @@ impl Shell {
             held_for,
             held_pictured,
             given_back,
-            drawing_notice,
+            reply_notice,
             image,
             app,
             screen,
@@ -944,8 +958,9 @@ impl Shell {
         let (id, now) = self.pick_for_tests(slot, to);
         let mut m = self.chat.0.borrow_mut();
         let attached = &mut m.compose.attached;
-        let file = attach::Picked::File(std::path::Path::new("chart.png"));
-        assert!(attached.picked(id, file, &now).is_some());
+        let file = [std::path::PathBuf::from("chart.png")];
+        let asks = attached.picked(id, attach::Picked::Files(&file), &now);
+        assert_eq!(asks.len(), 1);
         if let Some(result) = result {
             attached.sealed(id, result);
         }
@@ -966,11 +981,20 @@ impl Shell {
             ..self.attach_now(&m)
         };
         let attached = &mut m.compose.attached;
-        if let Some((id, attach::Shown::Preparing)) = attached.shown(slot) {
-            attached.remove(slot, id);
+        let shown = attached.shown(slot).into_iter();
+        let shown: Vec<_> = shown
+            .map(|(id, shown)| match shown {
+                attach::Shown::Preparing(_) => (id, true, false),
+                attach::Shown::Ready(_) => (id, false, false),
+                attach::Shown::Blocked(..) => (id, false, true),
+            })
+            .collect();
+        for (id, ..) in shown.iter().filter(|(_, preparing, _)| *preparing) {
+            attached.remove(slot, *id);
         }
-        let over = attached.shown(slot).map(|(id, _)| id);
-        let id = attached.pick(slot, over, &now).expect("a file window");
+        let over = shown.iter().find(|(.., blocked)| *blocked);
+        let id = attached.pick(slot, over.map(|(id, ..)| *id), &now);
+        let id = id.expect("a file window");
         m.attach_changed(slot);
         (id, now)
     }
@@ -986,11 +1010,16 @@ impl Shell {
         self.chat.0.borrow().compose.boxes.app(slot).is_some()
     }
 
-    /// Takes `slot`'s image off as its chip's button will.
+    /// Takes `slot`'s images off as their chips' buttons will.
     pub(crate) fn remove_attached_for_tests(&self, slot: SlotKey) {
         let mut m = self.chat.0.borrow_mut();
-        let (id, _) = m.compose.attached.shown(slot).expect("an image");
-        assert!(m.compose.attached.remove(slot, id));
+        let ids: Vec<_> = (m.compose.attached.shown(slot).iter())
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(!ids.is_empty(), "an image");
+        for id in ids {
+            assert!(m.compose.attached.remove(slot, id));
+        }
         m.attach_changed(slot);
     }
 

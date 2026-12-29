@@ -8,6 +8,7 @@
 //! through [`ChordKeys`]; plain Esc is each system's own.
 
 use std::cell::{Cell, RefCell};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_channel::Sender;
@@ -97,6 +98,7 @@ pub(crate) struct Hold<K: ChordKeys> {
     talk: RefCell<TalkEscape<K::Talk>>,
     /// The hold whose keys took `talk`.
     talking: Cell<Option<GestureId>>,
+    line_end: Cell<Option<(GestureId, Arc<OnceLock<Instant>>)>>,
     /// A key-down reached the pump since its gesture last disengaged.
     warm: Cell<bool>,
     /// The newest keys' stamp.
@@ -128,6 +130,7 @@ impl<K: ChordKeys> Hold<K> {
             presses: Cell::default(),
             talk: RefCell::default(),
             talking: Cell::new(None),
+            line_end: Cell::default(),
             warm: Cell::new(false),
             stamp: Cell::new(0),
             lost: Cell::new(false),
@@ -193,7 +196,7 @@ impl<K: ChordKeys> Hold<K> {
             Event::Escape,
             &[],
             hold,
-            at.instant,
+            at.heard_at,
             K::input_stamp(),
             || {},
         );
@@ -272,7 +275,7 @@ impl<K: ChordKeys> Hold<K> {
             }
         };
         let qpc = K::input_stamp();
-        self.fence_input(event, &delivery.intents, hold, at.instant, qpc, told);
+        self.fence_input(event, &delivery.intents, hold, at.heard_at, qpc, told);
         if before.chord() == shortcut::DEFAULT
             && before.checking()
             && state.live.wants() == Wants::Neutral
@@ -416,6 +419,20 @@ impl<K: ChordKeys> Hold<K> {
         entry.map(|_| session)
     }
 
+    fn arm_line(&self, gesture: GestureId) -> Arc<OnceLock<Instant>> {
+        let released_at = Arc::new(OnceLock::new());
+        self.line_end.set(Some((gesture, Arc::clone(&released_at))));
+        released_at
+    }
+
+    fn publish_release(&self, gesture: GestureId, at: Instant) {
+        if let Some((id, edge)) = self.line_end.take()
+            && id == gesture
+        {
+            edge.get_or_init(|| at);
+        }
+    }
+
     /// Tells the pump one reduction, in the order it hears it, and returns a double tap's open. A
     /// recognized hold is told once `take_talk` has its Esc, or when it armed no generation.
     fn tell(
@@ -478,6 +495,7 @@ impl<K: ChordKeys> Hold<K> {
                     hold(HoldKey::Recognized {
                         gesture,
                         generation,
+                        released_at: self.arm_line(gesture),
                         qpc: K::input_stamp(),
                         checked: permit,
                         pointer: K::pointer(),
@@ -487,6 +505,7 @@ impl<K: ChordKeys> Hold<K> {
                     effect
                 }
                 Intent::End { gesture, cancelled } => {
+                    self.publish_release(gesture, at.heard_at);
                     self.give_talk_back();
                     // First, so a slow read of the pointer can't make an old release look fresh.
                     let qpc = K::input_stamp();
@@ -498,7 +517,7 @@ impl<K: ChordKeys> Hold<K> {
                             (true, false) => HoldEnd::Cancelled,
                             (true, true) => HoldEnd::LostRelease,
                         },
-                        released_at: at.instant,
+                        released_at: at.heard_at,
                         qpc,
                         pointer: pointed.map(|(pointer, _)| pointer),
                         display: pointed.and_then(|(_, display)| display),
@@ -1043,6 +1062,10 @@ pub(crate) mod tests {
 
     /// Left Ctrl and F6 going down in order, or F6 then left Ctrl coming up.
     fn custom_chord(hold: &Hold<Fake>, edge: Edge, at: Instant) -> Wants {
+        custom_chord_at(hold, edge, EventTime::new(at))
+    }
+
+    fn custom_chord_at(hold: &Hold<Fake>, edge: Edge, at: EventTime) -> Wants {
         let ctrl = custom::Key::Modifier(Modifier::LeftControl);
         let f6 = custom::Key::Function(6);
         let steps = match edge {
@@ -1056,7 +1079,7 @@ pub(crate) mod tests {
                 edge,
                 held: TalkHeld([first, second, None, None]),
             };
-            hear(hold, event, at)
+            hold.hear(&Fake { refuse: true }, event, at.with_queued_press(2))
         })[1]
     }
 
@@ -1065,6 +1088,41 @@ pub(crate) mod tests {
             due,
             held: TalkHeld([CTRL, F6, None, None]),
         }
+    }
+
+    #[test]
+    fn a_coarse_release_date_sets_the_tap_window_but_not_the_screen_cutoff() {
+        let now = Instant::now();
+        let (hold, heard) = following(ready(), now);
+        let window = Duration::from_millis(300);
+        custom_chord(&hold, Edge::Down, now);
+        let tap = now + Duration::from_millis(295);
+        let late = |at| EventTime::new(at + Duration::from_millis(10)).with_occurrence(at);
+        assert_eq!(
+            custom_chord_at(&hold, Edge::Up, late(tap)),
+            Wants::Keys(Some(tap + window))
+        );
+        let next = now + Duration::from_secs(1);
+        custom_chord(&hold, Edge::Down, next);
+        let due = next + window;
+        hear(&hold, proof(due), due);
+        let published = told(&heard)
+            .into_iter()
+            .find_map(|event| match event {
+                NativeEvent::Hold {
+                    key: HoldKey::Recognized { released_at, .. },
+                    ..
+                } => Some(released_at),
+                _ => None,
+            })
+            .unwrap();
+        let up = due + Duration::from_millis(20);
+        custom_chord_at(&hold, Edge::Up, late(due + Duration::from_millis(10)));
+        CUSTOM.set(None);
+        assert_eq!(published.get(), Some(&up));
+        assert!(
+            matches!(ended(&heard), HoldKey::End { released_at, reason: HoldEnd::Released, .. } if released_at == up)
+        );
     }
 
     #[derive(Clone, Copy, Debug)]

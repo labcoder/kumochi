@@ -23,6 +23,7 @@ pub enum Section {
 pub enum Row {
     /// Privacy's "Kumo can see what you see" switch.
     ShowScreen,
+    ReportProblem,
 }
 
 impl Row {
@@ -30,6 +31,7 @@ impl Row {
     pub fn section(self) -> Section {
         match self {
             Self::ShowScreen => Section::Privacy,
+            Self::ReportProblem => Section::About,
         }
     }
 }

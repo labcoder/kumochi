@@ -651,6 +651,7 @@ fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
         },
     };
     let queued = SessionIo {
+        key_sealer: None,
         link: Weak::new(),
         tuning: ShellTuning::default(),
         queued: true,
@@ -713,4 +714,28 @@ fn only_a_loss_inside_the_repeat_window_waits_for_retry() {
         .map(super::repeats),
         [true, false, false]
     );
+}
+
+/// A refused folder's path names the person's account, so it's kept for the peek and read back
+/// whole, while its `Debug`, which a log or a panic note could print, leaves it out; the next
+/// reason replaces it. Mutations: derive `Debug`; keep the folder when another reason is set.
+#[test]
+fn a_refused_folder_is_kept_for_the_peek_and_never_printed() {
+    use super::{Refusal, RefusedFolder};
+
+    let link = LinkHandle::detached();
+    let folder = RefusedFolder {
+        path: r"D:\Users\planted-marker".to_owned(),
+        link: true,
+    };
+    link.set_refused_folder(folder.clone());
+    let failure = link.failure();
+    let printed = format!("{failure:?}");
+    assert!(
+        printed.contains("link: true") && !printed.contains("planted-marker"),
+        "{printed}"
+    );
+    assert_eq!(failure, Some((Refusal::FolderUntrusted, Some(folder))));
+    link.set_reason(Some(Refusal::Lost));
+    assert_eq!(link.failure(), Some((Refusal::Lost, None)));
 }

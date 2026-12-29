@@ -7,7 +7,7 @@ resumes a saved `permissions` at Voice. A save at Voice or later never moves bac
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, Screen Recording for the screenshot a hold or a typed message can include ("Screen
-Recording" below, built but not shown yet), and Microphone for Welcome's local check. The Mac's permission to
+Recording" below), and Microphone for Welcome's local check and, where a Mac build has speech input, for a hold. The Mac's permission to
 read and use other apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
 the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
@@ -28,7 +28,7 @@ run, and a row never turns a feature on.
 
 `Grants::new` takes the grants this build can use, once each. A row keeps the last accepted read
 (`Seen`: `Access` and the `Offer` the backend last saw), whether the last read failed, what the
-machine saw while the row was off (`Witness`), whether this launch has used the system's prompt,
+machine saw that the read doesn't say (`Witness`), whether this launch has used the system's prompt,
 and a revision. `Access` is unknown, off, limited (on for the apps the person chose) or on;
 limited and on both count as granted. `RowState` is what a view draws, and
 its revision rises whenever any of it changes.
@@ -82,6 +82,16 @@ The rules, each held by a test in `grants/tests.rs`:
   dialog's no) and the row hasn't read granted since; `Lost` when a row that read granted reads
   off. A granted read forgets both, a new ask replaces a loss, and a failed read or an ask that
   was refused changes neither. Nothing is saved: after a relaunch an off row is plain off.
+- **On can be out of date.** A system can refuse a use while its read still says on (macOS does
+  for Screen Recording, below). The feature that was refused tells the machine (`refused`), and
+  `Refused` means only that: the read says on, and that's wrong. While it stands no read that
+  says on forgets it or ends an attempt `Allowed`, and an ask doesn't replace it; a press opens
+  System Settings like any other. A use that went through (`used`) forgets it. It never outlives
+  a read that says off: after on that is a loss, as ever, and on a row refused before its first
+  read it is plain off, with no loss invented. A refusal on a row that already reads off tells
+  nothing new and changes nothing, so `Asked`, `Lost`, the prompt and an open handoff stay as
+  they were. A refusal never counts against the prompt: the system refuses an app it never asked
+  about too. Nothing is saved, so a relaunch forgets it.
 - **A link that didn't open is remembered.** When an ask is refused `Unopened`, nothing opened
   System Settings, so the row keeps `unopened` and draws its path in words, with Open Settings
   to try the link again and, while macOS can still ask, Ask macOS instead. A press there starts
@@ -99,9 +109,9 @@ The rules, each held by a test in `grants/tests.rs`:
   a main press goes out as `How::Settings` and Ask macOS instead is refused.
 - **Cancel is state first.** `RowState::open` carries the attempt's `AttemptId` from the press
   on, so Not now can end it while its check is still out. `end` clears the attempt and retires
-  its row's read and any read wanted meanwhile, then releases it. A late read for that row and
-  every callback for the dead id do nothing, so they can't change the row, read again, ask, show a
-  helper or announce. Gone then reads the row afresh.
+  its row's read and any read wanted meanwhile, then releases it. A late read or callback for
+  the dead id can't change the row, ask, show a helper or announce. Gone and a late microphone
+  answer each trigger a fresh read of that row, not a new attempt.
 - **The microphone is never guided to the list.** Its pane has no Add button, so a `List` guide
   becomes `Switch`.
 
@@ -120,7 +130,8 @@ no rows and never calls it. Each call returns at once:
   grant, with none when it failed; a read a newer one replaced tells nothing;
 - `ask` carries out one press the pump admitted, reading the system afresh first. It tells
   `Asked` with the route or why nothing was asked, unless the attempt was retired first.
-  A microphone dialog also tells `Answered`; a fresh grant that beat the request tells only `Answered`;
+  A microphone dialog also tells `MicrophoneAnswered`; a fresh grant that beat the request
+  tells only that answer;
 - `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
   the helper can show changes, `Gone` once when the window or System Settings is gone, and `Due`
   when the grant is due a read while the helper shows;
@@ -158,6 +169,7 @@ of the row that was pressed again: it asks nothing and reports nothing.
 
 ### Microphone
 
+Launch the signed Dev bundle with `open` so macOS attributes the request to the app, not the terminal.
 Only the shell asks. On macOS 14 and later `AVAudioApplication.recordPermission` reads
 granted, denied or undetermined. Only undetermined offers **Allow**. An absent class or
 unknown value fails the read; neither stands for a denial. Before requesting, the worker
@@ -202,11 +214,40 @@ come before the person decides, so it's no refusal. How a press is admitted, and
 does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen Recording
 consent".
 
-The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), which
-the Mac's doesn't yet, so nothing reads or asks for Screen Recording today. **None of this has
-been run on a Mac**: that the alert shows from the signed bundle, whether a running Kumochi sees
-a grant without a reopen, and whether macOS charges the brain's worker to Kumochi, so that the
-row speaks for the process that captures, are steps of the signed check before the switch.
+The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), as
+the Mac's does. A signed build on 28 December 2026 showed that macOS charges the brain's worker
+to the app, so the row speaks for the process that captures: System Settings listed the app by
+its own name, and with it allowed there a hold and a typed message each sent a screenshot. With
+it switched off again no screenshot went and macOS asked nothing; switched back on, a screenshot
+went only after a quit and reopen. **Not measured yet**: that the alert shows from the signed
+bundle, and whether a running Kumochi sees a first grant without a reopen.
+
+**The read can be out of date.** Apple documents no notification for the switch, and the page
+for [`CGPreflightScreenCaptureAccess`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess())
+is a bare declaration that says nothing about when its answer changes. All macOS says is its own
+alert when the switch moves: Quit & Reopen, or Later. On 29 December 2026, in a signed build,
+Screen Recording was switched off with Kumochi open and Later chosen: the shell's read went on
+saying on, while the worker's capture of the next hold was refused. Switched on again with no
+quit, the next hold's screenshot went. Others report the same out-of-date read in a running
+process ([electron#36722](https://github.com/electron/electron/issues/36722)). So the read is
+kept as a hint, and a refused capture is the truth:
+
+- The capture's own end is the only word on it. `CaptureFailed` with the reason `NotPermitted`,
+  for a hold or a typed message on the open connection, tells the machine the grant was
+  `refused`; `CaptureDone` there tells it the grant was `used`. The brain sends the first when
+  the worker's own check refuses a capture a person asked for (its read, or ScreenCaptureKit's
+  `SCStreamErrorUserDeclined`), whether or not the hold caught any words, so a silent hold counts
+  too. The hold's line on the peek and the typed message's failure line say the same thing to the
+  person and tell the machine nothing. Nothing captures to find out and nothing asks macOS.
+- While macOS still says on, the row doesn't say Allowed. It says macOS didn't allow the last
+  screenshot, to turn Screen Recording on in System Settings, and to quit and reopen Kumochi if
+  it's already on, with **Open Settings**. The 28 and 29 December runs differ on whether a reopen
+  is needed, so the line covers both. A read that says off shows the ordinary off row, with
+  whatever it offered before.
+- Holds and typed messages can still try: Privacy still says a hold could send a screenshot, and
+  where the box's screen button offers to include the screen it stays pressable, with the
+  refusal in its name. If it were off, someone who only types could switch Screen Recording back
+  on and Kumochi wouldn't find out before a restart.
 
 ### Other apps
 
@@ -335,8 +376,7 @@ a drag; native pointer movement does. The helper adds no animation for the tile.
 Settings › Privacy and `WELCOME` in Welcome › Permissions.
 `WELCOME` leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
 page when the backend exposes at least one wired grant row that Welcome draws, not when a
-particular grant is off. Today the Mac shows Microphone and Input Monitoring, and Other apps in Settings only;
-Screen Recording's row joins both pages when the Mac's build captures displays;
+particular grant is off. The Mac shows Microphone, Input Monitoring and Screen Recording, and Other apps in Settings only;
 Windows gates neither, has no separate Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
 Continue.
 
@@ -359,6 +399,7 @@ it's for, and a line and buttons for its state:
 | System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
 | On | Allowed, with a decorative check | None |
 | On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+| On, after macOS refused a screenshot | macOS didn't allow the last screenshot, what to do about it, and the path | **Open Settings** |
 
 Input Monitoring's read can lag a grant: keys lost for want of it come back only when Kumochi
 reopens, and whether the read changes before then isn't measured. So while the keys are lost
@@ -373,7 +414,9 @@ Every section that draws rows holds a `Visit` from `grants_view::visit`, the sho
 too. Showing it, or its window taking focus again, sends `Check` with the rows it draws, and the
 pump reads those with `refresh`. The message box's screen button waits on Screen Recording, so
 while typed messages offer the screen the pump reads that one row as the box starts to show the
-button, and again as the button's window takes focus (`compose::Input::Looked`). The rule: a page reads only the rows it draws or whose control it
+button, and again as the button's window takes focus (`compose::Input::Looked`). While the keys are
+lost for want of Input Monitoring the button waits on that row too, so the same look reads it
+next, after Screen Recording. The rule: a page reads only the rows it draws or whose control it
 draws; nothing else reads, and a read never asks. Privacy mounts its rows only while
 Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
 on their own, so a screen that changes something else leaves the rows mounted and reads

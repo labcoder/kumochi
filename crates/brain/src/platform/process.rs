@@ -17,7 +17,11 @@ pub use super::unix::process::{Helper, Job};
 #[cfg(windows)]
 pub(crate) use super::windows::spawn_if;
 #[cfg(windows)]
-pub use super::windows::{Container, Helper, Job, launch_detached, spawn, system_env};
+pub use super::windows::{
+    Container, Helper, Job, launch_detached, run_installer, spawn, system_env,
+};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use unsupported::run_installer;
 #[cfg(not(windows))]
 pub use unsupported::{Container, launch_detached, quiet_failures, spawn, system_env};
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -73,6 +77,25 @@ pub(crate) fn helpers_start(
         .ok_or(std::io::ErrorKind::Unsupported)?
         .to_owned();
     Ok((image, job))
+}
+
+/// A job of one voice worker's own, beside the brain's, so the voice can be ended and seen to exit
+/// alone. macOS can't cap how many processes run in it.
+///
+/// # Errors
+/// As [`Job`]'s constructors.
+#[cfg(target_os = "macos")]
+pub(crate) fn voice_job() -> std::io::Result<Job> {
+    Job::own()
+}
+
+/// A job of one voice worker's own, nested in the brain's, which refuses a second process.
+///
+/// # Errors
+/// As [`Job::limited`].
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn voice_job() -> std::io::Result<Job> {
+    Job::limited(1)
 }
 
 /// The helpers' job, which only macOS makes.

@@ -879,6 +879,8 @@ fn within(inner: &Path, outer: &Path) -> bool {
         .all(|part| inner.next() == Some(part))
 }
 
+pub(crate) mod uninstall;
+
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 

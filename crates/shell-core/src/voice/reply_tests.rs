@@ -317,3 +317,48 @@ fn words_show_whole() {
     run.write((&"雲".repeat(100), true), Duration::from_millis(500));
     assert_eq!(letters(&run.window), run.writing.letters() + WORD);
 }
+
+/// Each sentence of a spoken reply is written from its start at 15 letters a second, also a long
+/// one, and rests at its end. The next one's start writes what is left of it at once. Mutations:
+/// write at the unspoken pace; catch up as an unspoken reply does; go on from where the last
+/// sentence was left; ask to go on with the sentence written.
+#[test]
+fn a_spoken_sentence_is_written_from_its_start_at_the_voice_s_pace() {
+    let first = "word ".repeat(60);
+    let both = format!("{first}Then this one.");
+    let mut writing = Writing::default();
+    let start = Instant::now();
+    let mut say = |text: &str, said, now| {
+        let reply = Reply {
+            text,
+            part: 0,
+            whole: false,
+        };
+        let (words, _) = writing.say(reply, said, now, str::to_owned);
+        (words, writing.letters(), writing.next())
+    };
+    assert_eq!(say(&first, 0, start).0, "word", "it shows as it starts");
+    let mut now = start;
+    while let (_, written, Some(next)) = say(&first, 0, now) {
+        let even = (now - start).as_millis() * 15 / 1000;
+        assert!(even.abs_diff(u128::try_from(written).expect("few")) <= 1);
+        now = next;
+    }
+    let took = (now - start).as_secs_f32();
+    assert!((15.9..16.2).contains(&took), "240 letters took {took} s");
+
+    let mut writing = Writing::default();
+    let mut say = |text: &str, said, now| {
+        let reply = Reply {
+            text,
+            part: 0,
+            whole: false,
+        };
+        let (words, _) = writing.say(reply, said, now, str::to_owned);
+        (words, writing.letters())
+    };
+    let _ = say(&first, 0, start);
+    let (words, written) = say(&both, first.len(), start + Duration::from_secs(1));
+    assert!(words.ends_with("word Then"), "{words}");
+    assert_eq!(written, 240);
+}

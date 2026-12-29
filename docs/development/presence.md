@@ -166,8 +166,9 @@ over sixty seconds. CPU is percent of one core; memory is endpoint private bytes
 set or peak memory. `--duration 1..60` shortens a harness smoke check, not an acceptance run.
 `--onboarding` leaves onboarding owed, so the sample covers the shell with the onboarding window
 open; a gate launch is otherwise onboarded.
-The task checks that the same shell, brain and both workers survive the sample and waits for all
-four to exit. Run only in an agreed quiet window; the benchmark sends no input.
+The task checks that the same shell, brain, screen worker and (with Windows speech) speech
+worker survive the sample and waits for all of them to exit. Run only in an agreed quiet
+window; the benchmark sends no input.
 `--baseline <checkout>` builds and samples older Gate source with the same counters and settle; the
 checkout must have NativeShell, and both quit through `--quit-after-ms`.
 
@@ -698,10 +699,12 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
-The app freezes the sampled trail at the native key-up instant without adding the release
-pointer. A cursor read completed at or after that instant makes the release voice-only, even if
-its queued tick was due earlier. The receipt budget also begins at key-up, not when the pump
-hears the event. The trail stays opaque for
+The app freezes the trail as it was when the key handler heard key-up, without adding the
+release pointer. The keys publish that instant before sending the gesture's end. A queued tick
+that sees the release discards a cursor read completed at or after it, keeping the earlier trail.
+If such a read reached a trail with points before the keys published the release, the hold
+remains voice-only. With no points, the picture uses the key-up pointer and no ink. The receipt
+budget starts at that same instant, not when the pump handles the event. The trail stays opaque for
 1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
 are removed before either drawing or sending anything derived from them. A lone point
 has no ink. The stage receipt must match the release's frozen frame, and the display and scale

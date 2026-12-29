@@ -35,8 +35,12 @@ use crate::connections::http_client::MAX_BODY_BYTES;
 /// The largest request body [guess].
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// From the grant to the request's last byte reaching the kernel, or to an early refusal being
-/// read. It's never reset, and it stays under the coordinator's 15 s send deadline [guess].
+/// read, for a request with at most one image. It's never reset, and it stays under the
+/// coordinator's 15 s send deadline [guess].
 pub const SEND_DEADLINE: Duration = Duration::from_secs(10);
+/// What each further largest image adds to that, which keeps about the same slowest speed; the
+/// coordinator's deadline grows by as much.
+pub const SEND_IMAGE: Duration = Duration::from_secs(9);
 /// The longest wait for the next bytes once the request is sent.
 pub const IDLE: Duration = Duration::from_secs(60);
 /// The longest read of an error body once the request is sent [guess].
@@ -248,7 +252,7 @@ async fn send<C: Connect, L: Lease>(
     let request = wire::request(bearer.expose(), body.0.expose())?;
     let lease = ask.await.ok_or(Failure::Rebuild)?;
     let tuning = client.tuning;
-    let deadline = Instant::now() + tuning.send;
+    let deadline = Instant::now() + tuning.send_time(request.len());
     let mut attempt = Attempt {
         conn: None,
         lease: Some(lease),

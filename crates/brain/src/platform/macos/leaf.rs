@@ -3,7 +3,7 @@
 
 use std::future::{Future, pending};
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Instant;
@@ -33,7 +33,6 @@ pub(in crate::platform) struct Seat {
     launch: u64,
 }
 
-#[cfg(speech_leaf_fixture)]
 impl Seat {
     pub(super) fn parent_code(
         &self,
@@ -41,16 +40,19 @@ impl Seat {
         parent_code::guest(&self.parent)
     }
 
-    pub(super) fn speech_lock_path(&self) -> io::Result<std::path::PathBuf> {
-        use std::os::fd::BorrowedFd;
-        use std::os::unix::ffi::OsStrExt as _;
-
+    pub(super) fn speech_lock(&self) -> io::Result<BorrowedFd<'_>> {
         if self.role != LeafRole::Speech {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         // SAFETY: admission checked the inherited regular file, held until process exit.
-        let lock = unsafe { BorrowedFd::borrow_raw(LOCK_FD) };
-        let name = rustix::fs::getpath(lock)?;
+        Ok(unsafe { BorrowedFd::borrow_raw(LOCK_FD) })
+    }
+
+    #[cfg(speech_leaf_fixture)]
+    pub(super) fn speech_lock_path(&self) -> io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let name = rustix::fs::getpath(self.speech_lock()?)?;
         Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
     }
 }
@@ -113,10 +115,10 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
         getrandom::fill(&mut nonce).map_err(|_| Refusal::Unverified)?;
         exchange(
             Channel::new(socket, by),
-            parent,
-            role,
+            (parent, role),
             nonce,
             peer,
+            std::env::current_exe,
             code_matches,
             terminal,
         )
@@ -136,16 +138,26 @@ fn parent_ended(decision: &DecisionWatch) -> Result<bool, Refusal> {
 
 fn exchange(
     channel: Channel,
-    parent: u32,
-    role: LeafRole,
+    (parent, role): (u32, LeafRole),
     nonce: Nonce,
     mut peer: impl FnMut(&UnixStream) -> io::Result<AuditToken>,
+    image: impl FnOnce() -> io::Result<std::path::PathBuf>,
     code_matches: impl FnOnce(&AuditToken) -> bool,
     terminal: impl FnOnce() -> Result<bool, Refusal>,
 ) -> Result<Seat, Refusal> {
     let record = channel.challenge(nonce).map_err(|_| Refusal::Unverified)?;
     let seen = peer(channel.socket()).map_err(|_| Refusal::Unverified)?;
-    if seen.pid() != parent || !code_matches(&seen) {
+    if seen.pid() != parent {
+        return Err(Refusal::Unverified);
+    }
+    let signed = || code_matches(&seen);
+    let verified = match role {
+        LeafRole::Speech => {
+            image().is_ok_and(|path| super::speech_package::parent_matches(&path, signed))
+        }
+        LeafRole::Screen => signed(),
+    };
+    if !verified {
         return Err(Refusal::Unverified);
     }
     let launch = channel::agreed(nonce, role, record).ok_or(Refusal::Unverified)?;

@@ -1689,7 +1689,7 @@ enum Message {
     /// environment is several times the size of every other message, and
     /// it changes rarely.
     Environment(Box<Environment>),
-    /// The platform's answers to `pick_path_for` ([`EngineControl::set_pick_backend`]).
+    /// The platform's answers to `pick_paths_for` ([`EngineControl::set_pick_backend`]).
     PickBackend(nsh_core::file_dialog::PickBackend),
     /// The platform found no GPU to draw shader views with
     /// ([`EngineControl::shaders_unavailable`]).
@@ -2003,7 +2003,7 @@ impl EngineControl {
         let _ = self.tx.send(Message::Environment(Box::new(environment)));
     }
 
-    /// The platform shows the file dialogs of `pick_path_for`, answering through `backend`
+    /// The platform shows the file dialogs of `pick_paths_for`, answering through `backend`
     /// ([`nsh_core::file_dialog::PickTicket::start`] takes the same one).
     pub fn set_pick_backend(&self, backend: nsh_core::file_dialog::PickBackend) {
         let _ = self.tx.send(Message::PickBackend(backend));

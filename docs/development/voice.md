@@ -90,7 +90,7 @@ pinned release archive (see [The natives archive](#the-natives-archive)).
 ```mermaid
 flowchart LR
   M["kumochi_protocol::voice"] --> D["brain: download and verify"]
-  M --> L["brain: check DLL hashes before loading"]
+  M --> L["workers: check model and GPU library hashes before loading"]
   M --> X["cargo xtask voice-assets link"]
 ```
 
@@ -99,7 +99,7 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
 are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
-Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+Setup includes the CPU engine inside `kumochid.exe`. The GPU part's libraries sit in its own
 folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
@@ -110,6 +110,12 @@ startup never resumes anything automatically. Its only caller is the installer's
 through the `download::Fetch` seam, which makes a `Downloader` for each fetch, so start-up builds
 none. Installing, cancelling, removing and start-up are in [The installer](#the-installer).
 
+Before touching the model folder or making a request, **Install** and **Retry setup** for
+the Windows graphics card voice check `System32` for `msvcp140.dll`, `vcruntime140.dll`
+and `vcruntime140_1.dll`. A missing file gives `VoiceRuntimeMissing`; an I/O error gives
+`VoiceStorage`. This checks presence, not versions or exports. No DLL is loaded by the
+check. Speech input, both CPU voices and the Mac skip it.
+
 The downloader shares the platform TLS config factory but doesn't emit the account client's
 trust diagnostics. Its separate HTTPS client uses no proxy, credentials, cookies, Referer or
 compression, and `Accept-Encoding: identity`. The first URL and up to five redirects must use
@@ -118,8 +124,9 @@ The one other starting point is the GPU part's exact archive URL on `github.com`
 redirect chain that started there may reach `release-assets.githubusercontent.com`.
 Signed CDN queries never enter diagnostics.
 
-Off Windows a trust refusal fails the download as `Transport`. Once roots load the downloader
-builds. On Linux, which has no protected-path adapter, creating the protected model folder then
+On Windows and macOS, each full handshake uses the [system certificate check](accounts.md#checked-http-and-roots).
+A trust refusal fails the download as `Transport`.
+On Linux, which has no protected-path adapter, creating the protected model folder
 refuses with `Unsupported` before any request; the installer reports that platform limitation and
 does not requeue the download.
 
@@ -245,6 +252,14 @@ flowchart LR
   `xn::set_num_threads`, which writes the process environment. A pool that comes up short or
   loses a worker keeps voice output unavailable for the rest of the process. The pool's seven
   workers live as long as the process; unload frees the model, not them.
+- **Memory:** xn-gemm keeps packed copies of the model's weights on each compute thread, up to
+  256 MiB in all, and never clears them. `platform::skip_packed_weights` turns that off on the Mac,
+  once, before the pool starts. After 60 sentences the measuring process then held 242 and 253 MiB
+  instead of 459 and 494, at 6.3 and 7.0 times real time instead of 7.5 and 7.9. That was an M2 Max
+  busy with other builds, with the signed Dev build's profile, two runs each; the release build and
+  smaller Macs aren't measured. Unloading the voice gave back at most 38 MiB either way, because the
+  system allocator keeps what Phonon frees. Windows keeps the cache only because it hasn't been
+  measured there.
 - **Environment:** Kumochi never reads, sets or unsets the process environment for voice. Its
   dependencies read five nonsecret numeric tuning variables themselves: `XN_SPIN_BUDGET`,
   `XN_Q8_REPACK` (xn), `GEMM_PACKED_LHS_CACHE`, `GEMM_PACKED_LHS_CACHE_MB` (xn-gemm) and
@@ -267,10 +282,18 @@ Phonon speaks only English. `VoicePart::speaking` is the one place that says whi
 speaks a language, and a run speaks only while that part is ready. The person chooses the language in
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
-Supertonic 3, which Settings offers on Windows x64.
+Supertonic 3.
+
+The brain offers that voice only with the linked Windows engine or, on an admitted Mac,
+both libraries in the brain helper's `Contents/Frameworks`. The Mac checks for the files
+before offering the voice; the worker authenticates them before use.
+While the voice isn't offered, a saved language that needs it counts as English and stays saved,
+so it speaks again once the voice is back (`Installer::spoken`, and `Settings::spoken_part` in the
+shell).
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
-speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
+speech input's, in a job of its own (`platform::voice_job`), which Windows limits to one process and
+[the Mac can't](processes.md). `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
 job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
 the files the process holds, so an empty job alone let a removal start too early and fail. An exit
@@ -435,10 +458,11 @@ sequenceDiagram
   the exact announced output generation and segment only for speech-start steps. Revocation
   after reservation leaves no promise; a stopped but unrevoked producer still announces the
   segment and owes an empty final. Narrated `now`/`after` steps and ordinary text are `Plain`.
-  If nonblank `say` gets no reservation, the successful step receipt puts the line ahead of
-  later text in the live reply and in the attempt's unflushed buffer. Chat history reads the
-  saved reply; replaying a drawing doesn't emit it again. An assigned segment that later fails
-  isn't written as a new Chat line.
+  A successful step receipt puts its nonblank `say` ahead of later text in the live reply and
+  in the current attempt's unflushed buffer, even if the scene retired before the receipt. The
+  reserved segment carries that text range, so it reveals the same line when its sound starts,
+  or Chat reveals it without audio on failure. Chat history reads the saved reply; neither a
+  speech receipt nor replaying a drawing adds another line.
 - **A closed text item behind held text.** While a step's write holds the run's text, a
   `TextClosed` travels behind it on the same queue: it closes the held text of its own
   attempt, or waits as an empty closed entry even at the queue limit. Text after it starts a
@@ -446,11 +470,10 @@ sequenceDiagram
   tail. If Stop or shell loss ends the run first, settlement keeps the accepted text and its
   paragraph breaks in history without sending late chat, speech or a pending `say`. A stale
   attempt's close is dropped with its text.
-- **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
-  text after its call, so later requests replay it. A reserved say lives only in the call's
-  arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
-  says aren't replayed. When a clean draw-only round ends the run, the says are its closing
-  words (runs.md, "The tool loop").
+- **What history keeps of says.** A committed say is stored as assistant narration with its call
+  identity if it has one. Requests that can read the turn replay the text even if the call's arguments
+  weren't kept or the call can't replay. A clean draw-only round ends with those says as its
+  closing words (runs.md, "The tool loop").
 - **Drawing timing.** The presenter doesn't estimate narration time for any step, assigned or
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech
@@ -505,23 +528,26 @@ the supervisor and input thread independently of spoken replies, and `start_repl
 Phonon's thread in the brain, which needs no worker process. Each handle travels with its
 own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
 as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
-pending reports into the same installer before the opening view. The Mac app doesn't attach
-voice.
+pending reports into the same installer before the opening view.
 
-In the parent-bound test, the [helpers gate](processes.md#the-helpers-lock) can open after
-chat starts. One channel belongs to the brain for that start. Its connected loop takes
-the speech handle and reports, which may be absent, and adds English spoken replies through
-the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
-channel leaves voice absent.
-The brain sends the current removal list and a profile lock loan to the blocking pool for
-deletion and file checks. It keeps serving while they run. A failed profile folder check or
+The Mac app starts voice once the [helpers gate](processes.md#the-helpers-lock) opens, which can be
+after chat starts. It brings spoken replies in English in every build, and speech input and the
+other languages' replies where [their workers are admitted](#the-speech-worker). A drawing
+replay starts no voice. One channel belongs to the brain for that start. Its connected loop takes
+speech input and Supertonic's owner, each with its reports and either of them absent, and adds
+English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
+closed channel leaves voice absent.
+The brain sends the current removal list and a profile lock loan to the blocking pool. It derives
+the models folder once from that loan for deletion, inspection, downloads and loads. It keeps
+serving while the checks run. A failed profile folder check or
 a panic during preparation leaves voice absent until Kumochi restarts. Release builds
 abort on panic.
-Otherwise the brain uses that same models folder for downloads, queues `RemoveDone` for
-the folders gone, starts the same installer with the current settings and sends the usual
-`Voice` view to an open shell. An erase fence pauses the handoff. Recording the erase
-ends serving; quit closes the handoff. A delete already running keeps its loan until it
-finishes.
+Otherwise the brain queues `RemoveDone` for the folders gone, starts the same installer with
+the current settings and sends the usual `Voice` view to an open shell. An erase fence pauses
+the handoff. A recorded or possibly recorded erase cancels queued work before the final reply,
+as quit does. A running sweep keeps its loan even past pair EOF. The shell waits for the old
+brain's confirmed exit before starting a replacement. If the shell has to end a slow brain,
+the next start finishes the interrupted sweep from the saved removal list.
 
 At startup, without network access:
 
@@ -531,7 +557,16 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   shortcut: a corrupt file of the right size still loads until an install re-hashes it.
+   On both Windows and Mac, install and repair check size and SHA-256. Every load of Parakeet,
+   Phonon and Supertonic checks them again (`platform::ModelFiles::pinned`): at start, after an
+   install, on the hold that follows an idle unload or turning Hold to talk back on, and on the
+   reload after a lost worker. The loader hashes the part's files through the handles it then
+   keeps until unload, before the model reader gets their paths. That adds time to each load,
+   most on older processors. A file that misses its pin gives `Failed { VoiceCorrupt }`, with
+   `installed` as recorded, and is left in place; Retry replaces it. On Windows those handles
+   deny writers until unload. On the Mac a descriptor holds a file, not its name, so
+   `platform::model_files`' shortcut stays: this user could rewrite the held file, or swap a
+   checked name before the reader opens it.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
@@ -544,7 +579,7 @@ stateDiagram-v2
   [*] --> Failed: corrupt, no handle, or delete failed
   [*] --> NotInstalled
   Loading --> Ready: Loaded
-  Loading --> Failed: Failed, Discarded or Unloaded
+  Loading --> Failed: Failed, Corrupt, Discarded or Unloaded
   Loading --> Unloaded: NoRoom
   Ready --> Unloaded: NoRoom
   Unloaded --> Loading: the next reply
@@ -572,12 +607,15 @@ queue order, with the current settings, and progress follows as `Voice`.
 
 1. An install of a part that isn't installed, or that failed, takes a new token and fetches. One
    fetch runs at a time, so an install while another fetch runs, even a cancelled one that hasn't
-   ended yet, shows `Verifying` and waits its turn.
+   ended yet, shows `Verifying` and waits its turn. For speech input, Supertonic and GPU voice
+   it also waits for the cancelled load's terminal report that the files are free.
 2. The fetch shows `Verifying` while it hashes files already on disk, and
    `Downloading { done, total }` once it requests bytes. A failed fetch is `Failed` with its key
-   (`VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt` or `VoiceStorage`), and nothing is written.
+   (including `VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt`, `VoiceRuntimeMissing` or
+   `VoiceStorage`), and nothing is written to settings.
 3. A fetched part loads. A load that fails, or a fresh install lost twice while loading, is
-   `Failed { VoiceLoad, installed: false }`, with nothing written.
+   `Failed { VoiceLoad, installed: false }`, with nothing written. A load that finds a file
+   changed since the fetch is `Failed { VoiceCorrupt, installed: false }`.
 4. A loaded part stays `Loading` while the Activate write adds it to `installed`. The first
    spoken replies install turns `talk_back` on in the same write, unless the file already has a
    `talk_back` key, so a choice made during the install wins. The part is `Ready` only once the
@@ -594,7 +632,10 @@ write is still active. It supersedes older queued installs and manual speech-inp
 Replies keep their original order; a newer Install or manual Load can still start. A
 commit in flight isn't cancelled, and neither is a removal. An install during a removal starts
 once the removal finishes, unless Cancel drops the deferred install. Installs keep going while
-no shell is connected. Quit tells the running fetch to stop and starts no other, so an install
+the same brain waits for a shell. The automatic first-voice switch waits for other installs.
+Changing **Speak answers aloud** by hand can still reconnect immediately: Windows keeps
+the brain, but Mac replaces it, stopping any download. Press Install again to resume from
+the retained partial if the server supports ranges. Quit tells the running fetch to stop and starts no other, so an install
 still waiting never downloads; a commit already queued still lands. A model lost after Quit
 fails instead of reloading.
 
@@ -712,10 +753,11 @@ not its name, so the Mac guarantee comes from somewhere else:
   private folders, files this user owns with one name and no ACL, one volume, within 32 levels and
   65,536 entries. A file's permission bits don't matter here, since the private folder governs its
   deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first,
-  each once its name still gives what the first pass saw, and flushes the folder above. A missing
-  part folder counts as removed only if its parent chain passes inspection and the parent folder
-  flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
-  and refuses a folder; `remove_private_tree` refuses a file.
+  rechecking each name against the first pass's device, inode and file kind before unlinking it.
+  Even a same-kind, same-size replacement between passes survives and stops removal. The last step flushes
+  the folder above. A missing part folder counts as removed only if its parent chain passes
+  inspection and the parent folder flush succeeds. `remove_private_file` runs the same two passes
+  on one file in a private folder and refuses a folder; `remove_private_tree` refuses a file.
 
 `hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows and the
 anchored private chain on the Mac. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
@@ -801,20 +843,18 @@ by hashing the downloaded bytes, and their sizes against the blob metadata.
 
 The native runtime and its license audit are in [voice-natives.md](voice-natives.md).
 
-## Local model and native files
+## Local model files
 
 A developer who already has the files copies them instead of downloading them again:
 
 ```text
-cargo xtask voice-assets link <user-models-dir> <user-native-library-dir>
+cargo xtask voice-assets link <user-models-dir>
 ```
 
-Supply your own model directory and the directory containing the native runtime DLLs described
-in [voice-natives.md](voice-natives.md).
+Supply your own Parakeet and Phonon model directory.
 The task checks every source's size and SHA-256 before it copies anything, then copies the
 models into the dev models folder (`Kumochi Dev`, under the local root a dev brain resolves
-without the override pair) and the DLLs beside
-`target\debug\kumochid.exe` and `target\release\kumochid.exe`, checking each copy's size
+without the override pair), checking each copy's size
 and SHA-256 as it writes it. Each file is written under a temporary name beside its destination,
 then linked to its final name, which never replaces an existing file. It doesn't hardlink the
 source, because a hardlink shares the source file's permissions and the brain refuses a model
@@ -825,7 +865,7 @@ conflict: the task checks every destination before it copies anything, and if on
 copies nothing, changes nothing and names the file, to be moved aside by hand. A failed copy
 leaves nothing at its final name, and files already placed stay. A leftover
 `*.voice-assets-*.tmp` in the models folder, from a run that was stopped, is safe to delete by
-hand. Run it again after `cargo clean`.
+hand.
 
 The task refuses while either half of the override pair (`KUMOCHI_GATE_LOCALAPPDATA`,
 `KUMOCHI_GATE_APPDATA`) is set. A brain admits its models folder inside an override profile when
@@ -1097,8 +1137,8 @@ flowchart LR
 
 ## Speech input
 
-`platform::sherpa` runs Parakeet through sherpa-onnx's C API, loaded at run time. Everything it
-makes lives on the thread that loaded it.
+`platform::sherpa` runs Parakeet through sherpa-onnx's C API, linked into the Windows
+executable and loaded at run time on Mac. The worker keeps the recognizer on its own thread.
 
 - **Recognizer:** Parakeet's transducer files, 8 CPU threads and greedy search.
 - **Audio:** mono 16-bit PCM at its capture rate, converted to `f32` once and passed to sherpa-onnx's
@@ -1112,7 +1152,7 @@ makes lives on the thread that loaded it.
 
 `voice::stt::SttHandle` owns speech input. Its one thread, `voice-stt`, asks the speech worker
 (below) to load, decode and unload through the brain's runtime, so the coordinator never waits on
-that work. sherpa-onnx never loads in the brain.
+that work. Only the speech worker calls the engine.
 
 ```mermaid
 flowchart LR
@@ -1243,6 +1283,7 @@ the ask is the caller's own counter, and send one `LoadReport { ask, event }` pe
 | `Loaded` | the load (with its warm-up) finished and the ask is still the wanted one |
 | `Discarded` | the load finished after its unload or a newer ask; sent once the model is freed in the owner thread |
 | `Failed` | the load failed and its resources have been released |
+| `Corrupt` | a model file missed its pin, so nothing read it, and the handles have been released |
 | `Unloaded` | the ask's model is freed, or the owner never had that ask |
 | `Lost` | speech input only: its worker's exit is confirmed, or its load was definitively never dispatched |
 
@@ -1252,15 +1293,16 @@ its model: an unload for any other ask is reported `Unloaded` and changes nothin
 the owner's until its model has dropped, so no report says an ask is quiet while its model is
 still being freed, and an ask unloaded while an older model drops never starts loading. Reports
 go out under the state lock, so an unload's own report can't overtake the owner's. Every
-ask that starts loading ends in one of `Discarded`, `Failed`, `Unloaded` or `Lost` once release is
+ask that starts loading ends in one of `Discarded`, `Failed`, `Corrupt`, `Unloaded` or `Lost` once release is
 proved. If exit confirmation, dispatch disposition or the exit subscription is lost, speech
 input keeps its current ask without a terminal report. Its owner stops serving, and removal stays
 blocked rather than deleting files an unconfirmed worker may still hold.
 
 ### The FFI owner
 
-`platform::sherpa` is the only code that calls sherpa-onnx. Its ten C functions sit in a private
-table resolved once at load, and the `#[repr(C)]` structs are transcribed from v2.0.1's `c-api.h`.
+`platform::sherpa` is the only code that calls sherpa-onnx. It checks two version functions
+and keeps the twelve recognizer and voice functions in a private table. The `#[repr(C)]`
+structs are transcribed from v2.0.1's `c-api.h`.
 The table's functions are declared `extern "C-unwind"`. sherpa-onnx v2.0.1 doesn't catch every C++
 exception (`SherpaOnnxDecodeOfflineStream` reaches ONNX Runtime's throwing `Session::Run`, and
 stream and result creation allocate with `new`), and an exception entering Rust through a plain
@@ -1272,87 +1314,19 @@ machine. Every native object becomes a guard as soon as it's created. The guards
 other, so they're destroyed in order: result, stream, recognizer, sherpa-onnx, then ONNX Runtime.
 Nothing in the module is `Send`.
 
-### The loader policy
+### The Windows engine
 
-`Sherpa::load(source, root)` stops at the first failure:
+With `kumochi-brain/windows-speech`, both worker roles use the same
+[static engine](voice-natives.md#building-the-static-windows-cpu-kit) in `kumochid.exe`.
+They accept only model folders. No CPU DLL is downloaded, copied, searched for or opened.
+The worker disables [ORT telemetry](voice-natives.md#telemetry) before any session and
+checks the C API's version and source stamp (`2.0.1`, `96255a1b`). A failure prevents
+model creation. Model files still have to pass the ordinary path, size and hash checks
+and stay held until their recognizer or voice is destroyed.
 
-1. **Closure check.** If any module named like one the two DLLs import (the list in
-   `NATIVE_CLOSURE`, from [voice-natives.md](voice-natives.md)) is already loaded from anywhere but
-   its place, it refuses with `Conflict` and loads nothing. The pins must be exactly at the natives
-   folder, and everything else directly in the system folder. Windows binds an import to an
-   already-loaded module of that name, whatever folder it came from.
-2. **Staging.** The DLLs are loaded only from `<root>\natives\sherpa-onnx-2.0.1`, never from
-   `source` (the install folder, or the dev link). See [Staging](#staging) below.
-3. **Loads.** ONNX Runtime, then sherpa-onnx, by full path with `LOAD_LIBRARY_SEARCH_SYSTEM32`:
-   sherpa-onnx's `onnxruntime.dll` import binds to the one just loaded, and every other import
-   comes from the system folder, never from the DLL's folder, `PATH` or the current directory. A
-   missing system dependency, most likely the VC++ runtime, is `Dependency`. Between the two,
-   ONNX Runtime's telemetry events are turned off for the process, so before anything can create
-   an `OrtEnv`; if that call can't be made cleanly it's `Telemetry` (see
-   [voice-natives.md](voice-natives.md#telemetry)).
-   Every folder from the volume root down and each verified DLL handle stay open until both
-   loads return.
-4. **Inventory.** The closure check runs again, and every module that appeared must be a pin or a
-   system module, or both DLLs unload and it's `Unexpected`.
-5. **Release check.** `SherpaOnnxGetVersionStr` must be `2.0.1` and `SherpaOnnxGetGitSha1`
-   `af2d8d81`, or it's `Abi`.
-
-### Staging
-
-The threat is code that isn't this user at medium integrity: another account, or a
-lower-integrity process running as this user. Medium-integrity code running as this user can
-already change the brain, so it isn't defended against. `kumochi-storage`'s
-`platform::windows::protected` holds the policy.
-
-- **Root.** In production `root` is Kumochi's folder in the local application data folder that
-  `SHGetKnownFolderPath` reports. The `LOCALAPPDATA` variable isn't consulted, because a value
-  pointing elsewhere would choose which folders are trusted. A Gate or debug build with the
-  override pair set uses the pair's local half, which it admitted at startup.
-- **Held chain.** Each component from the volume root to `root` is opened without delete sharing
-  and with `FILE_FLAG_OPEN_REPARSE_POINT`. Then it's checked through that handle while the
-  components above it stay open:
-  - It isn't a reparse point.
-  - Its final path is the lexical one, compared without case after the `\\?\` form. A UNC or
-    volume-GUID result never matches.
-  - Its owner is this user, SYSTEM, Administrators or `TrustedInstaller`.
-  - No allow entry gives anyone else delete, write-DAC, write-owner, write-data, write-attributes
-    or delete-child. Setting a reparse point needs only write-data or write-attributes, so holding
-    a handle without delete sharing isn't enough on its own.
-  - A mandatory label that applies to it is at least medium and has no-write-up. With no label,
-    Windows applies exactly that. A medium label without no-write-up lets lower-integrity code
-    running as this user write, so it's refused.
-
-  A component that fails is refused (`Reparse` or `Unsafe`), and nothing loads. On the reference
-  machine the temp folder grants other accounts write access, so it can't be a root.
-- **Staging folders.** `natives` and `sherpa-onnx-2.0.1` are created with a protected DACL that
-  has one entry: full access for this user, inherited by their files. An existing folder must
-  pass the same checks as it stands; it's never re-secured in place, because a new DACL doesn't
-  take back rights already granted to open handles. One that fails is refused, so a tampered
-  staging folder has to be removed by hand.
-- **One at a time.** Speech input's worker and Supertonic's start together, so a worker holds
-  `natives\staging.lock` open with no sharing while it stages. Another waits up to 15 s [guess], then
-  finds the copies made. Windows lets go of it if the worker dies.
-- **Files.** A staged DLL that matches its pin is kept. Otherwise it's replaced by a copy of the
-  source, read through a handle that refuses writers, with its size and SHA-256 checked as it
-  streams. A copy that fails or doesn't match is removed. Each staged DLL is then held against
-  writers and deleters, checked like a folder (anyone else may not append either), and verified
-  again through that handle.
-
-The tests stage copies of a system DLL in scratch folders under the local application data folder.
-They check that a rename or delete of the DLL is a sharing violation while it's held, and that
-renames of every held folder fail. A non-empty held folder can't be turned into a junction. A
-junction anywhere on the root path, or in the DLL's place, is `Reparse`, with nothing loaded. A
-root others can change is `Unsafe`. An existing empty staging folder others could change is
-`Unsafe` and left as it is, with no pin copied into it; a handle opened on it beforehand can still
-turn it into a junction, and the next stage is `Reparse` with the outside file untouched. A
-staging folder labelled low, or medium without no-write-up, is `Unsafe`; medium with no-write-up
-stages. A bad source leaves nothing staged. A
-copy of the test binary labelled low runs at low integrity and can't open the root, either staging
-folder or the DLL for write-attributes, write-data, delete, write-DAC or write-owner.
-
-The brain [links its C runtime statically](release.md#windows-installer). The voice DLLs
-still import the system's VC++ runtime. Don't install an app-local copy: the speech worker
-refuses a runtime loaded from outside the system folder with `Conflict`.
+Without that feature Windows starts neither owner. Settings offers no speech input
+download or multilingual voice. English replies and the optional graphics card voice
+don't depend on this engine.
 
 ### The speech worker
 
@@ -1367,17 +1341,45 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-Ordinary macOS builds also refuse `--speech`. The opt-in
-[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Leaf`, which
+starts speech input and Supertonic's owner; `SpeechMode::Replies` would start only the second. Either
+admits only arm64 macOS 14 or later, in a debug build of Dev or in Release's bundle, without first
+light or the fixtures, and a bundle only when `mac-bundle --speech-libraries` put the libraries in
+it, which `--beta` requires. The
+build part of that is one rule, `ProductIdentity::mac_speech` in `constants.rs`: the brain starts the
+workers by it and the Mac shell's `VOICE_MODELS` offers speech input by it, so any other build
+still says it has none. Only a
+normal start offers them; drawing replay doesn't even open the helpers gate.
+The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
+serves. No request or setting can supply a path. The parent sends an empty model path
+and the leaf refuses anything else. On the first valid load, before opening the
+package, the leaf compares the device and inode of the single-link lock on fd 4 with
+the edition's lock under Application Support. They can be the same file even when the
+folder names differ in case. The `models` path uses the OS spelling of Application Support.
+If the lock or package check fails, the worker exits. The installer can retry once,
+then shows a load failure. The replacement waits for a request rather than failing at startup.
+
+The input supervisor allows only `Load` (Parakeet, `speech-input`); a separate voice
+supervisor can use `LoadVoice` (Supertonic, `spoken-replies-multilingual`). The first
+load binds a leaf to that kind, even if the model fails. The same kind can retry or
+reload after `Unload`; trying to switch ends the leaf. The first load checks and opens
+the [signed library pair](voice-natives.md#signed-mac-speech-package) once for the life
+of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
+drains work and drops the model and its files before replying.
+[Supertonic's owner](#spanish-french-and-brazilian-portuguese) starts its worker only to load the
+voice.
+
+The separate opt-in
+[Dev fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
-can instead start with `Load`. Both path fields must be empty on every load: the worker
+can instead start with `Load`. The model path must be empty on every load: the worker
 chooses its sealed libraries and derives the disposable profile from the inherited lock
 on fd 4, not the caller's paths or `HOME`. It checks all four Parakeet pins on held files
 under that profile's `models/speech-input` and rechecks the names before native use.
 
 The [model loop](mac-dev-bundle.md#signed-model-loop) runs on one resident pair.
 It shares Windows' recognizer, warm-up, two decode slots and fail-stop boundary, not its
-DLL staging, voices or fault injection. Each of two cycles sends concurrent one-second
+voices or fault injection. Each of two cycles sends concurrent one-second
 and half-second silent clips, unloads after both replies and requires `NotLoaded` on
 another decode. Unload joins the decodes and destroys the recognizer and model holds
 before replying. Model errors can be retried; package failure ends the worker. No microphone,
@@ -1391,29 +1393,29 @@ flowchart LR
   Worker -.->|"stderr disconnected"| Null[" "]
 ```
 
-- **Windows requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
-  contains NUL with `Native(Input)`, before asking for the protected staging root or loading
-  natives. Representable paths keep the existing staging and loader policy: stage from `natives`,
-  load, create the recognizer and run one second of silence as a warm-up. A load while loaded
+- **Windows requests.** `Load { models }` refuses a model-directory path that isn't UTF-8 or
+  contains NUL with `Native(Input)` before calling the engine. It checks the model,
+  creates the recognizer and runs one second of silence as a warm-up. A load while loaded
   drops the old model first, including when its replacement has an invalid path.
   `Decode { rate, pcm }` carries mono 16-bit little-endian PCM. `Unload` frees the
-  recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
+  recognizer and model holds. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
-- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
-  model, through the same staging, native pins and frees, and speaks one unheard word as its
-  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
-  SHA-256 against the manifest, through the handles that then keep them from changing.
+- **A voice instead.** `LoadVoice { models }` loads Supertonic 3 through the
+  same engine and speaks one unheard word as its warm-up. Like Parakeet's four,
+  its seven model files are checked at each load, by size and SHA-256 against the manifest,
+  through handles kept until unload. Its changed file gives the same
+  `Failed { VoiceCorrupt, installed: true }`.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
   the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
-  interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
-  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
-  policy, so only Windows can load it.
+  interrupted: a caller that gives up leaves the worker to finish the text it began.
+  A linked Windows build and an admitted Mac build start
+  [Supertonic's owner](#spanish-french-and-brazilian-portuguese).
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
-  calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
+  calls before destroying it on Load, Unload, EOF or framing error. The
   recognizer is Sync, not Send; Sherpa is neither shared nor moved. This assertion is restricted
   to the pinned sherpa2.0.1/af2d8d81, ORT1.28.2/33ca9628 CPU Parakeet NeMo greedy configuration
   without hotwords/ITN/homophone rules. Upstream's shared DecodeStreams contract and its per-call
@@ -1483,26 +1485,22 @@ raised with `RaiseException`, a garbage frame, a panic, and a C++ throw. `tests/
 each of the first six against the real worker. The running request and the one queued behind it
 both get `WorkerLost`, a loss is broadcast, and the next worker answers a real Load with exactly
 `Native(Input)` for a NUL-containing model path. That refusal reaches the worker without opening
-the protected native root, regardless of previously staged pins. The three default speech tests
+any model or calling the engine. The three default speech tests
 run their exact child fixtures with private log and temp directories and an explicit environment.
 Their child jobs, process and output waits are bounded; cleanup waits for zero active processes
-and closed output. An in-memory worker regression uses a root provider that can only refuse, so
-the missing-guard variant cannot obtain storage or load natives. The throw fixture remains
+and closed output. An in-memory worker regression checks that a model path error precedes
+an engine refusal. The throw fixture remains
 ignored and Windows-only. It builds a DLL with `cl /EHs` whose export throws `std::runtime_error`
 and calls it through the worker's boundary. The worker must end before the request's deadline,
-without replying. A fresh worker must then load the real natives and Parakeet and decode.
+without replying. A fresh worker must then load Parakeet and decode with the linked engine.
 
 ### Checks on the reference machine
 
-These are ignored in CI and read the real DLLs (`SHERPA_NATIVES`, by default beside the test
-binary's profile folder), the header (`SHERPA_INCLUDE`), the models (`VOICE_MODELS`) and the clips
+These are ignored in CI. Use `--features windows-speech` and the matching release brain.
+They read the header (`SHERPA_INCLUDE`), the models (`VOICE_MODELS`) and the clips
 (`STT_CLIPS`):
 
 - `measure_sherpa_layout` compiles a probe against `c-api.h` and compares every layout value.
-- `measure_native_imports` checks `NATIVE_CLOSURE` against `dumpbin /dependents` of both DLLs,
-  minus API sets and `KnownDLLs`.
-- `measure_planted_neighbor` stages the pins, plants an `MSVCP140.dll` beside them and checks the
-  system one loads instead.
 - `measure_parakeet` runs the layout check, then times load and release-to-text decodes through
   the owner and the release `kumochid --speech` at 16, 44.1 and 48 kHz, with WER against S5's
   reference transcripts.

@@ -2,17 +2,15 @@
 //! `ScreenCaptureKit` work and submits the screenshot; only an owned image or a numeric result
 //! comes back to the capture thread, as one message once both phases have finished.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::layout::Screen;
-use crate::screen::{Deadline, Failure, Refusal};
+use crate::screen::{Deadline, Failure, JobPhase, Refusal};
 
-const LIVE: u8 = 0;
+/// The job's screenshot is submitted: its end no longer stops it, and its image is awaited.
 const COMMITTED: u8 = 1;
-const STOPPED: u8 = 2;
 
 /// `SCStreamErrorUserDeclined`.
 const USER_DECLINED: isize = -3801;
@@ -42,7 +40,7 @@ pub(super) enum Ended {
         sck: bool,
         code: isize,
     },
-    /// The chain saw a stop or expiry and submitted nothing further.
+    /// The chain saw its job ended, by expiry or by the worker, and submitted nothing further.
     Stopped,
 }
 
@@ -104,7 +102,9 @@ pub(super) struct Clock {
 }
 
 struct Chain<I> {
-    phase: AtomicU8,
+    /// The job's: expiry here and the worker's drop or retirement end it, and the commit loses
+    /// to either.
+    phase: Arc<JobPhase>,
     deadline: Deadline,
     now: fn() -> Instant,
     slot: Mutex<Slot<I>>,
@@ -159,20 +159,14 @@ fn on_content<S: Sck>(
 ) {
     let submitted = (|| {
         let content = content?;
-        if chain.phase.load(Ordering::Acquire) != LIVE || !chain.live() {
+        if !chain.phase.moves(JobPhase::LIVE) || !chain.live() {
             return Err(Ended::Stopped);
         }
         let shot = sck.prepare(content, request)?;
         if !sck.preflight() {
             return Err(Ended::Refused(Refusal::NotPermitted));
         }
-        let commit = || {
-            chain.live()
-                && chain
-                    .phase
-                    .compare_exchange(LIVE, COMMITTED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-        };
+        let commit = || chain.live() && chain.phase.moves(COMMITTED);
         let shooting = Arc::clone(chain);
         sck.shoot(
             shot,
@@ -189,7 +183,8 @@ fn on_content<S: Sck>(
 /// Runs one chain, admitting its query on the deadline right before submission, and waits for
 /// its result in short slices, checking the deadline after each slice and on every result. At
 /// expiry it stops the chain if nothing is committed yet, then waits the grace for the chain to
-/// show it finished.
+/// show it finished. A job the worker ended meanwhile submits nothing either: the callback and
+/// the commit read the same `phase`.
 ///
 /// # Errors
 /// `Expired` for an unadmitted, stopped or late chain, the chain's refusal or code, or
@@ -197,12 +192,13 @@ fn on_content<S: Sck>(
 pub(super) fn run<S: Sck>(
     sck: &Arc<S>,
     deadline: Deadline,
+    phase: &Arc<JobPhase>,
     request: Request,
     clock: Clock,
 ) -> Result<S::Image, Failure> {
     let (to, results) = mpsc::sync_channel(1);
     let chain = Arc::new(Chain {
-        phase: AtomicU8::new(LIVE),
+        phase: Arc::clone(phase),
         deadline,
         now: clock.now,
         slot: Mutex::new(Slot {
@@ -230,9 +226,7 @@ pub(super) fn run<S: Sck>(
         }
     }
     // Losing means a screenshot is in flight; either way the chain's end is awaited.
-    let _stopped = chain
-        .phase
-        .compare_exchange(LIVE, STOPPED, Ordering::AcqRel, Ordering::Acquire);
+    chain.phase.end();
     sck.expired();
     match grace(&results, clock) {
         Some(_late) => Err(Refusal::Expired.into()),

@@ -451,9 +451,9 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
         );
         drop(shell);
     };
-    let (ended, ()) = timeout(PATIENCE, async {
+    let (ended, ()) = Box::pin(timeout(PATIENCE, async {
         tokio::join!(brain.serve(control, data, &mut tap), client)
-    })
+    }))
     .await
     .expect("routed runtime finishes");
     assert_eq!(ended, Ended::Lost);
@@ -1815,11 +1815,18 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
             Some(reply("400 Bad Request", workspace)),
             "fell_back SignedOut",
         ),
-        ("unreadable", None, "fell_back SignedOut"),
+        ("unreadable", None, "fell_back Unavailable"),
+        ("missing", None, "fell_back SignedOut"),
     ] {
         let scratch = Scratch::new(&format!("local-words-unlisted-{name}"));
         drop(before_sending_on(&scratch));
-        let store = seed_key(&scratch);
+        let missing = name == "missing";
+        let store = if missing {
+            follow(&scratch, &model(ConnectionKind::AnthropicKey, MODEL));
+            FakeStore::default()
+        } else {
+            seed_key(&scratch)
+        };
         let unreadable = name == "unreadable";
         if unreadable {
             let mut names = store.names().into_iter();
@@ -1835,11 +1842,14 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
+            let settled = |view| match view {
+                KeyView::Missing => missing,
+                KeyView::Unconfirmed | KeyView::Rejected(_) => !missing,
+                _ => false,
+            };
             while !matches!(shell.next_control().await.expect("control"),
-                Some(ControlToShell::Connections(view))
-                    if matches!(view.anthropic, KeyView::Unconfirmed | KeyView::Rejected(_)))
-            {
-            }
+                Some(ControlToShell::Connections(view)) if settled(view.anthropic))
+            {}
             submit(&mut shell, now(1, MAIN)).await;
             assert_eq!(reached(&mut shell, RunId(3), Phase::Done).await, None);
             drop(shell);
@@ -1855,7 +1865,7 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
         assert_eq!(read.expect("server").len(), 1, "{name}");
         assert_eq!(
             peer.0.lock().expect("peer").starts,
-            usize::from(!unreadable),
+            usize::from(!unreadable && !missing),
             "{name}: the list only"
         );
         let chat = ["user", why, "assistant_text"];

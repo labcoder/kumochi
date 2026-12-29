@@ -7,6 +7,32 @@ use super::*;
 use crate::platform::shell::chat::attach::Seen;
 
 #[test]
+fn the_file_picker_reply_needs_retirement_and_logs_a_loss_without_the_choice() {
+    use kumochi_shell_core::presenter::fixture::logged_at;
+
+    let paths = ["private-picture.png", "private-chart.png"].map(PathBuf::from);
+    let chosen = || Ok(Some(paths.to_vec()));
+    assert!(matches!(file_picker_reply(true, chosen()), FilePicked::Files(p) if p == paths));
+    assert!(matches!(
+        file_picker_reply(true, Ok(None)),
+        FilePicked::Cancelled
+    ));
+    assert!(matches!(
+        file_picker_reply(true, Err("private".into())),
+        FilePicked::Failed
+    ));
+    let log = logged_at(tracing::Level::WARN, || {
+        assert!(matches!(
+            file_picker_reply(false, chosen()),
+            FilePicked::Lost
+        ));
+    });
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("screenshots disabled until restart"));
+    assert!(!log.contains("private"));
+}
+
+#[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
@@ -414,6 +440,151 @@ fn a_sent_press_clears_the_last_refusal() {
     assert_eq!(field.draft.get_untracked(), "");
 }
 
+/// What a box with the screen ticked shows, as its press carries it.
+fn ticked() -> Seen {
+    use kumochi_protocol::message::NoticeRevision;
+    use kumochi_shell_core::presence::typing::ScreenCheck;
+
+    use crate::platform::shell::chat::screen_send::ScreenShown;
+
+    let check = ScreenCheck {
+        target: 1,
+        clears: 2,
+        pair: 3,
+        choice: 4,
+        notice: NoticeRevision::FIRST,
+    };
+    let shown = ScreenShown {
+        offer: Ok(check),
+        included: Some(check),
+        gone: None,
+        refused: false,
+    };
+    Composer {
+        screen: Some(shown),
+        ..Composer::default()
+    }
+    .seen()
+}
+
+/// A press that would go to a cloud model on an open pair.
+fn to_the_cloud() -> kumochi_shell_core::custody::Facts<'static> {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::custody::{Facts, Reader};
+    use kumochi_shell_core::presence::typing::Admission;
+
+    Facts {
+        pair: Some(1),
+        admission: Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[],
+        to: Reader::Cloud(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("luna").expect("a slug"),
+        }),
+    }
+}
+
+/// A press with the screen ticked leaves the mount stamped and aimed, by the counter and the
+/// pointer read the mount was given, whether it is the first press or the one under the line
+/// that says whose the words were. Mutations: route a press as the box posted it; aim only a
+/// first press.
+#[test]
+fn the_mount_aims_a_ticked_press_and_a_ticked_press_under_the_line() {
+    use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
+    use kumochi_shell_core::custody::{Custody, Field, Host, Kind, Pressed, Reader, SlotKey};
+
+    use crate::platform::shell::chat::boxed::BoxTold;
+
+    const AT: PhysicalPoint = PhysicalPoint([7, 9]);
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
+    let header = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(true),
+        row: signal(None),
+        targets: None,
+    };
+    let stamp = state.claim();
+    let (_content, editor) = create_root(|| {
+        let mount = header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+            state.presses(),
+        );
+        let editor = BoxEditor::new(state.editors());
+        editor.connect(ChatMount::composing(
+            Some(&mount),
+            state.editors(),
+            Some(|| 41),
+            || Some((ReleasePointer(AT), DisplayId::new(3))),
+        ));
+        editor
+    });
+    // Words that were for the model on this computer, so the first press shows the line.
+    let mut custody = Custody::default();
+    let parked = custody.spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
+    assert_eq!(parked, None);
+    editor.follow(Some((SlotKey::Kumo, custody.pane())));
+    let mut pressed = Vec::new();
+    let settle = |custody: &mut Custody, pressed: &mut Vec<BoxInput>| {
+        while let Ok(event) = reports.try_recv() {
+            let NativeEvent::Compose(_, compose::Input::Box(input)) = event else {
+                continue;
+            };
+            let write = match input {
+                BoxInput::Enter { editor, slot, pane } => {
+                    let entered = custody.enter(editor, Host(0), Field::Box, slot, pane);
+                    let told = BoxTold::Entered { editor, entered };
+                    assert_eq!(state.editors().told(told), None);
+                    None
+                }
+                BoxInput::Answered { id, answer } => custody.answered(id, answer),
+                input => {
+                    pressed.push(input);
+                    None
+                }
+            };
+            if let Some(write) = write {
+                assert_eq!(state.editors().told(BoxTold::Write(write)), None);
+            }
+        }
+    };
+    settle(&mut custody, &mut pressed);
+    assert_eq!(editor.draft.get_untracked(), "mine");
+
+    let ticked = ticked();
+    let aimed = Some((41, ReleasePointer(AT), DisplayId::new(3)));
+    assert_eq!(ticked.aim_for_tests(), None, "the box reads nothing itself");
+    editor.press(ticked);
+    settle(&mut custody, &mut pressed);
+    let Some(BoxInput::Press { source, seen, .. }) = pressed.pop() else {
+        panic!("the box pressed");
+    };
+    assert_eq!(seen.aim_for_tests(), aimed, "a first press");
+    let Pressed::Reminded(line) = custody.press(source, Kind::Plain, &to_the_cloud()) else {
+        panic!("local words wait under the line");
+    };
+    let told = BoxTold::Remind {
+        editor: source.editor,
+        line,
+        model: "Luna".into(),
+    };
+    assert_eq!(state.editors().told(told), None);
+    editor.press(ticked);
+    settle(&mut custody, &mut pressed);
+    let Some(BoxInput::PressAgain { seen, .. }) = pressed.pop() else {
+        panic!("the box pressed under the line");
+    };
+    assert_eq!(seen.aim_for_tests(), aimed, "a press under the line");
+}
+
 /// The box's route outlives the host content it was made under: an entry made while no visit
 /// shows is answered as stale, the box enters again once the visit begins, and its leave and late
 /// words after the content went still reach the pump with that visit. Mutation: keep the last
@@ -445,7 +616,12 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             state.presses(),
         );
         let editor = BoxEditor::new(state.editors());
-        editor.connect(ChatMount::composing(Some(&mount), state.editors()));
+        editor.connect(ChatMount::composing(
+            Some(&mount),
+            state.editors(),
+            None,
+            || None,
+        ));
         editor
     });
     let pane = Custody::default().pane();
@@ -594,9 +770,6 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     ));
 }
 
-/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
-/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
-/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
 /// A reused panel can take focus before its host is admitted: the button's look has no visit to
 /// go with and is dropped, and the visit that follows mounts nothing and moves no focus. So the
 /// pump reads Screen Recording as that visit starts to show the button, once, without asking.
@@ -628,7 +801,7 @@ fn a_visit_that_starts_after_its_panel_took_focus_reads_screen_recording_once() 
             state.presses(),
         )
     });
-    let post = ChatMount::composing(Some(&mount), state.editors());
+    let post = ChatMount::composing(Some(&mount), state.editors(), None, || None);
     post(compose::Input::Looked);
     assert!(reports.is_empty(), "no visit, so the look goes nowhere");
 
@@ -643,6 +816,9 @@ fn a_visit_that_starts_after_its_panel_took_focus_reads_screen_recording_once() 
     ));
 }
 
+/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
+/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
+/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
 #[test]
 fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     use kumochi_protocol::message::GestureId;
@@ -673,7 +849,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
             state.presses(),
         )
     });
-    let post = ChatMount::composing(Some(&mount), state.editors());
+    let post = ChatMount::composing(Some(&mount), state.editors(), None, || None);
     let stop = compose::StopFor {
         pair: 1,
         hold: Some(held),
@@ -731,11 +907,12 @@ impl<const WINDOW: bool, const FAILED: bool> nsh_core::element::Component
             header.admitted,
             std::array::from_fn(|_| nsh_core::element::element_ref()),
             || {
-                Some(if FAILED {
+                let label = if FAILED {
                     catalog().get(Mood::Failed.word())
                 } else {
                     STATUS.into()
-                })
+                };
+                Some((label, None))
             },
             (|| false, || 0),
             |_, _| {},
@@ -813,7 +990,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 header.navigation,
                 header.admitted,
                 std::array::from_fn(|_| nsh_core::element::element_ref()),
-                || Some(STATUS.into()),
+                || Some((STATUS.into(), None)),
                 (|| true, || 12),
                 |_, _| {},
                 host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
@@ -1103,7 +1280,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             header.navigation,
             header.admitted,
             std::array::from_fn(|_| nsh_core::element::element_ref()),
-            || Some(STATUS.into()),
+            || Some((STATUS.into(), None)),
             (|| false, move || count.get()),
             |_, _| {},
             host_controls(

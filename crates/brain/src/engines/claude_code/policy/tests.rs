@@ -141,6 +141,7 @@ fn each_entry_point_gets_exactly_its_arguments() {
         profile: PathBuf::from(r"C:\Users\someone"),
         appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
         local_appdata: PathBuf::from(r"C:\Users\someone\AppData\Local"),
+        work: PathBuf::from(r"C:\Windows"),
     };
     assert_eq!(
         strings(&args(EntryPoint::Login { user: &user })),
@@ -173,10 +174,10 @@ fn each_entry_point_gets_exactly_its_arguments() {
     );
 }
 
-/// The exact environment a launch gets, with `profile`, `appdata` and `local` as its user's
-/// folders. The Anthropic folder is joined the way the launch joins it, so its separator is the
-/// platform's.
-fn environment(profile: &str, appdata: &str, local: &str) -> Vec<(String, String)> {
+/// The exact environment a launch gets, with `profile`, `appdata`, `local` and `temp` as its
+/// user's folders. The Anthropic folder is joined the way the launch joins it, so its separator
+/// is the platform's.
+fn environment(profile: &str, appdata: &str, local: &str, temp: &str) -> Vec<(String, String)> {
     let anthropic = PathBuf::from(r"C:\k\claude-code\appdata").join("Anthropic");
     let anthropic = anthropic.to_str().expect("ascii");
     let env = vec![
@@ -186,8 +187,8 @@ fn environment(profile: &str, appdata: &str, local: &str) -> Vec<(String, String
         ("HOME", r"C:\k\claude-code\profile"),
         ("APPDATA", appdata),
         ("LOCALAPPDATA", local),
-        ("TEMP", r"C:\k\claude-code\tmp"),
-        ("TMP", r"C:\k\claude-code\tmp"),
+        ("TEMP", temp),
+        ("TMP", temp),
         ("CLAUDE_CODE_TMPDIR", r"C:\k\claude-code\tmp"),
         ("DISABLE_AUTOUPDATER", "1"),
         ("DISABLE_TELEMETRY", "1"),
@@ -195,6 +196,7 @@ fn environment(profile: &str, appdata: &str, local: &str) -> Vec<(String, String
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
         ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1"),
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
         ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
         ("MCP_TOOL_TIMEOUT", "300000"),
         ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
@@ -227,6 +229,7 @@ fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
         r"C:\k\claude-code\profile",
         r"C:\k\claude-code\appdata",
         r"C:\k\claude-code\local",
+        r"C:\k\claude-code\tmp",
     );
     let tools = BTreeSet::new();
     let mcp = PathBuf::from("mcp.json");
@@ -250,13 +253,16 @@ fn sign_in_gets_the_users_own_folders_and_kumochis_config() {
         profile: PathBuf::from(r"C:\Users\someone"),
         appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
         local_appdata: PathBuf::from(r"D:\Local"),
+        work: PathBuf::from(r"C:\Windows"),
     };
+    let temp = user.local_appdata.join("Temp");
     assert_eq!(
         env_of(&EntryPoint::Login { user: &user }),
         environment(
             r"C:\Users\someone",
             r"C:\Users\someone\AppData\Roaming",
             r"D:\Local",
+            temp.to_str().expect("ascii"),
         )
     );
 }
@@ -363,6 +369,6 @@ fn launch_data_debug_prints_counts_only() {
     let printed = format!("{data:?}");
     assert_eq!(
         printed,
-        format!("LaunchData {{ args: {}, env: 22 }}", data.args.len())
+        format!("LaunchData {{ args: {}, env: 23 }}", data.args.len())
     );
 }

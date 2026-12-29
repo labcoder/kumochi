@@ -18,7 +18,8 @@ use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpict
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
 
-use super::super::{Admission, KeysLoss, KeysState, Scenes, Shell};
+use super::super::{Admission, KeysLoss, KeysState, Shell};
+use super::attach::Seen;
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
 
@@ -46,6 +47,8 @@ pub(crate) enum ScreenWhy {
     Window,
     /// The message has an image, or one is being chosen, and carries at most one picture.
     Image,
+    /// As `Image`, for several.
+    Images,
     /// The system's Screen Recording permission read as off.
     Recording,
     /// The keys are lost for want of Input Monitoring, and no screen watch starts without them.
@@ -62,6 +65,7 @@ impl ScreenWhy {
             Self::Setting => Text::TypedScreenSetting,
             Self::Window => Text::TypedScreenWindow,
             Self::Image => Text::TypedScreenImage,
+            Self::Images => Text::TypedScreenImages,
             Self::Recording => Text::TypedScreenRecording,
             Self::Keys => Text::TypedScreenKeys,
             Self::Reopen => Text::TypedScreenReopen,
@@ -78,6 +82,9 @@ pub(crate) struct ScreenShown {
     pub(crate) included: Option<ScreenCheck>,
     /// The screen this conversation's message included was dropped.
     pub(crate) gone: Option<Text>,
+    /// The system refused the last screenshot: the button says so and a press still ticks it,
+    /// since only a send finds out whether one goes now.
+    pub(crate) refused: bool,
 }
 
 /// What a pictured press pointed at. No `Debug`: it carries where the pointer was.
@@ -145,30 +152,6 @@ impl ScreenSend {
 }
 
 impl Model {
-    /// What the box shows of the screen while its settled context offers `offered`.
-    pub(super) fn screen_shown(
-        &self,
-        offered: Option<Result<ScreenCheck, ScreenWhy>>,
-    ) -> Option<ScreenShown> {
-        let slot = self.compose.boxes.custody.box_slot();
-        let image = self.compose.imaged(slot);
-        offered.map(|offer| ScreenShown {
-            offer: offer.and_then(|check| {
-                if image {
-                    Err(ScreenWhy::Image)
-                } else {
-                    Ok(check)
-                }
-            }),
-            included: self.compose.included(),
-            gone: slot
-                .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
-                .then_some(Text::TypedScreenRemoved),
-        })
-    }
-}
-
-impl Model {
     /// The words of a pictured send the person stopped came home: once they are the untouched draft
     /// again its check is back with them and nothing is said, as Esc before the write leaves both.
     /// Words that wait behind Restore, or beside an image or a check ticked elsewhere, lose it and
@@ -196,6 +179,35 @@ impl Model {
 }
 
 impl Shell {
+    /// What `m`'s box shows of the screen while its settled context offers `offered`.
+    pub(super) fn screen_shown(
+        &self,
+        m: &Model,
+        offered: Option<Result<ScreenCheck, ScreenWhy>>,
+    ) -> Option<ScreenShown> {
+        let slot = m.compose.boxes.custody.box_slot();
+        let image = m.compose.imaged(slot);
+        offered.map(|offer| ScreenShown {
+            offer: offer.and_then(|check| {
+                if image {
+                    let several = slot.is_some_and(|slot| m.compose.attached.shown(slot).len() > 1);
+                    Err(if several {
+                        ScreenWhy::Images
+                    } else {
+                        ScreenWhy::Image
+                    })
+                } else {
+                    Ok(check)
+                }
+            }),
+            included: m.compose.included(),
+            gone: slot
+                .is_some_and(|slot| m.compose.screen_gone.contains(&slot))
+                .then_some(Text::TypedScreenRemoved),
+            refused: self.recording_refused(),
+        })
+    }
+
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
         self.typed_offer().map(|offer| ScreenCheck {
@@ -236,8 +248,7 @@ impl Shell {
         // A permission is named only where granting it would help, and only by a read that said
         // off: unread or failed, the worker's own check decides at the send.
         if takes {
-            let recording = self.grants.row(Grant::Screen);
-            if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
+            if self.recording_off() {
                 return Some(Err(ScreenWhy::Recording));
             }
             if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
@@ -260,7 +271,7 @@ impl Shell {
         let check = match input {
             ScreenInput::Include(check) => {
                 let offered = self.screen_offered();
-                let shown = self.chat.0.borrow().screen_shown(offered);
+                let shown = self.screen_shown(&self.chat.0.borrow(), offered);
                 if included.is_some() || shown.is_none_or(|shown| shown.offer != Ok(check)) {
                     return;
                 }
@@ -288,15 +299,13 @@ impl Shell {
         self.chat.0.borrow().compose.covering.is_some()
     }
 
-    /// What a press now points at; none while it can't be read. The stamp comes before the pointer,
-    /// so a slow read can't make an old aim look fresh.
-    pub(super) fn aim(&self) -> Option<Aim> {
-        let Scenes::Drawn(drawings) = &self.scenes else {
-            return None;
-        };
+    /// What `seen`'s press pointed at as its box posted it; none when the press couldn't read it.
+    /// Only the display marker is read here, the one the pump holds as it takes the press: a
+    /// change of displays from when the press was queued has set it, which refuses the send. The
+    /// brain refuses a stamp that is too old.
+    pub(super) fn aim(&self, seen: Seen) -> Option<Aim> {
         let displays = self.display.clone()?;
-        let t_qpc = self.input_count()?;
-        let (pointer, display) = (drawings.pointed)()?;
+        let (t_qpc, pointer, display) = seen.aim?;
         Some(Aim {
             displays,
             t_qpc,

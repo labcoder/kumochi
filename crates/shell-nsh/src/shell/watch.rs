@@ -123,7 +123,11 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.blocks_capture() {
+        if self.page != Page::Hidden
+            || self.tray.blocks_capture()
+            || self.pulls.blocks_capture()
+            || self.picking_image()
+        {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()

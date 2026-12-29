@@ -147,6 +147,7 @@ impl Capturer for Pattern {
         _: u32,
         excluded: u64,
         deadline: Deadline,
+        _: &std::sync::Arc<crate::screen::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if excluded == 0 {
@@ -640,6 +641,7 @@ impl Capturer for Wgc {
         _: u32,
         excluded: u64,
         deadline: Deadline,
+        _: &std::sync::Arc<crate::screen::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         frame.fill(|frame| {

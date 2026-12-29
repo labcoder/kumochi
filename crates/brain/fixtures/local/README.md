@@ -1,5 +1,8 @@
 # Local Chat Completions fixtures
 
+- `synthetic-ollama-pull.ndjson` is hand-written after Ollama's pull API, with the Light model's
+  layer sizes, invented progress and omitted cached layers. It isn't a recording.
+
 - `synthetic-llama-server-text.sse` is written by hand in the shape llama-server documents.
   It's not a recording.
 - `synthetic-documented-tool-call.sse` is written by hand after LM Studio's streamed tool-call

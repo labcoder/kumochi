@@ -66,7 +66,7 @@ impl ConnectCut {
 }
 
 /// Runs `work` under the connect control: the earliest deadline of every enclosing scope, the
-/// download's cancel and the enclosing cuts. Only the macOS TLS boundary reads it today.
+/// download's cancel and the enclosing cuts.
 pub(crate) fn connect_scope<T>(
     by: Instant,
     cancel: Option<&watch::Receiver<bool>>,
@@ -184,10 +184,10 @@ impl Control {
 }
 
 #[cfg_attr(
-    not(any(test, target_os = "macos")),
+    not(any(test, windows, target_os = "macos")),
     expect(
         dead_code,
-        reason = "only the macOS TLS boundary reads the connect control"
+        reason = "only the native TLS boundary reads the connect control"
     )
 )]
 impl Control {
@@ -204,7 +204,11 @@ impl Control {
         connect_cap: std::time::Duration,
     ) -> std::time::Instant {
         let cap = std::time::Instant::now() + connect_cap;
-        self.by.map_or(cap, |by| by.min(cap))
+        if cfg!(windows) {
+            self.by.unwrap_or(cap)
+        } else {
+            self.by.map_or(cap, |by| by.min(cap))
+        }
     }
 
     pub(in crate::platform) fn cancelled(&self) -> bool {

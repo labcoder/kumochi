@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{DockPosition, GestureId, PartState, VoiceView};
+use kumochi_protocol::message::{DockPosition, GestureId, MicrophoneId, PartState, VoiceView};
 use kumochi_shell_core::input::hold::{Fence, Intent};
 use kumochi_shell_core::input::{Edge, Event, Key, NativeKeys};
 use kumochi_shell_core::link::LinkEvent;
@@ -13,19 +13,24 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Mode, Running,
 };
+use kumochi_shell_core::settings::{MicrophoneAccess, MicrophoneDevice};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
+use nsh_core::desktop::WindowState;
+use nsh_core::element::{Component, Environment, IntoElement, NoEvent, Root, Scope, signal};
+use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
 use super::super::capture_tests::connected;
 use super::super::erase_tests::microphone_check_ticket;
 use super::super::hold::Start;
+use super::super::hold::tests::{asked, saved};
 use super::super::tests::settings_at;
-use super::super::voice_settings::Observation;
+use super::super::voice_settings::{Observation, Work};
 use super::super::{HoldKey, NativeEvent, Next, Owed, Page, Shell};
 use super::{CheckEvent, CheckView};
 use crate::platform::check_source::CheckAsk;
-use crate::platform::erase::Press;
-use crate::platform::settings_view::VoicePress;
+use crate::platform::erase::{Press, Screen};
+use crate::platform::settings_view::{self, VoicePress};
 use crate::platform::welcome_view::WelcomeInput;
 
 /// A connected shell on Welcome's Voice step, its microphone available.
@@ -292,6 +297,189 @@ fn a_dropped_check_still_retires_its_gate() {
     }
 }
 
+/// Mutation: start the check without the saved choice.
+#[test]
+fn the_check_opens_the_saved_microphone() {
+    for microphone in [None, Some("usb")] {
+        let now = Instant::now();
+        let mut shell = welcome_voice(now);
+        let mut settings = saved(microphone);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!("the fixture sends settings")
+        };
+        view.onboarded = false;
+        shell.apply(settings);
+        let (start, asked) = asked();
+        shell.check.start = Some(start);
+        press(&mut shell, VoicePress::CheckMicrophone, now);
+        let opened = asked.try_recv().expect("the microphone started");
+        assert_eq!(opened.as_ref().map(MicrophoneId::as_str), microphone);
+    }
+}
+
+/// Welcome's Voice page over a live shell: the shell's screens go in, the row's presses come back,
+/// and each list it asks for is answered with `devices`.
+struct Row {
+    core: Core<ApproxTextEngine>,
+    screens: async_channel::Sender<Screen>,
+    presses: async_channel::Receiver<VoicePress>,
+    items: Vec<MountItem>,
+    devices: &'static [&'static str],
+    reads: usize,
+}
+
+impl Row {
+    fn mount(shell: &mut Shell, devices: &'static [&'static str]) -> Self {
+        shell.erase_screen();
+        let (screens, shown) = async_channel::unbounded();
+        let (press, presses) = async_channel::unbounded();
+        PAGE.set(Some((shell.screen.clone(), shown, press)));
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(660.0)));
+        let mut focused = WindowState::default();
+        focused.visible = true;
+        focused.focused = true;
+        core.set_environment(Environment {
+            window_state: Some(focused),
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<VoicePage>(|| ()));
+        let items = core.commit().expect("the page mounted").items;
+        Self {
+            core,
+            screens,
+            presses,
+            items,
+            devices,
+            reads: 0,
+        }
+    }
+
+    /// Runs the page and the shell until neither asks for more: the saved row's line.
+    fn settle(&mut self, shell: &mut Shell, now: Instant) -> Text {
+        loop {
+            shell.erase_screen();
+            self.screens.try_send(shell.screen.clone()).expect("open");
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().into_iter().flat_map(|batch| batch.items));
+            while let Ok(voice) = self.presses.try_recv() {
+                press(shell, voice, now);
+            }
+            let ticket = shell.owed.iter().find_map(|owed| match owed {
+                Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(*ticket),
+                _ => None,
+            });
+            let Some(ticket) = ticket else { break };
+            shell
+                .owed
+                .retain(|owed| !matches!(owed, Owed::Next(Next::Microphone(_))));
+            self.reads += 1;
+            shell.microphone_observed(ticket, listed(self.devices));
+        }
+        let line = self.items.iter().rev().find_map(|item| match item {
+            MountItem::Text { text, .. } => [HEARD, GONE]
+                .into_iter()
+                .find(|line| text.text == crate::words::catalog().get(*line)),
+            _ => None,
+        });
+        line.expect("the row has a line")
+    }
+}
+
+const HEARD: Text = Text::VoiceMicrophoneHelp;
+const GONE: Text = Text::VoiceMicrophoneSelectedUnavailable;
+
+type Wires = (
+    Screen,
+    async_channel::Receiver<Screen>,
+    async_channel::Sender<VoicePress>,
+);
+
+thread_local! {
+    static PAGE: Cell<Option<Wires>> = const { Cell::new(None) };
+}
+
+struct VoicePage;
+
+impl Component for VoicePage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (first, shown, pressed) = PAGE.take().expect("a page");
+        let screen = signal(first);
+        nsh_core::element::spawn(async move {
+            while let Ok(next) = shown.recv().await {
+                screen.set(next);
+            }
+        });
+        settings_view::welcome_voice(
+            screen,
+            || true,
+            move |press| pressed.try_send(press).expect("open"),
+        )
+    }
+}
+
+fn listed(devices: &[&str]) -> Observation {
+    let device = |id: &&str| MicrophoneDevice {
+        id: MicrophoneId::new(id).expect("a valid id"),
+        name: (*id).to_owned(),
+    };
+    Observation::Available {
+        devices: devices.iter().map(device).collect(),
+        access: MicrophoneAccess::Allowed,
+    }
+}
+
+/// With the Voice page open, a check brings the row's line up to date as the saved microphone
+/// starts to open and again when that fails, both ways; the system default reads no list.
+/// Mutations: ask at neither moment, or at one; ask whatever the choice.
+#[test]
+fn a_check_brings_the_saved_microphone_s_line_up_to_date() {
+    let (with, without): (&[&str], &[&str]) = (&["built-in", "usb"], &["built-in"]);
+    let choose = |shell: &mut Shell, microphone| {
+        let mut settings = saved(microphone);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!("the fixture sends settings")
+        };
+        view.onboarded = false;
+        shell.apply(settings);
+    };
+    for (before, was, after, is) in [(with, HEARD, without, GONE), (without, GONE, with, HEARD)] {
+        let now = Instant::now();
+        let mut shell = welcome_voice(now);
+        choose(&mut shell, Some("usb"));
+        let mut row = Row::mount(&mut shell, before);
+        assert_eq!(row.settle(&mut shell, now), was);
+
+        row.devices = after;
+        assert_eq!(row.settle(&mut shell, now), was, "nothing watches");
+        shell.check.start = Some(scripted());
+        press(&mut shell, VoicePress::CheckMicrophone, now);
+        assert_eq!(row.settle(&mut shell, now), is, "as it opens");
+
+        row.devices = before;
+        let gesture = shell.check.check.gesture().expect("the check opens");
+        shell.native(NativeEvent::Check(CheckEvent::Running(gesture, None)), now);
+        assert_eq!(row.settle(&mut shell, now), was, "as it fails");
+    }
+
+    let now = Instant::now();
+    let mut shell = welcome_voice(now);
+    choose(&mut shell, None);
+    let mut row = Row::mount(&mut shell, with);
+    row.settle(&mut shell, now);
+    assert_eq!(row.reads, 1, "as the page opens");
+    shell.check.start = Some(scripted());
+    press(&mut shell, VoicePress::CheckMicrophone, now);
+    row.settle(&mut shell, now);
+    let gesture = shell.check.check.gesture().expect("the check opens");
+    shell.native(NativeEvent::Check(CheckEvent::Running(gesture, None)), now);
+    row.settle(&mut shell, now);
+    assert_eq!(row.reads, 1, "the system default asks for none");
+}
+
 /// Opening the check stops the sample, so Kumo's light never follows Kumo's own voice, and
 /// playing the sample ends the check. Mutations: skip either line.
 #[test]
@@ -357,6 +545,7 @@ fn a_chord_during_the_check_leaves_it_listening() {
     };
     let key = HoldKey::Recognized {
         gesture: chord_id,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,

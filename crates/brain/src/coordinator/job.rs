@@ -1,10 +1,10 @@
 //! The background job slot: one model request at a time outside any run, which a run ending
 //! `Done` starts and any new run cancels (docs/development/engines.md, "Background jobs").
 //!
-//! A task's run starts a title job, and when that ends on its own a compaction job for the same
-//! thread; Kumo's run starts compaction only. A job reads like a build: on the page reader,
-//! after every op sent before it, with its own exposure to deletes, so a delete of what it read
-//! voids it. It asks to send under its own [`SendKey::Job`], so a delete of what it read is held
+//! On eligible connections, a task's run starts a title job, and when that ends on its own a
+//! compaction job for the same thread; Kumo's run starts compaction only. A job reads like a build:
+//! on the page reader after every op sent before it, with its own exposure to deletes, so a delete
+//! of what it read voids it. It asks to send under its own [`SendKey::Job`], so that delete is held
 //! while its body goes out, and its write is conditional on the deletion generation it read. It
 //! answers only while the run's exact sign-in is ready. For `ChatGPT`, sign-out cancels the job
 //! before anything else. A job never resumes or retries on its own.
@@ -12,7 +12,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use kumochi_protocol::message::{ConnectionKind, Effort, EventId, RunId, ThreadId, ThreadTitle};
+use kumochi_protocol::message::{
+    ConnectionKind, Effort, EventId, ModelSlug, RunId, ThreadId, ThreadTitle,
+};
 
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, SendKey, Stale, StoreOp, SummaryText, Unbuilt};
@@ -50,8 +52,9 @@ pub struct ReadJob {
     /// The names and default model now; the runtime fills it in, and the read takes the
     /// thread's own model choice into it.
     pub(crate) snapshot: Option<RunSnapshot>,
-    /// The uncovered backlog, in estimated tokens, that compaction waits for; the runtime
-    /// fills it in.
+    /// Models whose protected drawing history counts toward replay on the job's route.
+    pub(crate) picture_models: Vec<(Route, Vec<ModelSlug>)>,
+    /// Extra history in estimated tokens, filled by the runtime.
     pub(crate) compact_at: u64,
 }
 
@@ -61,6 +64,7 @@ impl PartialEq for ReadJob {
             && self.kind == other.kind
             && self.origin == other.origin
             && self.snapshot == other.snapshot
+            && self.picture_models == other.picture_models
             && self.compact_at == other.compact_at
     }
 }
@@ -105,7 +109,7 @@ impl fmt::Debug for JobOutput {
 /// The job in the slot.
 #[derive(Debug)]
 pub(super) struct Job {
-    control: crate::recall::control::CancelOnDrop,
+    _cancel_read: crate::recall::control::CancelOnDrop,
     pub(super) key: JobKey,
     kind: JobKind,
     /// The run whose end started it.
@@ -164,18 +168,11 @@ impl Coordinator {
         &mut self,
         key: SendKey,
     ) -> Option<crate::recall::control::Control> {
-        match key {
-            SendKey::Build(key) => self
-                .current_claude_build(key)
-                .map(|build| build.control.0.clone()),
-            SendKey::Job(key) => {
-                let job = self.job.as_ref()?;
-                (job.key == key
-                    && matches!(job.stage, Stage::Sending { .. })
-                    && job.route.kind == ConnectionKind::ClaudeCode)
-                    .then(|| job.control.0.clone())
-            }
-        }
+        let SendKey::Build(key) = key else {
+            return None;
+        };
+        self.current_claude_build(key)
+            .map(|build| build.control.0.clone())
     }
 
     pub(super) fn key_job_route(
@@ -189,6 +186,16 @@ impl Coordinator {
         };
         (job.key == key && job.run == request.run && key.thread == request.thread)
             .then_some((job.route, effort))
+    }
+
+    pub(crate) fn seed_job(&self, read: &mut ReadJob, mut snapshot: RunSnapshot) {
+        if let Some(job) = self.job.as_ref().filter(|job| job.key == read.key) {
+            snapshot.connection = job.route.tag;
+            if read.kind == JobKind::Compact {
+                read.picture_models = self.picture_models();
+            }
+        }
+        read.snapshot = Some(snapshot);
     }
 
     /// `run` in `thread` ended `Done` on `route`: a task's title job starts, or Kumo's compaction.
@@ -210,9 +217,9 @@ impl Coordinator {
         self.start_job(kind, thread, run, route, effects);
     }
 
-    /// Starts `kind` for `thread` on `route` in the slot, unless a run is current, that exact route can't
-    /// answer (for `ChatGPT`, no account is signed in) or sends failed closed. Its read stops it
-    /// when there's nothing to do.
+    /// Starts `kind` for `thread` on a route that allows background jobs, unless a run is current,
+    /// that exact route can't answer or sends failed closed. Its read stops it when there's nothing
+    /// to do.
     fn start_job(
         &mut self,
         kind: JobKind,
@@ -224,7 +231,10 @@ impl Coordinator {
         if self.current.occupied()
             || self.transport_failed
             || (route.kind == ConnectionKind::ChatGpt && self.account.is_none())
-            || route.kind == ConnectionKind::LocalChat
+            || matches!(
+                route.kind,
+                ConnectionKind::ClaudeCode | ConnectionKind::LocalChat
+            )
             || self.refusal(route).is_some()
         {
             return;
@@ -239,7 +249,7 @@ impl Coordinator {
             std::time::Instant::now() + self.tuning.wall_clock,
         );
         self.job = Some(Job {
-            control: crate::recall::control::CancelOnDrop(control.clone()),
+            _cancel_read: crate::recall::control::CancelOnDrop(control.clone()),
             key,
             kind,
             run,
@@ -253,6 +263,7 @@ impl Coordinator {
             kind,
             origin: origin(thread, self.main_thread),
             snapshot: None,
+            picture_models: Vec::new(),
             compact_at: COMPACT_AT,
         })));
     }
@@ -274,11 +285,12 @@ impl Coordinator {
         }
     }
 
-    /// Empties the slot; the runtime drops the job's request, whose lease settles on its own.
-    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(job) = self.job.take() {
-            effects.push(Effect::CancelJob(job.key));
-        }
+    /// Empties the slot, returning the thread whose summary was cancelled, if any.
+    /// The runtime drops the job's request, whose lease settles on its own.
+    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) -> Option<ThreadId> {
+        let job = self.job.take()?;
+        effects.push(Effect::CancelJob(job.key));
+        (job.kind == JobKind::Compact).then_some(job.key.thread)
     }
 
     /// Empties the slot if its job answers on `kind`.
@@ -394,7 +406,7 @@ impl Coordinator {
             });
         match sources {
             Some(sources) if !self.transport_failed => {
-                self.grant(SendKey::Job(key), sources, hold, None, effects);
+                self.grant(SendKey::Job(key), sources, hold, None, 0, effects);
             }
             _ => {
                 effects.push(Effect::Rebuild(SendKey::Job(key)));

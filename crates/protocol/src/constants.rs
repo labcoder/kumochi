@@ -22,6 +22,12 @@ pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
 /// Where Kumochi's user guide is published.
 pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
 
+/// Whether About offers a report draft and Chat offers one after a crash.
+pub const REPORTS_ENABLED: bool = true;
+
+/// The only recipient of an About problem report draft.
+pub const SUPPORT_ADDRESS: &str = "support@kumochi.ai";
+
 /// The user guide's page on starting a fresh profile when one is too old to erase.
 pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-a-profile-is-too-old-to-erase";
 
@@ -130,12 +136,45 @@ pub struct ProductIdentity {
     pub seal_container: &'static str,
     /// The SVG drawing worker's `AppContainer` profile.
     pub svg_container: &'static str,
+    /// The Ed25519 keys whose signature makes an update answer this edition's
+    /// ([`crate::update`]); either one does, so a lost key strands no copy.
+    pub update_keys: &'static [crate::update::PublicKey],
+}
+
+/// Where a copy that updates itself asks for a newer version, and where it may go from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateSource {
+    /// The one address every copy fetches the signed answer from.
+    pub answer: &'static str,
+    /// The page where a person gets the latest version themselves.
+    pub page: &'static str,
+    /// The only hosts the answer, a file it names and every redirect on the way may be on.
+    pub hosts: &'static [&'static str],
+}
+
+/// Who updates this copy, fixed when it is built: itself, from this source, or with `None`
+/// not Kumochi. A copy with `None` holds no check, no download, no switch and no address.
+/// Pending (OSC-785): until the address is settled that is every copy.
+pub const UPDATE_SOURCE: Option<UpdateSource> = None;
+
+/// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
+/// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
+const REHEARSAL_UPDATE_KEYS: [crate::update::PublicKey; 2] = [
+    update_key(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+    update_key(b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+];
+
+const fn update_key(hex: &[u8]) -> crate::update::PublicKey {
+    match crate::update::unhex(hex) {
+        Some(key) => key,
+        None => panic!("an update key is 64 lowercase hex digits"),
+    }
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
-/// and its `AppContainer` prefix, so each edition spells its name once.
+/// and its `AppContainer` prefix, so each edition spells its name once, and gives it its update keys.
 macro_rules! identity {
-    ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
+    ($name:literal, $prefix:literal, $app_id:literal, $container:literal, $keys:expr) => {
         ProductIdentity {
             display_name: $name,
             data_dir: $name,
@@ -148,20 +187,23 @@ macro_rules! identity {
             voice_container: concat!($container, ".Voice"),
             seal_container: concat!($container, ".Seal"),
             svg_container: concat!($container, ".Svg"),
+            update_keys: $keys,
         }
     };
 }
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi");
+    /// Its update keys are pending (OSC-785): until they're here, no answer is Kumochi's.
+    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi", &[]);
 
     /// Isolated development namespaces.
     pub const DEV: Self = identity!(
         "Kumochi Dev",
         "kumochi-dev",
         "ai.kumochi.dev.shell",
-        "KumochiDev"
+        "KumochiDev",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// The gate tools' own namespaces (OSC-680), so a gate run never touches either real identity.
@@ -171,7 +213,8 @@ impl ProductIdentity {
         "Kumochi Gate",
         "kumochi-gate",
         "ai.kumochi.gate.shell",
-        "KumochiGate"
+        "KumochiGate",
+        &REHEARSAL_UPDATE_KEYS
     );
 
     /// Names used by the running app, unchanged from the profile-dependent aliases.
@@ -190,21 +233,56 @@ const _: () = {
     }
     if cfg!(feature = "mac-bundle-release") {
         require_bundle_identity(ProductIdentity::RELEASE);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(
+            ProductIdentity::ACTIVE.mac_speech() == cfg!(feature = "mac-speech-libraries"),
+            "macOS beta speech libraries do not match speech admission"
+        );
     }
 };
 
 const fn require_bundle_identity(expected: ProductIdentity) {
-    let expected = expected.object_prefix.as_bytes();
-    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
-    let mut matched = 0;
-    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
-    {
-        matched += 1;
-    }
     assert!(
-        matched == expected.len() && matched == active.len(),
+        ProductIdentity::ACTIVE.is(expected),
         "macOS bundle edition does not match the compiled product identity"
     );
+}
+
+impl ProductIdentity {
+    /// Whether this is the edition `other`, for constants: each edition has its own prefix.
+    const fn is(self, other: Self) -> bool {
+        let (own, other) = (
+            self.object_prefix.as_bytes(),
+            other.object_prefix.as_bytes(),
+        );
+        let mut matched = 0;
+        while matched < own.len() && matched < other.len() && own[matched] == other[matched] {
+            matched += 1;
+        }
+        matched == own.len() && matched == other.len()
+    }
+
+    /// Whether a Mac build of this edition may run the speech workers. On arm64 only: Dev in a
+    /// debug build, and a bundle only with the speech libraries in it (`mac-speech-libraries`);
+    /// Release only as its bundle made with them, never an ordinary optimized build. Gate never.
+    /// A plain Cargo build starts no brain, so only tests ask it there. This is the one rule: the
+    /// brain starts the workers by it and the shell offers speech input by it. Each then leaves
+    /// out its own builds without them, by its own features (first light, the brain's fixtures),
+    /// and the brain also needs macOS 14.
+    #[must_use]
+    pub const fn mac_speech(self) -> bool {
+        let libraries = cfg!(feature = "mac-speech-libraries");
+        let bundle = cfg!(any(
+            feature = "mac-bundle-dev",
+            feature = "mac-bundle-release"
+        ));
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && if self.is(Self::DEV) {
+                cfg!(debug_assertions) && (libraries || !bundle)
+            } else {
+                self.is(Self::RELEASE) && cfg!(feature = "mac-bundle-release") && libraries
+            }
+    }
 }
 
 /// An edition's macOS bundle identifiers and group names.
@@ -270,10 +348,9 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 /// compile time, so it never builds into a Dev or release product.
 pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
-/// Whether a typed Anthropic key is checked before it is saved (OSC-1755). Off until its
-/// activation, which lands after the `NativeShell` cut-over. Each side reads it once and passes it
-/// on as a value, so tests cover both states.
-pub const VERIFIED_KEY_ENTRY: bool = false;
+/// Check an entered Anthropic key before saving it. Each side reads this once and passes
+/// it on as a value so tests cover both modes.
+pub const VERIFIED_KEY_ENTRY: bool = true;
 
 /// A one-shot Windows test pair, never an ordinary Gate tool or a shipping build.
 pub const SCOPED_GATE: bool = cfg!(feature = "scoped-gate");
@@ -398,8 +475,9 @@ pub const SESSION_READY: u8 = b'R';
 /// refusal the shell backs off from, not a crash.
 pub const BRAIN_EXIT_BUSY: u8 = 75;
 
-/// A parent-bound brain's exit code when custody refused this edition's data folder, a folder
-/// above it or its lock as not this user's private folder: the shell says so and ends.
+/// A brain's exit code when this edition's data folder, a folder above it or its lock isn't
+/// trusted: custody's refusal for a parent-bound brain, the start gate's folder chain for a
+/// detached one. The shell says so.
 pub const BRAIN_EXIT_FOLDER_UNTRUSTED: u8 = 78;
 
 /// A parent-bound brain found a missing or empty store whose old copy may remain after a purge.
@@ -467,6 +545,73 @@ pub const SVG_WORKER_ARG: &str = "--svg-worker";
 /// The brain's argument that deletes this edition's worker containers and exits, for the
 /// uninstaller: they are outside the folder it removes.
 pub const FORGET_CONTAINERS_ARG: &str = "--forget-containers";
+
+/// The brain's argument that removes the profile's connections and exits, for the uninstaller. One
+/// more says what becomes of the rest: [`UNINSTALL_KEEP`] or [`UNINSTALL_DELETE`].
+pub const UNINSTALL_ARG: &str = "--uninstall";
+/// Keeps settings, chats, tasks, logs and voice models.
+pub const UNINSTALL_KEEP: &str = "keep";
+/// Deletes them too.
+pub const UNINSTALL_DELETE: &str = "delete";
+
+/// [`UNINSTALL_ARG`]'s exit code when Kumochi is open, so nothing was removed.
+pub const UNINSTALL_OPEN: i32 = 3;
+/// [`UNINSTALL_ARG`]'s exit code when it knows what's left, plus the bits below and `1 << n` for each
+/// thing it should have removed, the nth of `message::Category::ALL`. No other start of a brain ends
+/// above 255, so an older one, which takes the argument for a normal start and can end with 0, is
+/// never taken for done. Any other code means it couldn't tell.
+pub const UNINSTALL_DONE: i32 = 0x400;
+/// Connections this profile has no record of are left.
+pub const UNINSTALL_OTHERS: i32 = 0x80;
+/// An erase that began earlier is still owed, and the next start finishes it.
+pub const UNINSTALL_OWED: i32 = 0x100;
+
+/// The folder in the profile's data that holds a newer version until it is installed: each
+/// download in a folder named by its SHA-256, under [`UPDATE_SETUP`] or [`UPDATE_ARCHIVE`].
+pub const UPDATE_FOLDER: &str = "updates";
+/// The name Windows' download is kept under: the installer.
+pub const UPDATE_SETUP: &str = "Setup.exe";
+/// The name the Mac's download is kept under: the zipped app.
+pub const UPDATE_ARCHIVE: &str = "app.zip";
+
+/// The file in [`UPDATE_FOLDER`] that stays open, shared with no one, from the moment an install
+/// is decided until the installer has ended. A start that finds it held ends at once.
+pub const UPDATE_LOCK: &str = "install.lock";
+
+/// How long a starting shell waits for the brain's install before it ends that brain and goes on
+/// [guess]: checking the file takes a second or two, and a start is waiting.
+pub const UPDATE_INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many times the installer is started for one download: About says "the next time" after
+/// the first and "the next version" after the second, so this isn't a tuning key.
+pub const UPDATE_INSTALL_TRIES: u8 = 2;
+
+/// The brain's argument that installs the newer version this profile holds and exits, for the
+/// shell's start, before any brain runs. With [`UPDATE_INSTALL_NOW`] after it the person pressed
+/// Restart to update, so the switch isn't asked. After an install that stopped halfway a newer
+/// shell asks an older brain, so neither word nor [`UPDATE_INSTALLING`] ever changes.
+pub const UPDATE_INSTALL_ARG: &str = "--install-update";
+/// The person chose this install.
+pub const UPDATE_INSTALL_NOW: &str = "now";
+/// [`UPDATE_INSTALL_ARG`]'s exit code once the installer runs: the shell that asked ends at once,
+/// so both programs can be replaced. Any other code means nothing was started.
+pub const UPDATE_INSTALLING: u8 = 81;
+/// Setup's flag, after `/S`, for an update Kumochi started itself: it waits for both programs
+/// to end, and opens Kumochi again whatever happened.
+pub const SETUP_UPDATE_FLAG: &str = "/UPDATE";
+/// The shell's flag at the start that follows Restart to update: its first act installs
+/// whatever the switch says.
+pub const SHELL_UPDATE_NOW: &str = "--update-now";
+/// The shell's flag at the start Setup makes once an update ended, well or badly: this start
+/// installs nothing, so a version that couldn't be installed is tried at a later start and not
+/// in a loop. A later version's Setup gives it to this shell, so its name never changes.
+pub const SHELL_AFTER_UPDATE: &str = "--after-update";
+/// The one argument Setup gives each staged program before it replaces an installed one. The
+/// program answers with [`CHECK_OK`] and does nothing else; a program that can't load on this
+/// computer, or a brain that can't open this profile, answers otherwise or not at all.
+pub const CHECK_ARG: &str = "--check";
+/// [`CHECK_ARG`]'s exit code: this program runs here.
+pub const CHECK_OK: u8 = 82;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
@@ -702,15 +847,14 @@ pub const OLDEST_OLLAMA: &str = "0.18.0";
 /// together (OSC-1105).
 pub const TYPED_SCREEN: bool = true;
 
-/// Whether a typed send may carry an image the user attached. The shell offers one only where it
-/// can also cap the sealing worker's memory, Windows today. Off, it offers no picture button and
+/// Whether a typed send may carry an image the user attached. The shell offers one only where
+/// it supports a contained sealing worker. Off, it offers no picture button and
 /// the brain refuses every attached turn in order, holding none of its upload; both sides flip
 /// together (OSC-857).
 pub const ATTACH_IMAGES: bool = true;
 
 /// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
-/// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
-/// diagrams stay code there either way.
+/// stays its code block and no drawing worker starts. A worker that can't start leaves code too.
 pub const DIAGRAM_PICTURES: bool = true;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is

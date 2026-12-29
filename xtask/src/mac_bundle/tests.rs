@@ -70,6 +70,22 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
 }
 
 #[test]
+fn beta_preparation_requires_speech_and_both_public_update_keys() {
+    let speech = Some(SPEECH_LIBRARIES);
+    assert!(beta_speech(None, 2).is_err());
+    assert!(beta_speech(speech, 0).is_err());
+    assert!(beta_speech(speech, 1).is_err());
+    assert_eq!(beta_speech(speech, 2).unwrap(), SPEECH_LIBRARIES);
+}
+
+#[test]
+fn beta_preparation_does_not_accept_signing_options() {
+    let args = ["--prepare-beta", "--identity", SHA1].map(str::to_owned);
+    let error = run(args.into_iter()).unwrap_err();
+    assert_eq!(error.to_string(), "--prepare-beta takes no other options");
+}
+
+#[test]
 fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
     let lower = SHA1.to_ascii_lowercase();
     let full = [
@@ -276,7 +292,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
         ..role(BRAIN, BRAIN_EXE)
     };
     let shell = role("ai.kumochi.dev.shell", SHELL_EXE);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = env!("CARGO_PKG_VERSION").split(['-', '+']).next().unwrap();
     let base = |id: &str, exe: &str| {
         json!({
             "CFBundleIdentifier": id,
@@ -284,6 +300,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
             "CFBundlePackageType": "APPL",
             "CFBundleVersion": "1765920000",
             "CFBundleShortVersionString": version,
+            "LSMinimumSystemVersion": "14.0",
         })
     };
     let mut background = base(BRAIN, "kumochid");
@@ -356,20 +373,12 @@ fn only_each_workspace_binary_artifact_is_taken() {
         .to_string()
     };
     let (shell_id, brain_id) = (here("kumochi-shell-nsh"), here("kumochi-brain"));
-    let shell = artifact(
-        "compiler-artifact",
-        &shell_id,
-        "kumochi-nsh",
-        "bin",
-        "/t/kumochi-nsh",
-    );
-    let brain = artifact(
-        "compiler-artifact",
-        &brain_id,
-        "kumochid",
-        "bin",
-        "/t/kumochid",
-    );
+    let binary = |id: &str, name: &str| {
+        artifact("compiler-artifact", id, name, "bin", &format!("/t/{name}"))
+    };
+    let shell = binary(&shell_id, "kumochi-nsh");
+    let brain = binary(&brain_id, "kumochid");
+    let picture = binary(&brain_id, "kumochi-picture");
     let lines = |extra: &[String]| {
         [
             &[shell.clone(), "not json".to_owned(), brain.clone()][..],
@@ -378,12 +387,21 @@ fn only_each_workspace_binary_artifact_is_taken() {
         .concat()
         .join("\n")
     };
-    let taken = |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Mode::Dev);
+    assert!(artifacts(lines(&[]).as_bytes(), &members, Mode::Dev).is_err());
+    let taken = |extra: &[String]| {
+        let extra = [std::slice::from_ref(&picture), extra].concat();
+        artifacts(lines(&extra).as_bytes(), &members, Mode::Dev)
+    };
+    assert!(taken(std::slice::from_ref(&picture)).is_err());
     assert_eq!(
-        taken(&[]).expect("both"),
+        taken(&[]).expect("all three"),
         [
             ("kumochi".to_owned(), PathBuf::from("/t/kumochi-nsh")),
             ("kumochid".to_owned(), PathBuf::from("/t/kumochid")),
+            (
+                "kumochi-picture".to_owned(),
+                PathBuf::from("/t/kumochi-picture")
+            ),
         ]
     );
     for decoy in [
@@ -451,27 +469,38 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
         })
     };
     for (mode, debug) in [(Mode::Dev, true), (Mode::Beta, false)] {
-        let picked = |shell, brain| {
+        let picked = |shell, brain, picture| {
             let shell = artifact("kumochi-shell-nsh", "kumochi-nsh", shell);
             let brain = artifact("kumochi-brain", "kumochid", brain);
-            artifacts(format!("{shell}\n{brain}").as_bytes(), &members, mode)
+            let picture = artifact("kumochi-brain", PICTURE_EXE, picture);
+            artifacts(
+                format!("{shell}\n{brain}\n{picture}").as_bytes(),
+                &members,
+                mode,
+            )
         };
+        let expected = vec![
+            (SHELL_EXE.to_owned(), PathBuf::from("/t/kumochi-nsh")),
+            (BRAIN_EXE.to_owned(), PathBuf::from("/t/kumochid")),
+            (PICTURE_EXE.to_owned(), PathBuf::from("/t/kumochi-picture")),
+        ];
+        let shell = artifact(SHELL_PACKAGE, NSH_BIN, Some(debug));
+        let brain = artifact(BRAIN_PACKAGE, BRAIN_EXE, Some(debug));
+        assert!(artifacts(format!("{shell}\n{brain}").as_bytes(), &members, mode).is_err());
         assert_eq!(
-            picked(Some(debug), Some(debug)).expect("matching pair"),
-            [
-                (SHELL_EXE.to_owned(), PathBuf::from("/t/kumochi-nsh")),
-                (BRAIN_EXE.to_owned(), PathBuf::from("/t/kumochid")),
-            ]
+            picked(Some(debug), Some(debug), Some(debug)).expect("matching edition"),
+            expected
         );
         for wrong in [None, Some(!debug)] {
+            assert!(picked(Some(debug), Some(debug), wrong).is_err());
             assert_eq!(
-                picked(Some(debug), wrong)
+                picked(Some(debug), wrong, Some(debug))
                     .expect_err("refuse the helper")
                     .to_string(),
                 "Cargo didn't build kumochid for the signing mode's edition"
             );
             assert_eq!(
-                picked(wrong, Some(debug))
+                picked(wrong, Some(debug), Some(debug))
                     .expect_err("refuse the shell")
                     .to_string(),
                 "Cargo didn't build kumochi-nsh for the signing mode's edition"
@@ -481,11 +510,23 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
 }
 
 #[test]
+fn installed_size_counts_nested_files_but_refuses_links() {
+    let app = crate::scratch::dir("installed-app");
+    let nested = app.join("Contents/Helpers");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(app.join("shell"), b"123").unwrap();
+    std::fs::write(nested.join("brain"), b"4567").unwrap();
+    assert_eq!(installed_bytes(&app).unwrap(), 7);
+    std::os::unix::fs::symlink(app.path(), nested.join("again")).unwrap();
+    assert!(installed_bytes(&app).is_err());
+}
+
+#[test]
 fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
     let target = crate::scratch::dir("mac-bundle-protocol-edition");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let check = |mode: Mode, debug: bool| {
+    let check = |mode: Mode, debug: bool, features: &str| {
         let profile = mode.build_profile();
         Command::new(&cargo)
             .current_dir(&root)
@@ -498,7 +539,7 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
                 "-p",
                 "kumochi-protocol",
             ])
-            .args(["--profile", profile, "--features", mode.identity_feature()])
+            .args(["--profile", profile, "--features", features])
             .arg("--target-dir")
             .arg(target.path())
             .args([
@@ -511,7 +552,7 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
             .expect("Cargo checks protocol")
     };
     for (mode, dev) in [(Mode::Dev, true), (Mode::Beta, false)] {
-        let wrong = check(mode, !dev);
+        let wrong = check(mode, !dev, mode.identity_feature());
         let diagnostics = String::from_utf8_lossy(&wrong.stderr);
         assert_eq!(wrong.status.code(), Some(101), "{mode:?}: {diagnostics}");
         assert!(
@@ -519,11 +560,25 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
                 .contains("macOS bundle edition does not match the compiled product identity"),
             "{mode:?}: {diagnostics}"
         );
-        let matching = check(mode, dev);
+        let matching = check(mode, dev, mode.identity_feature());
         assert!(
             matching.status.success(),
             "{mode:?}: {}",
             String::from_utf8_lossy(&matching.stderr)
+        );
+    }
+    // The beta's pair compiles exactly when packaging requires it. Without the libraries' feature
+    // both sides of the protocol's check are false whatever the runtime admits, so only the pair
+    // shows that packaging and the runtime agree.
+    #[cfg(target_arch = "aarch64")]
+    {
+        let features = format!("{MAC_BETA_FEATURE},{SPEECH_LIBRARIES}");
+        let paired = check(Mode::Beta, false, &features);
+        let diagnostics = String::from_utf8_lossy(&paired.stderr);
+        assert_eq!(paired.status.success(), MAC_BETA_SPEECH, "{diagnostics}");
+        assert_eq!(
+            diagnostics.contains("macOS beta speech libraries do not match speech admission"),
+            !MAC_BETA_SPEECH
         );
     }
 }
@@ -741,14 +796,22 @@ fn beta_is_a_flag_given_at_most_once() {
         "--out",
         "o",
     ];
-    let beta = args(&[&["--beta"][..], &full].concat()).expect("beta");
+    let libraries = ["--speech-libraries", "pair"];
+    let beta = args(&[&["--beta"][..], &libraries, &full].concat()).expect("beta");
     assert_eq!(beta.mode, Mode::Beta);
+    assert_eq!(beta.features(), Some(SPEECH_LIBRARIES));
     assert_eq!(args(&full).expect("dev").mode, Mode::Dev);
     assert_eq!(
-        args(&[&full[..], &["--beta"]].concat())
+        args(&[&full[..], &libraries, &["--beta"]].concat())
             .expect("beta last")
             .identity,
         SHA1
+    );
+    assert_eq!(
+        args(&[&["--beta"][..], &full].concat())
+            .expect_err("a beta without the pair")
+            .to_string(),
+        "the beta must include --speech-libraries exactly when release speech is enabled"
     );
     assert_eq!(
         args(&[&["--beta", "--beta"][..], &full].concat())
@@ -808,13 +871,8 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
         no_paste,
         Some("kumochi-brain/first-light,kumochi-shell-nsh/first-light")
     );
-    assert_eq!(
-        first_light_paste_summary(no_paste),
-        Some("first-light API-key paste: disabled")
-    );
     let plain = args(&full).expect("plain").features();
     assert_eq!(plain, None);
-    assert_eq!(first_light_paste_summary(plain), None);
     for list in [
         [&["--first-light", "--key-paste"][..], &full].concat(),
         [&["--key-paste"][..], &full[..], &["--first-light"]].concat(),
@@ -838,18 +896,16 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
                  kumochi-shell-nsh/key-paste-acceptance",
                 "--features",
-                "kumochi-protocol/mac-bundle-dev"
+                "kumochi-protocol/mac-bundle-dev",
+                "--features",
+                "kumochi-brain/picture-helper",
             ]
-        );
-        assert_eq!(
-            first_light_paste_summary(parsed.features()),
-            Some("first-light API-key paste: enabled")
         );
     }
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
     assert_eq!(
         refused(&[&["--key-paste"][..], &full].concat()),
-        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
+        "--key-paste needs --first-light"
     );
     assert_eq!(
         refused(&[&["--first-light", "--key-paste", "--key-paste"][..], &full].concat()),
@@ -899,7 +955,7 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
 }
 
 #[test]
-fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
+fn speech_libraries_are_opt_in_for_plain_dev_and_the_speech_fixture() {
     let required = [
         "--identity",
         SHA1,
@@ -918,10 +974,27 @@ fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
         parse(&selected).unwrap().features(),
         Some("kumochi-brain/speech-leaf-libraries")
     );
-    assert!(parse(&libraries).is_err());
-    assert!(parse(&[selected.as_slice(), &libraries].concat()).is_err());
-    for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
-        assert!(parse(&[selected.as_slice(), &[flag]].concat()).is_err());
+    assert!(parse(&[]).unwrap().speech_libraries.is_none());
+    let dev = parse(&libraries).unwrap();
+    assert_eq!(
+        dev.features(),
+        Some("kumochi-protocol/mac-speech-libraries")
+    );
+    assert_eq!(parse(&[]).unwrap().features(), None);
+    assert_eq!(dev.speech_libraries.as_deref(), Some(Path::new("local")));
+    let beta = parse(&[libraries.as_slice(), &["--beta"]].concat()).unwrap();
+    assert_eq!(beta.features(), dev.features());
+    assert!(parse(&[selected.as_slice(), &["--beta"]].concat()).is_err());
+    for flags in [libraries.as_slice(), selected.as_slice()] {
+        assert!(parse(&[flags, &libraries].concat()).is_err());
+        for flag in [
+            "--first-light",
+            "--key-paste",
+            "--key-submission",
+            "--live-budget=1",
+        ] {
+            assert!(parse(&[flags, &[flag]].concat()).is_err());
+        }
     }
 }
 
@@ -939,9 +1012,11 @@ fn the_bundle_builds_the_shell_and_the_brain_and_first_light_adds_both_features(
         "kumochi-brain",
         "--features",
         "kumochi-protocol/mac-bundle-dev",
+        "--features",
+        "kumochi-brain/picture-helper",
     ];
     assert_eq!(build_args(None, Mode::Dev), dev);
-    let mut release = dev;
+    let mut release = dev.to_vec();
     release[3] = "release";
     release[10] = "kumochi-protocol/mac-bundle-release";
     assert_eq!(build_args(None, Mode::Beta), release);
@@ -954,6 +1029,8 @@ fn the_bundle_builds_the_shell_and_the_brain_and_first_light_adds_both_features(
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light",
                 "--features",
                 "kumochi-protocol/mac-bundle-dev",
+                "--features",
+                "kumochi-brain/picture-helper",
             ],
         ]
         .concat()
@@ -1609,6 +1686,35 @@ fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
 }
 
 #[test]
+fn submission_is_no_longer_a_bundle_option() {
+    let full = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+        "--key-submission",
+    ];
+    let first_light = [&full[..], &["--first-light"]].concat();
+    assert!(args(&first_light).is_err());
+    assert!(!USAGE.contains("--key-submission"));
+    assert!(USAGE.contains("--key-paste"));
+    assert!(!USAGE.contains("API-key paste"));
+    assert!(args(&full).is_err());
+    for other in [
+        "--beta",
+        "--key-paste",
+        "--key-submission",
+        "--speech-leaf-fixture",
+    ] {
+        assert!(args(&[&[other][..], &first_light].concat()).is_err());
+    }
+}
+
+#[test]
 fn every_first_light_feature_is_one_its_package_declares() {
     for feature in FIRST_LIGHT
         .split(',')
@@ -1635,7 +1741,7 @@ fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
     // The Dev bundle's arguments are exactly those it was signed with before notarization
     // existed, so its designated requirement, TCC grants and keychain items still match.
     assert_eq!(
-        sign_args("e.plist", SHA1, Timestamp::Omitted),
+        sign_args("e.plist", SHA1, Mode::Dev),
         [
             "--force",
             "--timestamp=none",
@@ -1648,7 +1754,7 @@ fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
         ]
     );
     assert_eq!(
-        sign_args("e.plist", SHA1, Timestamp::Secure),
+        sign_args("e.plist", SHA1, Mode::Beta),
         [
             "--force",
             "--timestamp",
@@ -1660,6 +1766,89 @@ fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
             SHA1,
         ]
     );
+}
+
+#[test]
+fn the_nested_dev_picture_app_has_only_the_sandbox() {
+    let out = crate::scratch::dir("mac-picture-bundle");
+    let shell = out.join("Shell.app");
+    let built = [(PICTURE_EXE.to_owned(), std::env::current_exe().unwrap())];
+    let id = AppleIds::DEV.picture;
+    let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
+    assert_eq!(app, shell.join("Contents/Helpers/kumochi-picture.app"));
+    sign(&app, &grants, "-", Mode::Dev, None).unwrap();
+    let contents = app.join("Contents");
+    assert!(contents.join("MacOS/kumochi-picture").is_file());
+    assert!(!contents.join("embedded.provisionprofile").exists());
+    assert!(!contents.join("Resources").exists());
+    let info = to_json(&std::fs::read(contents.join("Info.plist")).unwrap()).unwrap();
+    assert_eq!(info["CFBundleIdentifier"], AppleIds::DEV.picture);
+    assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
+    assert_eq!(info["LSMinimumSystemVersion"], "14.0");
+    assert_eq!(info["LSBackgroundOnly"], true);
+    assert!(info.get("NSMicrophoneUsageDescription").is_none());
+    let (signed, display) = signature(&app).unwrap();
+    check_identifier(&display, id).unwrap();
+    check_runtime(&display).unwrap();
+    assert!(hardened(&display));
+    assert_eq!(signed, json!({"com.apple.security.app-sandbox": true}));
+    assert!(verify_signer(&app, Mode::Dev, TEAM, id, SHA1).is_err());
+}
+
+#[test]
+fn a_beta_needs_the_release_picture_app_even_without_a_picture_request() {
+    let out = crate::scratch::dir("mac-picture-beta");
+    let shell = out.join("Shell.app");
+    let id = AppleIds::RELEASE.picture;
+    assert!(stage_picture(&shell, &[], BUILD, &out, id).is_err());
+    let built = [(PICTURE_EXE.to_owned(), std::env::current_exe().unwrap())];
+    let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
+    let info = to_json(&std::fs::read(app.join("Contents/Info.plist")).unwrap()).unwrap();
+    assert_eq!(info["CFBundleIdentifier"], id);
+    assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
+    assert_eq!(info["LSBackgroundOnly"], true);
+    assert!(!app.join("Contents/embedded.provisionprofile").exists());
+    assert_eq!(
+        to_json(&std::fs::read(grants).unwrap()).unwrap(),
+        json!({"com.apple.security.app-sandbox": true})
+    );
+    assert!(verify_signer(&app, Mode::Beta, TEAM, id, SHA1).is_err());
+}
+
+#[test]
+fn the_signed_picture_must_pass_the_live_editions_id_runtime_and_grants() {
+    let sandbox = json!({"com.apple.security.app-sandbox": true});
+    for (mode, signer, other) in [
+        (Mode::Dev, AppleSigner::Development, AppleIds::RELEASE),
+        (
+            Mode::Beta,
+            AppleSigner::DeveloperIdApplication,
+            AppleIds::DEV,
+        ),
+    ] {
+        assert_eq!(mode.signer(), signer);
+        let id = mode.edition().1.picture;
+        let display = SIGNED_DISPLAY.replace(BRAIN, id);
+        let audit = |signed: &Value, text: &str| audit_picture(signed, text.as_bytes(), id);
+        audit(&sandbox, &display).unwrap();
+        for wrong in [
+            display.replace(id, other.picture),
+            display.replace(id, BRAIN),
+            display.replace("0x10000", "0x0"),
+            display.replace("0x10000", "0x10002"),
+            display.replace("thin", "universal"),
+            display.replace("Hash choices=sha256", "Hash choices=sha1,sha256"),
+        ] {
+            assert!(audit(&sandbox, &wrong).is_err());
+        }
+        for wrong in [
+            json!({}),
+            json!({"com.apple.security.app-sandbox": false}),
+            json!({"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}),
+        ] {
+            assert!(audit(&wrong, &display).is_err());
+        }
+    }
 }
 
 #[test]

@@ -1080,7 +1080,8 @@ async fn only_a_model_that_passed_may_draw_and_an_earlier_drawing_stays() {
     for (at, (model, draws)) in [
         (GEMMA, true),
         ("ministral-3:3b", false),
-        ("gemma4:12b-it-q4_K_M", false),
+        ("gemma4:12b-it-q4_K_M", true),
+        ("gemma4:12b-it-q4_k_m", false),
     ]
     .into_iter()
     .enumerate()

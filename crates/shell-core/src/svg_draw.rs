@@ -1,4 +1,4 @@
-//! Drawing a checked SVG in a worker process: the shell sends it to `kumochid --svg-worker`, which
+//! Drawing a checked SVG in a worker process: the shell sends it to the picture worker, which
 //! draws where a renderer's crash, runaway allocation or endless drawing can't reach the shell,
 //! and reads back finished pixels or a refusal. There is no in-process drawing. A picture previews
 //! its source and doesn't prove it: the renderer can leave something out without a word.
@@ -27,12 +27,12 @@ const LOOK: Duration = Duration::from_millis(10);
 /// The shell's one drawing worker.
 static SLOT: Slot = Slot::new();
 
-/// The executable a drawing worker runs from: the brain the shell starts.
+/// The executable a drawing worker runs from.
 ///
 /// # Errors
-/// This process can't name its own executable, or on a Mac no bundle holds the brain.
+/// This process can't name its own executable, or on a Mac it isn't in a bundle.
 pub fn worker_exe() -> io::Result<PathBuf> {
-    crate::platform::brain_path(&std::env::current_exe()?)
+    crate::platform::picture_path(&std::env::current_exe()?)
 }
 
 /// Why a drawing gave no picture, so its source stays code. It carries no source or pixel.
@@ -101,7 +101,7 @@ impl Default for Slot {
     }
 }
 
-/// Where a drawing worker runs: the brain's executable, in a container profile and a slot.
+/// The drawing executable, its Windows container profile and the shell's slot.
 #[derive(Clone, Copy, Debug)]
 pub struct SvgWorker<'a> {
     exe: &'a Path,
@@ -111,7 +111,7 @@ pub struct SvgWorker<'a> {
 }
 
 impl<'a> SvgWorker<'a> {
-    /// The brain's `exe`, in the product's drawing profile and the shell's one slot.
+    /// The brain executable on Windows, the nested picture helper on Mac.
     #[must_use]
     pub fn new(exe: &'a Path) -> Self {
         Self {

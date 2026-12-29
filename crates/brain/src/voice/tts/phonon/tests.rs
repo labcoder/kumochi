@@ -2,6 +2,31 @@ use super::*;
 use crate::test_support::Scratch;
 
 #[test]
+fn a_file_that_misses_its_pin_is_corrupt_before_the_pool_starts_and_is_kept() {
+    let scratch = Scratch::trusted("phonon-changed-file");
+    std::fs::create_dir_all(scratch.dir()).unwrap();
+    // The Mac admits only private model folders and files sealed read-only.
+    #[cfg(unix)]
+    let seal = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    };
+    #[cfg(unix)]
+    seal(scratch.dir(), 0o700);
+    for name in [CONFIG, WEIGHTS, TOKENIZER, VOICE] {
+        std::fs::write(scratch.dir().join(name), b"fixture").unwrap();
+        #[cfg(unix)]
+        seal(&scratch.dir().join(name), 0o400);
+    }
+    let before = POOL.get().copied();
+    assert_eq!(Phonon::load(scratch.dir()).err(), Some(TtsError::Corrupt));
+    assert_eq!(POOL.get().copied(), before);
+    for name in [CONFIG, WEIGHTS, TOKENIZER, VOICE] {
+        assert_eq!(std::fs::read(scratch.dir().join(name)).unwrap(), b"fixture");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn model_paths_refuse_redirected_phonon_models_before_starting_the_pool() {
     let scratch = Scratch::trusted("phonon-model-links");
     let actual = scratch.dir().join("actual");

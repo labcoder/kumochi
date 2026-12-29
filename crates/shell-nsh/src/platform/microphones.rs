@@ -52,8 +52,10 @@ pub(crate) fn observation(
         .into_iter()
         .filter(|device| !device.name.trim().is_empty())
         .filter_map(|device| {
-            Some(MicrophoneDevice {
-                id: MicrophoneId::new(&device.id).ok()?,
+            // Capture looks the saved ID up exactly, so one that saving would change isn't offered.
+            let id = MicrophoneId::new(&device.id).ok()?;
+            (id.as_str() == device.id).then_some(MicrophoneDevice {
+                id,
                 name: device.name,
             })
         })
@@ -175,14 +177,15 @@ mod tests {
         );
     }
 
-    /// Mutations: keep a nameless device or one whose id the row can't save, or call a list of
-    /// only those absent.
+    /// Mutations: keep a nameless device or one whose id saving would refuse or change, or call a
+    /// list of only those absent.
     #[test]
     fn only_devices_the_row_can_show_and_save_are_kept() {
         let too_long = "u".repeat(1025);
         assert_eq!(
             observation(Access::Listed(MicrophoneAccess::Allowed), || Some(vec![
                 device("AppleUSBAudioEngine:1", "USB Mic"),
+                device("AppleUSBAudioEngine:1 ", "Padded id"),
                 device("AppleUSBAudioEngine:2", " "),
                 device("", "No id"),
                 device(&too_long, "Long id"),

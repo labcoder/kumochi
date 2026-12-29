@@ -1,54 +1,35 @@
-# GitHub connection
+# GitHub and issues
 
-Open **Settings → Connections** for GitHub. Debug builds can connect to the
-**Kumochi Dev** GitHub App. Release builds do not yet have a registered app:
-the section explains that GitHub is not configured and Connect is unavailable.
-Kumochi cannot use a browser's saved sign-in, gh, another app's credentials or a
-pasted token instead.
+Ask Kumochi to draft a GitHub issue and it saves it on this computer for you to review. Nothing is
+filed until you confirm, and no screenshot or attachment is sent.
 
-In a debug build, **Connect** requests a short-lived code. Use **Copy code**, then paste it
-on the GitHub device page opened by **Open GitHub verification** and authorize Kumochi's
-own App in your browser. **Cancel** ends the attempt; an expired or canceled code
-cannot be revived. The connection shows the verified account and repositories
-available to both you and the App. If none appear, check the App's installation
-and repository access, then refresh the list.
+**Not yet:** an installed copy can't connect to GitHub, so it can't file. **Settings → Connections**
+says connecting is unavailable until this build has a registered GitHub App. Kumochi never uses a
+browser's sign-in, `gh`, another app's credentials or a pasted token instead.
 
-Your browser coming to the front hides the panel but doesn't cancel the sign-in; open Connections
-again to see the same code and finish. Hiding the panel, pressing Esc in it or closing the window
-doesn't stop the sign-in either. It ends when you finish it, press **Cancel**, it fails or the code
-expires. If you decline on GitHub's page, Connections reads "Couldn't complete the GitHub operation.
-Try again." Welcome's Connect step doesn't offer GitHub.
+## Connect
 
-A failed or over-limit refresh does not offer a partial list for choosing a
-default. Check the App's repository access and try refreshing again.
+In a build that can connect, choose **Connect** under **Settings → Connections**, then **Copy code**
+and **Open GitHub verification**, and authorize Kumochi's App in your browser. Pick a **Default
+repository** for new drafts; **Refresh** reads the list again. The sign-in is saved only in the
+system credential store. **Disconnect** removes it; **Sign in again** starts over if GitHub refuses
+it.
 
-If **Cancel** stops a check of an already saved account, the sign-in stays saved
-but is shown as not verified. It cannot authorize an action. **Check again**
-rechecks that account without starting another device flow; **Disconnect** removes
-the saved sign-in. A canceled check cannot later restore the connection.
+## Draft and file
 
-Choose a fetched repository under **Default repository** for future drafts. It appears as the
-saved default only after the local settings write commits. A failed save keeps
-the previous default. Another GitHub account cannot inherit it, and changing the
-default does not retarget an issue already bound to a repository.
+Drafting works with ChatGPT and Claude Code; Anthropic key models can't yet. Check your repository
+list in Connections first: a draft made before Kumochi knows the account and repository isn't moved
+to them later.
 
-The sign-in uses expiring access and refresh credentials stored only in the
-system credential store. Kumochi renews them before access expires. If renewal
-cannot be completed safely, or GitHub refuses the account, **Sign in again**
-starts a new device flow; an uncertain refresh is never sent twice.
+The saved card shows the title, body, repository and account. **Review to file…** shows exactly
+what will be filed, and **File issue** files it. GitHub reads mentions, links and Markdown in it.
+**Dismiss** drops a draft without deleting anything on GitHub.
 
-Kumochi checks the saved sign-in at startup and after renewal. It lists the saved
-account's repositories when you open **Settings → Connections** if they haven't
-been checked for the current sign-in, not in those
-background checks. **Refresh** checks again without leaving the page. A repository
-list that hasn't been checked is different from a checked list with no available
-repositories. After a restart or renewal, check the list before asking for a
-draft you intend to file or reviewing an already bound draft.
+| The card says | What it means |
+|---|---|
+| **Draft** | Saved on this computer, not filed |
+| **Not filed** | This attempt created no issue |
+| **Filed** | The issue's number and who confirmed it |
+| **Outcome unknown** | An issue may already exist. **Check again** looks for it and never sends it again |
 
-**Disconnect** asks first, then stops local account use before removing the saved sign-in. If
-credential cleanup fails, the section explains the problem; choose **Disconnect** again to retry.
-Closing Settings or reconnecting the background process does not disconnect GitHub.
-
-Connecting does not create or file an issue. Ask Kumochi to save a local draft;
-[saved issue cards](issues.md) offer explicit filing confirmation,
-dismissal and GET-only checks of uncertain outcomes.
+Nothing is retried by itself. If Kumochi says the outcome couldn't be saved, don't file it again.

@@ -29,6 +29,7 @@ mod store_thread;
 mod terminal;
 #[cfg(test)]
 mod terminal_tests;
+mod update;
 pub(crate) use issues::IssueEpochs;
 #[cfg(test)]
 pub(crate) use store_thread::REFUSE_SPAWN;
@@ -281,11 +282,13 @@ pub(crate) struct Brain {
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
     /// The local server the local route answers on; none while `LOCAL_CHAT` is off.
     local: local::Local,
+    /// When this copy asks for a newer version, if it updates itself.
+    update: update::Updates,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
     job: Option<(JobKey, Cancel)>,
-    /// The uncovered backlog, in estimated tokens, at which a thread compacts after a run.
+    /// Extra history beyond the newest runs, in estimated tokens, before a summary is due.
     pub(crate) compact_at: u64,
     /// Rounds waiting for leave to send.
     asks: Asks,
@@ -542,6 +545,13 @@ impl Brain {
             round: None,
             key_round: None,
             local: local::Local::default(),
+            update: update::Updates::new(
+                crate::update::Source::compiled(),
+                config.update_tuning(),
+                config.update_state(),
+                Arc::clone(&account.net.clock),
+                profile.data_dir().join(crate::update::FOLDER),
+            ),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
             compact_at: crate::jobs::compact_at(config.context_tuning().compact_at),
@@ -732,6 +742,7 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.stop();
+            self.update.stop();
             let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
             self.claude.stop();
             self.offline(Input::ShellLost);
@@ -819,6 +830,7 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.stop();
+            self.update.stop();
             let deadline = Instant::now() + close_wait();
             self.voice_quit();
             self.pump_settings_offline();
@@ -891,6 +903,11 @@ impl Brain {
         loop {
             let send_due = self.next_send_deadline();
             let input = tokio::select! {
+                checked = self.update.next(&self.config) => {
+                    let applied = self.update_event(checked, None);
+                    debug_assert!(applied.is_ok(), "applying without a shell can't fail");
+                    continue;
+                }
                 event = self.filing.next() => {
                     let effects = self.issue_event(event);
                     self.apply(effects, None).expect("offline issue effects cannot fill a shell queue");
@@ -1117,6 +1134,8 @@ impl Brain {
             .expect("connection epochs never wrap");
         self.coordinator.begin_session();
         self.holds.opened();
+        // Restart to update was the last connection's: a Quit on this one is a plain Quit.
+        self.update.restart = false;
         self.account.connections.stage_session(Some(self.epoch));
         self.account.github_session(Some(self.epoch));
         self.crashes.begin_session();
@@ -1348,6 +1367,7 @@ impl Brain {
             self.claude.stop();
         }
         self.holds.lost();
+        self.local.stop_pull();
         self.filing.cancel();
         queue.borrow_mut().end_reads();
         // An erase's end isn't a loss: nothing the shell sent after it is waited for.
@@ -1599,6 +1619,18 @@ impl Brain {
                     }
                     continue;
                 }
+                progress = self.local.next_pull() => {
+                    if link.control(&progress).is_err() {
+                        return Ended::Lost;
+                    }
+                    continue;
+                }
+                checked = self.update.next(&self.config) => {
+                    if self.update_event(checked, Some(&mut link)).is_err() {
+                        return Ended::Lost;
+                    }
+                    continue;
+                }
                 Some((request, result)) = previews.next() => {
                     if link
                         .control(&ControlToShell::LinkPreview { request, result })
@@ -1846,6 +1878,7 @@ impl Brain {
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
+        self.tell_update(Some(link)).map_err(|Full| Ended::Lost)?;
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;
         // A clear whose write failed while no shell was connected is retried now at the latest.
@@ -2015,7 +2048,7 @@ impl Brain {
             }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
-                read.snapshot = Some(self.snapshot(read.origin));
+                self.coordinator.seed_job(read, self.snapshot(read.origin));
                 read.compact_at = self.compact_at;
             }
             _ => {}
@@ -2108,7 +2141,6 @@ impl Brain {
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
             choice: self.default_model(),
-            // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
     }

@@ -8,7 +8,7 @@ use kumochi_protocol::frame;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use serde::{Deserialize, Serialize};
 
-use super::capture::{Capturer, Deadline, Failure, Screen};
+use super::capture::{Capturer, Deadline, Failure, JobPhase, Screen};
 use super::client::Holds as Kind;
 use super::context::ScreenContext;
 use super::elements::{ElementTree, OpenElements, Wake};
@@ -193,6 +193,16 @@ struct Capture {
     received: Instant,
     ink: ReleaseInk,
     expired: bool,
+    phase: std::sync::Arc<JobPhase>,
+}
+
+impl Capture {
+    /// Its time ran out as the loop saw it: its result is refused, and its job takes no
+    /// screenshot from here on.
+    fn lapse(&mut self) {
+        self.expired = true;
+        self.phase.end();
+    }
 }
 
 /// Serves a detached brain's worker on stdin/stdout, after the caller initializes content-free
@@ -316,7 +326,7 @@ fn run(
             expires = deadline.tighten(now());
             if expires.is_none() {
                 if let Some(pending) = &mut capturing {
-                    pending.expired = true;
+                    pending.lapse();
                 }
                 screen.clear();
             }
@@ -389,6 +399,7 @@ fn run(
                                 if let Some(Ok(reader)) = &mut screen.reader {
                                     reader.set_shell_pid(ticket.shell_pid());
                                 }
+                                let phase = std::sync::Arc::<JobPhase>::default();
                                 let job = Job {
                                     key,
                                     frame: std::mem::take(&mut screen.frame),
@@ -397,6 +408,7 @@ fn run(
                                     shell: ticket.shell_pid(),
                                     excluded,
                                     deadline,
+                                    phase: std::sync::Arc::clone(&phase),
                                 };
                                 match native.begin(job) {
                                     None => {
@@ -408,6 +420,7 @@ fn run(
                                             received,
                                             ink,
                                             expired: false,
+                                            phase,
                                         });
                                     }
                                     Some(mut job) => {
@@ -454,11 +467,19 @@ fn run(
                             }
                             _ => unreachable!(),
                         };
-                        let matches = current.is_some_and(|held: Key| match capture {
+                        let hits = |held: Key| match capture {
                             Some(capture) => held.owner == owner && held.capture == capture,
                             None => held.owner.at_or_before(owner),
-                        });
-                        if capture.is_some() && !matches {
+                        };
+                        let matches = current.is_some_and(hits);
+                        // The job that is out goes by its own key: a refused request may have
+                        // replaced `current` since. Its result is thrown away either way; this
+                        // keeps the platform from taking a screenshot for it at all.
+                        let out = capturing.as_ref().filter(|pending| hits(pending.key));
+                        if let Some(pending) = out {
+                            pending.phase.end();
+                        }
+                        if capture.is_some() && !matches && out.is_none() {
                             send(id, Reply::Refused(Refusal::Stale))?;
                         } else {
                             if matches {
@@ -531,7 +552,7 @@ fn run(
         if expires.is_some_and(|deadline| now() >= deadline.until) {
             expires = None;
             if let Some(pending) = &mut capturing {
-                pending.expired = true;
+                pending.lapse();
             }
             screen.clear();
         }

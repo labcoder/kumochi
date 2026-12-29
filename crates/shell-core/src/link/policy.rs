@@ -44,7 +44,9 @@ impl LinkEvent {
             | Self::MainChatCleared { generation, .. }
             | Self::LinkPreview { generation, .. }
             | Self::LocalServer { generation, .. }
+            | Self::Update { generation, .. }
             | Self::LocalModels { generation, .. }
+            | Self::Ollama { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
             | Self::VoicePreview { generation, .. }

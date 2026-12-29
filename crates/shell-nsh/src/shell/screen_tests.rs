@@ -20,9 +20,10 @@ use kumochi_protocol::message::{
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
 use kumochi_scene::record::ScreenDisplay;
-use kumochi_shell_core::input::{Edge, Event, TalkHeld};
+use kumochi_shell_core::input::{Edge, Event, Key, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::microphone::Finalization;
 use kumochi_shell_core::presence::typing::ScreenCheck;
 use kumochi_shell_core::runs::{MODEL_READ_RETRY, ScreenNotice, ScreenTarget};
@@ -32,7 +33,7 @@ use super::super::capture_tests::connected_on;
 use super::super::tests::settings_at;
 use super::super::*;
 use super::tests::{
-    admit_pending, joined, key, listening_at, listening_from, recognize, stamp, warm,
+    G2, admit_pending, joined, key, listening_at, listening_from, recognize, stamp, warm,
 };
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
@@ -57,9 +58,15 @@ const BASE: i64 = 1_000;
 /// The slots this shell has windows in.
 const COVERED: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
 
+/// What a box's press reads of the pointer.
+type Pointed = fn() -> Option<(ReleasePointer, Option<DisplayId>)>;
+
 thread_local! {
     /// The input counter, which the test steps as the cover is answered.
     static COUNTER: Cell<i64> = const { Cell::new(BASE) };
+    /// The pointer a box's press reads as it is posted: none until [`typed_ready`] puts it at
+    /// [`ACROSS`], then as [`pointed_by`] says.
+    static POINTED: Cell<Pointed> = const { Cell::new(|| None) };
 }
 
 fn counter() -> i64 {
@@ -426,7 +433,6 @@ fn unread_with(
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
-    drawings.pointed = || None;
     drawings.lists_monitors = false;
     drawings.display_at = |_| None;
     drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
@@ -434,6 +440,7 @@ fn unread_with(
     // The host's display is placed once its drawings are in place, as the root reports it.
     shell.native(NativeEvent::Display(Changed::default()), now);
     shell.counter = Some(counter);
+    shell.voice_models.speech_input = true;
     shell.link.output().begin_quiet(1);
     let [voice, settings, models] = ready_on(1);
     let on = LinkEvent::ScreenHolds {
@@ -588,6 +595,10 @@ fn screen_hold_at(
     now: Instant,
 ) -> (Join, HostId) {
     let join = listening_at(shell, G1, Some(ReleasePointer(origin)), now);
+    (join, open_line_host(shell, stage, now))
+}
+
+fn open_line_host(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> HostId {
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
@@ -602,7 +613,7 @@ fn screen_hold_at(
     shell.stage(stage.opened(host, request));
     shell.exclusion_turn(now);
     shell.owed.clear();
-    (join, host)
+    host
 }
 
 /// The keys release the hold at `at`.
@@ -628,10 +639,11 @@ fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
 /// The root joins the hold's microphone and tells its receipt.
 fn receipt(shell: &mut Shell, join: Join, now: Instant) {
     let Join { mut mic, token, .. } = join;
+    let gesture = token.gesture();
     assert!(joined(&mut mic).is_ok(), "its device joined");
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
     let receipt = MicEvent::Receipt {
-        gesture: G1,
+        gesture,
         receipt: Ok(Finalization::Released { packets: 2 }),
         count: 2,
         stopped: None,
@@ -1195,6 +1207,119 @@ fn an_earlier_pump_wake_keeps_the_frozen_receipt_wait_fine_during_dispatch() {
     links.close();
     assert_eq!(pumping.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(fine_held(), 0, "no guard when the pump exits");
+}
+
+#[test]
+fn a_published_key_up_keeps_the_picture_and_only_the_earlier_trail() {
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 500, 0), Some(ACROSS));
+}
+
+#[test]
+fn a_coarse_release_date_keeps_the_point_read_before_the_callback() {
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 500, 10), Some(ACROSS));
+}
+
+#[test]
+fn a_second_hold_after_a_published_release_still_draws() {
+    assert_eq!(release_before_tick(G2, Some(ACROSS), 500, 0), Some(ACROSS));
+}
+
+#[test]
+fn a_move_after_key_up_cannot_start_a_trail() {
+    assert_eq!(release_before_tick(G1, None, 500, 0), None);
+}
+
+#[test]
+fn a_late_read_cannot_replace_a_faded_trail() {
+    assert_eq!(release_before_tick(G1, Some(ACROSS), 1600, 0), None);
+}
+
+fn release_before_tick(
+    gesture: GestureId,
+    endpoint: Option<PhysicalPoint>,
+    age_ms: u32,
+    early_ms: u64,
+) -> Option<PhysicalPoint> {
+    let mut now = Instant::now();
+    let cuts = CutView::default();
+    let (mut shell, stage, heard) = unread_on(now, LinkHandle::recording().0, cuts.clone());
+    answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
+    let (route, events) = async_channel::unbounded();
+    let hold = Hold::new(shell.link.clone(), route, cuts, || {});
+    let keys = Fake { refuse: false };
+    if gesture == G2 {
+        let first = chord(&hold, &keys, Edge::Down, now).unwrap();
+        deliver(&hold, &keys, Event::Deadline, first);
+        chord(&hold, &keys, Edge::Up, first);
+        for event in native_events(&events) {
+            shell.native(event, first);
+        }
+        settled(&mut shell);
+        now = first + Duration::from_secs(1);
+    }
+    let down = chord(&hold, &keys, Edge::Down, now).expect("chord deadline");
+    deliver(&hold, &keys, Event::Deadline, down);
+    for event in native_events(&events) {
+        shell.native(event, down);
+    }
+    let running = admit_pending(&mut shell, gesture, down);
+    let join = listening_from(&mut shell, gesture, &running, down);
+    open_line_host(&mut shell, &stage, down);
+    let up = down + Duration::from_millis(age_ms.into());
+    if let Some(point) = endpoint {
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!()
+        };
+        let ms = if early_ms == 0 { 0 } else { age_ms - 5 };
+        let sampled = down + Duration::from_millis(ms.into());
+        drawings.cursor = Box::new(move || Some((point, sampled)));
+        shell.stage_at(stage.tick_at(sampled, None), sampled);
+        shell.drawn();
+        shell.stage_at(stage.hold_answer(ms, None).expect("moving frame"), sampled);
+    }
+    told(&heard);
+
+    let at = EventTime::new(up)
+        .with_occurrence(up.checked_sub(Duration::from_millis(early_ms)).unwrap())
+        .with_queued_press(2)
+        .with_keyboard_read(Ok);
+    for key in [Key::ChordFirst, Key::ChordSecond] {
+        let event = Event::Key {
+            key,
+            edge: Edge::Up,
+        };
+        hold.deliver(1, &keys, event, at, || None);
+    }
+    let read = up + Duration::from_micros(50);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!()
+    };
+    drawings.cursor = Box::new(move || Some((PhysicalPoint([980, 400]), read)));
+    let due = up.checked_sub(Duration::from_millis(1)).unwrap();
+    shell.stage_at(stage.tick_at(due, None), read);
+    for event in native_events(&events) {
+        shell.native(event, read);
+    }
+    if endpoint.is_some() {
+        shell.drawn();
+        let frozen = stage.hold_answer(age_ms, Some(up)).expect("frozen frame");
+        shell.stage_at(frozen, read);
+    }
+    let excludes = snapshots(&mut shell, read);
+    land(&mut shell, excludes, read);
+    drawing_excluded(&mut shell, &stage, drawing_exclude(&stage), read);
+    let lease = start(&mut shell).expect("watch starts");
+    receipt(&mut shell, join, read);
+    watch_started(&mut shell, lease, read);
+    let sent = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible { ink, .. },
+        ControlToBrain::KeyUp { .. },
+    ] = &sent[..]
+    else {
+        panic!("one picture before key-up: {sent:?}");
+    };
+    ink.path.points().last().map(|sample| sample.point)
 }
 
 #[test]
@@ -3765,7 +3890,7 @@ fn esc_held(shell: &mut Shell) {
     shell.plain_escape.failed = false;
 }
 
-const SKIPPED: &str = "Marks skipped: your screen changed";
+const SKIPPED: &str = "Marks skipped: your screen may have changed";
 
 /// The answer on screen whose marks were skipped says so on the peek's second line. Mutation:
 /// the peek never reads the skip.
@@ -3880,7 +4005,7 @@ fn typed_ready(now: Instant) -> Typed {
         unreachable!("the shell draws");
     };
     drawings.cursor = Box::new(move || Some((ACROSS, now)));
-    drawings.pointed = || Some((ReleasePointer(ACROSS), NAMED));
+    pointed_by(|| Some((ReleasePointer(ACROSS), NAMED)));
     drawings.open();
     let asked: Vec<_> = (stage.controls().into_iter())
         .filter(|asked| !matches!(asked, Asked::Tick))
@@ -3905,7 +4030,14 @@ fn typed_ready(now: Instant) -> Typed {
 }
 
 impl Typed {
+    /// `input` posted as the box's mount posts it, then taken by the pump.
     fn ask(&mut self, input: chat::compose::Input, now: Instant) {
+        let input = posted(&self.shell, input);
+        self.take(input, now);
+    }
+
+    /// The pump takes `input` from its queue.
+    fn take(&mut self, input: chat::compose::Input, now: Instant) {
         let next = (self.shell).native(NativeEvent::Compose(self.visit.clone(), input), now);
         assert!(next.is_none());
     }
@@ -4493,6 +4625,133 @@ fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
     );
 }
 
+fn images_ready(now: Instant) -> Typed {
+    use kumochi_protocol::message::{AccountView, PlanState};
+
+    let mut typed = typed_ready(now);
+    typed.shell.offer_images_for_tests();
+    let [_, mut catalog] = defaulted(1, &luna());
+    let LinkEvent::Data {
+        message: DataToShell::Models { images, .. },
+        ..
+    } = &mut catalog
+    else {
+        unreachable!("defaulted gives the catalog");
+    };
+    *images = Some(vec![luna().slug]);
+    let account = LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedIn {
+            email: None,
+            plan: PlanState::Enabled,
+            recovery: None,
+        },
+    };
+    batch(&mut typed.shell, [catalog, account]);
+    let _ = typed.field(now);
+    typed.shell.chat_settle(now);
+    let image = typed
+        .shell
+        .composer_for_tests()
+        .and_then(|box_| box_.image)
+        .expect("image offered");
+    assert_eq!(image.off, None);
+    typed
+}
+
+fn ask_image_sheet(typed: &mut Typed, now: Instant) -> bool {
+    let input = chat::attach::AttachInput::Choose {
+        slot: kumochi_shell_core::custody::SlotKey::Kumo,
+        over: None,
+    };
+    typed.ask(chat::compose::Input::Attach(input), now);
+    typed.shell.picking_image()
+}
+
+fn open_image_sheet(typed: &mut Typed, now: Instant) -> kumochi_shell_core::attach::AttachId {
+    assert!(ask_image_sheet(typed, now));
+    typed
+        .shell
+        .owed
+        .iter()
+        .rev()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::PickImage { id, .. }) => Some(*id),
+            _ => None,
+        })
+        .expect("the open sheet")
+}
+
+#[test]
+fn an_image_sheet_blocks_a_hold_capture_until_its_answer() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let stale = open_image_sheet(&mut typed, now);
+    typed
+        .shell
+        .image_picked(stale, chat::attach::FilePicked::Cancelled);
+    let id = open_image_sheet(&mut typed, now);
+    typed
+        .shell
+        .image_picked(stale, chat::attach::FilePicked::Cancelled);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    let input = CaptureFor::Gesture(G1);
+    assert_eq!(
+        typed.shell.request_capture(input, held, now),
+        Err(Refusal::Busy)
+    );
+    typed
+        .shell
+        .image_picked(id, chat::attach::FilePicked::Cancelled);
+    assert_eq!(typed.shell.request_capture(input, held, now), Ok(()));
+}
+
+#[test]
+fn an_unretired_image_sheet_ends_capture_but_not_chat() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let id = open_image_sheet(&mut typed, now);
+    typed.shell.image_picked(id, chat::attach::FilePicked::Lost);
+    assert!(!typed.shell.picking_image());
+    typed
+        .shell
+        .remove_attached_for_tests(kumochi_shell_core::custody::SlotKey::Kumo);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    assert_eq!(
+        typed
+            .shell
+            .request_capture(CaptureFor::Gesture(G1), held, now),
+        Err(Refusal::RouteLost)
+    );
+    typed.press(WORDS, now);
+    assert_eq!(typed.turns().len(), 1);
+}
+
+#[test]
+fn an_image_sheet_waits_for_pending_and_revoked_but_published_capture() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let input = CaptureFor::Gesture(G1);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    typed
+        .shell
+        .request_capture(input, held, now)
+        .expect("acquire");
+    typed.shell.chat_settle(now);
+    assert_eq!(
+        typed.shell.composer_for_tests().unwrap().image.unwrap().off,
+        Some(kumochi_shell_core::attach::NoPick::Capturing)
+    );
+    assert!(!ask_image_sheet(&mut typed, now));
+    let lease = typed.covered(now);
+    assert!(!ask_image_sheet(&mut typed, now));
+    typed.shell.capture.publish(lease, 1, input);
+    typed.shell.capture.revoke();
+    assert!(!ask_image_sheet(&mut typed, now));
+    typed.shell.capture.finished(1, input);
+    assert!(ask_image_sheet(&mut typed, now));
+}
+
 /// A pictured send's capture holds the one lease until the brain answers it; once its
 /// `CaptureFailed` comes, the marks its watch was told of go and a hold's release may cover.
 /// Mutations: publish the lease for another turn; release the marks for no origin; drop the
@@ -4626,6 +4885,29 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     assert!(!typed.checked(), "the check was used");
 }
 
+/// A build that can't hear says no hold can send a screenshot, and still sends a typed message's.
+/// Mutation: ask for speech input in `screen_hold_wired`.
+#[test]
+fn a_build_that_cant_hear_still_sends_a_typed_screenshot() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.shell.voice_models.speech_input = false;
+    typed.shell.erase_screen();
+    let strings = crate::words::catalog();
+    let help = typed.shell.screen.privacy.screen_help(&strings);
+    assert_eq!(help, strings.get(Text::ShowScreenSaveOnly));
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert!(
+        matches!(
+            typed.turns().as_slice(),
+            [DataToBrain::TextSubmit { screen: ScreenChoice::Screen(_), text, .. }] if text == WORDS
+        ),
+        "one pictured turn"
+    );
+}
+
 /// An image that comes while a pictured send waits for its cover takes that send back, as Esc
 /// does: nothing goes, and the words and the image stay. Mutation: let only Esc end a cover.
 #[test]
@@ -4683,6 +4965,36 @@ fn a_press_sends_only_the_screen_its_box_showed() {
             ..
         }]
     ));
+}
+
+/// Privacy says a hold could send a screenshot to a named model only while Screen Recording's
+/// row didn't read off; the hold itself still asks, so its own line can name the permission.
+/// Mutation: name the recipient whatever the row read.
+#[test]
+fn privacy_names_no_screen_recipient_while_screen_recording_reads_off() {
+    use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+    use crate::platform::GrantReport;
+
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    let dock = DockGeometry::new(Position::Center, [0, 0, 2560, 1440], 1.0, None).unwrap();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.grants = Grants::new(&[Grant::Screen]);
+    let strings = crate::words::catalog();
+    for (access, named) in [(Access::Off, false), (Access::On, true)] {
+        let [Effect::Read(_, read)] = shell.grants.refresh(&[Grant::Screen])[..] else {
+            panic!("one read");
+        };
+        let offer = Offer::Prompt;
+        let seen = Some(Seen { access, offer });
+        shell.grant_told(GrantReport::Read(Grant::Screen, read, seen));
+        shell.erase_screen();
+        let help = shell.screen.privacy.screen_help(&strings);
+        assert_eq!(help.contains("Luna"), named, "{access:?}: {help}");
+        assert!(shell.current_offer().is_some(), "the hold still asks");
+    }
 }
 
 /// The button ticks only the offer it was drawn for, and is off with its reason otherwise; with
@@ -4833,9 +5145,12 @@ fn the_pump_reads_screen_recording_once_as_the_box_starts_to_show_the_button() {
 
 /// The box's look reads Screen Recording without asking, and only a read that says off turns the
 /// button off with its line; Input Monitoring's line comes second, and neither is said while the
-/// model or the setting keeps the screen out. Mutations: read while nothing is offered; turn the
-/// button off on a failed read; name Input Monitoring first; name a permission whatever the
-/// model and the setting say.
+/// model or the setting keeps the screen out. While the keys are lost for want of Input
+/// Monitoring the same look reads that too, after Screen Recording, so a grant made in System
+/// Settings changes the line to the reopen one without its row ever being drawn. Mutations: read
+/// while nothing is offered; turn the button off on a failed read; name Input Monitoring first;
+/// name a permission whatever the model and the setting say; read Screen Recording alone; read
+/// Input Monitoring whatever the keys.
 #[test]
 fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing() {
     use chat::compose::Input;
@@ -4859,46 +5174,56 @@ fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing
             })
             .collect()
     };
-    let read = |typed: &mut Typed, access: Option<Access>| {
-        let [Effect::Read(Grant::Screen, read)] = looked(typed)[..] else {
-            panic!("one read of Screen Recording, and nothing asked");
+    // A look's reads, answered: Screen Recording as `access`, and Input Monitoring as `keys`
+    // where the keys are lost for want of it.
+    let read = |typed: &mut Typed, access: Option<Access>, keys: Access| {
+        let lost = typed.shell.keys.state == KeysState::Lost(KeysLoss::NotGranted);
+        let asked = looked(typed);
+        let (screen, input) = match asked[..] {
+            [Effect::Read(Grant::Screen, screen)] if !lost => (screen, None),
+            [
+                Effect::Read(Grant::Screen, screen),
+                Effect::Read(Grant::Keys, input),
+            ] if lost => (screen, Some(input)),
+            _ => panic!("Screen Recording, then Input Monitoring if the keys want it: {asked:?}"),
         };
         let offer = Offer::Prompt;
         let seen = access.map(|access| Seen { access, offer });
-        (typed.shell).grant_told(GrantReport::Read(Grant::Screen, read, seen));
+        (typed.shell).grant_told(GrantReport::Read(Grant::Screen, screen, seen));
+        if let Some(input) = input {
+            let seen = Some(Seen {
+                access: keys,
+                offer,
+            });
+            (typed.shell).grant_told(GrantReport::Read(Grant::Keys, input, seen));
+        }
     };
     let offer = |typed: &mut Typed| typed.screen(now).map(|shown| shown.offer);
 
     assert!(matches!(offer(&mut typed), Some(Ok(_))), "unread");
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::Off);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
     typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
-    read(&mut typed, None);
+    read(&mut typed, None, Access::Off);
     assert_eq!(
         offer(&mut typed),
         Some(Err(ScreenWhy::Keys)),
         "a failed read leaves the worker to decide"
     );
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::Off);
     typed.shell.keys.state = KeysState::Armed;
-    read(&mut typed, Some(Access::On));
+    read(&mut typed, Some(Access::On), Access::Off);
     assert!(matches!(offer(&mut typed), Some(Ok(_))));
     typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Keys)));
-    // Input Monitoring's row already reads on: only a reopen brings the keys back.
-    let [Effect::Read(Grant::Keys, keys)] = typed.shell.grants.refresh(&[Grant::Keys])[..] else {
-        panic!("one read of Input Monitoring");
-    };
-    let allowed = Seen {
-        access: Access::On,
-        offer: Offer::Prompt,
-    };
-    (typed.shell).grant_told(GrantReport::Read(Grant::Keys, keys, Some(allowed)));
+    // Input Monitoring was allowed in System Settings since: the next look reads it on, and only
+    // a reopen brings the keys back.
+    read(&mut typed, Some(Access::On), Access::On);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Reopen)));
 
     // Granting a permission wouldn't help while the model or the setting keeps the screen out.
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::On);
     for (state, why) in [
         (
             ScreenHolds::TypedOff(ScreenOff::ModelCantSee),
@@ -5346,15 +5671,13 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
             registering(&typed.shell, Some(1));
         }
         if meanwhile == ReadLate {
-            pointed_by(&mut typed.shell, || None);
+            pointed_by(|| None);
         }
         typed.press(WORDS, now);
         assert!(typed.told_box(now).is_empty(), "{state}: the press waits");
         COUNTER.set(BASE + 500);
         if meanwhile == Moved || meanwhile == ReadLate {
-            pointed_by(&mut typed.shell, || {
-                Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
-            });
+            pointed_by(|| Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6))));
         } else {
             displays.set();
         }
@@ -5418,7 +5741,7 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
 fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
-    pointed_by(&mut typed.shell, || {
+    pointed_by(|| {
         COUNTER.set(COUNTER.get() + 1_000);
         Some((ReleasePointer(ACROSS), NAMED))
     });
@@ -5438,12 +5761,82 @@ fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
     assert_eq!(release.t_qpc, u64::try_from(BASE).expect("positive"));
 }
 
-/// The shell reads its pointer as `read` from now on.
-fn pointed_by(shell: &mut Shell, read: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
-    let Scenes::Drawn(drawings) = &mut shell.scenes else {
-        unreachable!("the shell draws");
+/// H1: a pictured press is stamped and aimed as its box posts it, on the engine's thread, so one
+/// that waits in the pump's queue while the pointer moves to another display still names the
+/// display it was posted on, at the time it was posted, and the brain can refuse it for its age.
+/// Nothing it carries prints where the pointer was. Mutations: stamp it as the pump takes it; aim an unticked press.
+#[test]
+fn a_pictured_press_names_the_display_it_was_made_on_however_long_it_queues() {
+    use chat::boxed::BoxInput;
+    use kumochi_shell_core::custody::Source;
+
+    const MADE: PhysicalPoint = PhysicalPoint([73_519, 73_523]);
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let at = typed.field(now);
+    let source = Source {
+        edits: at.edits + 1,
+        ..at
     };
-    drawings.pointed = read;
+    typed.at = Some(source);
+    pointed_by(|| Some((ReleasePointer(MADE), NAMED)));
+    let press = |shell: &Shell| {
+        let press = BoxInput::Press {
+            seen: shell.seen_for_tests(),
+            source,
+            words: WORDS.into(),
+        };
+        posted(shell, chat::compose::Input::Box(press))
+    };
+    let plain = format!("{:?}", press(&typed.shell));
+    assert!(
+        plain.contains("aim: None"),
+        "an unticked press reads nothing"
+    );
+    typed.tick(now);
+    let press = press(&typed.shell);
+    let printed = format!("{press:?}");
+    assert!(printed.contains("aim: Some"), "{printed}");
+    assert!(!printed.contains("73519") && !printed.contains("73523"));
+
+    pointed_by(|| Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6))));
+    COUNTER.set(BASE + 500);
+    typed.take(press, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let turns = typed.turns();
+    let [
+        DataToBrain::TextSubmit {
+            screen: ScreenChoice::Screen(release),
+            ..
+        },
+    ] = &turns[..]
+    else {
+        panic!("one pictured turn: {turns:?}");
+    };
+    assert_eq!(
+        (release.pointer, release.display, release.t_qpc),
+        (
+            ReleasePointer(MADE),
+            NAMED,
+            u64::try_from(BASE).expect("positive")
+        ),
+    );
+}
+
+/// `input` as the box's mount posts it: a ticked press reads the test's counter and pointer.
+fn posted(shell: &Shell, input: chat::compose::Input) -> chat::compose::Input {
+    match input {
+        chat::compose::Input::Box(input) => {
+            chat::compose::Input::Box(input.aimed(shell.counter, POINTED.get()))
+        }
+        input => input,
+    }
+}
+
+/// A box's press reads the pointer as `read` from now on.
+fn pointed_by(read: Pointed) {
+    POINTED.set(read);
 }
 
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
@@ -5490,35 +5883,38 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
 /// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
 /// turn's words back too.
 /// A pictured turn the brain turned down for a reason says that reason beside its words, not that the
-/// screen couldn't be included. Mutation: tell the box the screen's notice whatever the reason.
+/// screen couldn't be included: so too when the reason is that macOS didn't allow the screenshot,
+/// and the words are back in the field. Mutation: tell the box the screen's notice whatever the
+/// reason.
 #[test]
 fn a_pictured_turn_refused_for_a_reason_says_the_reason_alone() {
     use chat::boxed::BoxTold;
     use chat::compose::{Said, Told};
     use kumochi_protocol::message::ErrorKey;
 
-    let now = Instant::now();
-    let mut typed = typed_ready(now);
-    typed.send_pictured(WORDS, now);
-    let lease = typed.covered(now);
-    watch_started(&mut typed.shell, lease, now);
-    drop(typed.told_box(now));
-    typed.shell.apply(LinkEvent::TurnRefused {
-        generation: 1,
-        turn: 1,
-        thread: Some(ThreadId(1)),
-        reason: Some(ErrorKey::ScreenUnavailable.into()),
-    });
-    let told = typed.told_box(now);
-    let [Told::Box(BoxTold::Write(write))] = &told[..] else {
-        panic!("the words alone: {told:?}");
-    };
-    typed.apply(write, now);
-    drop(typed.told_box(now));
-    assert_eq!(
-        typed.shell.box_says_for_tests().0,
-        Some(Said::Error(ErrorKey::ScreenUnavailable))
-    );
+    for key in [ErrorKey::ScreenUnavailable, ErrorKey::ScreenNotPermitted] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        drop(typed.told_box(now));
+        typed.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: Some(key.into()),
+        });
+        let told = typed.told_box(now);
+        let [Told::Box(BoxTold::Write(write))] = &told[..] else {
+            panic!("{key:?}: the words alone: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), WORDS, "{key:?}");
+        typed.apply(write, now);
+        drop(typed.told_box(now));
+        let said = typed.shell.box_says_for_tests().0;
+        assert_eq!(said, Some(Said::Error(key)));
+    }
 }
 
 #[test]
@@ -5583,6 +5979,7 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
         (false, Refills::Taken, None),
         (true, Refills::Taken, None),
         (true, Refills::Taken, Some(ErrorKey::ScreenDisplayChanged)),
+        (true, Refills::Taken, Some(ErrorKey::ScreenNotPermitted)),
         (true, Refills::TypedSince, None),
         (true, Refills::Elsewhere, None),
     ] {
@@ -6747,8 +7144,9 @@ fn a_refused_read_wakes_the_pump_at_its_retry() {
 }
 
 /// A live hold says on the peek's second line, over two lines, why its screen isn't in it: from its
-/// start for a model that can't see, and once the brain says so for the rest. It goes when the
-/// answer starts. Mutations: drop the brain's word; keep a reason to one line.
+/// start for a model that can't see, and once the brain says so for the rest. It stays as the
+/// answer starts, which can be at once. Mutations: drop the brain's word; keep a reason to one
+/// line; let it go with the hold.
 #[test]
 fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
     let second = |shell: &mut Shell| {
@@ -6787,11 +7185,11 @@ fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
             outcome: HeldScreen::NotIncluded(class),
         });
         let line = format!("Screen not included: {why}");
-        assert_eq!(second(&mut shell), Some((line, true)), "{class:?}");
+        assert_eq!(second(&mut shell), Some((line.clone(), true)), "{class:?}");
         run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
-        let (after, notice) = second(&mut shell).expect("the line goes");
-        assert!(!after.starts_with("Screen not included"), "{after}");
-        assert!(!notice);
+        shell.native(NativeEvent::Tick, now);
+        let after = second(&mut shell).is_none_or(|after| after == (line, true));
+        assert!(after, "{class:?}: it stays under the answer");
     }
 }
 
@@ -6816,7 +7214,11 @@ fn a_holds_screen_line_temporarily_replaces_the_unsaved_name_notice() {
         line(&mut shell).as_deref(),
         Some("Screen not included: the display changed")
     );
+    // The reason keeps the line while its hold's answer shows, and the notice returns after it.
     run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    assert_ne!(line(&mut shell).as_deref(), Some("Settings not saved"));
+    shell.hold.answered = None;
+    shell.native(NativeEvent::Tick, now);
     assert_eq!(line(&mut shell).as_deref(), Some("Settings not saved"));
     shell.prefs.cancel(Field::Assistant);
     shell.native(NativeEvent::Tick, now);
@@ -6848,6 +7250,42 @@ fn turning_sharing_off_mid_hold_says_so_on_the_peek() {
         let (second, _, _) = peek_second(&mut shell).expect("the line changed");
         let off = "Screen not included: you turned screen sharing off";
         assert_eq!(second, off, "blind={blind}");
+    }
+}
+
+/// Every reason a hold gives for a screen left out takes the notice's two lines: on the row's one
+/// line a long one is cut short. The one with no room even there stays off the peek. Mutation:
+/// leave a reason out of the notices.
+#[test]
+fn every_reason_a_hold_shows_is_a_whole_notice() {
+    for class in [
+        ScreenClass::NotReady,
+        ScreenClass::NothingThere,
+        ScreenClass::CantShare,
+        ScreenClass::Unreadable,
+        ScreenClass::TooLarge,
+        ScreenClass::Changed,
+        ScreenClass::ModelCantSee,
+        ScreenClass::Mirrored,
+        ScreenClass::NotPermitted,
+    ] {
+        let (mut shell, _heard, _, _) = marks_released(Instant::now());
+        esc_held(&mut shell);
+        shell.native(NativeEvent::Tick, Instant::now());
+        shell.owed.clear();
+        shell.apply(LinkEvent::HoldScreen {
+            generation: 1,
+            gesture: G1,
+            outcome: HeldScreen::NotIncluded(class),
+        });
+        let notice = (shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::PeekCopy(copy)) => Some(copy.notice && !copy.second.is_empty()),
+                _ => None,
+            })
+            .next_back();
+        let shown = (class != ScreenClass::Unreadable).then_some(true);
+        assert_eq!(notice, shown, "{class:?}");
     }
 }
 
@@ -6977,4 +7415,71 @@ fn a_live_hold_s_reason_is_announced_once() {
         !cancelled.iter().any(|said| said.contains(model)),
         "{cancelled:?}"
     );
+}
+
+/// macOS can refuse a screenshot while Screen Recording still reads on. A capture that ends not
+/// permitted on the open connection, a hold's or a typed message's, marks a row that doesn't read
+/// off, and the box's button says so and still offers the screen; a capture that finishes there
+/// clears both. Nothing else does either: not another failure, not another connection's word, and
+/// not the hold's or the message's own line about it. Mutations: mark the row for any failure;
+/// mark or clear it from another connection; mark it from the hold's notice or the turn's reason;
+/// keep the mark after a screenshot; switch the button off.
+#[test]
+fn a_capture_the_system_refused_marks_screen_recording_until_one_is_taken() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::grants::{Grant, Grants, Witness};
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.shell.grants = Grants::new(&[Grant::Screen]);
+    let failed = |generation, capture_for, reason| LinkEvent::CaptureFailed {
+        generation,
+        capture_for,
+        reason,
+    };
+    let taken = |generation, capture_for| LinkEvent::CaptureDone {
+        generation,
+        capture_for,
+    };
+    let (hold, turn) = (CaptureFor::Gesture(G1), CaptureFor::Turn(1));
+    let (refused, other) = (CaptureFailure::NotPermitted, CaptureFailure::Unavailable);
+    for (step, event, marked) in [
+        (1, failed(1, hold, other), false),
+        (2, failed(2, hold, refused), false),
+        (3, failed(1, hold, refused), true),
+        (4, taken(2, hold), true),
+        (5, taken(1, hold), false),
+        (6, failed(1, turn, refused), true),
+        (7, taken(1, turn), false),
+        (
+            8,
+            LinkEvent::HoldScreen {
+                generation: 1,
+                gesture: G1,
+                outcome: HeldScreen::NotIncluded(ScreenClass::NotPermitted),
+            },
+            false,
+        ),
+        (
+            9,
+            LinkEvent::TurnRefused {
+                generation: 1,
+                turn: 1,
+                thread: Some(ThreadId(1)),
+                reason: Some(ErrorKey::ScreenNotPermitted.into()),
+            },
+            false,
+        ),
+    ] {
+        typed.shell.apply(event);
+        let witness = typed.shell.grants.row(Grant::Screen).map(|row| row.witness);
+        assert_eq!(witness == Some(Witness::Refused), marked, "step {step}");
+        let shown = typed.screen(now).expect("the button shows");
+        assert_eq!(
+            (shown.refused, shown.offer.is_ok()),
+            (marked, true),
+            "step {step}"
+        );
+    }
 }

@@ -12,10 +12,8 @@ use kumochi_protocol::message::{AppearanceSettings, DockPosition, GestureId, Lea
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::escape::{Escape, EscapeAsk, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{InputFence, LinkHandle, Session};
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::kumo::{Motion, Told};
@@ -54,6 +52,9 @@ pub(crate) enum Act {
     Reconnecting,
     /// The link won't come back, or never started: quit.
     Quit,
+    /// Restart to update was told to the brain: quit as [`Act::Quit`] does. A shell that installs
+    /// by itself then does, once its brain has gone, and opens again.
+    Update,
     /// A scoped tray Quit on this connected generation.
     TrayQuit(u64),
     /// An erase this shell asked for may be recorded: end for the fresh shell the brain starts,
@@ -65,6 +66,9 @@ pub(crate) enum Act {
     Preview(LinkHandle, Session, voice_settings::PreviewCommand),
     /// The tray shows Retry for the failed link, so the attempt limit waits for the user.
     Waiting,
+    /// The brain beside this shell is another build, which only Setup mends: say so in the
+    /// system's own box, then quit.
+    Repair,
     /// The user picked Retry: ask the link off the engine thread, since a retry already pending
     /// logs.
     Retry(LinkHandle),
@@ -94,6 +98,8 @@ pub(crate) enum Pick {
     Window(Tab),
     /// The tray's Settings item, at the destination it names.
     Settings(SettingsTarget),
+    /// The tray's Restart to update.
+    Update,
     Quit,
 }
 
@@ -207,10 +213,6 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
-    /// A paste's clipboard read returned from the blocking pool.
-    KeyClipboard(Attempt, KeyClipboardResult),
-    /// A paste's staged write returned from the blocking pool.
-    KeyWritten(KeyWriteResult),
     /// The permissions backend's report.
     Grant(crate::platform::GrantReport),
     /// Not now, pressed on the helper beside System Settings for that attempt.
@@ -327,8 +329,6 @@ impl fmt::Debug for NativeEvent {
             Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
-            Self::KeyClipboard(..) => "KeyClipboard",
-            Self::KeyWritten(_) => "KeyWritten",
             Self::Grant(_) => "Grant",
             Self::GrantNotNow(_) => "GrantNotNow",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
@@ -418,6 +418,8 @@ pub(crate) enum HoldKey {
     /// under, if any.
     Recognized {
         gesture: GestureId,
+        /// Empty until the keys publish this gesture's release for the drawing tick.
+        released_at: Arc<OnceLock<Instant>>,
         generation: Result<
             kumochi_shell_core::platform::microphone::Generation,
             kumochi_shell_core::platform::microphone::MicError,
@@ -602,9 +604,14 @@ pub(crate) enum Next {
     /// What the message box shows from the pump changed.
     Composer(Box<chat::compose::Composer>),
     /// Open the file window over the box's host, which answers with [`NativeEvent::ImagePicked`].
-    PickImage(kumochi_shell_core::attach::AttachId),
-    /// Read and seal a picked file, which answers with [`NativeEvent::ImageSealed`].
-    SealImage(chat::attach::SealImage),
+    PickImage {
+        id: kumochi_shell_core::attach::AttachId,
+        /// How many it can add.
+        room: usize,
+    },
+    /// Read and seal the picked files one after another, each answering with
+    /// [`NativeEvent::ImageSealed`].
+    SealImages(Vec<chat::attach::SealImage>),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),
@@ -663,13 +670,9 @@ pub(crate) enum Next {
     /// The richest backdrop the system can draw changed.
     Drawable(Backdrop),
     /// What the app window shows changed.
-    Screen(Screen),
+    Screen(Box<Screen>),
     Connections(Box<connections::Projection>),
     CopyConnectionCode(connections::Challenge),
-    /// Capture the paste's clipboard read now and run it off the UI thread.
-    ReadKey(connections::ReadKey),
-    /// Write the paste's staged chunks off the UI thread.
-    WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     /// Carry out the permissions machine's effect.
     Grant(kumochi_shell_core::grants::Effect),

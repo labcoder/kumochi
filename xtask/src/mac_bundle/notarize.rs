@@ -1,7 +1,8 @@
-//! Notarizing a `--beta` bundle with notarytool's keychain profile, and stapling the ticket. The
-//! step stays dormant on a Mac without that profile: the task never reads notary credentials
-//! itself, and passes notarytool only the profile's name.
+//! Notarizing a `--beta` bundle and its disk image. The task passes notarytool only the
+//! keychain profile's name, never the credentials.
 
+use std::ffi::OsStr;
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use kumochi_protocol::constants::ProductIdentity;
 use serde_json::Value;
 
 use super::process::{bounded, command, output};
+use super::{disk_image, private_output};
 
 /// How notarytool reports a profile name the keychain doesn't hold, before it contacts Apple.
 const MISSING: &[u8] = b"No Keychain password item found for profile";
@@ -30,13 +32,23 @@ pub(super) fn profile() -> String {
     format!("{}-notary", ProductIdentity::RELEASE.object_prefix)
 }
 
-/// Whether this Mac can notarize: notarytool lists past submissions with the profile, which also
-/// shows Apple accepts its credentials before the build. `false` when the keychain has no such
-/// profile; any other failure fails the task, so a broken profile is never taken for none.
-pub(super) fn configured(profile: &str) -> Result<bool> {
-    let mut history = Command::new("/usr/bin/xcrun");
-    history.args(history_args(profile));
+fn notarytool(args: &[&str], keychain: Option<&OsStr>) -> Command {
+    let mut tool = Command::new("/usr/bin/xcrun");
+    tool.args(args);
+    if let Some(path) = keychain {
+        tool.arg("--keychain").arg(path);
+    }
+    tool
+}
+
+/// Check that Apple accepts the profile's credentials before building.
+pub(super) fn check(profile: &str) -> Result<()> {
+    let mut history = notarytool(&history_args(profile), hosted_keychain().as_deref());
     readiness(&output("notarytool", &mut history, None, CHECK_WAIT)?)
+}
+
+fn hosted_keychain() -> Option<std::ffi::OsString> {
+    std::env::var_os("KUMOCHI_NOTARY_KEYCHAIN")
 }
 
 fn history_args(profile: &str) -> [&str; 6] {
@@ -50,9 +62,9 @@ fn history_args(profile: &str) -> [&str; 6] {
     ]
 }
 
-fn readiness(output: &Output) -> Result<bool> {
+fn readiness(output: &Output) -> Result<()> {
     if output.status.success() {
-        return Ok(true);
+        return Ok(());
     }
     if output.status.code() == Some(UNAVAILABLE)
         && output
@@ -60,7 +72,11 @@ fn readiness(output: &Output) -> Result<bool> {
             .windows(MISSING.len())
             .any(|bytes| bytes == MISSING)
     {
-        return Ok(false);
+        let profile = profile();
+        bail!(
+            "notarytool has no keychain profile {profile}; \
+             `xcrun notarytool store-credentials {profile}` adds it"
+        );
     }
     bail!(
         "notarytool couldn't use its keychain profile ({}, {} bytes of stderr withheld)",
@@ -69,35 +85,82 @@ fn readiness(output: &Output) -> Result<bool> {
     )
 }
 
-/// The line a beta without the profile ends with.
-pub(super) fn dormant(profile: &str) -> String {
-    format!(
-        "not notarized: this Mac has no notarytool keychain profile {profile}; \
-         `xcrun notarytool store-credentials {profile}` adds it. Until then the beta has no \
-         secure timestamp and Gatekeeper refuses it once it's downloaded to another Mac"
+pub(super) fn package(app: &Path, out: &Path, profile: &str, identity: &str) -> Result<()> {
+    downloads(
+        app,
+        out,
+        identity,
+        disk_image::build,
+        |file| {
+            let mut submit = notarytool(&submit_args(profile), hosted_keychain().as_deref());
+            submit.arg(file);
+            accepted(
+                &output("notarytool", &mut submit, None, NOTARY_WAIT)?,
+                profile,
+            )
+        },
+        command,
     )
 }
 
-/// Zips the signed `app` beside it in `out`, submits the zip with `profile` and waits for Apple's
-/// verdict, which must be Accepted, then staples the ticket to `app` and validates it.
-pub(super) fn notarize(app: &Path, out: &Path, profile: &str) -> Result<()> {
-    let zip = out.join("notarize.zip");
+fn downloads(
+    app: &Path,
+    out: &Path,
+    identity: &str,
+    build_image: impl FnOnce(&Path, &Path) -> Result<()>,
+    submit: impl Fn(&Path) -> Result<()>,
+    run: impl Fn(&str, &[&str], &Path) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let staple = |path: &Path| -> Result<()> {
+        run("/usr/bin/xcrun", &["stapler", "staple"], path).context("stapling the ticket")?;
+        run("/usr/bin/xcrun", &["stapler", "validate"], path)
+            .context("validating the stapled ticket")?;
+        Ok(())
+    };
+    let upload = out.join("notarize.zip");
+    zip(app, &upload)?;
+    let verdict = submit(&upload);
+    fs::remove_file(upload).context("removing the notarization zip")?;
+    verdict.context("notarizing the app")?;
+    staple(app)?;
+
+    let work = out.join("package.work");
+    private_output(&work)?;
+    let name = ProductIdentity::RELEASE.display_name;
+    zip(app, &work.join(format!("{name}-arm64.zip")))?;
+    let image = work.join(format!("{name}-arm64.dmg"));
+    build_image(app, &image)?;
+    run(
+        "/usr/bin/codesign",
+        &["--timestamp", "--sign", identity],
+        &image,
+    )
+    .context("signing the disk image")?;
+    run("/usr/bin/codesign", &["--verify", "--strict"], &image)
+        .context("verifying the disk image signature")?;
+    submit(&image).context("notarizing the disk image")?;
+    staple(&image)?;
+    fs::rename(work, out.join("package")).context("naming the finished downloads folder")
+}
+
+fn zip(app: &Path, file: &Path) -> Result<()> {
     let mut ditto = Command::new("/usr/bin/ditto");
-    ditto.args(["-c", "-k", "--keepParent"]).arg(app).arg(&zip);
-    bounded("ditto", &mut ditto, None, ZIP_WAIT).context("zipping the app for notarization")?;
-    let mut submit = Command::new("/usr/bin/xcrun");
-    submit.args(submit_args(profile)).arg(&zip);
-    let verdict = output("notarytool", &mut submit, None, NOTARY_WAIT)
-        .context("submitting the app for notarization");
-    std::fs::remove_file(&zip).context("removing the notarization zip")?;
-    accepted(&verdict?, profile)?;
-    command("/usr/bin/xcrun", &["stapler", "staple"], app).context("stapling the ticket")?;
-    command("/usr/bin/xcrun", &["stapler", "validate"], app)
-        .context("validating the stapled ticket")?;
+    ditto
+        .args([
+            "-c",
+            "-k",
+            "--keepParent",
+            "--rsrc",
+            "--extattr",
+            "--sequesterRsrc",
+        ])
+        .arg(app)
+        .arg(file);
+    bounded("ditto", &mut ditto, None, ZIP_WAIT).context("zipping the app")?;
     Ok(())
 }
 
-/// notarytool's arguments before the zip's path.
+/// notarytool's arguments before the zip or disk image path.
 fn submit_args(profile: &str) -> [&str; 7] {
     [
         "notarytool",
@@ -137,6 +200,7 @@ fn accepted(verdict: &Output, profile: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::ExitStatus;
 
@@ -150,10 +214,109 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_downloads_need_the_stapled_app_and_a_verified_notarized_image() {
+        for fail in ["app", "sign", "verify", "image", "staple", "validate", ""] {
+            let root = crate::scratch::dir("mac-downloads");
+            let app = root.join("Kumochi.app");
+            let exe = app.join("Contents/program");
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            fs::write(&exe, b"program").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            symlink("program", app.join("Contents/link")).unwrap();
+            if fail.is_empty() {
+                command("/usr/bin/xattr", &["-w", "com.example.mark", "kept"], &exe).unwrap();
+            }
+            let ticket = app.join("Contents/ticket");
+            let package = root.join("package");
+            let build = |source: &Path, image: &Path| {
+                fs::copy(source.join("Contents/ticket"), image)?;
+                Ok(())
+            };
+            let submit = |file: &Path| {
+                let step = if file == root.join("notarize.zip") {
+                    assert!(!ticket.exists());
+                    "app"
+                } else {
+                    assert_eq!(fs::read(file)?, b"verified");
+                    "image"
+                };
+                ensure!(step != fail, "submission refused");
+                Ok(())
+            };
+            let run = |tool: &str, args: &[&str], file: &Path| {
+                let target = if file == app { ticket.as_path() } else { file };
+                let (step, before, after) = match (tool, args) {
+                    ("/usr/bin/codesign", ["--timestamp", "--sign", "identity"]) => {
+                        ("sign", "validated", "signed")
+                    }
+                    ("/usr/bin/codesign", ["--verify", "--strict"]) => {
+                        ("verify", "signed", "verified")
+                    }
+                    ("/usr/bin/xcrun", ["stapler", "staple"]) => ("staple", "", "stapled"),
+                    ("/usr/bin/xcrun", ["stapler", "validate"]) => {
+                        ("validate", "stapled", "validated")
+                    }
+                    _ => panic!("unexpected command"),
+                };
+                ensure!(file == app || step != fail, "failed {step}");
+                if !before.is_empty() {
+                    assert_eq!(fs::read_to_string(target)?, before);
+                }
+                fs::write(target, after)?;
+                Ok(Vec::new())
+            };
+            let result = downloads(&app, &root, "identity", build, submit, run);
+            assert!(!root.join("notarize.zip").exists());
+            if !fail.is_empty() {
+                assert!(result.is_err() && !package.exists(), "failed {fail}");
+                continue;
+            }
+            result.unwrap();
+            assert_eq!(package.read_dir().unwrap().count(), 2);
+            assert_eq!(
+                fs::read(package.join("Kumochi-arm64.dmg")).unwrap(),
+                b"validated"
+            );
+            let unpack = root.join("unpacked");
+            let mut ditto = Command::new("/usr/bin/ditto");
+            ditto
+                .args(["-x", "-k"])
+                .arg(package.join("Kumochi-arm64.zip"))
+                .arg(&unpack);
+            bounded("ditto", &mut ditto, None, ZIP_WAIT).unwrap();
+            assert_eq!(unpack.read_dir().unwrap().count(), 1);
+            let contents = unpack.join("Kumochi.app/Contents");
+            assert_eq!(fs::read(contents.join("ticket")).unwrap(), b"validated");
+            assert_eq!(
+                fs::read_link(contents.join("link")).unwrap(),
+                Path::new("program")
+            );
+            let program = contents.join("program");
+            assert_eq!(program.metadata().unwrap().mode() & 0o777, 0o755);
+            let mark = command("/usr/bin/xattr", &["-p", "com.example.mark"], &program).unwrap();
+            assert_eq!(mark, b"kept\n");
+        }
+    }
+
     /// What notarytool 1.1.2 wrote for a profile the keychain doesn't hold, run with the network
     /// denied.
     const NO_PROFILE: &str = "Error: No Keychain password item found for profile: kumochi-notary\n\n\
         Run 'notarytool store-credentials' to create another credential profile.\n";
+
+    #[test]
+    fn both_notary_calls_use_the_hosted_jobs_temporary_keychain_only_when_given() {
+        let profile = "kumochi-notary";
+        for args in [&history_args(profile)[..], &submit_args(profile)[..]] {
+            assert!(notarytool(args, None).get_args().eq(args.iter().copied()));
+            let hosted = notarytool(args, Some(OsStr::new("private keychain")));
+            let expected = args
+                .iter()
+                .copied()
+                .chain(["--keychain", "private keychain"]);
+            assert!(hosted.get_args().eq(expected));
+        }
+    }
 
     #[test]
     fn the_profile_is_the_products_and_notarytool_gets_only_its_name() {
@@ -184,10 +347,14 @@ mod tests {
     }
 
     #[test]
-    fn only_notarytools_missing_profile_report_leaves_the_step_dormant() {
-        assert!(readiness(&exited(0, "{\"history\":[]}", "")).expect("ready"));
-        assert!(!readiness(&exited(69, "", NO_PROFILE)).expect("dormant"));
+    fn a_missing_or_unusable_profile_stops_the_beta_before_building() {
+        readiness(&exited(0, "{\"history\":[]}", "")).expect("ready");
         let refused = |output: &Output| readiness(output).expect_err("refused").to_string();
+        assert_eq!(
+            refused(&exited(69, "", NO_PROFILE)),
+            "notarytool has no keychain profile kumochi-notary; \
+             `xcrun notarytool store-credentials kumochi-notary` adds it"
+        );
         assert_eq!(
             refused(&exited(1, "", NO_PROFILE)),
             format!(
@@ -207,10 +374,6 @@ mod tests {
             refused(&exited(69, "", "")),
             "notarytool couldn't use its keychain profile (exit status: 69, 0 bytes of stderr withheld)"
         );
-        assert!(dormant("kumochi-notary").starts_with(
-            "not notarized: this Mac has no notarytool keychain profile kumochi-notary; \
-             `xcrun notarytool store-credentials kumochi-notary` adds it."
-        ));
     }
 
     #[test]

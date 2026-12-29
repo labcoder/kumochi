@@ -59,6 +59,7 @@ pub(super) enum Opened {
 enum Evidence {
     Device,
     Unheard,
+    Virtual,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ pub(super) struct Progress {
     pub(super) consumed: u64,
     pub(super) heard: u64,
     pub(super) first_gap: Option<u64>,
+    pub(super) virtual_since: Option<Duration>,
 }
 
 pub(super) struct Engine {
@@ -168,6 +170,9 @@ impl Engine {
         if outcome == Opened::Physical {
             self.last_anchor_at = None;
             self.physical = Some(generation);
+            if self.recovering {
+                self.progress.virtual_since = None;
+            }
             self.recovering = false;
             self.offered = self.progress.consumed;
             self.rebase(now);
@@ -368,6 +373,15 @@ impl Engine {
                     && anchor.through <= segment.end()
             })
         {
+            let step_back = self
+                .last_anchor_at
+                .unwrap_or_default()
+                .saturating_sub(anchor.at);
+            tracing::warn!(
+                kind = "invalid presentation",
+                step_back_ns = step_back.as_nanos(),
+                "speech playback failed"
+            );
             self.require_recovery(anchor.generation);
             return Observation::Recover;
         }
@@ -404,6 +418,15 @@ impl Engine {
             self.ready(now);
         }
         true
+    }
+
+    pub(super) fn recovery_deadline(&self) -> Option<Duration> {
+        let since = self.progress.virtual_since?;
+        self.recovering.then_some(if self.pending_open.is_some() {
+            self.retry_at
+        } else {
+            since.saturating_add(RETRY)
+        })
     }
 
     fn wait_for_tail(&mut self, generation: u64) {
@@ -510,7 +533,7 @@ impl Engine {
                     segment.first.max(self.progress.consumed)
                 });
             let through = self.progress.consumed.saturating_add(add).min(limit);
-            self.consume(through, Evidence::Unheard, now);
+            self.consume(through, Evidence::Virtual, now);
         }
         self.skip_discarded(now);
         if self.phase == Phase::Running && self.queue.samples.is_empty() {
@@ -572,14 +595,17 @@ impl Engine {
     fn consume(&mut self, through: u64, evidence: Evidence, now: Duration) {
         let count = usize::try_from(through.saturating_sub(self.progress.consumed))
             .expect("a bounded source span");
-        if count != 0 && evidence == Evidence::Unheard {
+        if count != 0 && evidence != Evidence::Device {
             self.queue.note_unheard(through);
         }
         let retired = self.queue.retire(count);
         if retired == 0 {
             return;
         }
-        if evidence == Evidence::Unheard && self.progress.first_gap.is_none() {
+        if evidence == Evidence::Virtual {
+            self.progress.virtual_since.get_or_insert(now);
+        }
+        if evidence != Evidence::Device && self.progress.first_gap.is_none() {
             self.progress.first_gap = Some(self.progress.consumed);
         }
         self.progress.consumed = self.queue.retired;

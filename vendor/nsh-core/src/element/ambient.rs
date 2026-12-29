@@ -1006,15 +1006,15 @@ pub fn pick_paths(
     )
 }
 
-/// A single file choice. Dropping the future before transfer revokes the request.
+/// One choice of files. Dropping the future before transfer revokes the request.
 #[must_use]
-pub struct OwnedPath {
+pub struct OwnedPaths {
     control: PickControl,
     wake: Answer<()>,
     origin: Option<std::rc::Weak<super::desktop::WindowPicks>>,
 }
 
-impl OwnedPath {
+impl OwnedPaths {
     /// Keep this outside the waiting task to revoke and observe retirement.
     pub fn control(&self) -> PickControl {
         self.control.clone()
@@ -1028,7 +1028,7 @@ impl OwnedPath {
     }
 }
 
-impl Drop for OwnedPath {
+impl Drop for OwnedPaths {
     fn drop(&mut self) {
         if self.origin.is_some() {
             self.unwatch();
@@ -1037,8 +1037,8 @@ impl Drop for OwnedPath {
     }
 }
 
-impl Future for OwnedPath {
-    type Output = Result<Option<PathBuf>, String>;
+impl Future for OwnedPaths {
+    type Output = Result<Option<Vec<PathBuf>>, String>;
 
     fn poll(
         mut self: std::pin::Pin<&mut Self>,
@@ -1053,19 +1053,19 @@ impl Future for OwnedPath {
     }
 }
 
-/// Request one file, with `dialog`'s title and file types, from the live window captured by
-/// `current_window` during render. Ordinary file-dialog support does not opt a platform into this
-/// operation.
-pub fn pick_path_for(
+/// Request files, with `dialog`'s title, file types and whether it takes several, from the live
+/// window captured by `current_window` during render. Ordinary file-dialog support does not opt a
+/// platform into this operation.
+pub fn pick_paths_for(
     window: &super::desktop::WindowRef,
     dialog: crate::file_dialog::OpenDialog,
-) -> OwnedPath {
+) -> OwnedPaths {
     let control = PickControl::new();
     let (wake, slot) = Answer::new();
     let Some((node, picks)) = window.pick_origin() else {
         control.refuse("file selection needs a mounted window");
         slot.borrow_mut().deliver(());
-        return OwnedPath {
+        return OwnedPaths {
             control,
             wake,
             origin: None,
@@ -1074,7 +1074,7 @@ pub fn pick_path_for(
     picks.watch(control.clone());
     let origin = Rc::downgrade(&picks);
     // Armed before the host is notified, so an unwinding notifier still revokes the request.
-    let pick = OwnedPath {
+    let pick = OwnedPaths {
         control: control.clone(),
         wake,
         origin: Some(origin.clone()),

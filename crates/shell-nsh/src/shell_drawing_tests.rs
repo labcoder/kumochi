@@ -4510,8 +4510,8 @@ fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
         .owed
         .drain(..)
         .filter_map(|owed| match owed {
-            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => {
-                Some((ticket, escape.map(|(shown, _)| shown)))
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, shows))) => {
+                Some((ticket, shows.escape.map(|(shown, _)| shown)))
             }
             _ => None,
         })
@@ -4752,6 +4752,7 @@ fn a_peek_stop_ends_the_hold_it_marked_and_the_drawing() {
             (shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
             let recognized = HoldKey::Recognized {
                 gesture: hold,
+                released_at: Arc::default(),
                 generation: shell.link.microphone_gate().arm(hold),
                 qpc: 2,
                 checked: None,
@@ -4920,44 +4921,29 @@ fn a_drawing_shell_wakes_its_stage_when_a_run_starts_and_not_before() {
     }
 }
 
-/// A drawing shell's stage wakes when the Chat window it asked for is shown, not as it is asked
-/// for. Mutation: drop the wake at the admitted `Shown` report.
+/// Opening Chat leaves a drawing shell's stage cold, in the window and in the typing panel: a
+/// warm there would hold a second graphics device for a send that may never come. Mutations: wake
+/// the stage at the window's admitted `Shown`; wake it at the panel's activation.
 #[test]
-fn a_drawing_shell_wakes_its_stage_when_the_chat_window_is_shown() {
+fn a_drawing_shell_s_stage_stays_cold_when_chat_opens() {
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = escapable(&jobs);
     let now = Instant::now();
     super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
-    let asked = stage.warm();
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
-    assert_eq!(
-        (asked, stage.warm()),
-        (false, true),
-        "cold until the window is shown"
-    );
-}
+    assert!(!stage.warm(), "cold with the window shown");
 
-/// A drawing shell's stage wakes once the typing panel's field takes the focus, not as the panel
-/// opens or shows. Mutation: drop the wake at the panel's activation.
-#[test]
-fn a_drawing_shell_wakes_its_stage_when_the_typing_panel_s_field_takes_the_focus() {
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = escapable(&jobs);
-    let now = Instant::now();
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
-    let shown = stage.warm();
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
     assert_eq!(
-        (
-            shown,
-            shell.panel().is_some_and(|p| p.activated),
-            stage.warm()
-        ),
-        (false, true, true),
-        "cold until the field has the focus"
+        (shell.panel().is_some_and(|p| p.activated), stage.warm()),
+        (true, false),
+        "cold with the field focused"
     );
 }
 

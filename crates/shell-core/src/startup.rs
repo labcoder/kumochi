@@ -86,6 +86,55 @@ fn held(lock: Result<Option<InstanceLock>, SessionLockError>) -> Result<Instance
     }
 }
 
+/// The shell's first act at a start, with its lock held and before any brain runs: whether the
+/// installer of a newer version runs, so that this shell ends at once and both programs can be
+/// replaced. `data` is the profile's data folder and `file` the name a whole download has
+/// there. An installer that is already at work holds the install's lock and opens Kumochi again
+/// itself, so every start ends while it does. `run`, which only a copy that updates itself
+/// has, asks the brain beside this shell to install and gives its exit code, or none once it
+/// was ended at its time limit; it is asked only when a whole download is there, so a start
+/// with nothing to install costs two looks at a folder. The brain decides everything else, at
+/// the moment of use.
+pub fn installing(
+    data: &std::path::Path,
+    file: &str,
+    run: Option<impl FnOnce() -> std::io::Result<Option<i32>>>,
+) -> bool {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+
+    use kumochi_protocol::constants::{UPDATE_FOLDER, UPDATE_INSTALLING, UPDATE_LOCK};
+
+    let folder = data.join(UPDATE_FOLDER);
+    let at_work = || match std::fs::File::open(folder.join(UPDATE_LOCK)) {
+        Ok(lock) => lock.try_lock().is_err(),
+        // Windows opens it for no one else. A lock this account may not open isn't one, and
+        // elsewhere no failure to open it is an installer's.
+        Err(error) => {
+            crate::platform::INSTALL_LOCK_OPENS_ALONE
+                && !matches!(error.kind(), NotFound | PermissionDenied)
+        }
+    };
+    if at_work() {
+        return true;
+    }
+    let Some(run) = run else {
+        return false;
+    };
+    let mut held = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    if !held.any(|held| held.path().join(file).is_file()) {
+        return false;
+    }
+    match run() {
+        Ok(code) if code == Some(UPDATE_INSTALLING.into()) => true,
+        // Nothing was started, as far as this brain says: another start's installer may be.
+        Ok(_) => at_work(),
+        Err(error) => {
+            tracing::warn!(%error, "couldn't ask the brain to install the newer version");
+            false
+        }
+    }
+}
+
 /// The deadline `--quit-after-ms=<value>` names: 1 to 120000 milliseconds.
 #[must_use]
 pub fn quit_after_ms(value: &str) -> Option<Duration> {
@@ -321,6 +370,89 @@ mod tests {
             "one error line names the failure: {log:?}"
         );
         assert_eq!(log.lines().count(), 1, "one line");
+    }
+
+    #[test]
+    fn a_start_asks_the_brain_only_for_a_whole_download_and_ends_only_when_setup_runs() {
+        let data = scratch::dir("startup-update");
+        let updates = data.join(kumochi_protocol::constants::UPDATE_FOLDER);
+        let asked = std::cell::Cell::new(0);
+        let installing = |code| {
+            let run = || {
+                asked.set(asked.get() + 1);
+                code
+            };
+            installing(&data, "Setup.exe", Some(run))
+        };
+        assert!(!installing(Ok(Some(81))), "no folder");
+        fs::create_dir_all(updates.join("ab")).expect("a download's folder");
+        fs::write(updates.join("offer"), b"signed").expect("the offer");
+        fs::write(updates.join("ab").join("Setup.exe.part"), b"half").expect("a part");
+        assert!(!installing(Ok(Some(81))), "a part isn't a whole download");
+        assert_eq!(asked.get(), 0, "so the brain isn't started");
+        fs::write(updates.join("ab").join("Setup.exe"), b"whole").expect("the file");
+        assert!(installing(Ok(Some(81))), "Setup runs");
+        for code in [
+            Ok(Some(0)),
+            Ok(Some(82)),
+            Ok(None),
+            Err(std::io::ErrorKind::NotFound.into()),
+        ] {
+            assert!(!installing(code), "nothing was started: Kumochi opens");
+        }
+        assert_eq!(asked.get(), 5);
+    }
+
+    /// While Setup works it holds the install's lock, and every start ends: one that would ask
+    /// the brain, before it asks; one whose brain started nothing or was ended at its limit;
+    /// and one in a copy that doesn't update itself. Without the look at the lock a start
+    /// would open the programs Setup is about to replace.
+    #[test]
+    fn a_start_ends_while_setup_holds_the_installs_lock() {
+        use kumochi_protocol::constants::{UPDATE_FOLDER, UPDATE_LOCK};
+
+        let data = scratch::dir("startup-update-lock");
+        let updates = data.join(UPDATE_FOLDER);
+        fs::create_dir_all(updates.join("ab")).expect("a download's folder");
+        fs::write(updates.join("ab").join("Setup.exe"), b"whole").expect("the file");
+        let lock = updates.join(UPDATE_LOCK);
+        let asked = std::cell::Cell::new(0);
+        let none = None::<fn() -> std::io::Result<Option<i32>>>;
+        // The brain's own answer is that nothing was started; with `setup`, Setup takes the
+        // lock while that brain runs, as another start's would.
+        let installing = |setup: Option<&fs::File>| {
+            let run = || {
+                asked.set(asked.get() + 1);
+                if let Some(setup) = setup {
+                    setup.try_lock().expect("the lock");
+                }
+                Ok(None)
+            };
+            installing(&data, "Setup.exe", Some(run))
+        };
+        assert!(!installing(None), "no lock: Kumochi opens");
+        assert!(!super::installing(&data, "Setup.exe", none), "nor here");
+        let setup = fs::File::create(&lock).expect("the lock's file");
+        assert!(!installing(None), "a lock nobody holds");
+        assert!(installing(Some(&setup)), "taken while the brain ran");
+        assert_eq!(asked.get(), 3);
+        assert!(installing(None), "held before the brain is asked");
+        assert_eq!(asked.get(), 3, "so the brain isn't started");
+        assert!(super::installing(&data, "Setup.exe", none), "in every copy");
+        drop(setup);
+        assert!(!installing(None), "Setup ended");
+    }
+
+    /// Only Windows keeps a lock Setup holds from being opened. Elsewhere a lock that can't
+    /// be opened says nothing of an installer: taken for one, a plain file where the folder
+    /// belongs would end every start at once, with nothing said and nothing to open Kumochi.
+    #[test]
+    fn a_lock_that_cannot_be_opened_ends_no_start() {
+        let data = scratch::dir("startup-update-no-folder");
+        let updates = data.join(kumochi_protocol::constants::UPDATE_FOLDER);
+        fs::write(updates, b"not a folder").expect("a file in the folder's place");
+        let none = None::<fn() -> std::io::Result<Option<i32>>>;
+        assert!(!installing(&data, "Setup.exe", none), "Kumochi opens");
     }
 
     #[test]

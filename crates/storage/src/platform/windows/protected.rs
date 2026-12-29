@@ -7,6 +7,15 @@
 //! else may change it (its name, data, attributes or security), and its integrity label isn't
 //! below medium. Medium-integrity code running as this user can already change the product, so it
 //! isn't defended against here.
+//!
+//! A volume's root is held to its own list of rights ([`ROOT_CHANGES`]). Every caller's promise,
+//! deleting a profile, tying saved keys to it and keeping Claude Code's folder private included,
+//! rests on each name staying bound to the folder that was checked. At a root, deleting it,
+//! adding a file to it and writing its attributes can't rebind a name: a root can't be renamed or
+//! removed, a new entry takes nothing from one already there, and a junction, a symbolic link or
+//! case sensitivity needs an empty folder. So the rights signed-in users hold on the Windows
+//! Sandbox's `C:\` pass, for every caller alike, and the three that could rebind a name still
+//! refuse.
 #![expect(
     clippy::missing_errors_doc,
     reason = "every error is an Untrusted, which names the check that refused"
@@ -68,6 +77,10 @@ const SYSTEM_SIDS: [&str; 3] = [
 const CHANGES: u32 =
     DELETE | WRITE_DAC | WRITE_OWNER | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD;
 
+/// The rights that refuse a volume's root: removing or renaming what's in it, and changing who
+/// may. The rest of [`CHANGES`] can't move, remove or replace a folder under a root.
+const ROOT_CHANGES: u32 = WRITE_DAC | WRITE_OWNER | FILE_DELETE_CHILD;
+
 /// The folder Windows reports for the Known Folder `folder`, never an environment variable.
 pub fn known_folder(folder: windows_sys::core::GUID) -> io::Result<PathBuf> {
     let mut path: *mut u16 = std::ptr::null_mut();
@@ -106,29 +119,89 @@ pub fn known_folder(folder: windows_sys::core::GUID) -> io::Result<PathBuf> {
 /// each through its own handle while the ones above it stay open. The handles have no data access,
 /// so they take no part in share checks and don't stop a rename or removal. The checks keep the
 /// chain in place: each refuses a component that someone untrusted may rename, remove or change,
-/// or whose children they may delete. This user's own processes are outside that threat model.
+/// or whose children they may delete; the root, which no one can rename or remove, only one whose
+/// children they may delete or whose security they may change. This user's own processes are
+/// outside that threat model.
 pub fn hold_chain(path: &Path) -> Result<Vec<File>, Untrusted> {
-    let trusted = Trusted::new()?;
+    walk(path).map_err(|refused| refused.check)
+}
+
+/// Where `path`'s chain refuses now, as [`hold_chain`] would, or `None` when it holds.
+#[must_use]
+pub fn refused_at(path: &Path) -> Option<Refused> {
+    walk(path).err()
+}
+
+/// The folder a chain refuses at.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// The folder, for the person to read on screen: never for a log.
+    pub folder: PathBuf,
+    /// Its place in the chain, the volume root being 0.
+    pub component: usize,
+    /// How many folders the chain has.
+    pub of: usize,
+    /// The check that refused it.
+    pub check: Untrusted,
+    /// Whether it's a reparse point, as a junction or a symbolic link is.
+    pub link: bool,
+}
+
+/// Without the folder, which names the person's account.
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refused")
+            .field("component", &self.component)
+            .field("of", &self.of)
+            .field("check", &self.check)
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
+}
+
+fn walk(path: &Path) -> Result<Vec<File>, Refused> {
+    let of = path
+        .components()
+        .filter(|component| matches!(component, Component::RootDir | Component::Normal(_)))
+        .count();
     let mut held = Vec::new();
     let mut prefix = PathBuf::new();
+    let refused = |folder: &Path, component, check, link| Refused {
+        folder: folder.to_owned(),
+        component,
+        of,
+        check,
+        link,
+    };
+    let trusted = Trusted::new().map_err(|check| refused(path, 0, check, false))?;
     for component in path.components() {
-        match component {
+        let changes = match component {
             Component::Prefix(disk) if matches!(disk.kind(), Prefix::Disk(_)) => {
                 prefix.push(disk.as_os_str());
+                continue;
             }
             Component::RootDir if !prefix.as_os_str().is_empty() && held.is_empty() => {
                 prefix.push(r"\");
-                held.push(open_checked(&prefix, Kind::Folder, &trusted)?);
+                ROOT_CHANGES
             }
             Component::Normal(name) if !held.is_empty() => {
                 prefix.push(name);
-                held.push(open_checked(&prefix, Kind::Folder, &trusted)?);
+                CHANGES
             }
-            _ => return Err(Untrusted::Unsafe),
+            _ => return Err(refused(path, held.len(), Untrusted::Unsafe, false)),
+        };
+        let opened = open(&prefix, Kind::Folder, 0)
+            .map_err(|check| refused(&prefix, held.len(), check, false))?;
+        if let Err(check) = check_against(&opened, &prefix, changes, &trusted) {
+            // Read through the handle the check refused, so it's the same folder's answer.
+            let link = attributes(&opened)
+                .is_ok_and(|attributes| attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0);
+            return Err(refused(&prefix, held.len(), check, link));
         }
+        held.push(opened);
     }
     if held.is_empty() {
-        return Err(Untrusted::Unsafe);
+        return Err(refused(path, 0, Untrusted::Unsafe, false));
     }
     Ok(held)
 }
@@ -159,8 +232,8 @@ enum Existing {
 /// [`owner_only_dir`], making any missing ancestor first as an ordinary folder. An existing folder
 /// is kept as it is and never re-secured. It's used only when the folder itself is no reparse
 /// point and has a trusted owner, and no one untrusted may change it, add to it, or gain write
-/// access to what's made in it. Its ancestors aren't checked, so a moved or junctioned
-/// application data folder still works.
+/// access to what's made in it. Its ancestors aren't checked here; the start gate holds the whole
+/// chain, and refuses a junctioned application data folder there.
 pub fn product_folder(path: &Path) -> Result<(), Untrusted> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| Untrusted::Io)?;
@@ -186,7 +259,7 @@ fn admit_product_folder(path: &Path, access: u32) -> Result<File, Untrusted> {
         return Err(Untrusted::Unsafe);
     }
     let security = Security::read(&opened)?;
-    trusted_security(&security, Kind::Folder, &Trusted::new()?)?;
+    trusted_security(&security, CHANGES, &Trusted::new()?)?;
     no_untrusted_heirs(&security)?;
     Ok(opened)
 }
@@ -381,25 +454,35 @@ fn open_native(path: &Path, kind: Kind, extra: u32) -> io::Result<File> {
 
 /// Checks what `opened` holds: no reparse point, the object `path` names, and trusted security.
 pub fn check(opened: &File, path: &Path, kind: Kind, trusted: &Trusted) -> Result<(), Untrusted> {
+    let changes = match kind {
+        Kind::Folder => CHANGES,
+        Kind::File => CHANGES | FILE_APPEND_DATA | FILE_WRITE_EA,
+    };
+    check_against(opened, path, changes, trusted)
+}
+
+/// [`check`], refusing when someone untrusted holds one of `changes`.
+fn check_against(
+    opened: &File,
+    path: &Path,
+    changes: u32,
+    trusted: &Trusted,
+) -> Result<(), Untrusted> {
     check_not_reparse(opened)?;
     if !same_final_path(opened, path)? {
         return Err(Untrusted::Reparse);
     }
-    trusted_security(&Security::read(opened)?, kind, trusted)
+    trusted_security(&Security::read(opened)?, changes, trusted)
 }
 
-/// Whether `security` has a trusted owner, no label below medium, and no ACE that lets someone
-/// untrusted change the object.
-fn trusted_security(security: &Security, kind: Kind, trusted: &Trusted) -> Result<(), Untrusted> {
+/// Whether `security` has a trusted owner, no label below medium, and no ACE that gives someone
+/// untrusted one of `changes`.
+fn trusted_security(security: &Security, changes: u32, trusted: &Trusted) -> Result<(), Untrusted> {
     if !trusted.contains(security.owner)
         || security.open_from_below(SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)?
     {
         return Err(Untrusted::Unsafe);
     }
-    let changes = match kind {
-        Kind::Folder => CHANGES,
-        Kind::File => CHANGES | FILE_APPEND_DATA | FILE_WRITE_EA,
-    };
     if security.others_may(changes, trusted, Aces::Effective)? {
         return Err(Untrusted::Unsafe);
     }
@@ -789,10 +872,12 @@ impl Security {
         })
     }
 
-    /// The owner and DACL `sddl` describes, for tests to judge without a file.
+    /// The owner, DACL and label `sddl` describes, for tests to judge without a file.
     #[cfg(test)]
     fn parse(sddl: &str) -> Self {
-        use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+        use windows_sys::Win32::Security::{
+            GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSecurityDescriptorSacl,
+        };
         let descriptor = Descriptor::new(sddl).expect("the SDDL parses");
         let (mut owner, mut defaulted) = (std::ptr::null_mut(), 0);
         // SAFETY: the descriptor is live and both outputs are writable locals.
@@ -810,10 +895,21 @@ impl Security {
             )
         };
         assert!(read != 0 && present != 0, "the DACL reads");
+        let mut sacl = std::ptr::null_mut();
+        // SAFETY: the descriptor is live and every output is a writable local.
+        let read = unsafe {
+            GetSecurityDescriptorSacl(
+                descriptor.0,
+                &raw mut present,
+                &raw mut sacl,
+                &raw mut defaulted,
+            )
+        };
+        assert_ne!(read, 0, "the SACL reads");
         Self {
             owner,
             dacl,
-            sacl: std::ptr::null(),
+            sacl,
             descriptor,
         }
     }
@@ -937,9 +1033,10 @@ mod tests {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 
     use super::{
-        FILE_ALL_ACCESS, Kind, Security, Trusted, Untrusted, dacl_entries, dacl_sddl,
-        existing_product_folder, final_path_matches, hold_chain, new_owner_only_dir,
-        owner_only_dir, product_folder, set_dacl, trusted_security, user_sid,
+        CHANGES, FILE_ALL_ACCESS, ROOT_CHANGES, Security, Trusted, Untrusted, dacl_entries,
+        dacl_sddl, existing_product_folder, final_path_matches, hold_chain, new_owner_only_dir,
+        owner_only_dir, product_folder, refused_at, set_dacl, set_junction, trusted_security,
+        user_sid,
     };
 
     #[test]
@@ -1112,11 +1209,102 @@ mod tests {
         let user = user_sid().expect("this user's SID");
         let judged = |owner: &str| {
             let security = Security::parse(&format!("O:{owner}D:P(A;OICI;FA;;;{user})"));
-            trusted_security(&security, Kind::Folder, &Trusted::new().expect("the set"))
+            trusted_security(&security, CHANGES, &Trusted::new().expect("the set"))
         };
         assert_eq!(judged(&user), Ok(()));
         assert_eq!(judged("SY"), Ok(()));
         assert_eq!(judged("BA"), Ok(()));
         assert_eq!(judged("S-1-5-21-1-2-3-1002"), Err(Untrusted::Unsafe));
+    }
+
+    /// The rights on the Windows Sandbox's `C:\`, as read there (OSC-2124), less the entries that
+    /// only read: signed-in users hold Modify on the root itself. As a root it's trusted, since
+    /// none of those rights can rebind a name there; the same rights on a folder below still
+    /// refuse. A root others may empty or re-permission, one with another owner and one open from
+    /// below stay refused. Mutations: judge a root by `CHANGES`; drop a right from
+    /// `ROOT_CHANGES`; skip the owner or the label at a root.
+    #[test]
+    fn a_root_others_may_add_to_is_trusted_but_not_one_they_may_empty_or_re_permission() {
+        let trusted = Trusted::new().expect("the set");
+        let root = |owner: &str, others: &str, label: &str| {
+            let security = Security::parse(&format!(
+                "O:{owner}D:(A;OICIIO;0xE0010000;;;AU){others}(A;OICIIO;GA;;;SY)(A;;FA;;;SY)\
+                 (A;OICIIO;GA;;;BA)(A;;FA;;;BA)(A;OICIIO;GRGX;;;BU)(A;;0x1200A9;;;BU){label}"
+            ));
+            [ROOT_CHANGES, CHANGES].map(|changes| trusted_security(&security, changes, &trusted))
+        };
+        let modify = "(A;;0x1301BF;;;AU)";
+        assert_eq!(
+            root("SY", modify, ""),
+            [Ok(()), Err(Untrusted::Unsafe)],
+            "trusted as a root, refused as a folder"
+        );
+        for (others, case) in [
+            ("(A;;0x1301FF;;;AU)", "delete subfolders and files"),
+            ("(A;;0x1701BF;;;AU)", "change permissions"),
+            ("(A;;0x1B01BF;;;AU)", "take ownership"),
+        ] {
+            assert_eq!(root("SY", others, "")[0], Err(Untrusted::Unsafe), "{case}");
+        }
+        assert_eq!(
+            root("S-1-5-21-1-2-3-1002", modify, "")[0],
+            Err(Untrusted::Unsafe),
+            "another account's root"
+        );
+        assert_eq!(
+            root("SY", modify, "S:(ML;;NW;;;LW)")[0],
+            Err(Untrusted::Unsafe),
+            "a root open from below"
+        );
+    }
+
+    /// A refused chain says which folder it stops at, its place from the root and whether it's a
+    /// link, with the verdict `hold_chain` gives, and its `Debug` never prints the folder.
+    /// Mutations: report the leaf; count from the leaf; call a junction no link; print the folder.
+    #[test]
+    fn a_refused_chain_names_its_folder_and_never_prints_it() {
+        let scratch = super::super::trusted_scratch("refused-at-marker");
+        // The volume root is 0, so the scratch folder is its component count less the drive and root.
+        let depth = scratch.components().count() - 2;
+        assert_eq!(refused_at(&scratch), None, "a trusted chain");
+        let open = scratch.join("open");
+        std::fs::create_dir(&open).expect("a folder");
+        set_dacl(&open, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;;0x2;;;WD)")
+        });
+        let below = open.join("below");
+        let refused = refused_at(&below).expect("others may add files to it");
+        assert_eq!(
+            (refused.component, refused.of, refused.check, refused.link),
+            (depth + 1, depth + 3, Untrusted::Unsafe, false)
+        );
+        assert_eq!(refused.folder, open);
+        assert_eq!(hold_chain(&below).err(), Some(refused.check));
+        let printed = format!("{refused:?}");
+        assert!(
+            printed.contains("component") && !printed.contains("refused-at-marker"),
+            "{printed}"
+        );
+        let link = scratch.join("link");
+        std::fs::create_dir(&link).expect("an empty folder for the junction");
+        set_junction(&link, &open).expect("a junction");
+        let refused = refused_at(&link.join("below")).expect("a junction on the chain");
+        assert_eq!(
+            (refused.component, refused.check, refused.link),
+            (depth + 1, Untrusted::Reparse, true)
+        );
+        assert_eq!(refused.folder, link);
+    }
+
+    #[test]
+    fn a_folder_label_must_block_writes_from_below_medium() {
+        let trusted = Trusted::new().expect("the set");
+        let judged = |label: &str| {
+            let security = Security::parse(&format!("O:SYD:P(A;;FA;;;SY)S:{label}"));
+            trusted_security(&security, CHANGES, &trusted)
+        };
+        assert_eq!(judged("(ML;;NW;;;LW)"), Err(Untrusted::Unsafe));
+        assert_eq!(judged("(ML;;NR;;;ME)"), Err(Untrusted::Unsafe));
+        assert_eq!(judged("(ML;;NW;;;ME)"), Ok(()));
     }
 }

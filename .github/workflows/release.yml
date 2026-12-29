@@ -1,0 +1,869 @@
+name: Release
+run-name: ${{ inputs.action }} at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [Unsigned, Signed, Release, Signed + release, Withdraw]
+        default: Unsigned
+        required: true
+      notes:
+        description: Public release notes (Signed or Signed + release)
+        type: string
+      draft:
+        description: Numeric draft ID (Release only, including recovery)
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - name: Check the request
+        env:
+          ACTION: ${{ inputs.action }}
+          NOTES: ${{ inputs.notes }}
+          DRAFT: ${{ inputs.draft }}
+          EXPOSED: >-
+            ${{ secrets.DEVELOPER_ID_P12 != '' || secrets.DEVELOPER_ID_PASSWORD != '' ||
+                secrets.SHELL_PROFILE != '' || secrets.BRAIN_PROFILE != '' ||
+                secrets.NOTARY_P8 != '' || secrets.NOTARY_KEY_ID != '' ||
+                secrets.NOTARY_ISSUER_ID != '' || secrets.KUMOCHI_UPDATE_KEY != '' }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REPOSITORY_ID" != 1437879604 || "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_ACTOR_ID" != "$OWNER_ID" ||
+                "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" ]]; then
+            echo '::error::Only the repository owner can run Release from main.'
+            exit 1
+          fi
+          if [[ "$EXPOSED" != false ]]; then
+            echo '::error::Remove signing secrets from repository or organization scope. Use only release-signing.'
+            exit 1
+          fi
+          if [[ ( "$ACTION" == Unsigned || "$ACTION" == Withdraw ) && -z "$NOTES$DRAFT" ]]; then exit 0; fi
+          case "$ACTION" in
+            Signed|'Signed + release')
+              if [[ -z "$DRAFT" && -n "$NOTES" && "$NOTES" != [[:space:]]* && "$NOTES" != *[[:space:]] ]]; then exit 0; fi ;;
+            Release) if [[ "$DRAFT" =~ ^[1-9][0-9]{0,17}$ && -z "$NOTES" ]]; then exit 0; fi ;;
+          esac
+          echo '::error::Unsigned and Withdraw need no inputs, signing only public notes without surrounding whitespace, Release only a numeric draft ID.'
+          exit 1
+      - name: Require protected environments before requesting them
+        if: inputs.action != 'Unsigned'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          protect() {
+            path="repos/$GITHUB_REPOSITORY/environments/$1"
+            if ! gh api "$path" | jq -e --arg id "$OWNER_ID" '
+              .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies and
+              any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == false
+                and (.reviewers | length) == 1 and .reviewers[0].type == "User"
+                and (.reviewers[0].reviewer.id | tostring) == $id)' >/dev/null ||
+              ! gh api "$path/deployment-branch-policies" | jq -e '
+                .total_count == 1 and .branch_policies[0].name == "main"
+                and (.branch_policies[0].type // "branch") == "branch"' >/dev/null; then
+              echo "::error::Set up $1 for main only, with owner review and administrator bypass off."
+              exit 1
+            fi
+          }
+          if [[ "$ACTION" != Release ]]; then protect release-signing; fi
+          if [[ "$ACTION" != Signed ]]; then protect release-publishing; fi
+      - name: Require both main checks and the workspace version
+        if: inputs.action == 'Signed' || inputs.action == 'Signed + release'
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          for workflow in ci macos; do
+            gh api "$actions/workflows/$workflow.yml/runs?branch=main&head_sha=$GITHUB_SHA" |
+              jq -e '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")]
+                | first.conclusion == "success"' || {
+                echo "::error::Run $workflow on this main commit and wait for success."; exit 1;
+              }
+          done
+          gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > Cargo.toml
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || {
+            echo '::error::Expected x.y.z or x.y.z-beta.n in Cargo.toml.'; exit 1;
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  unsigned:
+    needs: request
+    if: inputs.action == 'Unsigned'
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      destination: unsigned
+
+  windows:
+    needs: request
+    if: inputs.action == 'Signed' || inputs.action == 'Signed + release'
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      destination: draft
+
+  sign:
+    needs: [request, windows, stage-windows]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: macos-26
+    environment: release-signing
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    outputs:
+      hashes: ${{ steps.stage.outputs.hashes }}
+      previous: ${{ steps.stage.outputs.previous }}
+    steps:
+      - name: Check signing setup before the Mac build
+        env:
+          OWNER: ${{ github.repository_owner }}
+          READY: >-
+            ${{ secrets.DEVELOPER_ID_P12 != '' && secrets.DEVELOPER_ID_PASSWORD != '' &&
+                secrets.SHELL_PROFILE != '' && secrets.BRAIN_PROFILE != '' &&
+                secrets.NOTARY_P8 != '' && secrets.NOTARY_KEY_ID != '' &&
+                secrets.NOTARY_ISSUER_ID != '' && secrets.KUMOCHI_UPDATE_KEY != '' }}
+        run: |
+          [[ "$GITHUB_TRIGGERING_ACTOR" == "$OWNER" ]] || { echo '::error::Only the owner can retry signing.'; exit 1; }
+          if [[ "$READY" != true ]]; then
+            echo '::error::Signing is not set up. Add the Developer ID export and password, both profiles, notary key and IDs, and update key to release-signing.'
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check the release inputs and pinned Mac speech archive
+        run: |
+          rustup toolchain install
+          if ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk macosx metal --version
+          fi
+          cargo fetch --locked
+          CARGO_NET_OFFLINE=true cargo xtask notices --check
+          cd "$RUNNER_TEMP"
+          archive=sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2
+          curl --proto '=https' -fsSL --retry 3 -o "$archive" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$archive"
+          echo "e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d  $archive" | shasum -a 256 -c
+          mkdir speech
+          tar -xjf "$archive" -C speech --strip-components=1
+      - name: Compile the exact beta targets before importing the certificate
+        run: CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta
+      - name: Import Developer ID and the notary profile in a temporary keychain
+        working-directory: ${{ runner.temp }}
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          SHELL_PROFILE: ${{ secrets.SHELL_PROFILE }}
+          BRAIN_PROFILE: ${{ secrets.BRAIN_PROFILE }}
+          P8: ${{ secrets.NOTARY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          [[ "$PASSWORD" =~ ^[A-Za-z0-9]{24,128}$ && "$PWD" =~ ^/[A-Za-z0-9_./-]+$ ]] || {
+            echo '::error::Check DEVELOPER_ID_PASSWORD (24–128 letters or digits) and the hosted runner.'; exit 1;
+          }
+          fail() { echo "::error::Signing setup failed. Check $1."; exit 1; }
+          mkdir signing
+          cd signing
+          printf %s "$P12" | base64 -D > developer.p12 2>/dev/null || fail DEVELOPER_ID_P12
+          printf %s "$P8" | base64 -D > notary.p8 2>/dev/null || fail NOTARY_P8
+          printf %s "$SHELL_PROFILE" | base64 -D > shell 2>/dev/null || fail SHELL_PROFILE
+          printf %s "$BRAIN_PROFILE" | base64 -D > brain 2>/dev/null || fail BRAIN_PROFILE
+          unset P12 P8 SHELL_PROFILE BRAIN_PROFILE
+          kc="$PWD/build.keychain-db"
+          pass=$(openssl rand -hex 32)
+          {
+            printf 'create-keychain -p %s %s\n' "$pass" "$kc"
+            printf 'unlock-keychain -p %s %s\n' "$pass" "$kc"
+            printf 'import %s/developer.p12 -k %s -P %s -x -T /usr/bin/codesign\n' "$PWD" "$kc" "$PASSWORD"
+            printf 'set-key-partition-list -S apple-tool:,apple: -s -k %s %s\n' "$pass" "$kc"
+          } | security -i >/dev/null 2>&1 || fail 'DEVELOPER_ID_P12 and DEVELOPER_ID_PASSWORD'
+          unset PASSWORD pass
+          rm developer.p12
+          security set-keychain-settings -lut 10800 "$kc" 2>/dev/null &&
+            security list-keychains -d user -s "$kc" 2>/dev/null &&
+            identity=$(security find-identity -v -p codesigning "$kc" 2>/dev/null | awk '/"Developer ID Application: /{print $2}') &&
+            [[ "$identity" =~ ^[A-F0-9]{40}$ ]] || fail 'DEVELOPER_ID_P12 and DEVELOPER_ID_PASSWORD'
+          xcrun notarytool store-credentials kumochi-notary --keychain "$kc" \
+            --key notary.p8 --key-id "$KEY_ID" --issuer "$ISSUER" >/dev/null 2>&1 ||
+            fail 'NOTARY_P8, NOTARY_KEY_ID and NOTARY_ISSUER_ID'
+          rm notary.p8
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Sign, notarize and staple the app and disk image
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          KUMOCHI_NOTARY_KEYCHAIN: ${{ runner.temp }}/signing/build.keychain-db
+        run: |
+          target/debug/xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
+            --speech-libraries "$RUNNER_TEMP/speech/lib" --shell-profile "$RUNNER_TEMP/signing/shell" \
+            --brain-profile "$RUNNER_TEMP/signing/brain"
+          status=$(git status --porcelain)
+          [[ -z "$status" ]] || { echo '::error::Packaging changed the checkout.'; exit 1; }
+      - name: Remove the signing material
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          kc="$PWD/signing/build.keychain-db"
+          trap 'rm -rf -- signing' EXIT
+          if [[ -f "$kc" ]]; then security delete-keychain "$kc"; fi
+      - name: Stage Mac downloads and sign the answer for the uploaded Setup
+        id: stage
+        working-directory: ${{ runner.temp }}/mac/package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
+          DRAFT: ${{ needs.stage-windows.outputs.draft }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          VERSION: ${{ needs.request.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: &stage |
+          key=${KUMOCHI_UPDATE_KEY:-}
+          unset KUMOCHI_UPDATE_KEY
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="v$VERSION"
+          name="$tag (run $GITHUB_RUN_ID)"
+          fail() { echo "::error::$1"; exit 1; }
+          id=${DRAFT:-}
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            gh api --paginate "$repo/releases?per_page=100" |
+              jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' > ../matches
+            if ! jq -e --arg name "$name" 'length <= 1 and all(.[]; .draft and .name == $name)' ../matches >/dev/null; then
+              ids=$(jq -r 'map(.id | tostring) | join(", ")' ../matches)
+              if jq -e 'any(.[]; .draft == false)' ../matches >/dev/null; then
+                fail "$tag is already published (ID $ids). Use a higher version."
+              fi
+              fail "Existing draft for $tag (ID $ids). Delete the old unpublished draft, then start Signed again."
+            fi
+            if jq -e 'length == 0' ../matches >/dev/null; then
+              id=$(jq -n --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$NOTES" '
+                {tag_name:$tag,name:$name,target_commitish:$sha,draft:true,body:$body,prerelease:($tag|contains("-"))}' |
+                gh api "$repo/releases" --input - | jq -r .id)
+            else
+              id=$(jq -r 'first.id' ../matches)
+            fi
+          fi
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || fail 'Expected a numeric draft ID.'
+          release="$repo/releases/$id"
+          inspect() {
+            gh api "$release" | jq -e --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$NOTES" '
+              select(.draft and .tag_name == $tag and .name == $name and .target_commitish == $sha
+                and .body == $body and .prerelease == ($tag|contains("-")))' > ../candidate ||
+              fail "Draft $id is missing, published or changed."
+          }
+          inspect
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            files=(Kumochi-Setup.exe Debug-symbols-only-windows-x64.zip)
+          else
+            setup=$(jq -r '.assets[] | select(.name == "Kumochi-Setup.exe" and .state == "uploaded") | .id' ../candidate)
+            [[ "$setup" =~ ^[1-9][0-9]*$ ]] || fail "Expected one uploaded Setup in draft $id."
+            gh api "$repo/releases/assets/$setup" -H 'Accept: application/octet-stream' > Kumochi-Setup.exe
+            actual=$(shasum -a 256 Kumochi-Setup.exe | cut -d' ' -f1)
+            [[ "$actual" == "$SETUP" ]] || fail 'Draft Setup differs from the tested Windows build. Refusing to sign.'
+            ditto -c -k --keepParent "$RUNNER_TEMP/mac.symbols" Debug-symbols-only-mac-arm64.zip
+            size=$(stat -f %z Kumochi-arm64.zip)
+            [[ "$size" -le 209715200 ]] || fail 'The Mac update ZIP exceeds 200 MiB.'
+            previous=$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/updates | cut -f1)
+            after=(--first)
+            serial=1
+            if [[ -n "$previous" ]]; then
+              [[ "$previous" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a single updates commit.'
+              gh api "$repo/contents/update.answer?ref=$previous" -H 'Accept: application/vnd.github.raw+json' > ../previous
+              prior=$(tail -n +2 ../previous | jq -r '.serial | select(type == "number")')
+              [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] ||
+                fail 'The published serial is missing, invalid or exhausted.'
+              serial=$((prior + 1))
+              after=(--after ../previous)
+            fi
+            base="https://github.com/$GITHUB_REPOSITORY/releases"
+            task="$GITHUB_WORKSPACE/target/debug/xtask"
+            GH_TOKEN='' KUMOCHI_UPDATE_KEY="$key" "$task" update-answer make update.answer \
+              "$VERSION" "$serial" "$base/tag/$tag" "${after[@]}" --models "$GITHUB_WORKSPACE/.github/release-models.txt" \
+              "windows-x86_64=Kumochi-Setup.exe=$base/download/$tag/Kumochi-Setup.exe" \
+              "macos-aarch64=Kumochi-arm64.zip=$base/download/$tag/Kumochi-arm64.zip"
+            unset key
+            GH_TOKEN='' "$task" update-answer check update.answer "$VERSION" \
+              windows-x86_64=Kumochi-Setup.exe macos-aarch64=Kumochi-arm64.zip
+            files=(Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+            hashes=$(shasum -a 256 "${files[@]}" | jq -Rsc 'split("\n")[:-1]')
+          fi
+          for file in "${files[@]}"; do
+            inspect
+            prior=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .id' ../candidate)
+            if [[ -n "$prior" ]]; then
+              [[ "$GITHUB_RUN_ATTEMPT" -gt 1 && "$prior" =~ ^[1-9][0-9]*$ ]] || fail "Unexpected existing asset: $file."
+              gh api -X DELETE "$repo/releases/assets/$prior" --silent
+            fi
+            digest=$(shasum -a 256 "$file" | cut -d' ' -f1)
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsS --config - -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+                "https://uploads.github.com/$release/assets?name=$file" > ../asset
+            for attempt in 1 2 3; do
+              inspect
+              remote=$(jq -r --slurpfile uploaded ../asset --arg file "$file" '
+                .assets[] | select(.id == $uploaded[0].id and .name == $file and .state == "uploaded") |
+                .digest // empty' ../candidate)
+              if [[ -n "$remote" || "$attempt" == 3 ]]; then break; fi
+              sleep 3
+            done
+            if [[ "$remote" != "sha256:$digest" ]] || ! jq -e --arg hash "$remote" '(.digest // $hash) == $hash' ../asset; then
+              echo "::error::GitHub returned a missing or different digest for $file."; exit 1
+            fi
+          done
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "draft=$id" >> "$GITHUB_OUTPUT"
+          else
+            mkdir ../readback
+            for file in Kumochi-Setup.exe Kumochi-arm64.zip update.answer; do
+              asset=$(jq -r --arg file "$file" '.assets[] | select(.name == $file and .state == "uploaded") | .id' ../candidate)
+              [[ "$asset" =~ ^[1-9][0-9]*$ ]] || fail "Missing or duplicate $file."
+              gh api "$repo/releases/assets/$asset" -H 'Accept: application/octet-stream' > "../readback/$file"
+              cmp "$file" "../readback/$file" || fail "Draft $file differs from the signed build."
+            done
+            GH_TOKEN='' "$task" update-answer check ../readback/update.answer "$VERSION" \
+              windows-x86_64=../readback/Kumochi-Setup.exe macos-aarch64=../readback/Kumochi-arm64.zip
+            echo "previous=${previous:-first}" >> "$GITHUB_OUTPUT"
+            echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Staged files in draft **$id** for $tag at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+
+  stage-windows:
+    name: Stage Windows
+    needs: [request, windows]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      draft: ${{ steps.stage.outputs.draft }}
+    steps:
+      - name: Match both Windows files to the original build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.windows.outputs.artifact }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          SYMBOLS: ${{ needs.windows.outputs.symbols }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D windows
+          cd windows
+          mv package/Kumochi-Setup.exe .
+          [[ "$SETUP" =~ ^[a-f0-9]{64}$ && "$SYMBOLS" =~ ^[a-f0-9]{64}$ ]] || {
+            echo '::error::Expected both SHA-256 hashes from Windows.'; exit 1;
+          }
+          printf '%s  %s\n' "$SETUP" Kumochi-Setup.exe "$SYMBOLS" Debug-symbols-only-windows-x64.zip | sha256sum -c -
+      - name: Open the draft and upload the verified Windows files
+        id: stage
+        working-directory: windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.request.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: *stage
+
+  verify:
+    needs: [request, windows, stage-windows, sign]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      DRAFT: ${{ needs.stage-windows.outputs.draft }}
+      TAG: v${{ needs.request.outputs.version }}
+    steps:
+      - name: Match every staged file to the original builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_HASHES: ${{ needs.sign.outputs.hashes }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          SYMBOLS: ${{ needs.windows.outputs.symbols }}
+          PREVIOUS: ${{ needs.sign.outputs.previous }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          [[ "$DRAFT" =~ ^[1-9][0-9]*$ && "$PREVIOUS" =~ ^(first|[0-9a-f]{40})$ ]] || {
+            echo '::error::Expected a draft ID and the signed update predecessor.'; exit 1;
+          }
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$releases/$DRAFT" > draft.json
+          jq -e --arg tag "$TAG" --arg name "$TAG (run $GITHUB_RUN_ID)" --arg sha "$GITHUB_SHA" --arg notes "$NOTES" '
+            .draft and .target_commitish == $sha and .name == $name and .tag_name == $tag
+            and .body == $notes and .prerelease == ($tag | contains("-"))' draft.json
+          files=(Kumochi-Setup.exe Debug-symbols-only-windows-x64.zip Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+          printf '%s\n' "${files[@]}" | LC_ALL=C sort > names
+          jq -r '.assets[] | select(.name != "SHA256SUMS") | .name' draft.json | LC_ALL=C sort | diff - names
+          printf '%s  %s\n' "$SETUP" "${files[0]}" "$SYMBOLS" "${files[1]}" > expected
+          jq -er '.[]' <<< "$MAC_HASHES" >> expected
+          for file in "${files[@]}"; do
+            id=$(jq -r --arg file "$file" '.assets[] | select(.name == $file and .state == "uploaded") | .id' draft.json)
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Expected one uploaded $file."; exit 1; }
+            gh api "$releases/assets/$id" -H 'Accept: application/octet-stream' > "$file"
+          done
+          sha256sum "${files[@]}" > actual
+          cmp expected actual || { echo '::error::Draft bytes differ from the original builds.'; exit 1; }
+          check_payload() {
+            local hash size
+            hash=$(sha256sum "$2" | cut -d' ' -f1)
+            size=$(wc -c < "$2")
+            tail -n +2 update.answer | jq -e --arg system "$1" --arg hash "$hash" --argjson size "$size" '
+              .files[$system] | .sha256 == $hash and .size == $size' || {
+              echo "::error::The signed answer does not match $2. Rerun signing."; exit 1;
+            }
+          }
+          check_payload windows-x86_64 Kumochi-Setup.exe
+          check_payload macos-aarch64 Kumochi-arm64.zip
+          notes=$(printf %s "$NOTES" | sha256sum | cut -d' ' -f1)
+          echo "# $GITHUB_SHA $DRAFT $TAG $PREVIOUS $notes $GITHUB_RUN_ID" > SHA256SUMS
+          cat actual >> SHA256SUMS
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: SHA256SUMS
+      - name: Add the attested manifest to the unchanged draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="repos/$GITHUB_REPOSITORY/releases/$DRAFT"
+          snapshot() {
+            jq -Sc '[.draft,.name,.body,.target_commitish,.tag_name,.prerelease,
+              ([.assets[] | select(.name != "SHA256SUMS") | [.id,.name,.digest,.state]] | sort)]'
+          }
+          snapshot < draft.json > before
+          gh api "$release" | snapshot | cmp - before
+          old=$(jq -r '.assets[] | select(.name == "SHA256SUMS") | .id' draft.json)
+          if [[ -n "$old" ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" -gt 1 && "$old" =~ ^[1-9][0-9]*$ ]] || {
+              echo '::error::Unexpected existing SHA256SUMS in the draft.'; exit 1;
+            }
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old" --silent
+          fi
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsS --config - -H 'Content-Type: application/octet-stream' --data-binary @SHA256SUMS \
+              "https://uploads.github.com/$release/assets?name=SHA256SUMS" > uploaded.json
+          digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          for attempt in 1 2 3; do
+            gh api "$release" > final.json
+            snapshot < final.json | cmp - before
+            if jq -e --slurpfile upload uploaded.json --arg hash "sha256:$digest" '
+              (.assets | length) == 7 and ($upload[0].digest // $hash) == $hash and
+              any(.assets[]; .name == "SHA256SUMS" and .id == $upload[0].id
+                and .state == "uploaded" and .digest == $hash)' final.json; then break; fi
+            if [[ "$attempt" == 3 ]]; then echo '::error::Missing or different manifest digest.'; exit 1; fi
+            sleep 3
+          done
+          echo "Review draft **$DRAFT** at $GITHUB_SHA before publishing **$TAG**." >> "$GITHUB_STEP_SUMMARY"
+
+  candidate:
+    needs: [request, stage-windows, verify]
+    if: >-
+      ${{ !cancelled() && github.triggering_actor == github.repository_owner && needs.request.result == 'success' &&
+          (inputs.action == 'Release' ||
+           (inputs.action == 'Signed + release' && needs.verify.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env: &candidate
+      DRAFT: ${{ inputs.draft || needs.stage-windows.outputs.draft }}
+      REPO: repos/${{ github.repository }}
+    steps:
+      - &workflows
+        name: Check the candidate and compare its workflows with current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="$RUNNER_TEMP/candidate.json"
+          gh api "$REPO/releases/$DRAFT" > "$file"
+          jq -e --arg id "$DRAFT" '(.id | tostring) == $id and any(.assets[];
+            .name == "SHA256SUMS" and .state == "uploaded")' "$file" || {
+            echo '::error::Check the release ID and finish Signed before publishing.'; exit 1;
+          }
+          tag=$(jq -er .tag_name "$file")
+          sha=$(jq -er .target_commitish "$file")
+          link=$(jq -er .html_url "$file")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || {
+            echo '::error::Expected a release version and a source commit.'; exit 1;
+          }
+          echo "[$tag (ID $DRAFT)]($link) at $sha" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e '.draft == false' "$file"; then
+            jq -e '.immutable == true' "$file" || {
+              echo '::error::Mutable release. Leave updates alone, enable immutability and use a higher version.'; exit 1;
+            }
+            exit 0
+          fi
+          repo="$RUNNER_TEMP/workflows.git"
+          git init -q --bare "$repo"
+          git -C "$repo" fetch --no-tags --depth=1 --filter=blob:none "https://github.com/$GITHUB_REPOSITORY.git" \
+            "$sha:refs/heads/candidate" refs/heads/main:refs/heads/current
+          changed=$(git -C "$repo" diff --name-only --no-renames candidate current -- .github/workflows | paste -sd , -)
+          if [[ -n "$changed" ]]; then
+            echo "::error::Changed: $changed. Restore main's workflow files to $sha, or delete draft $DRAFT and start Signed again."
+            exit 1
+          fi
+      - &conflicts
+        name: Refuse other drafts with signed answers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          listing="$RUNNER_TEMP/releases.json"
+          gh api --paginate "$REPO/releases?per_page=100" | jq -s 'add' > "$listing"
+          if jq -e .draft "$RUNNER_TEMP/candidate.json" &&
+              ! jq -e --arg id "$DRAFT" 'any(.[]; .draft and (.id | tostring) == $id)' "$listing"; then
+            echo "::error::Draft $DRAFT is missing from the release listing. Check draft access."; exit 1
+          fi
+          others=$(jq -r --arg draft "$DRAFT" '
+            .[] | select(.draft and (.id | tostring) != $draft and any(.assets[]; .name == "update.answer")) |
+            "\(.tag_name | @uri) (ID \(.id))"' "$listing")
+          if [[ -n "$others" ]]; then
+            while IFS= read -r other; do
+              echo "::error::Another draft has update.answer: $other. Delete that draft on GitHub and rerun this job."
+            done <<< "$others"
+            exit 1
+          fi
+
+  publish:
+    name: Publish after confirming release immutability
+    needs: [candidate, stage-windows]
+    if: ${{ !cancelled() && needs.candidate.result == 'success' && github.triggering_actor == github.repository_owner }}
+    environment: release-publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
+      attestations: read
+    env: *candidate
+    steps:
+      - &approve
+        name: Require a separate owner approval for publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          OWNER: ${{ github.repository_owner }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          if [[ "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" || ( "$ACTION" != Withdraw && ! "$DRAFT" =~ ^[1-9][0-9]{0,17}$ ) ]] ||
+            ! gh api "$REPO/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --arg id "$OWNER_ID" '
+              any(.[]; (.user.id | tostring) == $id and (.state | ascii_downcase) == "approved"
+                and any(.environments[]; .name == "release-publishing"))'; then
+            echo '::error::Start a new run and approve release-publishing as the owner.'
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate the exact main build and rehash every draft asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/verified"
+          cd "$RUNNER_TEMP/verified"
+          release="$REPO/releases/$DRAFT"
+          gh api "$release" > release.json
+          assets=(Kumochi-Setup.exe Debug-symbols-only-windows-x64.zip Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+          printf '%s\n' "${assets[@]}" SHA256SUMS | LC_ALL=C sort > expected
+          jq -er '.assets[].name' release.json | LC_ALL=C sort | diff - expected
+          sha=$(jq -er .target_commitish release.json)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$sha" origin/main || {
+            echo '::error::The draft must name a commit on main.'; exit 1;
+          }
+          fetch() {
+            id=$(jq -r --arg file "$1" '.assets[] | select(.name == $file and .state == "uploaded") | .id' release.json)
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Expected one uploaded $1."; exit 1; }
+            gh api "$REPO/releases/assets/$id" -H 'Accept: application/octet-stream' > "$1"
+            digest=$(sha256sum "$1" | cut -d' ' -f1)
+            jq -e --arg file "$1" --arg hash "sha256:$digest" '
+              any(.assets[]; .name == $file and .digest == $hash)' release.json >/dev/null
+          }
+          fetch SHA256SUMS
+          gh attestation verify SHA256SUMS --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref refs/heads/main --source-digest "$sha" --signer-digest "$sha"
+          tag=$(jq -er .tag_name release.json)
+          read -r _ _ _ _ previous _ run < SHA256SUMS
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ && "$run" =~ ^[1-9][0-9]*$ &&
+            "$previous" =~ ^(first|[0-9a-f]{40})$ ]] || { echo '::error::Invalid tag or attested release header.'; exit 1; }
+          jq -e --arg tag "$tag" --arg name "$tag (run $run)" '.name == $name and .prerelease == ($tag | contains("-"))
+            and (.draft or .immutable)' release.json
+          notes=$(jq -j .body release.json | sha256sum | cut -d' ' -f1)
+          echo "# $sha $DRAFT $tag $previous $notes $run" > actual
+          for file in "${assets[@]}"; do fetch "$file"; done
+          sha256sum "${assets[@]}" >> actual
+          cmp SHA256SUMS actual || { echo '::error::The draft no longer matches its attested checksums.'; exit 1; }
+          tail -n +2 update.answer > answer.json
+          jq -e --arg tag "$tag" --arg base "https://github.com/$GITHUB_REPOSITORY/releases" '
+            .product == "Kumochi" and .version == $tag[1:] and .notes == "\($base)/tag/\($tag)"
+            and (.files|keys) == ["macos-aarch64","windows-x86_64"]
+            and (.serial|type) == "number" and .serial > 0' answer.json
+          check_download() {
+            jq -e --arg system "$1" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$2" \
+              --arg hash "$(sha256sum "$2" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$2")" \
+              '.files[$system] == {url:$url,sha256:$hash,size:$size}' answer.json
+          }
+          check_download windows-x86_64 Kumochi-Setup.exe
+          check_download macos-aarch64 Kumochi-arm64.zip
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "SOURCE=$sha" >> "$GITHUB_ENV"
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+      - name: Refuse a stale version, predecessor or serial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/verified"
+          draft=$(jq -r .draft release.json)
+          git -C "$GITHUB_WORKSPACE" ls-remote --refs --tags origin 'v[0-9]*' > tags
+          cut -f2 tags | jq -Rse --arg tag "$TAG" --argjson draft "$draft" '
+            def version:
+              if test("^v[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(-beta\\.[0-9]{1,9})?$") then
+                ltrimstr("v") | split("-beta.") |
+                (.[0] | split(".") | map(tonumber)) + (if length == 1 then [1] else [0, (.[1]|tonumber)] end)
+              else error("Expected a stable or beta release tag") end;
+            ($tag | version) as $candidate |
+            all(split("\n")[] | select(length > 0) | ltrimstr("refs/tags/");
+              (. == $tag and ($draft | not)) or (version < $candidate))' || {
+            echo '::error::Use an unused version higher than every existing release tag.'; exit 1;
+          }
+          current=$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/updates | cut -f1)
+          if [[ -n "$current" ]]; then
+            entries=$(git -C "$GITHUB_WORKSPACE" ls-tree "$current")
+            [[ "$entries" != *$'\n'* && "$entries" =~ ^100644\ blob\ [0-9a-f]{40}$'\t'update\.answer$ ]] || {
+              echo '::error::Expected only update.answer on the updates branch.'; exit 1;
+            }
+          fi
+          if [[ "${current:-first}" != "$PREVIOUS" ]]; then
+            if [[ "$draft" != false || -z "$current" ]] ||
+                ! git -C "$GITHUB_WORKSPACE" show "$current:update.answer" | cmp - update.answer; then
+              echo '::error::The published answer changed. This candidate is stale.'; exit 1
+            fi
+          else
+            serial=1
+            if [[ -n "$current" ]]; then
+              prior=$(git -C "$GITHUB_WORKSPACE" show "$current:update.answer" | tail -n +2 | jq -er '.serial | select(type == "number")')
+              [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || {
+                echo '::error::Invalid or exhausted published serial.'; exit 1;
+              }
+              serial=$((prior + 1))
+            fi
+            [[ "$(jq -er .serial answer.json)" == "$serial" ]] || { echo '::error::Expected the next serial.'; exit 1; }
+          fi
+      - *workflows
+      - *conflicts
+      - name: Publish only the unchanged draft and verify the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/verified"
+          release="$REPO/releases/$DRAFT"
+          snapshot() { jq -Sc '[.name,.body,.target_commitish,.tag_name,.prerelease,
+            [.assets[] | [.id,.name,.digest,.state]]]' ; }
+          snapshot < release.json > before
+          if jq -e .draft release.json; then
+            gh api "$release" | jq -e 'select(.draft)' | snapshot | cmp - before
+            gh api --method PATCH "$release" -F draft=false --silent
+          fi
+          gh api "$release" | jq -e 'select(.immutable == true and .draft == false)' | snapshot | cmp - before || {
+            echo '::error::Check the release. If mutable, leave updates alone, enable immutability and use a higher version.'; exit 1;
+          }
+          git -C "$GITHUB_WORKSPACE" fetch --no-tags origin "refs/tags/$TAG"
+          tagged=$(git -C "$GITHUB_WORKSPACE" rev-parse 'FETCH_HEAD^{commit}')
+          [[ "$tagged" == "$SOURCE" ]] || { echo '::error::The published tag points at another commit.'; exit 1; }
+      - name: Check every download without credentials before announcing the update
+        working-directory: ${{ runner.temp }}/verified
+        run: |
+          mkdir public
+          for file in Kumochi-Setup.exe Kumochi-arm64.{dmg,zip} Debug-symbols-only-{windows-x64,mac-arm64}.zip update.answer SHA256SUMS; do
+            host=$(curl -fsSL --proto '=https' --max-redirs 1 --retry 3 --retry-all-errors --max-time 300 -o "public/$file" \
+              -w '%{url_effective}' "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$file")
+            [[ "$host" == https://release-assets.githubusercontent.com/* || "$host" == https://github.com/* ]] || {
+              echo "::error::Unexpected public download host for $file."; exit 1;
+            }
+            cmp "$file" "public/$file"
+          done
+      - &advance
+        name: Advance only updates, without forcing or replacing a newer answer
+        env:
+          ACTION: ${{ inputs.action }}
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        run: |
+          cd "$RUNNER_TEMP/verified"
+          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/updates | cut -f1)
+          if [[ "${head:-first}" == "$PREVIOUS" ]]; then
+            jq -n --rawfile answer update.answer '
+              {tree:[{path:"update.answer",mode:"100644",type:"blob",content:$answer}]}' |
+              gh api "$REPO/git/trees" --input - > tree.json
+            blob=$(git hash-object update.answer)
+            tree=$(jq -er --arg blob "$blob" 'select((.tree | length) == 1 and .tree[0].path == "update.answer"
+              and .tree[0].type == "blob" and .tree[0].mode == "100644" and .tree[0].sha == $blob) | .sha' tree.json) || {
+              echo '::error::The new update tree does not contain the exact verified answer.'; exit 1;
+            }
+            commit=$(jq -n --arg tree "$tree" --arg parent "$head" --arg tag "$TAG" \
+              --arg owner "$OWNER" --arg email "$OWNER_ID+$OWNER@users.noreply.github.com" '
+              {name:$owner,email:$email} as $identity |
+              (if env.ACTION == "Withdraw" then "Withdraw" else "Publish" end) as $verb |
+              {tree:$tree,message:($verb + " update for " + $tag),parents:([$parent] - [""]),
+                author:$identity,committer:$identity}' |
+              gh api "$REPO/git/commits" --input - --jq .sha)
+            [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid new update commit.'; exit 1; }
+            if [[ -z "$head" ]]; then
+              gh api "$REPO/git/refs" -f ref=refs/heads/updates -f sha="$commit" --silent
+            else
+              gh api --method PATCH "$REPO/git/refs/heads/updates" -f sha="$commit" -F force=false --silent
+            fi
+          else
+            commit=$head
+          fi
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing update commit.'; exit 1; }
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+      - &confirm
+        name: Verify the public answer by commit without waiting for branch caches
+        working-directory: ${{ runner.temp }}/verified
+        run: |
+          curl -fsS --retry 3 --retry-all-errors "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/update.answer" |
+            cmp - update.answer
+          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/updates | cut -f1)
+          [[ "$head" == "$COMMIT" ]] || { echo '::error::The updates branch moved during publication.'; exit 1; }
+          echo "Verified $TAG and updates at $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+
+  stop-offer:
+    needs: request
+    if: inputs.action == 'Withdraw' && github.triggering_actor == github.repository_owner
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      previous: ${{ steps.current.outputs.previous }}
+      tag: ${{ steps.current.outputs.tag }}
+      answer: ${{ steps.checked.outputs.answer }}
+      digest: ${{ steps.checked.outputs.digest }}
+    steps:
+      - name: Require approval and the update key before building the signing tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          READY: ${{ secrets.KUMOCHI_UPDATE_KEY != '' }}
+        run: |
+          if [[ "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" || "$READY" != true ]] ||
+            ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+              jq -e --arg owner "$OWNER" 'any(.[]; .user.login == $owner and (.state|ascii_downcase) == "approved"
+                and any(.environments[]; .name == "release-signing"))'; then
+            echo '::error::Withdraw needs the update key and owner approval of release-signing.'
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the active offer and build only xtask
+        id: current
+        run: |
+          previous=$(git rev-parse --verify --quiet refs/remotes/origin/updates) || {
+            echo '::error::No published update to withdraw.'; exit 1;
+          }
+          entries=$(git ls-tree "$previous")
+          [[ "$entries" != *$'\n'* && "$entries" =~ ^100644\ blob\ [0-9a-f]{40}$'\t'update\.answer$ ]] || {
+            echo '::error::Expected only update.answer on the updates branch.'; exit 1;
+          }
+          git show "$previous:update.answer" > "$RUNNER_TEMP/previous"
+          rustup toolchain install
+          cargo build --locked -p xtask
+          target/debug/xtask update-answer check "$RUNNER_TEMP/previous" 0.0.0
+          offer="$RUNNER_TEMP/offer.json"
+          tail -n +2 "$RUNNER_TEMP/previous" > "$offer"
+          version=$(jq -r .version "$offer")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || {
+            echo '::error::Expected a stable or beta version in the published answer.'; exit 1;
+          }
+          prior=$(jq -r '
+            select((.files|keys) == ["macos-aarch64","windows-x86_64"]) |
+            .serial | select(type == "number")' "$offer")
+          [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || {
+            echo '::error::Withdraw needs an active offer and an available next serial.'; exit 1;
+          }
+          jq -r '.claude_models[]' "$offer" > "$RUNNER_TEMP/models"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SERIAL=$((prior + 1))" >> "$GITHUB_ENV"
+      - name: Sign the same version without files
+        env:
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
+        run: |
+          target/debug/xtask update-answer make "$RUNNER_TEMP/update.answer" "$VERSION" "$SERIAL" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" \
+            --after "$RUNNER_TEMP/previous" --models "$RUNNER_TEMP/models"
+      - name: Verify the signed withdrawal
+        id: checked
+        run: |
+          file="$RUNNER_TEMP/update.answer"
+          target/debug/xtask update-answer check "$file" "$VERSION"
+          tail -n +2 "$file" | jq -e --arg version "$VERSION" --arg serial "$SERIAL" --slurpfile offer "$RUNNER_TEMP/offer.json" '
+            .files == {} and .version == $version and (.serial|tostring) == $serial and .claude_models == $offer[0].claude_models'
+          echo "answer=$(base64 -w 0 "$file")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "Withdraw the offer for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
+
+  withdraw:
+    needs: stop-offer
+    if: github.triggering_actor == github.repository_owner
+    environment: release-publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      REPO: repos/${{ github.repository }}
+      PREVIOUS: ${{ needs.stop-offer.outputs.previous }}
+      TAG: ${{ needs.stop-offer.outputs.tag }}
+    steps:
+      - *approve
+      - name: Check the exact withdrawal before forwarding
+        env:
+          ANSWER: ${{ needs.stop-offer.outputs.answer }}
+          DIGEST: ${{ needs.stop-offer.outputs.digest }}
+        run: |
+          [[ "$PREVIOUS" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]] || {
+            echo '::error::Missing the withdrawal hash or its predecessor.'; exit 1;
+          }
+          mkdir "$RUNNER_TEMP/verified"
+          cd "$RUNNER_TEMP/verified"
+          printf %s "$ANSWER" | base64 -d > update.answer
+          echo "$DIGEST  update.answer" | sha256sum -c -
+          tail -n +2 update.answer | jq -e --arg tag "$TAG" '.files == {} and .version == $tag[1:]'
+      - *advance
+      - *confirm

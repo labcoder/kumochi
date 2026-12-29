@@ -195,7 +195,8 @@ shown, so a drawing whose steps are all here doesn't move as they show. A step t
 leaves the shown scale and place alone while everything still fits there; the drawing can end
 off center. When it doesn't fit, the drawing moves once, to the center of every step prepared by
 then, and holds that. `LayoutState` keeps this as `room` on the view's own copy, which Stop
-carries over. A recovery doesn't have it, so a drawing can come back centered on all its steps.
+carries over. On reconnect, the shell keeps that room for the same drawing, revision and
+activated step count on an unchanged stage; otherwise recovery centers it on all its steps.
 Its card still ends round what is drawn. A flat line has no area to fit, so the default canvas
 places it, and that canvas is what later steps have to fit.
 

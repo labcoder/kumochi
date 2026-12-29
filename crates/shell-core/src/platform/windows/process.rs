@@ -149,6 +149,19 @@ pub(crate) fn launch_detached(exe: &Path) -> io::Result<Child> {
     Ok(child)
 }
 
+/// Runs the brain beside this shell with `args`, with no console, and waits at most `within`
+/// for its exit code: none once it was ended at that limit. For the brain's one-shot modes,
+/// which end by themselves; it blocks, so only a start may ask.
+///
+/// # Errors
+/// Fails when the brain can't be found, started or waited for.
+pub fn run_brain(args: &[&str], within: std::time::Duration) -> io::Result<Option<i32>> {
+    let brain = crate::platform::brain_path(&std::env::current_exe()?)?;
+    let mut command = command(&brain);
+    command.args(args).creation_flags(DETACHED_PROCESS.0);
+    kumochi_process::ended_within(spawn_locked(&mut command)?, within)
+}
+
 /// What [`launch_detached`] starts, before its creation flags: this shell's environment, unchanged.
 fn command(exe: &Path) -> Command {
     let mut command = Command::new(exe);

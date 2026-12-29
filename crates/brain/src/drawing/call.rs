@@ -90,7 +90,7 @@ const OTHER_DISPLAY_NOTE: &str =
     "; the picture shows a display that can't be marked; explain in words or draw a card";
 const SCREEN_OFF_NOTE: &str =
     "; the user turned off sharing the screen; explain in words or draw a card";
-const SCREEN_CHANGED_NOTE: &str = "; the user's screen may have changed after the picture was taken, so these marks weren't shown and the screen can't be marked again in this turn; explain in words or draw a card";
+const SCREEN_CHANGED_NOTE: &str = "; only the marks were skipped, because the screen may have changed. You still have this turn's screenshot: answer from it in words. Don't mark again this turn and don't ask for an upload. The user can ask again with the screen included, without clicking or typing until the mark appears.";
 /// Ends every result of a call in a screen scene, whose boxes are never stored.
 const NOT_KEPT_NOTE: &str = "; the marks' positions are not kept after this turn";
 
@@ -185,6 +185,15 @@ pub enum Remaining {
 }
 
 impl CallEnd {
+    pub(crate) fn omit_live_screen_note(output: &mut String) {
+        if output.starts_with("drawn: [")
+            && let Some(at) = output.find(SCREEN_CHANGED_NOTE)
+            && output[..at].ends_with("; stopped: surface: drawing.ScreenChanged")
+        {
+            output.replace_range(at..at + SCREEN_CHANGED_NOTE.len(), "");
+        }
+    }
+
     /// Every record committed and the call ended properly.
     pub fn complete(&self) -> bool {
         self.error.is_none()

@@ -482,6 +482,11 @@ pub enum SettingsOp {
     SetSpokenLanguage(SpokenLanguage),
     /// Choose how wide the peek and the docked panel are. Appended.
     SetDockWidth(DockWidth),
+    /// Check once a day for a newer version and download it, or do neither. Appended.
+    SetAutoUpdate(bool),
+    /// Check for a newer version now; it saves nothing. Refused while the daily check is switched
+    /// off. Appended.
+    CheckForUpdates,
 }
 
 impl SettingsOp {
@@ -518,7 +523,9 @@ impl SettingsOp {
             | Self::CheckLocalServer
             | Self::ListLocalModels(_)
             | Self::SetSpokenLanguage(_)
-            | Self::SetDockWidth(_) => false,
+            | Self::SetDockWidth(_)
+            | Self::SetAutoUpdate(_)
+            | Self::CheckForUpdates => false,
         }
     }
 }

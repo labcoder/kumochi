@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::BUILD_ID;
+use kumochi_protocol::constants::{DISPLAY_NAME, SUPPORT_ADDRESS};
 use kumochi_shell_core::presence::geometry::peek::KUMO_UNITS;
 use kumochi_shell_core::presence::navigation::Section;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
@@ -21,7 +22,7 @@ use nsh_core::{
 use crate::platform::erase::Screen;
 use crate::ui::theme;
 
-use super::{Document, Settings, content, section_refs};
+use super::{Document, PreferencePress, PrivacyPress, Settings, about, content, section_refs};
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
@@ -105,6 +106,10 @@ fn system(visible: bool, minimized: bool, reduce_motion: bool) -> Environment {
 
 impl Page {
     fn open(environment: &Environment) -> (Self, Vec<MountItem>) {
+        Self::mount(environment, &Root::of::<About>())
+    }
+
+    fn mount(environment: &Environment, root: &Root) -> (Self, Vec<MountItem>) {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let (changes, told) = async_channel::unbounded();
@@ -112,7 +117,7 @@ impl Page {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
         core.set_tokens(theme::tokens().expect("the theme reads"));
         core.set_environment(*environment);
-        core.mount_root(&Root::new::<About>(|| ()));
+        core.mount_root(root);
         let mut page = Self {
             core,
             changes,
@@ -158,6 +163,25 @@ impl Page {
         self.settle()
     }
 
+    fn assert_polite(&self, mounted: &[MountItem], changed: &[MountItem], failure: &str) {
+        let id = changed
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == failure => Some(*id),
+                _ => None,
+            })
+            .expect(failure);
+        let mut path = Vec::new();
+        self.core.key_path(id, &mut path);
+        assert!(
+            mounted.iter().chain(changed).any(|item| matches!(item,
+                MountItem::ViewProps { id, props } if path.contains(id)
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )),
+            "{failure}"
+        );
+    }
+
     /// Whether each display frame over `time` was asked for, and how far off the floor the Kumo it
     /// drew is, if it drew one unlike the last.
     fn watch(&mut self, time: Duration) -> Vec<(bool, Option<f32>)> {
@@ -179,6 +203,378 @@ impl Page {
     fn sleeps(&self) -> bool {
         !self.core.wants_frame() && self.core.next_task_timer().is_none()
     }
+}
+
+struct Reporting;
+
+impl Component for Reporting {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(Screen::default());
+        let shown = signal(true);
+        let changes = CHANGES.take().expect("the test's changes");
+        spawn(async move {
+            while let Ok(Change::Shown(is)) = changes.recv().await {
+                shown.set(is);
+            }
+        });
+        about::content(
+            screen,
+            Some(nsh_core::element::element_ref()),
+            move || shown.get(),
+            nsh_core::element::view(),
+            move |press| {
+                assert!(matches!(
+                    press,
+                    PreferencePress::Privacy(PrivacyPress::OpenFolder)
+                ));
+                screen.update(|s| Arc::make_mut(&mut s.privacy).folder_failed = true);
+            },
+        )
+    }
+}
+
+thread_local! {
+    static UPDATES: Cell<Option<async_channel::Receiver<kumochi_protocol::message::UpdateView>>> =
+        const { Cell::new(None) };
+    static UPDATE_PRESSES: std::cell::RefCell<Vec<super::GeneralPress>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// About alone, shown each update view the test sends, with its update presses kept.
+struct Updating;
+
+impl Component for Updating {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(Screen::default());
+        let updates = UPDATES.take().expect("the test's updates");
+        spawn(async move {
+            while let Ok(view) = updates.recv().await {
+                screen.update(|screen| screen.update = Some(view.into()));
+            }
+        });
+        about::content(
+            screen,
+            None,
+            || true,
+            nsh_core::element::view(),
+            |press| {
+                if let PreferencePress::General(press) = press {
+                    UPDATE_PRESSES.with_borrow_mut(|presses| presses.push(press));
+                }
+            },
+        )
+    }
+}
+
+/// The button that reads `words`.
+fn button(page: &Page, items: &[MountItem], words: &str) -> NodeId {
+    let text = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+            _ => None,
+        })
+        .expect(words);
+    let mut path = Vec::new();
+    page.core.key_path(text, &mut path);
+    path.into_iter()
+        .rev()
+        .find(|id| page.core.listens(*id, EventKind::Press))
+        .expect("a button")
+}
+
+/// About says nothing of updates in a copy that doesn't update itself. In one that does, the
+/// switch on offers a check and no link, a pressed check that failed says so and offers to try
+/// again, and the switch off offers the link and no check: the approved sentence allows only a
+/// check the person can switch off.
+#[test]
+fn about_shows_updates_only_where_the_copy_updates_itself() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateView};
+
+    use super::GeneralPress;
+
+    let (views, updates) = async_channel::unbounded();
+    UPDATES.set(Some(updates));
+    let (mut page, items) = Page::mount(&LIVE(), &Root::of::<Updating>());
+    let switch = "Update automatically";
+    let texts = [
+        switch,
+        "Check for updates",
+        "Try again",
+        "Get the latest version ↗",
+    ];
+    for text in texts {
+        assert!(!shows(&items, text), "{text}");
+    }
+    let told = |page: &mut Page, automatic, check| {
+        let view = UpdateView {
+            automatic,
+            checked: None,
+            newer: None,
+            check,
+            download: kumochi_protocol::message::UpdateDownload::None,
+            page: "https://example.test/get".to_owned(),
+            tried: 0,
+        };
+        views.try_send(view).expect("the page listens");
+        page.settle()
+    };
+
+    let on = told(&mut page, true, UpdateCheck::Idle);
+    let help = format!(
+        "{DISPLAY_NAME} checks once a day for a newer version and downloads it. Nothing about you is sent."
+    );
+    for (text, shown) in [
+        (switch, true),
+        (help.as_str(), true),
+        (texts[1], true),
+        (texts[3], false),
+    ] {
+        assert_eq!(shows(&on, text), shown, "{text}");
+    }
+    page.press(button(&page, &on, "Check for updates"));
+    let failed = told(&mut page, true, UpdateCheck::Failed);
+    for text in [
+        "Couldn't check for updates",
+        "You're offline, or the update check got no answer.",
+        "Try again",
+    ] {
+        assert!(shows(&failed, text), "{text}");
+    }
+    page.assert_polite(&on, &failed, "Couldn't check for updates");
+    page.press(button(&page, &failed, "Try again"));
+    page.press(named(&on, switch).expect("the switch"));
+
+    let off = told(&mut page, false, UpdateCheck::Idle);
+    let said = format!("Updates are off. {DISPLAY_NAME} doesn't check or download.");
+    assert!(shows(&off, &said) && shows(&off, "Get the latest version ↗"));
+    let mut opens = Vec::new();
+    page.press(button(&page, &off, "Get the latest version ↗"));
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(
+        opens
+            .iter()
+            .map(|(_, url)| url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://example.test/get"]
+    );
+    page.press(named(&on, switch).expect("the switch"));
+    assert_eq!(
+        UPDATE_PRESSES.take(),
+        [
+            GeneralPress::CheckForUpdates,
+            GeneralPress::CheckForUpdates,
+            GeneralPress::AutoUpdate(false),
+            GeneralPress::AutoUpdate(true),
+        ]
+    );
+}
+
+/// A newer version that is here offers Restart to update in Check for updates' place, with the
+/// switch on or off, until its installer was started as often as it may be. Without `installs`
+/// a version that waits for the next one would still offer a restart that installs nothing.
+#[test]
+fn about_offers_restart_to_update_while_a_newer_version_can_be_installed() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateDownload, UpdateView};
+
+    let (views, updates) = async_channel::unbounded();
+    UPDATES.set(Some(updates));
+    let (mut page, _) = Page::mount(&LIVE(), &Root::of::<Updating>());
+    let (restart, check) = ("Restart to update", "Check for updates");
+    let mut told = |automatic, download, tried| {
+        let view = UpdateView {
+            automatic,
+            checked: None,
+            newer: Some("9.0.0".to_owned()),
+            check: UpdateCheck::Idle,
+            download,
+            page: String::new(),
+            tried,
+        };
+        views.try_send(view).expect("the page listens");
+        // What this view mounted.
+        let items = page.settle();
+        if shows(&items, restart) {
+            page.press(button(&page, &items, restart));
+        }
+        (shows(&items, restart), shows(&items, check))
+    };
+    let ready = UpdateDownload::Ready;
+    assert_eq!(told(true, UpdateDownload::Fetching(9), 0), (false, true));
+    assert_eq!(told(true, ready, 0), (true, false));
+    assert_eq!(told(true, ready, 2), (false, true), "it waits");
+    assert_eq!(told(false, ready, 1), (true, false), "the switch is off");
+    assert_eq!(
+        UPDATE_PRESSES.take(),
+        [
+            super::GeneralPress::RestartToUpdate,
+            super::GeneralPress::RestartToUpdate
+        ]
+    );
+}
+
+fn shows(items: &[MountItem], words: &str) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
+}
+
+#[test]
+fn about_offers_every_part_of_reporting() {
+    let (_, items) = Page::open(&LIVE());
+    for text in [
+        "Report a problem",
+        SUPPORT_ADDRESS,
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ] {
+        assert!(shows(&items, text), "{text}");
+    }
+}
+
+#[test]
+fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
+    let (mut page, items) = Page::mount(&LIVE(), &Root::of::<Reporting>());
+    page.core
+        .set_input_modality(nsh_core::platform::InputModality::Keyboard);
+    let [report, address, details, folder] = [
+        "Report a problem",
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ]
+    .map(|label| {
+        let id = named(&items, label).expect(label);
+        assert!(
+            items.iter().any(
+                |item| matches!(item, MountItem::ViewProps { id: node, props }
+                if *node == id && props.focus_stop(page.core.listens(id, EventKind::Press)))
+            ),
+            "{label}"
+        );
+        id
+    });
+    let help = format!(
+        "Opens an email draft with your {DISPLAY_NAME} version and system details. You choose whether to send it."
+    );
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props } if *id == report
+            && props.accessibility.description.as_deref() == Some(help.as_str())
+    )));
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    page.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    let mut opens = Vec::new();
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(opens.len(), 0);
+    let failure = "Couldn't open your mail app. Copy the address and details instead.";
+    for opened in [false, true] {
+        page.press(report);
+        page.core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 1);
+        let (request, url) = opens.pop().unwrap();
+        page.core.answer_open_url(request, opened);
+        let changed = page.settle();
+        assert_eq!(shows(&changed, failure), !opened);
+        if !opened {
+            page.assert_polite(&items, &changed, failure);
+        }
+        for button in [address, details] {
+            let mut changed = page.press(button);
+            changed.extend(page.settle());
+            assert_eq!(named(&changed, "Copied"), Some(button));
+            if button == address {
+                assert_eq!(clipboard.text().as_deref(), Some(SUPPORT_ADDRESS));
+            }
+        }
+        let body = clipboard.text().unwrap();
+        let system = match std::env::consts::OS {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            other => other,
+        };
+        let version = body
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        assert!(version == "unknown" || version.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+        let arch = std::env::consts::ARCH;
+        assert_eq!(
+            body,
+            format!(
+                "What happened?\r\n\r\nWhat did you expect?\r\n\r\n{DISPLAY_NAME} {BUILD_ID}\r\n{system} {version} ({arch})"
+            )
+        );
+        let build = BUILD_ID.replace('+', "%2B");
+        assert_eq!(
+            url,
+            format!(
+                "mailto:{SUPPORT_ADDRESS}?subject={DISPLAY_NAME}%20problem%20report&body=What%20happened%3F%0D%0A%0D%0AWhat%20did%20you%20expect%3F%0D%0A%0D%0A{DISPLAY_NAME}%20{build}%0D%0A{system}%20{version}%20%28{arch}%29"
+            )
+        );
+        page.watch(Duration::from_secs(3));
+    }
+    let changed = page.press(folder);
+    page.assert_polite(&items, &changed, "Couldn't open the folder. Try again.");
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(opens.len(), 0);
+}
+
+#[test]
+fn the_report_actions_wrap_in_a_narrow_column_at_large_text() {
+    let (mut page, mut items) = Page::mount(&LIVE(), &Root::of::<Reporting>());
+    let width = px(220.0);
+    page.core.set_viewport(size(width, px(1800.0)));
+    page.core.set_font_scale(2.25);
+    items.extend(page.settle());
+    let mut bottom = px(0.0);
+    for name in [
+        "Report a problem",
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ] {
+        let node = page.core.measure(named(&items, name).unwrap()).unwrap();
+        let at = Bounds::new(node.page, node.frame.size);
+        assert!(
+            at.left() >= px(0.0) && at.right() <= width,
+            "{name}: {at:?}"
+        );
+        assert!(at.top() >= bottom, "{name}: {at:?}");
+        bottom = at.bottom();
+    }
+}
+
+#[test]
+fn copy_failure_is_local_to_the_pressed_button_and_clears_on_leaving() {
+    let environment = Environment {
+        clipboard_write_result: true,
+        ..LIVE()
+    };
+    let (mut page, items) = Page::mount(&environment, &Root::of::<Reporting>());
+    let button = named(&items, "Copy details").unwrap();
+    page.press(button);
+    assert!(page.core.component_event(
+        nsh_core::ROOT_ID,
+        EventKind::ClipboardWrite,
+        &EventPayload::None
+    ));
+    assert_eq!(named(&page.settle(), "Couldn't copy"), Some(button));
+    page.tell(Change::Shown(false));
+    let returned = page.tell(Change::Shown(true));
+    assert!(named(&returned, "Copy details").is_some());
+    assert!(!shows(&returned, "Couldn't copy"));
 }
 
 /// How often `items` give a shader something to draw.

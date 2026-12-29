@@ -41,6 +41,7 @@ const OPEN_COMMAND: usize = 12;
 const SETTINGS_COMMAND: usize = 13;
 const OPEN_WINDOW_COMMAND: usize = 14;
 const ESCAPE_COMMAND: usize = 15;
+const UPDATE_COMMAND: usize = 16;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -569,6 +570,9 @@ fn pick(
     if let Some(retry) = labels.retry.filter(|_| !labels.retry_enabled) {
         menu.append(retry_flags(labels), RETRY_COMMAND, retry)?;
     }
+    if let Some(update) = labels.update {
+        menu.append(MF_STRING, UPDATE_COMMAND, update)?;
+    }
     menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
 
     let hwnd = target.hwnd();
@@ -616,7 +620,7 @@ fn menu_foreground(
 fn hands_over(pick: TrayPick) -> bool {
     matches!(
         pick,
-        TrayPick::OpenWindow | TrayPick::Settings | TrayPick::Quit
+        TrayPick::OpenWindow | TrayPick::Settings | TrayPick::Update | TrayPick::Quit
     )
 }
 
@@ -629,6 +633,7 @@ fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
         ESCAPE_COMMAND if menu.escape.is_some() => Some(TrayPick::Escape),
         position @ 1..=9 => Some(TrayPick::Position(position - 1)),
         RETRY_COMMAND if menu.retry.is_some() && menu.retry_enabled => Some(TrayPick::Retry),
+        UPDATE_COMMAND if menu.update.is_some() => Some(TrayPick::Update),
         QUIT_COMMAND => Some(TrayPick::Quit),
         _ => None,
     }

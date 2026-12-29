@@ -1,8 +1,21 @@
-name: Windows installer (manual)
+name: Windows installer check
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
-# Server, and not on a computer someone uses. Nothing is uploaded, signed in to or asked of a model.
-on: workflow_dispatch
+# Server, and not on a computer someone uses. Nothing is signed in to or asked of a model.
+# Both callers upload test pictures. Only Release also uploads unsigned Windows files.
+on:
+  workflow_call:
+    inputs:
+      destination:
+        type: string
+        required: true
+    outputs:
+      setup:
+        value: ${{ jobs.installer.outputs.setup }}
+      symbols:
+        value: ${{ jobs.installer.outputs.symbols }}
+      artifact:
+        value: ${{ jobs.installer.outputs.artifact }}
 
 permissions:
   contents: read
@@ -14,11 +27,24 @@ env:
 jobs:
   installer:
     name: Setup installs, starts and uninstalls
+    if: >-
+      ${{ inputs.destination == 'test' || (
+        (inputs.destination == 'unsigned' || inputs.destination == 'draft') &&
+        github.event_name == 'workflow_dispatch' && github.repository_id == '1437879604' &&
+        github.workflow_ref == 'labcoder/kumochi/.github/workflows/release.yml@refs/heads/main' &&
+        github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id &&
+        github.triggering_actor == github.repository_owner
+      ) }}
     runs-on: windows-latest
     timeout-minutes: 90
+    outputs:
+      setup: ${{ steps.pack.outputs.setup }}
+      symbols: ${{ steps.pack.outputs.symbols }}
+      artifact: ${{ steps.pack.outputs.artifact }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: ${{ inputs.destination != 'test' && '0' || '1' }}
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
@@ -31,41 +57,235 @@ jobs:
           # Git Bash has no unzip, and its own tar can't read a ZIP. Windows' tar can.
           "$SYSTEMROOT/System32/tar.exe" -xf nsis.zip
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/voice-engine
+        with:
+          fresh: ${{ inputs.destination == 'draft' }}
       - name: Build Setup
-        run: cargo xtask package-windows "$env:RUNNER_TEMP\package"
-      - name: Install, start and uninstall
+        shell: cmd
+        env:
+          REHEARSE: ${{ inputs.destination != 'test' }}
         run: |
-          $package = "$env:RUNNER_TEMP\package"
+          call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+          if "%REHEARSE%"=="true" (
+            cargo xtask release --dry-run "%RUNNER_TEMP%\release" || exit /b 1
+          ) else (
+            cargo xtask package-windows "%RUNNER_TEMP%\package" || exit /b 1
+          )
+      - name: Record the original installer and matching symbols before testing
+        if: inputs.destination == 'draft'
+        id: pack
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          $symbols = 'Debug-symbols-only-windows-x64.zip'
+          Compress-Archive -LiteralPath package.symbols -DestinationPath $symbols
+          "setup=$((Get-FileHash package/Kumochi-Setup.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "symbols=$((Get-FileHash $symbols).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "artifact=Windows-stage-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - name: Install, start and uninstall
+        env:
+          PACKAGE_DIR: ${{ inputs.destination != 'test' && 'release\package' || 'package' }}
+        run: |
+          $package = "$env:RUNNER_TEMP\$env:PACKAGE_DIR"
           $installed = "$env:RUNNER_TEMP\Installed Kumochi"
           $userData = "$env:LOCALAPPDATA\Kumochi"
           $run = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
 
+          # Every claim is checked before the job fails, so one run shows all that's wrong.
+          $script:failed = 0
           function Assert($holds, $claim) {
-            if (-not $holds) { throw "failed: $claim" }
-            Write-Host "ok: $claim"
+            if ($holds) { Write-Host "ok: $claim" } else { Write-Host "::error::failed: $claim"; $script:failed++ }
           }
           function Exit-Code($file, $arguments) {
             (Start-Process $file $arguments -Wait -PassThru).ExitCode
           }
           # NSIS takes the rest of the line as the folder, so its space needs no quotes.
-          function Install { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$installed" }
+          function Install($folder = $installed) { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$folder" }
           function Files($folder, $except) {
-            (Get-ChildItem $folder -Recurse -File | Where-Object Name -NotIn $except | Sort-Object FullName |
+            (Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $except | Sort-Object FullName |
               ForEach-Object { "$($_.FullName.Substring($folder.Length)) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
           }
-          function Assert-Installed($when) {
+          function Assert-Installed($when, $folder = $installed) {
             $added = 'Uninstall.exe', 'Kumochi.install.ini'
-            foreach ($name in $added) { Assert (Test-Path "$installed\$name") "$name is there $when" }
-            Assert ((Files $installed $added) -eq (Files $package 'Kumochi-Setup.exe')) "the other files are exactly the staged ones $when"
+            foreach ($name in $added) { Assert (Test-Path "$folder\$name") "$name is there $when" }
+            Assert ((Files $folder $added) -eq (Files $package 'Kumochi-Setup.exe')) "the other files are exactly the staged ones $when"
+            Assert (-not (Test-Path "$folder\Kumochi.update")) "no staged file is left $when"
           }
+          # Old bytes a refused update must keep: the same build there would hide a replaced file.
+          function Age($folder, $names = @('LICENSE.txt', 'third-party.txt')) {
+            foreach ($name in $names) { Set-Content "$folder\$name" "an older $name" }
+            Files $folder
+          }
+          # Windows' two entries for a copy. Their app ID is the one the shell gives its windows.
+          $apps = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          $start = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          $appId = (Select-String crates\protocol\src\constants.rs -Pattern 'RELEASE: Self = identity!\("Kumochi", "kumochi", "([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          function Assert-Entries($when, $folder = $installed) {
+            $entry = Get-ItemProperty "$apps\Kumochi"
+            Assert ($entry.DisplayName -eq 'Kumochi' -and $entry.Publisher -eq 'Kumochi') "Installed apps names Kumochi $when"
+            Assert ($entry.DisplayVersion -eq $version) "Installed apps shows version $version $when"
+            Assert ($entry.DisplayIcon -eq "$folder\kumochi.exe") "Installed apps shows the app's icon $when"
+            $bytes = (Get-ChildItem $package -Exclude 'Kumochi-Setup.exe' | Measure-Object Length -Sum).Sum
+            Assert ($entry.EstimatedSize -eq [Math]::Floor($bytes / 1KB)) "Installed apps shows the installed size $when"
+            Assert ($entry.InstallLocation -eq $folder) "Installed apps names the folder $when"
+            Assert ($entry.UninstallString -eq "`"$folder\Uninstall.exe`"") "Uninstall runs Uninstall.exe $when"
+          }
+          function Assert-Shortcut($when, $folder = $installed) {
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut("$start\Kumochi.lnk").TargetPath
+            Assert ($target -eq "$folder\kumochi.exe") "the Start menu opens this copy $when"
+            $item = (New-Object -ComObject Shell.Application).Namespace($start).ParseName('Kumochi.lnk')
+            Assert ($item.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) "the shortcut has the shell's app ID $when"
+          }
+          # A profile's files, apart from its connections.
+          function Kept { ((Files $userData) -split "`n") + ((Files "$env:APPDATA\Kumochi") -split "`n") -notmatch '^.(claude-code|credentials[.]db)' -join "`n" }
+          # cmdkey takes a name with spaces only in quotes of its own.
+          function Plant($name) {
+            Start-Process cmdkey "/generic:`"$name`" /user:made-up /pass:made-up" -NoNewWindow -Wait
+            Assert (Saved $name) "$name is saved"
+          }
+          function Saved($name) { [bool]((cmdkey /list) -match [regex]::Escape($name)) }
+          # The uninstaller's window: every part of it, by its text.
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+          public struct Box { public int Left, Top, Right, Bottom; }
+          [StructLayout(LayoutKind.Sequential)] public struct Startup {
+            public int Size; public IntPtr Reserved, Desktop, Title; public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
+            public short Show, More; public IntPtr Rest, Input, Output, Error;
+          }
+          [StructLayout(LayoutKind.Sequential)] public struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
+          public static class Ui {
+            delegate bool Each(IntPtr window, IntPtr unused);
+            [DllImport("user32")] static extern bool EnumWindows(Each each, IntPtr unused);
+            [DllImport("user32")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr unused);
+            [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+            [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr size, StringBuilder text);
+            [DllImport("user32")] public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+            [DllImport("user32")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+            [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr window, uint which);
+            [DllImport("user32")] public static extern bool GetWindowRect(IntPtr window, out Box box);
+            [DllImport("user32")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint how);
+            [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string program, StringBuilder line, IntPtr first, IntPtr second, bool inherit, int how, IntPtr variables, string folder, ref Startup startup, out Started started);
+            // Starts `line` with `input` as its standard input (0x100), the one way Kumochi's brain
+            // hands Setup the install's lock. Its handle stays open, for how it ended.
+            [DllImport("kernel32")] public static extern bool GetExitCodeProcess(IntPtr process, out int code);
+            public static Started StartWithInput(string line, IntPtr input) {
+              var startup = new Startup { Flags = 0x100, Input = input };
+              startup.Size = Marshal.SizeOf(startup);
+              Started started;
+              CreateProcessW(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref startup, out started);
+              return started;
+            }
+            public static List<KeyValuePair<IntPtr, string>> Parts(uint process) {
+              var parts = new List<KeyValuePair<IntPtr, string>>();
+              Each add = (window, unused) => {
+                var text = new StringBuilder(1024);
+                SendMessageW(window, 0x0D, (IntPtr)text.Capacity, text);
+                parts.Add(new KeyValuePair<IntPtr, string>(window, text.ToString().Replace("&", "")));
+                return true;
+              };
+              EnumWindows((window, unused) => {
+                uint owner; GetWindowThreadProcessId(window, out owner);
+                if (owner == process) { add(window, unused); EnumChildWindows(window, add, unused); }
+                return true;
+              }, IntPtr.Zero);
+              return parts;
+            }
+          }
+          '@
+          function Find($name) {
+            for ($try = 0; $try -lt 60; $try++) {
+              $found = [Ui]::Parts($window.Id) | Where-Object Value -EQ $name | Select-Object -First 1
+              if ($found) { return $found.Key }
+              Start-Sleep 1
+            }
+            [Ui]::Parts($window.Id) | ForEach-Object { Write-Host "part: $($_.Value)" }
+            throw "failed: the window has no $name (closed: $($window.HasExited))"
+          }
+          # BM_CLICK, without waiting for what it starts.
+          function Press($name) { $null = [Ui]::PostMessageW((Find $name), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
+          function Save-Picture($part, $name) {
+            Start-Sleep 1
+            $top = [Ui]::GetAncestor($part, 2)
+            $box = [Box]::new()
+            $null = [Ui]::GetWindowRect($top, [ref]$box)
+            $picture = [Drawing.Bitmap]::new($box.Right - $box.Left, $box.Bottom - $box.Top)
+            $canvas = [Drawing.Graphics]::FromImage($picture)
+            $target = $canvas.GetHdc()
+            $null = [Ui]::PrintWindow($top, $target, 2)
+            $canvas.ReleaseHdc($target)
+            $picture.Save("$env:RUNNER_TEMP\$name.png")
+          }
+          function Startup { [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) }
+          function Set-Startup($command) { [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $command) }
+          $own = "`"$installed\kumochi.exe`""
+          $other = "`"$env:RUNNER_TEMP\Other Kumochi\kumochi.exe`""
 
           Assert (-not (Test-Path $userData)) 'this computer has no Kumochi profile'
+          foreach ($folder in $userData.ToUpper(), "$userData\app", "$env:APPDATA\Kumochi") {
+            Assert ((Install $folder) -eq 2) "Setup refuses the profile's place $($folder.Replace($env:USERPROFILE, '~'))"
+            Assert (-not (Test-Path $folder)) 'and makes nothing there'
+          }
+          Assert (-not (Test-Path $userData)) 'nor the profile folder'
+          # Task Manager's record of an entry the user turned off. Nothing here may change it.
+          $approved = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          [Microsoft.Win32.Registry]::SetValue($approved, 'Kumochi', [byte[]](3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8))
+          $null = New-Item $start -ItemType Directory -Force
+          # Another edition's entries, which nothing here may touch.
+          foreach ($edition in 'Kumochi Dev', 'Kumochi Gate') {
+            $null = New-Item "$apps\$edition" -Force -Value 'mine'
+            Set-Content "$start\$edition.lnk" 'mine'
+          }
           Assert ((Install) -eq 0) 'Setup installs into a new folder'
           Assert-Installed 'after installing'
-          Assert ((Install) -eq 2) 'Setup refuses a folder that exists'
-          Assert-Installed 'after the refusal'
+          Assert-Entries 'after installing'
+          Assert-Shortcut 'after installing'
+          Assert ((Startup) -ceq $own) 'a new install opens when Windows starts'
+          $key = Get-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Assert ($key.GetValueKind('Kumochi') -eq 'String') 'the startup entry is the plain string the app reads'
 
-          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=30000' -PassThru
+          $foreign = New-Item "$env:RUNNER_TEMP\Not Kumochi\Kumochi.update\kumochi.exe" -Force -Value 'mine'
+          Assert ((Install "$env:RUNNER_TEMP\Not Kumochi") -eq 2) "Setup refuses a folder that isn't its own"
+          Assert ((Get-Content $foreign) -eq 'mine') 'a refused folder is left alone'
+          $empty = (New-Item "$env:RUNNER_TEMP\Empty" -ItemType Directory).FullName
+          $link = (New-Item "$env:RUNNER_TEMP\Link" -ItemType Junction -Target $empty).FullName
+          Assert ((Install $link) -eq 2) 'Setup refuses a link to a folder'
+          Assert ((Get-Item $link).LinkType -eq 'Junction') 'a refused link is left alone'
+
+          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' Kumochi
+          Set-Content "$installed\kumochi.exe" 'an older copy'
+          Remove-Item "$installed\LICENSE.txt"
+          $null = New-Item "$installed\Kumochi.update\kumochid.exe" -Force -Value 'half a file'
+          Assert ((Install) -eq 0) 'Setup updates its own folder, with what a stopped Setup left there'
+          Assert-Installed 'after updating'
+          Assert ($null -eq (Startup)) 'an update leaves start-up off'
+          # Browse adds the name to the folder someone chooses.
+          $null = Age $installed
+          Assert ((Install "$installed\Kumochi") -eq 0) 'Setup updates the copy its folder is inside'
+          Assert-Installed 'after updating from inside'
+          Assert ($null -eq (Startup)) 'that update leaves start-up off'
+          Set-Startup $other
+          $null = Age $installed
+          Set-ItemProperty "$apps\Kumochi" DisplayVersion '0.0.1'
+          Assert ((Exit-Code "$package\Kumochi-Setup.exe" '/S') -eq 0) 'Setup updates again, in the folder it suggests'
+          Assert-Installed 'after updating the suggested folder'
+          Assert-Entries 'after updating'
+          Assert-Shortcut 'after updating'
+          Remove-Item "$start\Kumochi.lnk"
+          Assert ((Install) -eq 0) 'Setup updates without a shortcut'
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'an update leaves a removed shortcut away'
+          Assert ((Startup) -ceq $other) 'an update leaves a startup entry as it is'
+          Set-Startup $own
+
+          $old = Age $installed
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=45000' -PassThru
+          Start-Sleep 5
+          Assert (-not $app.HasExited) 'the app is open'
+          Assert ((Install) -eq 2) "Setup doesn't update an open Kumochi"
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller doesn't remove an open Kumochi"
+          Assert ((Exit-Code "$installed\kumochid.exe" '--uninstall delete') -eq 3) 'the brain finds it open by itself'
+          Assert (-not $app.HasExited) 'the app was open all that time'
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
           Assert ($app.ExitCode -eq 0) "the app quits by itself with 0 (it was $($app.ExitCode))"
           $log = Get-Content "$userData\logs\kumochi-shell.*.log" -Raw
@@ -73,23 +293,517 @@ jobs:
           Assert ($log -notmatch "couldn't tell the brain about Quit|the brain didn't close the pipe after Quit|panic") 'the app and its brain ended cleanly'
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           Assert (-not (Get-Process kumochi, kumochid -ErrorAction SilentlyContinue)) 'no Kumochi process is left'
+          Assert ((Files $installed) -eq $old) 'refusing an open Kumochi changes no file'
 
-          # The startup entry as the app writes it.
-          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', "`"$installed\kumochi.exe`"")
-          $null = Exit-Code "$installed\Uninstall.exe" '/S'
-          Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
-          Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null)) "uninstalling removes this copy's startup entry"
+          # Settings somewhere else, as a backup would be, while the app's own are where they were. The
+          # profile's lock file must not even be made.
+          $backup = New-Item "$env:RUNNER_TEMP\Backup\Kumochi\config.toml" -Force -Value 'mine'
+          Remove-Item "$userData\session.lock"
+          $kept = Kept
+          $roaming = $env:APPDATA
+          $env:APPDATA = "$env:RUNNER_TEMP\Backup"
+          Assert ((Exit-Code "$installed\kumochid.exe" '--uninstall delete') -eq 70) "the brain refuses settings that aren't this account's"
+          $env:APPDATA = $roaming
+          Assert ((Get-Content $backup) -eq 'mine') 'and leaves them alone'
+          Assert ((Kept) -eq $kept) 'and the profile too'
 
-          Assert ((Install) -eq 0) 'Setup installs again after an uninstall'
-          Assert-Installed 'after installing again'
-          $other = "`"$env:RUNNER_TEMP\Other Kumochi\kumochi.exe`""
-          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $other)
+          $record = "$installed\Kumochi.install.ini"
+          $mine = [IO.File]::ReadAllBytes($record)
+          (Get-Content $record -Raw) -replace '(?m)^Data=.*$', 'Data=C:\Users\Someone else\AppData\Local' | Set-Content $record -Encoding unicode
+          $old = Files $installed
+          Assert ((Install) -eq 2) "Setup refuses another account's copy"
           # An uninstaller starts a copy of itself and reports 0. Starting the copy here shows its own code.
-          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller refuses another account's copy"
+          Assert ((Files $installed) -eq $old) 'both refusals change no file'
+          [IO.File]::WriteAllBytes($record, $mine)
+
+          # Made-up connections: a leftover of this edition, two of the others, and a sign-in no profile
+          # here has a record of. Claude Code's lock is held, as while it runs.
+          $unrecorded = "Kumochi/gen/github/$('ab' * 16)/0"
+          $others = 'capability-77.Kumochi Dev instance', 'capability-77.Kumochi Gate instance', $unrecorded
+          foreach ($name in $others) { Plant $name }
+          $signIn = New-Item "$userData\claude-code\config\.credentials.json" -Force -Value 'made up'
+          $running = [IO.File]::Open("$userData\claude-code.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+          $old = Files $installed
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports a connection it cannot remove'
+          Assert ((Files $installed) -eq $old) 'and keeps the app'
+          Assert (Test-Path $signIn) 'the sign-in folder is still there'
+          $running.Dispose()
+          $kept = Kept
+          Assert ($kept -match 'history.db') 'the profile has a history to keep'
+
+          # Windows ignores letter case in paths, so the entry is still this copy's.
+          Set-Startup $own.ToUpper()
+          Plant 'capability-77.Kumochi instance'
+          $null = Exit-Code "$installed\Uninstall.exe" '/S'
+          Assert (-not (Saved 'capability-77.Kumochi instance')) 'uninstalling removes a connection of this edition'
+          Assert (-not (Test-Path "$userData\claude-code")) "uninstalling removes Claude Code's sign-in folder"
+          Assert ((Kept) -eq $kept) 'uninstalling keeps every other file of the profile as it was'
+          foreach ($name in $others) { Assert (Saved $name) "uninstalling leaves $name" }
+          $null = cmdkey "/delete:$unrecorded"
+          Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
+          Assert ($null -eq (Startup)) "uninstalling removes this copy's startup entry"
+          Assert (-not (Test-Path "$apps\Kumochi")) "uninstalling removes this copy from Installed apps"
+
+          Set-Startup $other
+          $null = New-Item $installed -ItemType Directory
+          Assert ((Install) -eq 0) 'Setup installs again, into an empty folder'
+          Assert-Installed 'after installing again'
+          Assert ((Startup) -ceq $own) "a new install takes over another copy's startup entry"
+          Set-Startup $other
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
           Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the uninstaller reports success'
           Assert (-not (Test-Path $installed)) 'uninstalling again removes the program folder'
-          Assert ([Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) -eq $other) "another copy's startup entry survives"
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'uninstalling removes the shortcut'
+          Assert ((Startup) -ceq $other) "another copy's startup entry survives"
           Assert (Test-Path "$userData\logs") 'the profile folder survives'
+
+          # Windows refuses to remove the entry, then something holds the install record.
+          Assert ((Install) -eq 0) 'Setup installs once more'
+          $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'Delete', 'Deny')
+          $acl = Get-Acl "$apps\Kumochi"
+          $acl.AddAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports an entry it cannot remove'
+          Assert (-not (Test-Path "$installed\kumochi.exe")) 'the program is gone by then'
+          foreach ($name in 'Uninstall.exe', 'kumochid.exe', 'Kumochi.install.ini') {
+            Assert (Test-Path "$installed\$name") "$name is there for its button in Installed apps"
+          }
+          Plant 'capability-77.Kumochi instance'
+          $null = $acl.RemoveAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'a second try finishes'
+          Assert (-not (Saved 'capability-77.Kumochi instance')) 'it asked the brain again'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'it removes the entry'
+          Assert (-not (Test-Path $installed)) 'and the folder'
+          # A virus scanner can hold a file so that it can be read and written but not deleted.
+          foreach ($name in 'kumochid.exe', 'Kumochi.install.ini') {
+            Assert ((Install) -eq 0) "Setup installs before something holds $name"
+            $held = [IO.File]::Open("$installed\$name", 'Open', 'Read', 'ReadWrite')
+            Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller reports that it cannot remove $name"
+            Assert (-not (Test-Path "$installed\kumochi.exe")) 'the program is gone by then'
+            Assert ((Test-Path "$apps\Kumochi") -and (Test-Path "$start\Kumochi.lnk")) 'but Installed apps still has its button'
+            foreach ($kept in 'Uninstall.exe', 'kumochid.exe', 'Kumochi.install.ini') {
+              Assert (Test-Path "$installed\$kept") "and $kept is there for it"
+            }
+            $held.Dispose()
+            Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) "a second try finishes once $name is free"
+            Assert (-not (Test-Path "$apps\Kumochi")) 'it removes the entry'
+            Assert (-not (Test-Path $installed)) 'and the folder'
+          }
+
+          # A brain in place of Kumochi's that gives the answer it's told to. An older one can end with 0.
+          Set-Content "$env:RUNNER_TEMP\answer.cs" 'class Answer { static int Main(string[] a) { return a[0] == "--uninstall" ? int.Parse(System.Environment.GetEnvironmentVariable("ANSWER")) : 0; } }'
+          & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$env:RUNNER_TEMP\answer.exe" "$env:RUNNER_TEMP\answer.cs"
+          Assert ((Install) -eq 0) 'Setup installs before the answers'
+          Copy-Item "$env:RUNNER_TEMP\answer.exe" "$installed\kumochid.exe" -Force
+          $old = Files $installed
+          foreach ($answer in 0, 4, 70, 1023, 1026, 1536) {
+            $env:ANSWER = $answer
+            Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller doesn't take $answer for done"
+            Assert ((Files $installed) -eq $old) "and keeps the app after $answer"
+          }
+          $env:ANSWER = 1024 + 256
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'a deletion that is still owed is no plain success'
+          Assert (-not (Test-Path $installed)) 'but the app is gone'
+          Set-Startup $other
+
+          # A new install stopped while it unpacked: its record, and part of the new files.
+          $null = New-Item "$installed\Kumochi.update\kumochi.exe" -Force -Value 'half a file'
+          "[Install]", "Data=$env:LOCALAPPDATA", 'New=1', "Directory=$installed" |
+            Set-Content "$installed\Kumochi.install.ini" -Encoding unicode
+          Assert ((Install) -eq 0) 'Setup finishes a stopped install'
+          Assert-Installed 'after finishing it'
+          Assert ((Startup) -ceq $own) 'a finished install opens when Windows starts'
+          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' Kumochi
+          Assert ((Install) -eq 0) 'Setup updates the finished install'
+          Assert ($null -eq (Startup)) 'which is no longer new'
+
+          # A virus scanner can hold a new file while Setup wants to put it in place.
+          $busy = "$env:RUNNER_TEMP\Busy"
+          $held = $null
+          $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /D=$busy" -PassThru
+          while (-not $held -and -not $setup.HasExited) {
+            try { $held = [IO.File]::Open("$busy\Kumochi.update\kumochi.exe", 'Open', 'Read', 'ReadWrite') } catch {}
+          }
+          $setup.WaitForExit()
+          Assert ($held -and $setup.ExitCode -eq 2) 'a new install reports a file it cannot put in place'
+          Assert (Test-Path "$busy\Kumochi.install.ini") 'its record stays while the file is held'
+          Assert ((Test-Path "$busy\Uninstall.exe") -and -not (Test-Path "$busy\kumochid.exe")) 'the uninstaller is in place before the brain'
+          if ($held) { $held.Dispose() }
+          Assert ((Install $busy) -eq 0) 'Setup finishes that install'
+          Assert-Installed 'after the file was held' $busy
+          Assert ((Startup) -ceq "`"$busy\kumochi.exe`"") 'that install opens when Windows starts'
+
+          # A small disk of its own, with less room left than the new files need.
+          $small = "$env:RUNNER_TEMP\small.vhd"
+          "create vdisk file=`"$small`" maximum=200", "select vdisk file=`"$small`"", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs quick', 'assign letter=K' |
+            Set-Content "$env:RUNNER_TEMP\small.txt" -Encoding ascii
+          diskpart /s "$env:RUNNER_TEMP\small.txt"
+          Assert ((Install 'K:\Kumochi') -eq 0) 'Setup installs on the small disk'
+          Assert ((Install) -eq 0) 'Setup updates the first copy'
+          Assert-Entries 'for the newest install' 'K:\Kumochi'
+          Assert-Shortcut 'for the newest install' 'K:\Kumochi'
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the first copy uninstalls'
+          Assert-Entries 'after uninstalling the first copy' 'K:\Kumochi'
+          Assert-Shortcut 'after uninstalling the first copy' 'K:\Kumochi'
+          $old = Age 'K:\Kumochi' ('kumochi.exe', 'kumochid.exe', 'LICENSE.txt')
+          Set-Startup $other
+          fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
+          Assert ((Install 'K:\Kumochi') -eq 2) "Setup reports a full disk"
+          Assert ((Files 'K:\Kumochi') -eq $old) 'a full disk leaves every old file'
+          Assert ((Install 'K:\New') -eq 2) 'a new install reports a full disk'
+          Assert (-not (Test-Path 'K:\New')) 'a failed new install leaves nothing'
+          Assert ((Startup) -ceq $other) 'a failed new install leaves the startup entry'
+          Remove-Item K:\filler
+          # The first page lets nobody continue without room, so the disk fills up behind it.
+          $window = Start-Process "$package\Kumochi-Setup.exe" '/D=K:\New' -PassThru
+          $null = Find 'Install'
+          Start-Sleep 2
+          fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
+          Press 'Install'
+          Press 'OK'
+          $null = Find 'This disk is full. Free up some space, then run Setup again.'
+          Press 'Close'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 2) 'the last page says that the disk is full'
+          Assert (-not (Test-Path 'K:\New')) 'and closing it leaves nothing'
+          Remove-Item K:\filler
+          Assert ((Install 'K:\Kumochi') -eq 0) 'Setup repairs it once there is room'
+          Assert-Installed 'after the repair' 'K:\Kumochi'
+
+          # Someone else's files where Setup unpacks: behind a link, then in a copy of its own.
+          $mine = New-Item 'K:\Mine\LICENSE.txt' -Force -Value 'mine'
+          $null = New-Item 'K:\Kumochi\Kumochi.update' -ItemType Junction -Target 'K:\Mine'
+          Assert ((Install 'K:\Kumochi') -eq 2) 'Setup refuses a link where it unpacks'
+          Assert ((Get-Content $mine) -eq 'mine') 'Setup leaves what is behind the link'
+          [IO.Directory]::Delete('K:\Kumochi\Kumochi.update')
+          $nested = New-Item 'K:\Kumochi\Kumochi.update\LICENSE.txt' -Force -Value 'mine'
+          $null = New-Item 'K:\Kumochi\Kumochi.update\Kumochi.install.ini' -Value 'mine'
+          Assert ((Install 'K:\Kumochi') -eq 2) 'Setup refuses a copy where it unpacks'
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" '/S _?=K:\Kumochi') -eq 0) 'the uninstaller works around it'
+          Assert (-not (Test-Path 'K:\Kumochi\kumochi.exe')) 'the uninstaller removes its own files'
+          Assert ((Get-Content $nested) -eq 'mine') 'Setup and the uninstaller leave the copy alone'
+
+          # The same profile, opened again by a new install. Then its uninstaller's window, with the box
+          # ticked and Claude Code's folder held until Retry.
+          Assert ((Install) -eq 0) 'Setup installs over a kept profile'
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=15000' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Assert ($app.ExitCode -eq 0) 'the kept profile opens again'
+          $null = New-Item "$userData\claude-code\config\.credentials.json" -Force -Value 'made up'
+          $running = [IO.File]::Open("$userData\claude-code.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          $window = Start-Process "$env:RUNNER_TEMP\Uninstall-copy.exe" "_?=$installed" -PassThru
+          $box = Find 'Also delete my settings, chats, tasks, logs and voice models'
+          Assert ([Ui]::SendMessageW($box, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 0) "the box isn't ticked"
+          $null = [Ui]::SendMessageW($box, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+          Assert ([Ui]::SendMessageW($box, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1) 'the box can be ticked'
+          Save-Picture $box 'uninstall-page'
+          Press 'Uninstall'
+          $retry = Find 'Retry'
+          Save-Picture $retry 'uninstall-something-left'
+          $said = [Ui]::Parts($window.Id).Value -join "`n"
+          Assert ($said -match '- Claude Code sign-in folder') 'the message names what is left'
+          Assert ($said -notmatch '- Saved connections|- Chats|- Settings|- Diagnostic|- Downloaded|- Other') 'and nothing else'
+          Assert ((Test-Path "$userData\history.db") -and (Test-Path "$installed\kumochi.exe")) 'the chats and the app are still there'
+          $running.Dispose()
+          Press 'Retry'
+          for ($try = 0; (Test-Path $installed) -and $try -lt 120; $try++) { Start-Sleep -Milliseconds 500 }
+          Assert (-not (Test-Path $installed)) 'Retry finishes the uninstall'
+          $null = Find 'Kumochi was removed'
+          Press 'Close'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 0) 'the window closes with success'
+          foreach ($folder in $userData, "$env:APPDATA\Kumochi", "$env:LOCALAPPDATA\Kumochi Host Anchor") {
+            Assert (-not (Test-Path $folder)) "with the box ticked $(Split-Path $folder -Leaf) is gone"
+          }
+          foreach ($name in $others -ne $unrecorded) { Assert (Saved $name) "$name is still there" }
+
+          # Setup's own window, in the folder it's given, then the app from the last page's box.
+          $window = Start-Process "$package\Kumochi-Setup.exe" "/D=$installed" -PassThru
+          Save-Picture (Find 'Install') 'setup-start'
+          Press 'Install'
+          $box = Find 'Open Kumochi'
+          Save-Picture $box 'setup-done'
+          Assert ([Ui]::SendMessageW($box, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1) 'the last page offers to open Kumochi'
+          Assert (-not (Get-Process kumochi -ErrorAction SilentlyContinue)) 'and opens nothing by itself'
+          Press 'Finish'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 0) "Setup's window closes with success"
+          for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
+          Assert ((Get-Process kumochi -ErrorAction SilentlyContinue).Path -eq "$installed\kumochi.exe") 'Finish opens the installed app'
+          Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+          Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+
+          # Kumochi updating itself: its brain starts Setup like this once a download has passed its
+          # check, with the install's lock handed on as Setup's input. Setup then opens Kumochi again
+          # however it ended, told not to install at that start. `$during` runs while Setup works, and
+          # `$took` says how long it did.
+          $lock = "$userData\updates\install.lock"
+          function Locked { try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Dispose(); $false } catch { $true } }
+          function Update($reopens = $true, $folder = $installed, $hold, $share, $during) {
+            $null = New-Item (Split-Path $lock) -ItemType Directory -Force
+            $mine = [IO.FileStream]::new($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
+            $began = Get-Date
+            $started = [Ui]::StartWithInput("`"$package\Kumochi-Setup.exe`" /S /UPDATE /D=$folder", $mine.SafeFileHandle.DangerousGetHandle())
+            $setup = [Diagnostics.Process]::GetProcessById($started.Id)
+            $mine.Dispose()
+            # A virus scanner's hold on a new program, from when it is unpacked until Setup ends.
+            $held = $null
+            while ($hold -and -not $held -and -not $setup.HasExited) {
+              try { $held = [IO.File]::Open("$folder\Kumochi.update\$hold", 'Open', 'Read', $share) } catch {}
+            }
+            if ($during) { & $during }
+            # Setup has no wait without an end. One that goes on is ended here, so the rest is still tried.
+            $ended = $setup.WaitForExit(120000)
+            Assert $ended 'an update ends by itself within 120 s'
+            if (-not $ended) {
+              $setup.Kill()
+              $setup.WaitForExit()
+              Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            }
+            $script:took = [int]((Get-Date) - $began).TotalSeconds
+            if ($hold) { Assert $held "something held the new $hold"; if ($held) { $held.Dispose() } }
+            if ($reopens) {
+              for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
+              $line = (Get-CimInstance Win32_Process -Filter "Name = 'kumochi.exe'").CommandLine
+              Assert ($line -eq "`"$installed\kumochi.exe`" --after-update") "an update opens Kumochi again, told not to install (it ran: $line)"
+              Assert (-not (Locked)) "and the install's lock is free while that Kumochi runs"
+              Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+              Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+              # Windows can keep a stopped program's file a moment longer than its process.
+              for ($try = 0; $try -lt 60; $try++) {
+                try { [IO.File]::Open("$installed\kumochi.exe", 'Open', 'ReadWrite', 'None').Dispose(); break } catch { Start-Sleep -Milliseconds 500 }
+              }
+            }
+            $code = 0
+            $null = [Ui]::GetExitCodeProcess($started.Process, [ref]$code)
+            $code
+          }
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=15000' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          $store = "$userData\history.db"
+          Assert (-not (Test-Path "$store-wal")) 'Kumochi closed its store whole'
+          foreach ($program in 'kumochi.exe', 'kumochid.exe') {
+            Assert ((Exit-Code "$installed\$program" '--check') -eq 82) "$program answers Setup's check"
+          }
+          $log = Get-Item "$store-wal" -ErrorAction SilentlyContinue
+          Assert (-not $log -or $log.Length -eq 0) "the check wrote nothing into the store (its log: $($log.Length) bytes)"
+          Set-Startup $other
+          Remove-Item "$start\Kumochi.lnk"
+          Set-ItemProperty "$apps\Kumochi" DisplayVersion '0.0.1'
+          # A store a later Kumochi wrote: SQLite keeps the schema's version in the four bytes at 60.
+          $bytes = [IO.File]::ReadAllBytes($store)
+          $bytes[62] = 1
+          [IO.File]::WriteAllBytes($store, $bytes)
+          Assert ((Exit-Code "$installed\kumochid.exe" '--check') -eq 1) 'a brain refuses a store newer than it knows'
+          $old = Age $installed
+          Assert ((Update) -eq 2) 'an update fails when its brain refuses the profile'
+          Assert ((Files $installed) -eq $old) 'and replaces and keeps nothing'
+          $bytes[62] = 0
+          [IO.File]::WriteAllBytes($store, $bytes)
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=45000' -PassThru
+          Start-Sleep 5
+          Assert ((Update $false) -eq 2) 'an update gives up on a Kumochi that stays open'
+          Assert ($took -ge 13) "after waiting its 15 s for it (Setup ran for $took s)"
+          Assert (-not $app.HasExited) 'which was open all that time'
+          Assert ((Files $installed) -eq $old) 'and replaces nothing'
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Assert ((Update $false "$env:RUNNER_TEMP\No Kumochi") -eq 2) "an update is refused where Kumochi isn't installed"
+          Assert (-not (Test-Path "$env:RUNNER_TEMP\No Kumochi")) 'and makes nothing there'
+          # Setup stops before its wait for Kumochi, which is still closing: a copy's record in the
+          # staging folder is such a stop. Opened beside the one that is closing, Kumochi would end
+          # at once, so Setup opens it only when that one has gone.
+          $null = New-Item "$installed\Kumochi.update" -ItemType Directory
+          Set-Content "$installed\Kumochi.update\Kumochi.install.ini" 'not staged by Setup'
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=8000' -PassThru
+          Start-Sleep 3
+          Assert ((Update) -eq 2) 'an update that stops early opens Kumochi again once the closing one has gone'
+          Assert ($app.HasExited -and $took -ge 4) "which it waited for (Setup ran for $took s)"
+          Remove-Item "$installed\Kumochi.update" -Recurse
+          # Closed to everyone, a new program can't be started; open to readers, it can't be put in place.
+          $rest = Files $installed 'kumochi.exe'
+          Assert ((Update $true $installed 'kumochi.exe' 'None') -eq 2) "an update fails when a new kumochi.exe can't be started"
+          Assert ((Files $installed 'kumochi.exe') -eq $rest) 'and replaces and keeps nothing'
+          # The shell an update replaces, told from the new one by bytes after its end, which Windows
+          # doesn't load.
+          Add-Content "$installed\kumochi.exe" 'an older kumochi.exe' -NoNewline
+          $shell = (Get-FileHash "$installed\kumochi.exe").Hash
+          # A program that just answered a check, or that a virus scanner reads, can be renamed but not
+          # replaced until it is let go. `Busy` holds the new shell like that while Setup works, from
+          # before it is put in place until `$until` has run. The staged name is gone once the new shell
+          # is in place, and there again when Setup has copied the kept one to put it back.
+          $staged = "$installed\Kumochi.update\kumochi.exe"
+          function Busy($until) {
+            $new = $null
+            while (-not $new -and -not $setup.HasExited) {
+              try { $new = [IO.File]::Open($staged, 'Open', 'Read', 'ReadWrite, Delete') } catch {}
+            }
+            while ((Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
+            while (-not (Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
+            # A hold that came too late has the kept shell, which Setup staged again under the same
+            # name and which is longer by the bytes added above; one that saw Setup end saw no put-back.
+            $met = $new -and $new.Length -eq (Get-Item "$package\kumochi.exe").Length -and -not $setup.HasExited
+            & $until
+            Assert $met 'something held the new kumochi.exe in its place while Setup put the kept one back'
+            if ($new) { $new.Dispose() }
+          }
+          $moment = { Busy { Start-Sleep -Milliseconds 500 } }
+          Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite' $moment) -eq 2) "an update stops when a new kumochid.exe can't be put in place"
+          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -eq $shell) 'and puts the shell it kept back beside the brain that stayed, once a new shell that was busy for a moment is let go'
+          Assert ((Get-Content "$installed\LICENSE.txt" -TotalCount 1) -ne 'an older LICENSE.txt') 'by then the files before it are the new ones'
+          Assert (Test-Path "$installed\Kumochi.previous\kumochid.exe") 'and the pair it began to replace is kept'
+          # The staged brain this check held is still there, and held again it would stop the next Setup
+          # before it replaced anything.
+          Remove-Item "$installed\Kumochi.update" -Recurse
+          $whole = { Busy { $setup.WaitForExit() } }
+          Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite' $whole) -eq 3) "an update that can't put the kept shell back says so with its own exit code"
+          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -ne $shell) 'and leaves the new shell in place'
+          # The update below is the repair: every file the new one, and nothing staged left.
+          # Older bytes in the pair's place show which pair is kept.
+          # One of the kept pair's names is a link to a file that isn't Setup's.
+          $pair = 'kumochi.exe', 'kumochid.exe'
+          $null = Age $installed $pair
+          $outside = "$env:RUNNER_TEMP\not-kumochi.txt"
+          Set-Content $outside "not Kumochi's"
+          Remove-Item "$installed\Kumochi.previous\kumochi.exe"
+          $null = New-Item "$installed\Kumochi.previous\kumochi.exe" -ItemType SymbolicLink -Target $outside
+          Assert ((Update) -eq 0) 'Kumochi updates itself'
+          Assert ((Get-Content $outside) -eq "not Kumochi's") "a link in a kept program's place isn't written through"
+          Assert (-not (Get-Item "$installed\Kumochi.previous\kumochi.exe").LinkType) 'and gives way to the kept program'
+          foreach ($name in $pair) {
+            Assert ((Get-Content "$installed\Kumochi.previous\$name") -eq "an older $name") "the $name it replaced is kept beside the new one"
+          }
+          Remove-Item "$installed\Kumochi.previous" -Recurse
+          Assert-Installed 'after updating itself'
+          Assert-Entries 'after updating itself'
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'updating itself leaves a removed shortcut away'
+          Assert ((Startup) -ceq $other) 'and a startup entry as it is'
+
+          $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
+          Assert (($record -join ',') -eq '3,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"
+          foreach ($edition in 'Kumochi Dev', 'Kumochi Gate') {
+            $kept = (Get-Item "$apps\$edition").GetValue('') -eq 'mine' -and (Get-Content "$start\$edition.lnk") -eq 'mine'
+            Assert $kept "$edition keeps its entries"
+          }
+
+          # The kept pair's folder is a link to a folder that isn't Setup's: nothing behind it is
+          # written by an update or removed by the uninstaller.
+          $other = "$env:RUNNER_TEMP\Someone Else"
+          $null = New-Item $other -ItemType Directory
+          foreach ($name in $pair) { Set-Content "$other\$name" "not Kumochi's" }
+          $theirs = Files $other
+          $null = New-Item "$installed\Kumochi.previous" -ItemType Junction -Target $other
+          Assert ((Update) -eq 2) "an update is refused when the kept pair's folder is a link"
+          Assert ((Files $other) -eq $theirs) 'and writes nothing behind it'
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          $null = Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed"
+          Assert (-not (Test-Path "$installed\kumochi.exe")) "the uninstaller removes Kumochi beside a kept pair's folder that is a link"
+          Assert ((Files $other) -eq $theirs) 'and removes nothing behind it'
+          (Get-Item "$installed\Kumochi.previous").Delete()
+          Remove-Item $installed -Recurse -ErrorAction SilentlyContinue
+          Assert ((Install) -eq 0) 'Setup installs again'
+
+          # One owner until Setup ends, and no wait without an end. A new program that never answers
+          # Setup's check takes the staged shell's place while Setup waits for the open Kumochi to
+          # close. While Setup waits for its answer, the uninstaller and a second start both find the
+          # install's lock held.
+          Set-Content "$env:RUNNER_TEMP\waits.rs" 'fn main() { std::thread::sleep(std::time::Duration::from_secs(3600)) }'
+          rustc "$env:RUNNER_TEMP\waits.rs" -o "$env:RUNNER_TEMP\waits.exe"
+          $old = Files $installed
+          $app = Start-Process "$installed\kumochi.exe" -PassThru
+          Start-Sleep 5
+          $staged = "$installed\Kumochi.update"
+          function Asked { Get-Process kumochi -ErrorAction SilentlyContinue | Where-Object Path -eq "$staged\kumochi.exe" }
+          $code = Update $true $installed $null $null {
+            for ($try = 0; -not (Test-Path "$staged\Uninstall.exe") -and $try -lt 240; $try++) { Start-Sleep -Milliseconds 250 }
+            Copy-Item "$env:RUNNER_TEMP\waits.exe" "$staged\kumochi.exe" -Force
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            for ($try = 0; -not (Asked) -and $try -lt 80; $try++) { Start-Sleep -Milliseconds 250 }
+            Assert (Asked) 'an update goes on when the open Kumochi closes within its 15 s, and asks the new program'
+            Assert (Locked) "the install's lock is held while Setup works"
+            Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+            Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller doesn't remove a Kumochi that is being updated"
+            $whole = Test-Path "$installed\kumochi.exe"
+            Assert ($whole -and (Test-Path "$installed\kumochid.exe")) 'and removes nothing'
+            if ($whole) {
+              $again = Start-Process "$installed\kumochi.exe" -PassThru
+              $quiet = $again.WaitForExit(15000) -and $again.ExitCode -eq 0
+              Assert $quiet 'Kumochi started again while Setup works ends at once'
+              Assert (-not (Get-Process kumochid -ErrorAction SilentlyContinue)) 'and starts no brain'
+              if (-not $quiet) { Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Where-Object Path -like "$installed\kumochi*.exe" | Stop-Process -Force }
+            }
+            Assert (Asked) 'all that while Setup still waited for the new program'
+          }
+          Assert ($code -eq 2) 'an update gives up on a new program that never answers its check'
+          Assert ($took -ge 25 -and $took -lt 100) "after its 30 s (Setup ran for $took s)"
+          Assert (-not (Asked)) 'and ends that program first'
+          Assert ((Files $installed) -eq $old) 'and replaces and keeps nothing'
+          # Setup is ended while the program it asked still hasn't answered. The lock went with
+          # Setup, since nothing Setup starts inherits it, so Kumochi opens.
+          $app = Start-Process "$installed\kumochi.exe" -PassThru
+          Start-Sleep 5
+          $null = Update $false $installed $null $null {
+            for ($try = 0; -not (Test-Path "$staged\Uninstall.exe") -and $try -lt 240; $try++) { Start-Sleep -Milliseconds 250 }
+            Copy-Item "$env:RUNNER_TEMP\waits.exe" "$staged\kumochi.exe" -Force
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            for ($try = 0; -not (Asked) -and $try -lt 80; $try++) { Start-Sleep -Milliseconds 250 }
+            Assert ((Asked) -and (Locked)) 'Setup holds the lock while it waits for a new program'
+            $setup.Kill()
+            $setup.WaitForExit()
+            Assert ((Asked) -and -not (Locked)) "the install's lock is free once Setup has ended, though that program still runs"
+            $again = Start-Process "$installed\kumochi.exe" -PassThru
+            Assert (-not $again.WaitForExit(10000)) 'and Kumochi opens'
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          if ($script:failed) { throw "$($script:failed) checks failed" }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() }}
+        with:
+          name: uninstall-pictures
+          path: |
+            ${{ runner.temp }}/setup-start.png
+            ${{ runner.temp }}/setup-done.png
+            ${{ runner.temp }}/uninstall-page.png
+            ${{ runner.temp }}/uninstall-something-left.png
+      - name: Remove a real saved key
+        if: ${{ !cancelled() }}
+        run: |
+          $root = "$env:LOCALAPPDATA\kumochi-uninstall-check"
+          $env:KUMOCHI_GATE_LOCALAPPDATA = (New-Item "$root\local" -ItemType Directory).FullName
+          $env:KUMOCHI_GATE_APPDATA = (New-Item "$root\roaming" -ItemType Directory).FullName
+          $test = 'erase::tests::uninstall::the_uninstaller_removes_a_key_from_the_real_credential_manager'
+          cargo test --locked -p kumochi-brain --features kumochi-protocol/gate-identity --lib -- --ignored --exact $test | Tee-Object -Variable said
+          if ($LASTEXITCODE -or -not ($said -match '1 passed')) { throw 'failed: the uninstaller removes a real saved key' }
+          Write-Host 'ok: the uninstaller removes a real saved key'
+      - name: Verify the tested installer
+        if: inputs.destination != 'test'
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum -c SHA256SUMS
+      - name: Upload unsigned Windows Setup and its checksum
+        if: inputs.destination == 'unsigned'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Windows-x64-unsigned-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/package/Kumochi-Setup.exe
+            ${{ runner.temp }}/release/SHA256SUMS
+      - name: Hand off only unsigned Windows files for staging
+        if: inputs.destination == 'draft'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/package/Kumochi-Setup.exe
+            ${{ runner.temp }}/release/Debug-symbols-only-windows-x64.zip
       - name: Show what stopped it
         if: failure()
         run: |

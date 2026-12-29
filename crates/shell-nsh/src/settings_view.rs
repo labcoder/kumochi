@@ -10,13 +10,13 @@ use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
-use nsh_base::{radio_group, tabs};
+use nsh_base::{progress, radio_group, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, signal, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, open_url,
+    px, scroll, signal, spawn, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -86,6 +86,8 @@ pub(super) enum PreferencePress {
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
+    pub(crate) reports: Option<fn(Signal<bool>)>,
+    pub(crate) checked_panics: Stored<Option<u64>>,
     pub(crate) appearance: LiveAppearance,
     /// The shortcut section, told where its permission row's presses go.
     pub(crate) shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement,
@@ -103,6 +105,8 @@ impl Settings {
         use nsh_core::element::signal;
         Self {
             screen: signal(Screen::default()),
+            reports: kumochi_protocol::constants::REPORTS_ENABLED.then_some(claim_panics),
+            checked_panics: nsh_core::element::stored(None),
             appearance: LiveAppearance::new(),
             shortcut,
             connections: signal(Projection::default()),
@@ -116,24 +120,40 @@ impl Settings {
     }
 }
 
+fn claim_panics(shown: Signal<bool>) {
+    use kumochi_shell_core::{logging, platform};
+    use nsh_core::element::blocking;
+
+    if !cfg!(test) {
+        drop(spawn(async move {
+            if let Ok(true) = blocking(|| logging::claim_panics(platform::profile_folder())).await {
+                shown.set(true);
+            }
+        }));
+    }
+}
+
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
 /// The controls a Settings row names, by row.
 #[derive(Clone, Copy)]
 struct RowRefs {
     show_screen: ElementRef,
+    report: ElementRef,
 }
 
 impl RowRefs {
     fn new() -> Self {
         Self {
             show_screen: element_ref(),
+            report: element_ref(),
         }
     }
 
     fn get(self, row: Row) -> ElementRef {
         match row {
             Row::ShowScreen => self.show_screen,
+            Row::ReportProblem => self.report,
         }
     }
 }
@@ -191,8 +211,10 @@ pub(super) fn content(
             return;
         }
         let control = rows.get(target);
-        control.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
-        control.focus();
+        nsh_core::element::after_render(move || {
+            control.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+            control.focus();
+        });
         row.set(None);
     });
     let Settings {
@@ -353,7 +375,7 @@ pub(super) fn content(
                             .into_element(),
                         Section::Models => models::content(
                             screen,
-                            visible,
+                            move || visible() && section() == Section::Models,
                             displayed_generation.get(),
                             preference.clone(),
                         )
@@ -368,7 +390,9 @@ pub(super) fn content(
                             });
                             when(visible, move || shortcut(Rc::clone(&ask))).into_element()
                         }
-                        Section::About => about_section(settings, visible, preference.clone()),
+                        Section::About => {
+                            about_section(settings, rows.report, visible, preference.clone())
+                        }
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -457,15 +481,17 @@ pub(super) fn welcome_connections(
 }
 
 /// Voice reads its own inventory on entry, on a change to the microphone grant and on return
-/// from System Settings. A grant alone says nothing about the device.
+/// from System Settings. A grant alone says nothing about the device. While it shows, focused or
+/// not, a start that opens the saved microphone or fails to has it read again.
 fn refresh_microphone(
     screen: Signal<Screen>,
     shown: impl Fn() -> Option<u64> + 'static,
     refresh: impl Fn(u64) + 'static,
 ) {
     let window = current_window();
+    let shown = computed(shown);
     let watch = computed(move || {
-        let generation = shown()?;
+        let generation = shown.get()?;
         let grant = screen.with(|s| {
             s.grants
                 .rows
@@ -478,8 +504,24 @@ fn refresh_microphone(
         }
         Some((generation, grant))
     });
+    let refresh = Rc::new(refresh);
+    let entered = Rc::clone(&refresh);
     effect(move || {
         if let Some((generation, _)) = watch.get() {
+            entered(generation);
+        }
+    });
+    let opens = computed(move || {
+        let opens = screen.with(|s| s.voice.as_ref().map(|v| v.microphone.opens));
+        shown.get().zip(opens)
+    });
+    let last = std::cell::Cell::new(None);
+    effect(move || {
+        let now = opens.get();
+        if let (Some((was, before)), Some((generation, opens))) = (last.replace(now), now)
+            && was == generation
+            && before != opens
+        {
             refresh(generation);
         }
     });
@@ -597,6 +639,42 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
     )
 }
 
+fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElement {
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(when(shown, move || caption(catalog().get(message))))
+}
+
+fn launch(url: impl Into<String>, failed: Signal<bool>) {
+    failed.set(false);
+    let opened = open_url(url);
+    drop(spawn(async move {
+        if !opened.await {
+            failed.set(true);
+        }
+    }));
+}
+
+fn web(label: Text, url: &'static str, failed: Signal<bool>) -> impl IntoElement {
+    use crate::ui::button::{Kind, action};
+
+    action(
+        catalog().get(label),
+        Kind::Link,
+        || false,
+        move || launch(url, failed),
+    )
+}
+
+fn download_bar(label: String, percent: impl Fn() -> f32 + 'static) -> impl IntoElement {
+    progress()
+        .accessibility_label(Some(label.into()))
+        .mt(px(4.0))
+        .value(percent)
+        .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
+        .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
+}
+
 /// A muted caption line that shows only while `read` has one.
 fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
     let line = computed(read);
@@ -701,19 +779,26 @@ fn appearance_choices<T: Copy + Eq + 'static>(
         )
 }
 
-/// About, whose document presses go under the settings view shown.
+/// About's document and folder presses go under the settings view shown.
 fn about_section(
     settings: Settings,
+    report: ElementRef,
     visible: impl Fn() -> bool + Copy + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> AnyElement {
     let screen = settings.screen;
     let kumo = about_face(visible, settings.appearance.saved, settings.heard);
-    about::content(screen, visible, kumo, move |document| {
-        if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
-            preference(generation, PreferencePress::Open(document));
-        }
-    })
+    about::content(
+        screen,
+        settings.reports.map(|_| report),
+        visible,
+        kumo,
+        move |press| {
+            if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+                preference(generation, press);
+            }
+        },
+    )
     .into_element()
 }
 

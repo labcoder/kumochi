@@ -386,6 +386,63 @@ async fn a_closed_old_fence_refuses_before_any_read() {
     account.close(Instant::now(), Instant::now()).await;
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn same_logon_protection_cannot_replace_the_binding_or_complete_a_truncated_frame() {
+    use crate::platform::{shell_connection, test_pair};
+
+    let (control, _control_client) = test_pair("key-control").await.unwrap();
+    let (data, _data_client) = test_pair("key-data").await.unwrap();
+    let shell = shell_connection(&control, &data, &std::env::current_exe().unwrap()).unwrap();
+    let admission = Scratch::new("private-key-admission");
+    let mut brain = test_support::brain(&admission, "");
+    brain.account.connections.replacement.mode = KeyEntryMode::Legacy;
+    brain.connected_shell(shell.clone());
+    assert!(brain.key_opener.is_none());
+    brain.account.connections.replacement.mode = KeyEntryMode::Verified;
+    for (request, trim) in [(2, 0), (1, 1), (1, 0)] {
+        let scratch = Scratch::new("private-key-windows");
+        let (mut account, private, _) = seeded(&scratch).await;
+        let before = private.activity();
+        let script = peer(CATALOG);
+        account
+            .connections
+            .use_test_transport(Transport::offline(script.clone(), 1, 0));
+        brain.connected_shell(shell.clone());
+        let Some(opener @ KeyOpener::Windows(proof)) = brain.key_opener.take() else {
+            panic!("expected same-logon admission");
+        };
+        let intercept = Intercept::new(opener);
+        intercept.arm(ready(&mut account, ID).await);
+        let mut sealed = frame();
+        sealed[HEADER_LEN..].copy_from_slice(body(WIRE, request, Some(1)).expose());
+        proof.seal(&mut sealed[HEADER_LEN..]).unwrap();
+        let mut input = &sealed[..sealed.len() - trim];
+        let result = intercept.receive(ID.request, &mut input).await;
+        if trim != 0 {
+            assert_eq!(result, Err(Ended::Lost));
+            assert!(account.consume_key(ID).is_err());
+        } else if request != ID.request {
+            result.unwrap();
+            assert_eq!(account.consume_key(ID), Err(Outcome::Unverified));
+        } else {
+            result.unwrap();
+            account.consume_key(ID).unwrap();
+            assert_eq!(
+                account.next_replacement().await,
+                Some((ID, Outcome::Checked))
+            );
+        }
+        assert_eq!(
+            starts(&script),
+            usize::from(request == ID.request && trim == 0)
+        );
+        assert_eq!(private.activity(), before);
+        account.close(Instant::now(), Instant::now()).await;
+    }
+    brain.close().await;
+}
+
 #[tokio::test]
 async fn a_frame_with_another_binding_retires_its_attempt() {
     let scratch = Scratch::new("private-key-own-wrong-binding");

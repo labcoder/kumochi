@@ -4,7 +4,7 @@
 //! unstarted for main's baseline and started for the current path.
 //!
 //! `measure_data_writer` times the other direction: how long a microphone packet waits for the
-//! brain with the writer idle, and behind the largest attached image.
+//! brain with the writer idle, behind the largest attached image, and behind the most of them.
 
 use std::io::{BufReader, Write as _};
 use std::thread;
@@ -14,7 +14,7 @@ use async_channel::{Receiver, Sender};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     ConnectionKind, DATA_WINDOW, DataToBrain, DataToShell, GestureId, Incarnation, MAX_IMAGE_BYTES,
-    MicPcm, ModelSlug, RunId, SceneHeader, SceneId, SceneSnapshotChunk, ScreenChoice,
+    MAX_IMAGES, MicPcm, ModelSlug, RunId, SceneHeader, SceneId, SceneSnapshotChunk, ScreenChoice,
     ScreenRecipient, ShellTuning,
 };
 use kumochi_scene::{Record, SceneEvent, Step, deferred, parse_record, text::Bounded};
@@ -216,6 +216,7 @@ fn run(method: Method, label: &str) {
         let (brain_control, shell_control) = pair(&format!("{label}-{workload}-control"));
         let (events, received) = async_channel::unbounded();
         let credit = super::SessionIo {
+            key_sealer: None,
             link: std::sync::Weak::new(),
             tuning: ShellTuning::default(),
             queued: false,
@@ -335,8 +336,8 @@ fn measure_data_writer() {
     let link = LinkHandle::detached();
     link.track_input(gesture);
     let session = Session::detached(1, Incarnation(1));
-    for upload in [false, true] {
-        let (brain_data, shell_data) = pair(&format!("writer-{upload}"));
+    for images in [0, 1, MAX_IMAGES] {
+        let (brain_data, shell_data) = pair(&format!("writer-{images}"));
         let (arrived, arrivals) = async_channel::unbounded();
         let (send, queue) = async_channel::bounded(DATA_QUEUE);
         let (mut waited, mut turns) = (Vec::new(), Vec::new());
@@ -347,7 +348,7 @@ fn measure_data_writer() {
                 write_data::<false>(&shell_data, &queue, &session.io, shared, || true)
             });
             for sample in 0..WARMUPS + SAMPLES {
-                let item = upload.then(|| {
+                let item = (images > 0).then(|| {
                     let submit = DataToBrain::TextSubmit {
                         turn: 1,
                         screen: ScreenChoice::Attached(ScreenRecipient {
@@ -357,9 +358,9 @@ fn measure_data_writer() {
                         thread: None,
                         text: "synthetic".into(),
                     };
-                    let image = crate::attach::sealed_of(&vec![7; MAX_IMAGE_BYTES]);
-                    let item =
-                        Attached::new(submit.into(), vec![image]).expect("an attached submit");
+                    let largest = || crate::attach::sealed_of(&vec![7; MAX_IMAGE_BYTES]);
+                    let sealed = (0..images).map(|_| largest()).collect();
+                    let item = Attached::new(submit.into(), sealed).expect("an attached submit");
                     DataOut::Attached(Some(Box::new(item)))
                 });
                 let packet = packet(u32::try_from(sample).expect("few samples"));
@@ -383,12 +384,16 @@ fn measure_data_writer() {
             }
             drop(send);
         });
-        let turns = if upload { stats(turns) } else { "none".into() };
+        let turns = if images > 0 {
+            stats(turns)
+        } else {
+            "none".into()
+        };
         println!(
             "data_writer upload_bytes={} samples={SAMPLES} warmups={WARMUPS} \
              mic_wait_ns_p50/p95/max={} attached_turn_ns_p50/p95/max={turns}; queued to read whole \
              by the brain's end of a real local pipe",
-            if upload { MAX_IMAGE_BYTES } else { 0 },
+            images * MAX_IMAGE_BYTES,
             stats(waited),
         );
     }

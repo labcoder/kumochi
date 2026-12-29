@@ -42,11 +42,10 @@
   },
   {
     "name": "voice-native-runtime",
-    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0",
-    "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2",
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0 AND Unicode-3.0 AND LicenseRef-utf8proc-Unicode-1991-2007 AND LicenseRef-MurmurHash3-Public-Domain AND LicenseRef-RE2-Lucent AND CC-BY-3.0 AND Apache-2.0 WITH LLVM-exception AND HPND AND Unlicense AND CC-BY-SA-3.0 AND CC-BY-SA-4.0",
+    "source": "https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock",
     "files": [
-      "native:sherpa-onnx-c-api.dll:cf49e9ab5bac5e2d177fe14ae070cc4f52c791490333252150a745f9d03c1111",
-      "native:onnxruntime.dll:422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9"
+      "static:speech:808bb619f7c6ce9daed47c100769843d0f9d1b1f796682a9bfe7a4baa27fa282"
     ],
     "notices": [
       "voice-native-runtime.txt",
@@ -59,7 +58,34 @@
       "darts-clone-LICENSE.txt",
       "threadpool-LICENSE.txt",
       "onnxruntime-LICENSE.txt",
-      "onnxruntime-ThirdPartyNotices.txt"
+      "onnxruntime-ThirdPartyNotices.txt",
+      "onnx-NOTICE.txt",
+      "supertonic-code-LICENSE.txt",
+      "whisper-LICENSE.txt",
+      "llama-cpp-LICENSE.txt",
+      "Unicode-3.0.txt",
+      "re2-Lucent.txt",
+      "wil-libcxx.txt",
+      "gsl-lite-LICENSE.txt",
+      "MS-STL-LICENSE.txt",
+      "ort-float16.txt",
+      "CC-BY-3.0.txt",
+      "CC-BY-SA-3.0.txt",
+      "CC-BY-SA-4.0.txt"
+    ]
+  },
+  {
+    "name": "voice-native-runtime-mac",
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0",
+    "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2",
+    "files": [
+      "native:libsherpa-onnx-c-api.dylib:c22f53f3c16c077e0ce0f31eca4a6637c86bf842bed67769d6d5a99ebafab340",
+      "native:libonnxruntime.dylib:3567d114f7299d559993e536d605a6f46d7bc9d2542004accc80ee9bf5457f0b"
+    ],
+    "notices": [
+      "voice-native-runtime-mac.txt",
+      "fp16-LICENSE.txt",
+      "kaldifst-libcxx-LICENSE.txt"
     ]
   },
   {

@@ -933,6 +933,36 @@ async fn a_typed_capture_whose_frame_answered_its_lease_is_refused_without_anoth
     desk.brain.close().await;
 }
 
+/// M4: a typed turn's read that comes back once Delete everything is fenced starts no capture, so
+/// the worker is asked for nothing, and the turn is refused in its order. One that comes back
+/// after the fence was let go captures as ever. Mutation: take the read whatever the erase.
+#[tokio::test]
+async fn a_typed_read_answered_under_delete_everything_asks_the_worker_nothing() {
+    use crate::coordinator::EraseKey;
+
+    let scratch = Scratch::new("typed-screen-erase");
+    let mut desk = Desk::new(&scratch);
+    let key = EraseKey {
+        epoch: 0,
+        request: 1,
+        models: crate::erase::Models::Keep,
+    };
+    assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
+    assert!(
+        desk.brain.coordinator.fence_erase(key),
+        "a typed turn whose read is out doesn't hold the erase back"
+    );
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Erasing)));
+    assert!(!desk.brain.holds.typed.capturing(), "no capture started");
+
+    desk.brain.coordinator.release_erase();
+    desk.capturing(2);
+    desk.brain.holds.lost();
+    desk.retired(2).await;
+    desk.brain.close().await;
+}
+
 /// A lost connection retires its typed capture and owes its turn no refusal. Mutation: keep the
 /// capture past the loss.
 #[tokio::test]
@@ -1050,9 +1080,10 @@ async fn a_typed_capture_the_worker_refuses_is_refused_once() {
     desk.brain.close().await;
 }
 
-/// A capture the worker refuses because its display changed or is mirrored tells the shell which,
-/// before its frame or after it, with the lease still answered once; any other refusal names
-/// nothing. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
+/// A capture the worker refuses because its display changed or is mirrored, or because the system
+/// didn't permit it, tells the shell which, before its frame or after it, with the lease still
+/// answered once; any other refusal names nothing. The lease's own answer says the system didn't
+/// permit the capture, and that any other was cancelled. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
 #[tokio::test]
 async fn a_typed_capture_refused_for_its_display_says_which() {
     use crate::coordinator::Effect;
@@ -1079,6 +1110,13 @@ async fn a_typed_capture_refused_for_its_display_says_which() {
         ),
         (3, true, Refusal::DisplayChanged, changed.0, Some(changed.1)),
         (4, false, Refusal::WindowChanged, NoScreen::Uncaptured, None),
+        (
+            5,
+            false,
+            Refusal::NotPermitted,
+            NoScreen::NotPermitted,
+            Some(ErrorKey::ScreenNotPermitted),
+        ),
     ] {
         desk.capturing(turn);
         let generation = held.then(|| {
@@ -1094,9 +1132,13 @@ async fn a_typed_capture_refused_for_its_display_says_which() {
             reason: key.map(Into::into),
         })];
         if !held {
+            let reason = match refusal {
+                Refusal::NotPermitted => CaptureFailure::NotPermitted,
+                _ => CaptureFailure::Cancelled,
+            };
             told.push(Effect::Control(ControlToShell::CaptureFailed {
                 capture_for: CaptureFor::Turn(turn),
-                reason: CaptureFailure::Cancelled,
+                reason,
             }));
         }
         assert_eq!(desk.brain.handle(refused), Some(told), "turn {turn}");

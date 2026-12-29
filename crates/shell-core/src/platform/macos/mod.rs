@@ -6,13 +6,6 @@ pub(super) mod above;
     reason = "asks whether a folder's volume is on this device"
 )]
 pub(super) mod clip;
-#[cfg_attr(
-    not(feature = "key-paste-acceptance"),
-    expect(
-        dead_code,
-        reason = "the Mac key row reads through it once the signed paste checks admit it"
-    )
-)]
 #[expect(
     unsafe_code,
     reason = "the pasteboard shim's calls are isolated to this platform adapter"
@@ -69,6 +62,11 @@ pub mod microphone;
     reason = "reads and requests microphone permission through AVFAudio"
 )]
 pub mod permission;
+#[expect(
+    unsafe_code,
+    reason = "checks the picked reader thread's I/O policy and the file and volume identity"
+)]
+pub(crate) mod picked;
 pub mod privacy;
 pub mod screen_access;
 #[expect(
@@ -130,6 +128,35 @@ pub(crate) fn brain_helper(exe: &std::path::Path) -> std::io::Result<std::path::
         .ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
+pub(crate) fn picture_path(exe: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use kumochi_protocol::constants::PICTURE_EXE;
+
+    let nested = format!("Helpers/{PICTURE_EXE}.app/Contents/MacOS/{PICTURE_EXE}");
+    bundle_contents(exe)
+        .map(|contents| contents.join(nested))
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
+/// Runs the brain nested in this shell's app with `args`, apart from any link, and waits at
+/// most `within` for its exit code: none once it was ended at that limit. For the brain's
+/// one-shot modes, which end by themselves; it blocks, so only a start or a quit's end asks.
+///
+/// # Errors
+/// Fails when the brain can't be found, started or waited for.
+#[expect(clippy::disallowed_methods, reason = "a std start, under the lock")]
+pub fn run_brain(args: &[&str], within: std::time::Duration) -> std::io::Result<Option<i32>> {
+    use std::process::{Command, Stdio};
+
+    let mut brain = Command::new(brain_helper(&std::env::current_exe()?)?);
+    brain.args(args).stdin(Stdio::null());
+    brain.stdout(Stdio::null()).stderr(Stdio::null());
+    let child = {
+        let _spawning = kumochi_process::spawn_lock();
+        brain.spawn()?
+    };
+    kumochi_process::ended_within(child, within)
+}
+
 /// The `Contents` directory of an absolute `<name>.app/Contents/MacOS/<executable>` path.
 pub fn bundle_contents(exe: &std::path::Path) -> Option<&std::path::Path> {
     use std::ffi::OsStr;
@@ -147,6 +174,21 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use kumochi_protocol::constants::BRAIN_EXE;
+
+    #[test]
+    fn the_picture_worker_is_a_nested_app_and_never_the_brain() {
+        use kumochi_protocol::constants::PICTURE_EXE;
+
+        let contents = Path::new("/Test.app/Contents");
+        let exe = contents.join("MacOS/test");
+        let picture = contents
+            .join("Helpers")
+            .join(format!("{PICTURE_EXE}.app"))
+            .join("Contents/MacOS")
+            .join(PICTURE_EXE);
+        assert_eq!(super::picture_path(&exe).unwrap(), picture);
+        assert!(super::picture_path(Path::new("/test")).is_err());
+    }
 
     #[test]
     fn the_session_is_0_and_a_link_outside_a_bundle_has_no_brain() {

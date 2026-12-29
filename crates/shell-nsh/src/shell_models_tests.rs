@@ -167,6 +167,75 @@ fn local(shell: &mut Shell, generation: u64, press: LocalPress, now: Instant) ->
     shell.screen.local.as_deref().cloned().unwrap_or_default()
 }
 
+#[test]
+fn only_the_connected_ollama_job_can_request_a_relist_and_offer_use_for_chat() {
+    use kumochi_protocol::message::{
+        OllamaCatalog, OllamaFile, OllamaModel, OllamaReply, OllamaRequest, PullState,
+    };
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.local_chat = true;
+    let file = OllamaModel::Light;
+    let list = ControlToBrain::Settings(SettingsOp::ListLocalModels(LoopbackAddress::OLLAMA));
+    local(&mut shell, 1, LocalPress::Discover, now);
+    assert_eq!(sent(&heard), std::slice::from_ref(&list));
+    let listed = |shell: &mut Shell, rows, status| {
+        let mut answer = settings_at(1, DockPosition::TopLeft);
+        if let LinkEvent::Settings { answer, view, .. } = &mut answer {
+            *answer = true;
+            view.default_model = None;
+        }
+        shell.apply(answer);
+        shell.apply(LinkEvent::Ollama {
+            generation: 1,
+            reply: OllamaReply::List(
+                LocalModelList {
+                    rows,
+                    more: false,
+                    memory: Memory::Unknown,
+                },
+                OllamaCatalog::Ready([status, OllamaFile::Missing]),
+            ),
+        });
+    };
+    listed(&mut shell, vec![], OllamaFile::Missing);
+    let shown = local(&mut shell, 1, LocalPress::Download(file), now);
+    let job = shown.download.unwrap().job;
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Ollama(OllamaRequest::Pull(job, file))]
+    );
+    let finish = |generation| LinkEvent::Ollama {
+        generation,
+        reply: OllamaReply::Progress(job, PullState::Finished),
+    };
+    shell.apply(finish(2));
+    assert_eq!(sent(&heard), []);
+    shell.apply(finish(1));
+    assert_eq!(sent(&heard), [list]);
+    let model = LocalModelId::new(file.tag()).unwrap();
+    let row = LocalModelRow {
+        name: model.shown(),
+        model: model.clone(),
+        text_only: false,
+        remote: false,
+        tier: Some(file.tier()),
+    };
+    listed(&mut shell, vec![row], OllamaFile::Known);
+    local(&mut shell, 1, LocalPress::UseForChat(file), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLocalServer(Some(
+            LocalServer {
+                address: LoopbackAddress::OLLAMA,
+                model,
+                pictures: false
+            }
+        )))]
+    );
+}
+
 /// The server's section finds, picks and shows over the connection it was opened on, and another
 /// connection's list or server says nothing. A build without local models shows and sends nothing.
 #[test]

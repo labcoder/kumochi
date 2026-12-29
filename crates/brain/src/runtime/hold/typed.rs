@@ -363,6 +363,7 @@ impl Brain {
             }
             Outcome::Closed(Closed::Refused(Refusal::DisplayChanged)) => NoScreen::DisplayChanged,
             Outcome::Closed(Closed::Refused(Refusal::Mirrored)) => NoScreen::Mirrored,
+            Outcome::Closed(Closed::Refused(Refusal::NotPermitted)) => NoScreen::NotPermitted,
             Outcome::Closed(_) | Outcome::Unsupported => NoScreen::Uncaptured,
         };
         let capture = self.holds.typed.capture.take().expect("the live capture");
@@ -450,13 +451,17 @@ impl Brain {
         }
     }
 
-    /// After the read and again at hand-over: a stop or lapse meanwhile, the offer and gate again,
+    /// After the read and again at hand-over: Delete everything fenced meanwhile, which a read
+    /// that is out doesn't hold back; a stop or lapse meanwhile, the offer and gate again,
     /// the read choice as the offer's own and the one its words were sent on to, and its sign-in.
     fn typed_recipient(
         &self,
         typed: &TypedTurn,
         snapshot: &TypedSnapshot,
     ) -> Result<PictureRecipient, NoScreen> {
+        if self.coordinator.erasing().is_some() {
+            return Err(NoScreen::Erasing);
+        }
         self.holds.typed.live_turn(typed.turn)?;
         self.holds.typed.live_lease(typed.release.lease)?;
         let choice = snapshot.defaults.choice.as_ref();

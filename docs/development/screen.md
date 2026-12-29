@@ -92,8 +92,11 @@ Debug builds accept one-request fault fixtures and `KUMOCHI_SCREEN_FAULT=hang|cr
 The environment switch applies on the first request of every respawn, and `exit` before serving; neither path exists in a
 release worker. Windows UI Automation supplies the element operation; OCR is not connected.
 
-The macOS platform equivalent is `posix_spawn` file actions for stdio and a process-group kill;
-it remains unimplemented and unverified.
+On macOS the screen worker is a leaf (`kumochid --screen`) that the root starts through the
+helpers' gate ([processes.md](processes.md#the-helpers-lock)). That start, its late offer and its
+end at Quit are tested with a scripted leaf. A real leaf under a signed build captured for a hold
+and for a typed message on 28 December 2026 and ended at Quit; a late start behind a busy lock
+has run only with the scripted leaf.
 
 ## Local shell exclusion
 
@@ -176,9 +179,11 @@ there: the worker leaves the shell's whole application out through its content f
 marker found its window in the shell's process, and the drawing host's cover that main made its
 panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
-every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
-quit question keep their fences. No real frame has shown this yet, and nothing asks for a lease on
-the Mac until its capture is switched on.
+every surface the shell shows belongs to the process the worker leaves out. The tray menu, the
+quit question and an open file window keep their fences. A signed build's typed screenshot on
+28 December 2026 had no dock, Kumo or Chat window in it, by the model's account of the picture.
+Drawings, the permission helper and the menus haven't been checked in a real frame, and no frame
+was inspected pixel by pixel.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
@@ -194,9 +199,18 @@ session on the reference machine.
 
 NativeShell covers a typed send that asks for the screen the way it covers a hold's release
 (`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
-covered. The press reads the input counter, then the pointer and its display. A send that first waits
+covered. The press reads the input counter, then the pointer and its display, as its box posts it
+(`BoxInput::aimed`, from `ChatMount::composing` on NativeShell's engine thread), and carries both to the pump in
+what the box showed. The pointer is read when the app hears the press, so a pointer that crosses
+displays before that names the later one: the system's own thread queues the key or click for the
+engine first. The pump reads neither: by the time it takes the press, the pointer may be on
+another display. It reads only the display marker it holds as it takes the press, which a change of
+displays from when the press was queued has set. A change between the press's read and its queueing
+doesn't set that marker; the worker still refuses unless the display named is the one under the point.
+The brain refuses a stamp older than its limit, and the age limit counts from the press unless the
+send then waits: a send that first waits
 for its pair or for speech to end keeps the pointer and is stamped again as it goes on. It is never aimed
-again: one whose press couldn't read the pointer, or whose displays changed while it waited, is
+again: one whose press couldn't read the pointer, or whose displays changed after it was queued, is
 refused. Its lease is taken for
 `CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
@@ -232,7 +246,7 @@ checks above refused:
   step. One that arrives between the release and the frame is in the picture, as a notification
   is on either system. A step can then wait a few seconds for its picture or its voice, and
   nothing reads again in that wait: one that arrives in it is under the marks when they show.
-  One that arrives while marks are up leaves them until the next key, press, scroll or switch,
+  One that arrives while marks are up leaves them until the next key, scroll or switch,
   or their time limit.
 - **A window in front that can't be read.** At the release, no picture goes. At a later read
   no marks show, and the picture may already have gone.
@@ -246,7 +260,7 @@ checks above refused:
 - **Plain Esc that Kumochi holds.** Whether the tap also hears it is unknown; the pump's own Esc
   clears the marks either way.
 
-Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
+Still unknown on a real Mac: whether trackpad momentum reaches the global monitor
 (the first scroll already counts), whether a magnify mask on that monitor hears a pinch, and
 whether a system panel that takes the keys while one of
 Kumochi's windows stays key (Spotlight) is heard after its opening key.
@@ -278,8 +292,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   and frame units come from one set of counter arithmetic (`platform/counter.rs`) at the
   backend's frequency, 10^9 on macOS. A suspend spends the grant. The Mac brain can measure
   shell stamp age on that same clock. A failed read, zero stamp or future stamp gives no age.
-  Screen release and capture remain disabled on macOS. Verify suspend and resume before enabling
-  capture. The producer passes the original stamp and its reader with the local
+  A real suspend and resume during a Mac capture is not verified yet. The producer passes the original stamp and its reader with the local
   bound to both adapter methods. Windows uses the conservative projection on its QPC-backed
   `Instant` for the start and wait checks, without changing the draw/exclusion clock. Each retry
   sleeps for 1 ms and may wake later due to scheduling. An expired wake does not issue another
@@ -315,9 +328,10 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   first, then ScreenCaptureKit, loaded at runtime with a handle kept for the process's life, then
   the classes and selectors its captures use. Anything missing refuses `Unsupported`. The brain
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
-  captures nothing. Display capture is built but not active: the worker's route and its start
-  through the helpers' gate are in place ([processes.md](processes.md#the-helpers-lock)), and
-  no Mac build turns `DISPLAY_CAPTURE` on yet, so none starts. Other platforms refuse every
+  captures nothing. Display capture is on (`DISPLAY_CAPTURE`): the root starts the worker
+  through the helpers' gate ([processes.md](processes.md#the-helpers-lock)), except under the
+  drawing replay, which opens no gate. A signed build captured for a hold and for a typed message
+  on 28 December 2026. Other platforms refuse every
   capture as `Unsupported`.
 - **macOS display capture.** It maps each active display onto physical pixels at its own whole
   scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
@@ -347,17 +361,24 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   ScreenCaptureKit's user-declined error, matched on its domain and code, refuses
   `NotPermitted`; no error text is kept. The capture thread waits in slices of at most 20 ms,
   checking the deadline, whose stamp keeps counting through sleep, after each slice and on
-  every result. At expiry it moves `Live` to `Stopped` if nothing is committed, then waits up to
+  every result. At expiry it ends the job's phase if nothing is committed, then waits up to
   200 ms on the continuous clock for the chain to finish, and takes a result only while that
-  clock still reads inside the grace. Otherwise it answers `Retire`. After the image arrives,
+  clock still reads inside the grace. Otherwise it answers `Retire`. The phase is the job's own
+  (`JobPhase`: live, ended, or committed, which is the chain's stage), and the worker's loop holds
+  it too: a Drop or a Retire of the job that is still out, or the loop's own clock passing that
+  job's deadline, ends it the same way, so the content callback and the commit submit nothing
+  after an Esc, a Stop or a lapsed lease either, without waiting for the capturer's deadline.
+  A second request that is refused while the job is out doesn't end it; its result is discarded. A screenshot already committed
+  is not called back; its image is discarded when it arrives. After the image arrives,
   the same display must still be under the point with the same bounds, or it refuses
   `DisplayChanged`, and the deadline is checked once more right before drawing. The image is checked for size and format, then the frame is cleared and the
   image copied over all of it as premultiplied BGRA. Drawing reports no failure, so only those
   checks can refuse. The seal accepts only the display that capture sampled, still at the same
   bounds and DPI, so a same-sized display moved into its place doesn't pass.
 - **Keeping Kumochi out of a display frame differs by platform.** On Windows the frame must be
-  drawn after the exclusion stamp, as described under "Display under a point". On macOS (built,
-  not active) the stamp only has to be nonzero, and the frame comes through a content filter that
+  drawn after the exclusion stamp, as described under "Display under a point". On macOS (one signed
+  build's screenshot had nothing of Kumochi's in it, by the model's account; no pixels were
+  inspected) the stamp only has to be nonzero, and the frame comes through a content filter that
   excludes exactly the application whose process is the connected shell's. When that process can't
   be identified or the filter can't be built exactly, the capture refuses `Excluded` before any
   screenshot. The screenshot is requested only after the stamp, but Apple's documentation for
@@ -381,9 +402,9 @@ sequenceDiagram
 
 ## macOS Screen Recording consent
 
-Built but not shown: the Screen Recording row in Settings › Privacy and Welcome › Permissions
-exists only while the shell's build captures displays (`CAPTURES_DISPLAYS`), which the Mac's
-doesn't yet. It is a row of the permissions machine ([permissions.md](permissions.md)), and
+The Screen Recording row in Settings › Privacy and Welcome › Permissions exists only while the
+shell's build captures displays (`CAPTURES_DISPLAYS`), as the Mac's does. It is a row of the
+permissions machine ([permissions.md](permissions.md)), and
 its consent rules are that machine's:
 
 - **Kumochi says why first, in its own window.** The row names the permission and what it's for.
@@ -410,14 +431,23 @@ its consent rules are that machine's:
   never per frame and never from a page that doesn't draw it. The message box's screen button
   waits on this row, so the pump reads it once as the box starts to show that button, with its
   visit or as the offer appears in one, and again as the button's window takes focus, never as
-  the box is typed in.
+  the box is typed in. While the keys are lost for want of Input Monitoring, the same look reads
+  that row next, with `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for
+  whether macOS can still show its alert, neither of which prompts: the button's reason then
+  depends on it, and Chat draws no row that would read it.
 - **Off says so.** A hold the worker refuses for want of the grant ends `NotPermitted`, and its
   line says Kumochi isn't allowed to record the screen. A typed message can't tick the screen
   while the row read off: the button's reason names Screen Recording, or Input Monitoring when
   that is what's missing, since no screen watch starts without the keys. Screen Recording is
   named first, and neither is named while the model or the setting keeps the screen out. An
   unread or failed row offers the screen as before, and the worker's check at
-  the capture still decides.
+  the capture still decides. A typed message the worker refuses for want of the grant gives its
+  words back with a line that says macOS didn't allow the screenshot.
+- **On can be wrong.** macOS can go on telling the shell the grant is on after it was switched
+  off, so a capture that ends `CaptureFailed` with `NotPermitted` marks the row: while the read
+  still says on it stops saying Allowed, and the box's button says so. A hold or a message can
+  still try, and a capture that finishes clears the mark
+  ([permissions.md](permissions.md), "Screen Recording").
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›
   Screen & System Audio Recording**, shows whenever System Settings is involved. After a link
@@ -544,7 +574,12 @@ one completion slot until taken; their nonblocking wakes may coalesce in the bou
 The actor checks the slots after every event and nearest-expiry/deadline wake.
 
 The Display stream emits only acquisition metadata and completion. Worker-local Drop,
-Retire and expiry revoke publication before clearing the frame and mask state. A returning image
+Retire and expiry revoke publication before clearing the frame and mask state. A Drop or Retire
+is matched against a capture still out by that capture's own key, whatever refused request has
+replaced what may be published since, and ends that job's phase, which the Mac's capturer commits on
+before it submits a screenshot; expiry the loop sees ends it too. Windows waits on no callback and
+doesn't read it. A Drop that matches only the capture still out is acknowledged like any other,
+after the scrub. A returning image
 is scrubbed/freed rather than published, and a late element tree is taken and discarded. Disposal
 acknowledgement waits for both native jobs to finish; stuck or retiring native work cannot
 acknowledge. At most 16 controls may wait for disposal, matching the inbox cap; the seventeenth
@@ -554,7 +589,11 @@ turn's number, ordered in that order within each kind only. The worker keeps one
 retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
 thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
 typed turn never stales a hold, nor the reverse. A typed screen turn's capture owns its turn's
-number.
+number. A typed turn's read doesn't hold Delete everything back, so the brain checks the erase's
+fence when the read comes back and again at hand-over (`typed_recipient`): under it a read that
+comes back is refused in its order and the worker is asked for nothing, and a capture already
+started is refused at hand-over, its sealed picture dropped. A hold's release checks the same fence
+before it starts its capture.
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
@@ -589,9 +628,10 @@ lists them on the blocking pool as it starts, and the release takes the name of 
 that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
 can't be read or doesn't come leaves the release without a name, not without its picture. Any change
 of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
-with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
-refused when the two reads differ. It sends the fuller of the two names. The pump shares its thread with the peek's layout; one read of a
-few milliseconds at a press is accepted there, rather than a second path for it.
+with the list. A typed press with the screen ticked reads the monitors as its box posts it, before and after its pointer, and is
+refused when the two reads differ. It sends the fuller of the two names. That is NativeShell's engine
+thread, which the pump and the peek's layout share, so the read stays on the thread the pump made it on; one read of a
+few milliseconds at a ticked press is accepted there, rather than a second path for it.
 
 One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
 shell hears of it. The picture is then of the original monitor.
@@ -742,7 +782,7 @@ a real page is measured.
 
 `screen/client.rs` is the brain's side of the worker's loop, for one frame: a hold's, or a typed
 message's. On Windows the brain starts its one screen worker with `HoldClient::start` as it
-starts, and gives the client to screen holds. A Mac build that captures displays registers the
+starts, and gives the client to screen holds. The Mac registers the
 start with the helpers' gate instead (`HoldClient::start_when_open`), so the client can arrive
 after the brain is serving: it comes through the brain's seat, and the offer is sent again
 then. A
@@ -753,7 +793,7 @@ worker that can't start doesn't stop the brain: screen holds get no client, so t
 typed message's capture, calls the client. It speaks to the worker through the
 shared supervisor as its own kind, `Holds`, with the screen worker's argument and caps, the
 actor's messages and the zeroing reply reader. The image gate also takes whether the platform
-captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
+captures a display, its `DISPLAY_CAPTURE`, so Windows and macOS offer screen holds and every other
 platform reads `Unsupported`.
 
 The gate in `runtime/screen_gate.rs` first checks display capture support, its worker and the
@@ -857,7 +897,8 @@ generation, on a channel the brain's hold loop selects beside audio and decoding
   `Held` fills in that part's generation and sends `CaptureDone` for empty and opaque releases.
   A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
   matching seal. If that part closes after `Held`, the raw capture has already ended, so
-  `CaptureFailed` discharges the lease without waiting for the seal.
+  `CaptureFailed` discharges the lease without waiting for the seal. A part the worker closes
+  `NotPermitted` sends `CaptureFailed` with `NotPermitted`, and any other `Unavailable`.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is

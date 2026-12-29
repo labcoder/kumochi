@@ -1,0 +1,7 @@
+{"status":"pulling manifest"}
+{"status":"pulling 56dac2e192ff","digest":"sha256:56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb","total":1099627808,"completed":320000000}
+{"status":"pulling 56dac2e192ff","digest":"sha256:56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb","total":1099627808,"completed":1099627808}
+{"status":"pulling 8e75a88afc0e","digest":"sha256:8e75a88afc0e6a3bcd637becbe720447ea0794934b7b417a1f42d5cfe0d9c288","total":378996032,"completed":378996032}
+{"status":"verifying sha256 digest"}
+{"status":"writing manifest"}
+{"status":"success"}

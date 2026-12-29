@@ -216,6 +216,27 @@ fn the_mac_admits_dev_and_release_as_themselves_and_never_gate() {
     assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
 }
 
+/// The Mac's speech workers belong in two arm64 builds only: a debug build of Dev, and Release's
+/// bundle made with the speech libraries. A bundle of either edition made without them neither
+/// starts the workers nor offers speech input, since its install would download a model nothing
+/// in it can load. Nor does an ordinary optimized build, or Gate. That is why `mac-bundle --beta`
+/// requires `--speech-libraries`.
+#[test]
+fn mac_speech_runs_in_an_arm64_debug_dev_build_and_a_release_bundle_with_the_libraries() {
+    let arm64 = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let libraries = cfg!(feature = "mac-speech-libraries");
+    let bundle = cfg!(any(
+        feature = "mac-bundle-dev",
+        feature = "mac-bundle-release"
+    ));
+    let dev = arm64 && cfg!(debug_assertions) && (!bundle || libraries);
+    let release = arm64 && cfg!(feature = "mac-bundle-release") && libraries;
+    assert_eq!(ProductIdentity::DEV.mac_speech(), dev);
+    assert_eq!(ProductIdentity::RELEASE.mac_speech(), release);
+    assert!(!(dev && release), "one build hears as one edition");
+    assert!(!ProductIdentity::GATE.mac_speech());
+}
+
 #[test]
 fn each_edition_has_its_own_voice_container() {
     assert_eq!(

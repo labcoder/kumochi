@@ -24,7 +24,7 @@ impl NoPlay {
         match self {
             Self::Unread(Unread::Missing) => Text::ChatVideoMissing,
             Self::Unread(Unread::NotHere) => Text::AttachNotHere,
-            Self::Unread(Unread::NotAFile) => Text::ChatVideoNotAFile,
+            Self::Unread(Unread::NotAFile | Unread::Linked) => Text::ChatVideoNotAFile,
             Self::Unread(Unread::InUse) => Text::AttachInUse,
             Self::Unread(Unread::Denied) => Text::AttachDenied,
             Self::Unread(Unread::Changed | Unread::Failed) | Self::Unplayable => {

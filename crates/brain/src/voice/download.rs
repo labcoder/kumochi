@@ -1,8 +1,9 @@
-//! Bounded, resumable model downloads against the pinned voice manifest.
+//! Bounded, resumable downloads: the models of the pinned voice manifest, and a newer version's
+//! file that a signed update answer named.
 
 mod archive;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::File;
 use std::future::Future;
@@ -25,6 +26,7 @@ use crate::platform::{
     hold_model_creation, keep_model_final, model_final, open_model_write, publish_model,
     resume_model_write,
 };
+use crate::update::Source;
 
 const IDLE: Duration = Duration::from_secs(30);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -77,6 +79,8 @@ pub(crate) enum DownloadError {
     Cancelled,
     #[error("the speech model path is unsafe")]
     ModelPath,
+    #[error("the graphics card voice runtime is missing")]
+    RuntimeMissing,
 }
 
 impl From<NativeTlsError> for DownloadError {
@@ -117,8 +121,38 @@ impl Fetch for Online {
     ) -> Pin<Box<dyn Future<Output = Result<(), DownloadError>> + Send + 'a>> {
         Box::pin(async move {
             let downloader = Downloader::new(self.0.clone())?;
-            downloader.fetch(part, progress, cancel).await
+            downloader
+                .fetch(
+                    part,
+                    progress,
+                    cancel,
+                    platform::native_workers::gpu_voice_runtime,
+                )
+                .await
         })
+    }
+}
+
+/// One file to fetch into the folder `dir` under the downloader's own: where from, and the size
+/// and SHA-256 it must have.
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    pub(crate) dir: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: &'a str,
+}
+
+impl From<&ModelFile> for Wanted<'static> {
+    fn from(model: &ModelFile) -> Self {
+        Self {
+            dir: model.part.dir(),
+            name: model.name,
+            url: model.url,
+            bytes: model.bytes,
+            sha256: model.sha256,
+        }
     }
 }
 
@@ -126,6 +160,8 @@ impl Fetch for Online {
 enum Rules {
     #[default]
     Production,
+    /// A newer version's file: only where the update source lets a request go.
+    Update(Source),
     #[cfg(test)]
     Fixture { port: u16, hosts: Vec<String> },
 }
@@ -136,6 +172,7 @@ impl Rules {
             return false;
         }
         match self {
+            Self::Update(source) => source.accepts(url),
             Self::Production => {
                 url.port_or_known_default() == Some(443)
                     && (matches!(url.host(), Some(Host::Domain(host))
@@ -172,6 +209,23 @@ impl Downloader {
         Self::with_tls(models, tls, Rules::default())
     }
 
+    /// A downloader of a newer version's file into `folder`, going only where `source` allows.
+    pub(crate) fn for_update(folder: PathBuf, source: Source) -> Result<Self, DownloadError> {
+        #[cfg(test)]
+        {
+            let (roots, space) = (vec![source.root.clone()], source.space);
+            let mut downloader = Self::from_roots(folder, roots, Rules::Update(source))?;
+            downloader.space = space;
+            Ok(downloader)
+        }
+        #[cfg(not(test))]
+        Self::with_tls(
+            folder,
+            platform::native_http_builder(TrustDiagnostics::Quiet)?,
+            Rules::Update(source),
+        )
+    }
+
     #[cfg(test)]
     fn from_roots(
         models: PathBuf,
@@ -197,6 +251,12 @@ impl Downloader {
         rules: Rules,
     ) -> Result<Self, DownloadError> {
         let redirects = rules.clone();
+        let agent = if matches!(rules, Rules::Update(_)) {
+            // The same from every copy: an update request names no version.
+            constants::HTTP_USER_AGENT.to_owned()
+        } else {
+            format!("{}/{}", constants::DISPLAY_NAME, env!("CARGO_PKG_VERSION"))
+        };
         let client = tls
             .https_only(true)
             .no_proxy()
@@ -205,11 +265,7 @@ impl Downloader {
             .no_brotli()
             .no_deflate()
             .no_zstd()
-            .user_agent(format!(
-                "{}/{}",
-                constants::DISPLAY_NAME,
-                env!("CARGO_PKG_VERSION")
-            ))
+            .user_agent(agent)
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > 5
                     || !redirects.follows(attempt.previous().first(), attempt.url())
@@ -240,7 +296,11 @@ impl Downloader {
         part: VoicePart,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
+        gpu_runtime: impl FnOnce() -> std::io::Result<bool>,
     ) -> Result<(), DownloadError> {
+        if part == VoicePart::SpokenRepliesGpu && !gpu_runtime().map_err(|_| DownloadError::Io)? {
+            return Err(DownloadError::RuntimeMissing);
+        }
         let files = part.files().collect::<Vec<_>>();
         self.fetch_with(
             &files,
@@ -421,13 +481,26 @@ impl Downloader {
         Ok(())
     }
 
+    async fn fetch_files(
+        &self,
+        files: &[&ModelFile],
+        reserve: u64,
+        progress: &watch::Sender<Progress>,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let files: Vec<Wanted<'_>> = files.iter().map(|&model| model.into()).collect();
+        self.fetch_wanted(&files, reserve, progress, cancel).await
+    }
+
+    /// Fetches `files`, all of one folder, with `reserve` more bytes free than they need
+    /// themselves. A file already there whole is kept; one cut short is resumed.
     #[expect(
         clippy::too_many_lines,
         reason = "every phase shares the held folders and the checked handles of the one before"
     )]
-    async fn fetch_files(
+    pub(crate) async fn fetch_wanted(
         &self,
-        files: &[&ModelFile],
+        files: &[Wanted<'_>],
         reserve: u64,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
@@ -445,10 +518,10 @@ impl Downloader {
         let Some(first) = files.first() else {
             return Ok(());
         };
-        if files.iter().any(|model| model.part != first.part) {
+        if files.iter().any(|model| model.dir != first.dir) {
             return Err(DownloadError::Refused);
         }
-        let dir = self.models.join(first.part.dir());
+        let dir = self.models.join(first.dir);
         let mut held = create_model_dir(&self.models).map_err(path_error)?;
         let root_creation = hold_model_creation(&self.models).map_err(path_error)?;
         #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -566,7 +639,7 @@ impl Downloader {
 
     async fn fetch_file(
         &self,
-        model: &ModelFile,
+        model: Wanted<'_>,
         file: &mut PartialFile,
         report: &mut Reporter<'_>,
         cancel: &watch::Receiver<bool>,
@@ -718,6 +791,28 @@ async fn extract(
     }
 }
 
+/// Keeps `bytes` as the file `name` in `dir`, a folder a download made, through the storage a
+/// download uses: written whole beside it and then put in its place, so nothing is written
+/// through a link and no reader finds half of it.
+pub(crate) fn keep_whole(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), DownloadError> {
+    let held = create_model_dir(dir).map_err(path_error)?;
+    let parent = held.last().ok_or(DownloadError::ModelPath)?;
+    let (path, part) = (dir.join(name), dir.join(format!("{name}.part")));
+    let mut file = match optional_file(open_model_write(&part))? {
+        Some(file) => resume_model_write(file, &part).map_err(path_error)?,
+        None => create_model_write(&part).map_err(path_error)?,
+    };
+    let written = file.set_len(0).and_then(|()| file.rewind());
+    written
+        .and_then(|()| file.write_all(bytes))
+        .map_err(|_| DownloadError::Io)?;
+    if let Some(old) = optional_file(model_final(&path))? {
+        discard_model(old, parent, &path).map_err(|_| DownloadError::Io)?;
+    }
+    let kept = publish_model(file, parent, &path);
+    kept.map(drop).map_err(|_| DownloadError::Io)
+}
+
 /// Deletes each partial, logging only that one stayed.
 fn discard_all(partials: Vec<(PathBuf, PartialFile)>, parent: &File) {
     for (path, file) in partials {
@@ -764,7 +859,7 @@ async fn hash_file(
     Ok((hash, length))
 }
 
-fn hash_matches(hash: Sha256, expected: &str) -> bool {
+pub(crate) fn hash_matches(hash: Sha256, expected: &str) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     expected.len() == 64
         && hash

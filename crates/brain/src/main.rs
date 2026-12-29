@@ -3,10 +3,10 @@
 
 use std::{ffi::OsString, io, process::ExitCode};
 
-use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
+use kumochi_brain::platform::{Mode, SpeechMode, admits_parent_bound, supports};
 use kumochi_brain::{
-    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
-    StartMode, VOICE_WORKER, logging,
+    BrainError, Install, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER,
+    SPEECH_WORKER, Scope, StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
     self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ParentBoundStart,
@@ -46,6 +46,9 @@ enum Route {
     Voice,
     Picture(Picture),
     ForgetContainers,
+    Uninstall(Scope),
+    InstallUpdate(Install),
+    Check,
     Diagnostic(DevCheck),
 }
 
@@ -72,6 +75,14 @@ fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) 
     ExitCode::SUCCESS
 }
 
+fn speech_route(mode: SpeechMode, mut args: impl Iterator<Item = OsString>) -> Route {
+    if mode != SpeechMode::Off && args.next().is_some() {
+        Route::BadArguments
+    } else {
+        Route::Speech
+    }
+}
+
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
         Some(arg) if arg == PARENT_BOUND => {
@@ -85,13 +96,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         #[cfg(draw_replay)]
         Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
-        Some(arg) if arg == SPEECH_WORKER => {
-            if cfg!(speech_leaf_fixture) && args.next().is_some() {
-                Route::BadArguments
-            } else {
-                Route::Speech
-            }
-        }
+        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_entry_mode(), args),
         #[cfg(speech_leaf_fixture)]
         Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
             use kumochi_brain::platform::speech_fixture::DECODE_ARG;
@@ -115,6 +120,29 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
                 Route::BadArguments
             }
         }
+        Some(arg) if arg == constants::UNINSTALL_ARG => match (args.next(), args.next()) {
+            (Some(rest), None) if rest == constants::UNINSTALL_KEEP => {
+                Route::Uninstall(Scope::Connections)
+            }
+            (Some(rest), None) if rest == constants::UNINSTALL_DELETE => {
+                Route::Uninstall(Scope::Everything)
+            }
+            _ => Route::BadArguments,
+        },
+        Some(arg) if arg == constants::CHECK_ARG => {
+            if args.next().is_none() {
+                Route::Check
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::UPDATE_INSTALL_ARG => match (args.next(), args.next()) {
+            (None, _) => Route::InstallUpdate(Install::Start),
+            (Some(now), None) if now == constants::UPDATE_INSTALL_NOW => {
+                Route::InstallUpdate(Install::Pressed)
+            }
+            _ => Route::BadArguments,
+        },
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -234,12 +262,18 @@ fn main() -> ExitCode {
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
-        #[cfg(speech_leaf_fixture)]
-        Route::Speech => ExitCode::from(platform::speech_leaf()),
+        Route::Speech if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::speech_leaf()),
         #[cfg(speech_leaf_fixture)]
         Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
         // A Mac's screen worker is a leaf: it earns its seat before it serves.
-        Route::Screen if platform::SCREEN_LEAF => ExitCode::from(platform::screen_leaf()),
+        Route::Screen if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::screen_leaf()),
+        // One-shots that serve no shell, so they run where a brain serves only its parent too.
+        Route::InstallUpdate(asked) if kumochi_brain::install_update(asked) => {
+            ExitCode::from(constants::UPDATE_INSTALLING)
+        }
+        Route::InstallUpdate(_) => ExitCode::SUCCESS,
+        Route::Check if kumochi_brain::check() => ExitCode::from(constants::CHECK_OK),
+        Route::Check => ExitCode::FAILURE,
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -253,7 +287,6 @@ fn main() -> ExitCode {
         Route::Screen => serve_screen(kumochi_brain::screen::serve),
         #[cfg(draw_replay)]
         Route::ScreenMarks => serve_screen(kumochi_brain::screen::serve_marks),
-        #[cfg(not(speech_leaf_fixture))]
         Route::Speech => {
             if logging::init(constants::SPEECH_LOG).is_err() {
                 return ExitCode::FAILURE;
@@ -273,6 +306,14 @@ fn main() -> ExitCode {
         }
         Route::Picture(role) => role.run(),
         Route::ForgetContainers => forget_containers(),
+        // An installed Kumochi's own. A Gate build may, so a throwaway computer can test it.
+        Route::Uninstall(_) if ProductIdentity::ACTIVE == ProductIdentity::DEV => {
+            ExitCode::from(UNAVAILABLE)
+        }
+        // Its codes don't fit an `ExitCode`, so no other start can end with one.
+        Route::Uninstall(scope) => {
+            std::process::exit(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE.into()))
+        }
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }
@@ -376,8 +417,8 @@ fn start_logging() -> bool {
 }
 
 /// The detached brain's exit code for how `run` ended, after starting a fresh shell an erase
-/// owes: a busy profile and a full credential store are refusals with codes of their own, which
-/// the shell that started it reads.
+/// owes: a busy profile, a full credential store and an untrusted folder chain are refusals with
+/// codes of their own, which the shell that started it reads.
 fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
     match ran {
         Ok(restart) => {
@@ -392,10 +433,10 @@ fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
         }
         Err(error) => {
             log_brain_stopped(&error);
-            if matches!(error, BrainError::CredentialStoreFull) {
-                BRAIN_EXIT_STORE_FULL
-            } else {
-                1
+            match error {
+                BrainError::CredentialStoreFull => BRAIN_EXIT_STORE_FULL,
+                BrainError::FolderUntrusted => BRAIN_EXIT_FOLDER_UNTRUSTED,
+                _ => 1,
             }
         }
     }

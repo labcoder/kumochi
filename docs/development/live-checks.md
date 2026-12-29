@@ -146,15 +146,15 @@ path.
 
 ## `claude-question`
 
-`cargo xtask live claude-question` asks Kumochi's own Claude Code three questions. It runs only when
+`cargo xtask live claude-question` asks Kumochi's own Claude Code two questions. It runs only when
 the owner starts it, after its pull request is reviewed. It uses only the sign-in
 `claude-signin` made under `%LOCALAPPDATA%\Kumochi Dev\claude-code`, never another app's, and it
 refuses to start while any `kumochi.exe` or `kumochid.exe` runs, as the other checks do.
 
 **The budget is in code.** Before it builds anything, xtask adds up the questions its plan asks and
-refuses a plan over 3 (`CAP` in `xtask/src/live/claude_question.rs`). The copied harness starts the
-brain with `KUMOCHI_CLAUDE_QUESTIONS` set to exactly what the plan asks, 3, and
-`KUMOCHI_LIVE_BUDGET=0` with both Anthropic key budgets at 0, so no `ChatGPT` or Anthropic key request can go out and a fourth
+refuses a plan over 2 (`CAP` in `xtask/src/live/claude_question.rs`). The copied harness starts the
+brain with `KUMOCHI_CLAUDE_QUESTIONS` set to exactly what the plan asks, 2, and
+`KUMOCHI_LIVE_BUDGET=0` with both Anthropic key budgets at 0, so no `ChatGPT` or Anthropic key request can go out and a third
 Claude Code question would be refused as `ClaudeCodeBudget`. The first step that fails stops the
 rest. The owner's cap counts across runs, and the owner keeps that count.
 
@@ -176,15 +176,12 @@ rest. The owner's cap counts across runs, and the owner keeps that count.
    arrives, no tool frame does (a step or a focus move), and the run ends `Done`. The launch passes
    `--effort low` and `--tools ""`, so this is the first proof that the installed version takes
    `--effort` and that a launch with no tools passes the real start check.
-4. **The title, question 2.** That `Done` starts the title job on the thread's connection, at Low.
-   It waits at most 150 s for `ThreadsChanged`, which the brain sends only when it commits a title,
-   and it commits one only from an answer within the job's 4 KiB cap that `clean_title` turned into
-   a line. Then it reads the thread list and prints the title's length.
-5. **Request 3, question 3.** A fixed question asking for a long answer, on the same thread. After
+4. **The title.** After `Done`, it reads the thread list and checks that the title is still the first
+   message. This step uses no Claude Code question.
+5. **Request 2, question 2.** A fixed question asking for a long answer, on the same thread. After
    its first text it sends `Stop`, and `SpeechStopped` as a quiet shell would. It passes when the
    run ends `Interrupted` and, within 15 s, no `claude.exe` runs under the brain at any depth and
-   `engine\` holds no launch folder. An interrupted run starts no job, and the thread already has
-   its title, so nothing asks a fourth question.
+   `engine\` holds no launch folder.
 6. **The cleanup**, after any step past the default: it deletes the run's thread, puts the default
    back and deletes the restore file, and lists the Claude Code folder again, printing what was
    added, changed or removed, with sizes.
@@ -208,20 +205,18 @@ version: <version>
 default: claude code's haiku at low for this run, replacing <model> <effort> <connection>
 question: done, text <n> characters in <n> chunks, tool frames 0, <n> ms
 claude code took --effort, and a launch with no tools passed its start check: yes
-title: set, <n> characters, <n> ms
-title within the job's output cap and through clean_title: yes
+title: first message
 stop: interrupted after <n> characters, <n> ms; claude processes left 0, launch folders left 0
 thread: deleted
 default: put back
 claude code folder: <n> entries before, <n> after
-claude question: done (questions: 3)
+claude question: done (questions: 2)
 ```
 
 The outer xtask prints the last line from the copied harness's exit code alone, so it counts the
 questions a run can have asked even when the run printed nothing else, and it prints it when the
 harness timed out too, as no exit code. A failed step counts its own question, since it may have
-gone out before the step failed. A failed request 1 also counts the title: the brain starts the
-title job in the same step that reports `Done`, and request 1 can fail after that.
+gone out before the step failed. The title check is a store read and counts as no question.
 
 Then, however the harness ended, if the restore file is still there, it prints:
 
@@ -237,15 +232,15 @@ checkout.
 
 | Exit | Step that failed | Questions |
 |---|---|---|
-| 0 | none | 3 |
+| 0 | none | 2 |
 | 10 | starting: the budget, the folders, the brain or the pipe | 0 |
 | 11 | finding Claude Code | 0 |
 | 12 | setting the default | 0 |
-| 13 | request 1 | at most 2 |
-| 14 | the title | at most 2 |
-| 15 | request 3 | at most 3 |
-| 16 | the cleanup, after every proof passed | 3 |
-| other, or none | the harness was killed or panicked | at most 3 |
+| 13 | request 1 | at most 1 |
+| 14 | the title | 1 |
+| 15 | request 2 | at most 2 |
+| 16 | the cleanup, after every proof passed | 2 |
+| other, or none | the harness was killed or panicked | at most 2 |
 
 **Tests.** Offline tests cover what needs no request: the plan's budget and the refusal of a plan
 over it, the refusal while a product process runs, the argument table, the exit-code table, the
@@ -449,8 +444,9 @@ lists of the approved keys, words and placeholder forms rather than importing th
 
 ## `image`
 
-`cargo xtask live image` checks that the account's model accepts an image the way the product sends
-it, and reads it. `cargo xtask live image --diagnostic` sends two other images instead, to tell
+`cargo xtask live image` checks that the account's model accepts the most and largest images one
+message may carry, the way the product sends them, and reads each one.
+`cargo xtask live image --diagnostic` sends two other images instead, one a request, to tell
 why one wasn't read (below). Run either only in a live turn the owner approved, from the
 reviewed head.
 
@@ -464,17 +460,18 @@ reviewed head.
   10 before logging. Its preflight is the catalog capture's: the dev names, the
   `...\live\<digits>\bin` folder, one vault open, and a settled session that outlives the request.
   It never renews the session, and it checks that again before each request.
-- Before anything is sent, it builds three requests through the product's own path
-  (`ModelRequest::attach`, then the Responses body), on the default model at low effort. Each
-  user message asks for the colours of the image's left and right halves, and the image follows it
-  as `input_image` with a `data:image/jpeg;base64` URL and `detail: "high"`. The images are
-  built in memory: a 256×256 JPEG, red on the left and blue on the right; the same halves with
-  noise at the screen worker's 2 MiB JPEG cap; and the same at the largest size whose body stays
-  under the 4 MiB body ceiling. The two noisy images are 2048 wide, with their height searched up
-  to 4096, so they stay between square and 3:2 rather than becoming strips. If either comes out
-  more than 2% under its target, the brain exits 18 before the vault opens. No screen, file or
-  other app is read.
-- The diagnostic builds two requests the same way: the 256×256 halves with the same noise as the
+- Before anything is sent, it builds one request through the product's own path
+  (`ModelRequest::add_screen`, then the Responses body), on the default model at low effort. Its
+  user message asks for the colour of each image's left half, in order, and five images follow it,
+  each after its label, as `input_image` with a `data:image/jpeg;base64` URL and `detail: "high"`.
+  The images are built in memory: halves of red and blue with noise, close to the screen worker's
+  2 MiB JPEG cap, about 14 MB of body in all. The second, third and fifth have blue on the left, so
+  only an answer that saw every image in order matches. They are 2048 wide, with their height
+  searched up to 4096, so they stay between square and 3:2 rather than becoming strips. If one
+  comes out more than 2% under the cap, not counting the 32 rows the blue-left ones are cut by, the brain
+  exits 18 before the vault opens. No screen, file or other app is read.
+- The diagnostic builds two requests the same way, each asking for both halves of its one image:
+  the 256×256 halves with the same noise as the
   large images (`small-noisy`), then the flat halves at 1024×1024 (`flat-large`). The small flat
   image came back unmatched in two runs while the large noisy ones matched; these separate "too
   small" from "too flat".
@@ -482,23 +479,23 @@ reviewed head.
   longer fresh, stops the run with the rest unspent.
 
 **Requests.** The mode's `Budget` is fixed at five, so within one run a sixth send can't happen,
-retries and renewals included; it never retries or renews, so a check sends at most three and a
+retries and renewals included; it never retries or renews, so a check sends one request and a
 diagnostic at most two. Nothing counts across runs: a run happens only in a live turn the owner
 approved, and that approval states how many image requests earlier runs have sent. The brain
-prints one line per request, from counts and fixed words only: the image's kind, width and height,
-JPEG and body bytes, the status (`2xx` on success), the provider's error code and the request part
+prints one line per request, from counts and fixed words only: the images' kind, the first one's
+width and height, all their JPEG bytes and the body's, the status (`2xx` on success), the provider's error code and the request part
 it names when it gave known ones, the result, the completed response's input token count
 (`input_tokens`, `-` when there's none), the milliseconds and `content_match`, which is true when
-the answer's words are exactly `red` then `blue`. The answer itself is kept only in memory for
+the answer's words are exactly the expected colours in order. The answer itself is kept only in memory for
 that match and zeroed. xtask prints only the brain's lines that start with `request=`, then one
 line from the exit code:
 
 ```
-request=1 image=small size=256x256 jpeg_bytes=<n> body_bytes=<n> status=2xx code=- param=- result=completed input_tokens=<n> ms=<n> content_match=true
-image check: done (requests: 3)
+request=1 image=several size=2048x<n> jpeg_bytes=<n> body_bytes=<n> status=2xx code=- param=- result=completed input_tokens=<n> ms=<n> content_match=true
+image check: done (requests: 1)
 image check: nothing sent, exit 16 (requests: 0)
-image check: stopped, exit 20 (requests: at most 3)
-image check: no exit code (requests: at most 3)
+image check: stopped, exit 20 (requests: at most 2)
+image check: no exit code (requests: at most 1)
 ```
 
 Exits 10–17 mean the same as the catalog capture's and send nothing; 18 means an image or body
@@ -506,9 +503,8 @@ couldn't be built, so nothing was sent; 20 means a request didn't complete or th
 stale. A run that stopped or has no exit code may have sent one more request than it printed,
 for example when printing a line failed, so its count is an upper bound.
 
-No run sends a text-only request, so read `input_tokens` by comparing a run's lines with each
-other. Every request carries the same text, so counts that barely differ between the small image
-and the large ones mean the images weren't counted. In one diagnostic run, the whole small noisy
+No run sends a text-only request, so read `input_tokens` against the diagnostic's: a count near one
+image's means the others weren't counted. In one diagnostic run, the whole small noisy
 request came to 115 input tokens and the flat 1024×1024 one to 1,267.
 
 ## `marks`
@@ -746,8 +742,8 @@ Every exit through the check's own code, including a stop or an error, runs the 
 | Claude Code's sign-in settling | 330 s from the answer, one deadline: the lane ends the login at 5 min, then reads the status | sends `Quitting`, which ends the login, and fails |
 | Claude Code's op answers | 10 s from the op, one deadline: Connect's answer is the first view unlike the one before it; Disconnect and its retry require `Disconnecting` | fails, naming the last view |
 | Disconnect's cleanup | 45 s from the answer [guess]: the harness's budget for local deletion and rediscovery; the lane bounds root runs, not teardown or deletion | fails; the brain retries the deletion as it starts |
-| `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 3 questions |
-| `claude-question`'s questions | 150 s each [guess]: from the turn to the run's end, from the question's `Done` to the title, and from the turn to the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
+| `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 2 questions |
+| `claude-question`'s questions | 150 s each [guess]: from the turn to the first run's end or the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
 | `claude-question`'s stop | 30 s [guess] from `Stop` to `Interrupted` and `RunEnd`, then 15 s [guess] for no `claude.exe` and no launch folder | fails the step |
 | The brain exiting after `Quitting` | 15 s | it's ended |
 | The catalog capture | 180 s [guess: its 120 s request plus the vault open and trust store] | it's ended, and counted as one catalog request |

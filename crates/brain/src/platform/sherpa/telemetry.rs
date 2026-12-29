@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::mem;
 use std::ptr;
 
+#[cfg(any(not(windows), test))]
 use super::super::library::{Library, RawExport};
 use super::NativeError;
 
@@ -44,25 +45,32 @@ const _: () = {
     );
 };
 
-/// Proof that the events are off. Loading sherpa-onnx takes one, so nothing can create an
-/// `OrtEnv` before [`disable`] has succeeded.
+/// Proof that the process-wide call succeeded before sherpa-onnx can create an `OrtEnv`.
 pub(super) struct TelemetryOff(());
 
 /// Turns the events off for the process: ORT keeps one telemetry provider per process, whatever
 /// `OrtEnv` sherpa-onnx creates later. Anything short of a clean call fails the load.
+#[cfg(any(not(windows), test))]
 pub(super) fn disable(ort: &Library) -> Result<TelemetryOff, NativeError> {
     let raw = ort.export(c"OrtGetApiBase").ok_or(NativeError::Telemetry)?;
     // SAFETY: onnxruntime_c_api.h: `const OrtApiBase* ORT_API_CALL OrtGetApiBase(void)`.
     disable_through(unsafe { mem::transmute::<RawExport, GetApiBase>(raw) })
 }
 
-/// [`disable`] from `OrtGetApiBase` on: the pinned library's export, or a test's.
+#[cfg(all(windows, feature = "windows-speech"))]
+pub(super) fn disable_linked() -> Result<TelemetryOff, NativeError> {
+    unsafe extern "system" {
+        fn OrtGetApiBase() -> *const ApiBase;
+    }
+    disable_through(OrtGetApiBase)
+}
+
 fn disable_through(get_api_base: GetApiBase) -> Result<TelemetryOff, NativeError> {
     // SAFETY: takes nothing and returns a static table.
     let base = unsafe { get_api_base() };
     // SAFETY: non-null, it points at a static `OrtApiBase`.
     let base = unsafe { base.as_ref() }.ok_or(NativeError::Telemetry)?;
-    // SAFETY: returns the static `OrtApi` of that version, or null if the DLL lacks it.
+    // SAFETY: returns the static `OrtApi` of that version, or null if ORT lacks it.
     let api = unsafe { (base.get_api)(API_VERSION) };
     // SAFETY: non-null, it points at a static `OrtApi` longer than `Api`.
     let api = unsafe { api.as_ref() }.ok_or(NativeError::Telemetry)?;

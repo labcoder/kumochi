@@ -42,6 +42,38 @@ use crate::platform::Untrusted;
 /// The rights that read what's in a file or folder.
 const READS: u32 = FILE_READ_DATA | FILE_READ_EA;
 
+/// Appends one blank line to each matching private panic record. Returns whether any flushed.
+///
+/// # Errors
+/// Refuses an unavailable or unsafe directory chain. Skips individual files it can't claim.
+pub fn claim_panics(
+    product: &Path,
+    valid: impl Fn(crate::PanicFile, &str) -> bool,
+) -> Result<bool, Untrusted> {
+    use super::protected::existing_product_folder;
+    use crate::PanicFile;
+
+    let _chain = super::protected::hold_chain(product)?;
+    let _product = existing_product_folder(product)?;
+    let logs = product.join("logs");
+    let folder = existing_product_folder(&logs)?;
+    private_dir(&folder)?;
+    let readers = Trusted::readers()?;
+    let open = |role: PanicFile| {
+        let path = logs.join(role.name());
+        let file = plain(FILE_GENERIC_WRITE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(&path)
+            .map_err(|_| Untrusted::Io)?;
+        check_marker(&file, &path)?;
+        if Security::read(&file)?.others_may(READS, &readers, Aces::Effective)? {
+            return Err(Untrusted::Unsafe);
+        }
+        Ok(file)
+    };
+    Ok(crate::platform::mark_panics(open, valid))
+}
+
 /// Publishes a complete record only inside the original private logs directory.
 pub fn save_panic(
     logs: &Path,
@@ -84,7 +116,7 @@ pub fn save_panic(
 /// Opens the file at `path` for reading, refusing writers and deleters while it's open, and
 /// checks it like a held folder, and also against anyone untrusted appending. Its parent must be
 /// held.
-pub fn hold_file(path: &Path) -> Result<File, Untrusted> {
+pub(super) fn hold_file(path: &Path) -> Result<File, Untrusted> {
     open_checked(path, Kind::File, &Trusted::new()?)
 }
 

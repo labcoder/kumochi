@@ -1,0 +1,12 @@
+name: Windows installer (manual)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      destination: test

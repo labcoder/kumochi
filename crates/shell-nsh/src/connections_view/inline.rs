@@ -7,19 +7,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::key_submission::{FRAME_LEN, draft_region};
 use kumochi_protocol::message::{KeyCheckFailure, KeyCheckOutcome, KeyRejection, KeyView};
-use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row, Status};
+use kumochi_shell_core::connections::{
+    Action, ActionKind, Provider, Row, Status, Taken, Ticket as CheckTicket,
+};
 use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
 use kumochi_shell_core::platform::clipboard::{
-    KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES, key_paste_admitted,
+    ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES, entry_line,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal,
-    Stored, Styled, blocking, cleanup, computed, dynamic, effect, element_ref, px,
-    run_on_main_thread, signal, spawn, stored, timer, timer_until, view, when,
+    Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement,
+    SharedString, Signal, Stored, Styled, blocking, cleanup, computed, dynamic, effect,
+    element_ref, px, run_on_main_thread, signal, spawn, stored, text, timer, timer_until,
+    untracked, view, when,
 };
 use nsh_core::sensitive::{self, SensitiveState, SensitiveText, Ticket, Took};
 use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
@@ -27,7 +29,7 @@ use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
 use super::{Mode, actions};
 use crate::platform::shell::before;
 use crate::platform::shell::connections::{
-    Admission, Inline, Input, KeyBinding, Projection, Visit,
+    Admission, Inline, Input, KeyAccess, KeyBinding, Loan, Projection, Visit,
 };
 use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
@@ -39,74 +41,68 @@ use crate::words::catalog;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-struct Draft(Vec<u8>);
-
-impl AsMut<[u8]> for Draft {
-    fn as_mut(&mut self) -> &mut [u8] {
-        draft_region(self.0.as_mut_slice().try_into().expect("fixed frame"))
-    }
-}
-
-impl Drop for Draft {
-    fn drop(&mut self) {
-        sensitive::wipe(&mut self.0);
-    }
-}
-
-impl std::fmt::Debug for Draft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Draft(***)")
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Editor {
+    send: Stored<Rc<dyn Fn(Input)>>,
     field: ElementRef,
     eye: ElementRef,
     button: ElementRef,
     observed: Signal<Option<SensitiveState>>,
     binding: Stored<Option<KeyBinding>>,
     presented: Stored<Arc<AtomicU64>>,
-    paste_request: Stored<Option<async_channel::Receiver<Paste<KeyClipboardRead>>>>,
+    paste_request: Stored<Option<async_channel::Receiver<Paste<Stamp>>>>,
     submissions: Stored<Option<async_channel::Receiver<Submission>>>,
     intent: Stored<Option<async_channel::Receiver<Eye>>>,
     pending: Stored<Option<Pending>>,
     ready: Signal<bool>,
     reading: Signal<bool>,
+    taking: Signal<bool>,
+    checking: Stored<Option<CheckTicket>>,
     busy: Memo<bool>,
-    checking: Stored<Option<u64>>,
     feedback: Feedback,
 }
 
 #[derive(Clone, Copy)]
 struct Feedback {
-    owner: Owner,
     retry: Signal<u64>,
-    error: Signal<Option<(u64, Text)>>,
+    error: Signal<Option<Text>>,
+    attempt: Stored<(u64, bool)>,
 }
 
 impl Feedback {
     fn new() -> Self {
         Self {
-            owner: Owner::current(),
             retry: signal(0),
             error: signal(None),
+            attempt: stored((0, true)),
         }
     }
 
-    fn flash(self, reason: Text) {
-        let error = Some((sensitive::next_epoch(), reason));
-        self.error.set(error);
-        self.owner.run(|| {
-            drop(spawn(async move {
-                timer(Duration::from_secs(10)).await;
-                if self.error.get_untracked() == error {
-                    self.error.set(None);
-                }
-            }));
+    fn outcome(self, attempt: Option<(u64, KeyCheckOutcome)>) {
+        use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
+        let Some((id, outcome)) = attempt else { return };
+        let (last, retired) = self.attempt.get();
+        if id < last || (id == last && retired) {
+            return;
+        }
+        let pending = matches!(
+            outcome,
+            ReadyToSubmit | Checked | Failed(KeyCheckFailure::Unknown)
+        );
+        self.attempt.replace((id, !pending));
+        self.error.set(match outcome {
+            Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
+            | Unverified
+            | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
+                Some(Text::AnthropicTryAgain)
+            }
+            Rejected(reason) => Some(rejection_reason(reason)),
+            _ => None,
         });
     }
 }
+
+type Stamp = Result<KeyClipboardRead, ClipboardRefusal>;
 
 struct Paste<T> {
     epoch: u64,
@@ -287,8 +283,9 @@ impl Request {
 }
 
 impl Editor {
-    fn new(busy: Memo<bool>, feedback: Feedback) -> Self {
+    fn new(busy: Memo<bool>, feedback: Feedback, send: impl Fn(Input) + 'static) -> Self {
         Self {
+            send: stored(Rc::new(send)),
             field: element_ref(),
             eye: element_ref(),
             button: element_ref(),
@@ -301,19 +298,14 @@ impl Editor {
             pending: stored(None),
             ready: signal(false),
             reading: signal(false),
-            busy,
+            taking: signal(false),
             checking: stored(None),
+            busy,
             feedback,
         }
     }
 
-    fn bind(
-        self,
-        visit: Visit,
-        generation: Admission,
-        owner: Stored<Option<Arc<()>>>,
-        send: impl Fn(Input) + 'static,
-    ) {
+    fn bind(self, visit: Visit, generation: Admission, owner: Stored<Option<Arc<()>>>) {
         let life = Arc::new(());
         let mount = Arc::downgrade(&life);
         owner.replace(Some(life));
@@ -326,7 +318,6 @@ impl Editor {
         });
         initialize(self.observed, move |after| {
             if !sensitive::supported()
-                || !key_paste_admitted()
                 || !visit.live()
                 || mount.strong_count() == 0
                 || generation.0.strong_count() == 0
@@ -334,7 +325,7 @@ impl Editor {
                 return;
             }
             let (answer, receive) = async_channel::bounded(1);
-            send(Input::BindKey(
+            self.send.get()(Input::BindKey(
                 visit.clone(),
                 generation.clone(),
                 Weak::clone(&mount),
@@ -388,7 +379,9 @@ impl Editor {
                             move |ticket| accept.submit(ticket),
                         ),
                         move |epoch, lease| {
-                            gestures.capture(epoch, lease, || KeyClipboardRead::capture().ok())
+                            gestures.capture(epoch, lease, || {
+                                Some(KeyClipboardRead::capture_for_entry())
+                            })
                         },
                         move |state| press.eye(state),
                     )
@@ -421,14 +414,14 @@ impl Editor {
             self.pending.replace(None);
         }
         if state.filled || replaced {
-            self.checking.replace(None);
+            self.feedback.attempt.with(|(_, retired)| *retired = true);
             self.feedback.error.set(None);
         }
         if replaced && !state.filled {
             self.ready.set(false);
             if self.binding.get().is_none_or(|b| b.live()) {
                 if old.is_some_and(|s| s.filled) {
-                    self.feedback.flash(Text::AnthropicTryAgain);
+                    self.feedback.error.set(Some(Text::AnthropicTryAgain));
                 }
                 self.feedback.retry.set(state.visit);
             }
@@ -520,21 +513,32 @@ impl Editor {
             return;
         };
         let read = request.clone();
-        let work = blocking(move || {
-            let mut text = stamp.read(read.deadline, || read.live()).ok()?;
-            let text = SensitiveText::new(std::mem::take(&mut *text));
-            valid_paste(text.as_str()).then_some(text)
-        });
+        let work =
+            blocking(move || paste_line(stamp.and_then(|s| s.read(read.deadline, || read.live()))));
         drop(spawn(async move {
-            let text = before(pin!(work), timer_until(request.deadline)).await;
-            let Some(Ok(Some(text))) = text.filter(|_| request.live()) else {
-                self.finish(&request, None);
-                return;
+            let result = match before(pin!(work), timer_until(request.deadline)).await {
+                Some(Ok(Ok(text))) if request.live() => {
+                    let fill = request.guarded().fill(text, request.deadline);
+                    match before(pin!(fill), timer_until(request.deadline)).await {
+                        Some(Ok(Ok(state))) => Ok(state),
+                        Some(Ok(Err(sensitive::Refused::TooLong))) => {
+                            Err(Text::AnthropicClipboardTooLong)
+                        }
+                        _ => Err(Text::AnthropicClipboardInvalid),
+                    }
+                }
+                Some(Ok(Err(reason))) => Err(reason),
+                _ => Err(Text::AnthropicClipboardInvalid),
             };
-            let reply = request
-                .reply(request.guarded().fill(text, request.deadline))
-                .await;
-            self.finish(&request, reply);
+            if self.finish(&request, result.ok())
+                && request
+                    .lease
+                    .as_ref()
+                    .is_none_or(|lease| lease.strong_count() != 0)
+                && let Err(reason) = result
+            {
+                self.feedback.error.set(Some(reason));
+            }
         }));
     }
 
@@ -558,34 +562,10 @@ impl Editor {
                 }
             }));
         }
-        self.feedback.flash(reason);
-        true
-    }
-
-    fn outcome(self, attempt: Option<(u64, KeyCheckOutcome)>) {
-        use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
-        match attempt {
-            Some((id, ReadyToSubmit | Checked)) => {
-                self.feedback.error.set(None);
-                self.checking.replace(Some(id));
-            }
-            Some((id, outcome)) if self.checking.get() == Some(id) => {
-                self.checking.replace(None);
-                match outcome {
-                    Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
-                    | Unverified
-                    | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
-                        self.feedback.flash(Text::AnthropicTryAgain);
-                    }
-                    Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
-                    _ => {}
-                }
-            }
-            None => {
-                self.checking.replace(None);
-            }
-            _ => {}
+        if !self.checking.get().is_some_and(|t| t.live()) {
+            self.feedback.error.set(Some(reason));
         }
+        true
     }
 
     fn accept_submit(self) -> Option<Request> {
@@ -602,42 +582,94 @@ impl Editor {
         let Some(request) = self.accept_submit() else {
             return;
         };
+        self.feedback.error.set(None);
+        self.checking.replace(None);
+        self.taking.set(true);
+        let (reply, receive) = async_channel::bounded(1);
+        let send = self.send.get();
+        send(Input::LendKey(request.binding.clone(), reply));
         drop(spawn(async move {
-            let take = request.guarded().take_into(Draft(vec![0; FRAME_LEN]));
-            let result = before(pin!(take), timer_until(request.deadline))
-                .await
-                .and_then(Result::ok)
-                .and_then(|(_, result)| result.ok());
-            let reason = match result {
-                Some((Took::TooLong, _)) => rejection_reason(KeyRejection::Format),
-                _ => Text::AnthropicTryAgain,
+            let Some(Ok(Loan {
+                ticket,
+                frame,
+                answer,
+            })) = before(pin!(receive.recv()), timer_until(request.deadline)).await
+            else {
+                self.taking.set(false);
+                self.refused(&request, None, Text::AnthropicTryAgain);
+                return;
             };
-            self.refused(&request, result.map(|(_, state)| state), reason);
+            self.checking.replace(Some(ticket.clone()));
+            let guard = request.clone();
+            let take = sensitive::guarded(request.ticket, move || guard.live() && ticket.live())
+                .take_into(frame);
+            let result = before(pin!(take), timer_until(request.deadline)).await;
+            let (taken, state) = match result {
+                Some(Ok((frame, Ok((Took::Draft { len }, state))))) => {
+                    (Taken::Draft(frame, len), Some(state))
+                }
+                Some(Ok((frame, Ok((Took::TooLong, state))))) => {
+                    (Taken::TooLong(frame), Some(state))
+                }
+                Some(Ok((frame, Err(_)))) => (Taken::Refused(frame), None),
+                _ => (Taken::Lost, None),
+            };
+            let current = match state {
+                Some(_) => self.finish(&request, state),
+                None if self.checking.get().is_some_and(|t| !t.live()) => {
+                    self.finish(&request, None)
+                }
+                None => self.refused(&request, None, Text::AnthropicTryAgain),
+            };
+            if current {
+                self.taking.set(false);
+            }
+            if answer.try_send(current.then_some(taken)).is_ok() {
+                send(Input::KeyReturned);
+            }
         }));
     }
 }
 
-fn valid_paste(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= MAX_KEY_CLIPBOARD_BYTES
-        && !text.contains(['\0', '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+fn paste_line(read: KeyClipboardResult) -> Result<SensitiveText, Text> {
+    let mut text = read.and_then(entry_line).map_err(|failure| match failure {
+        ClipboardRefusal::TooLong => Text::AnthropicClipboardTooLong,
+        _ => Text::AnthropicClipboardInvalid,
+    })?;
+    Ok(SensitiveText::new(std::mem::take(&mut *text)))
 }
 
 #[cfg(test)]
 #[test]
 fn paste_is_one_whole_bounded_line_before_the_native_splice() {
-    assert!(valid_paste(&"é".repeat(1024)));
-    assert!(!valid_paste(&format!("{}a", "é".repeat(1024))));
+    let paste = |s: &str| paste_line(Ok(s.to_owned().into()));
+    for ending in ["\r\n", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+        assert_eq!(paste(&format!("key{ending}")).unwrap().as_str(), "key");
+    }
+    assert!(paste(&"é".repeat(1024)).is_ok());
+    assert_eq!(
+        paste(&format!("{}a", "é".repeat(1024))).err(),
+        Some(Text::AnthropicClipboardTooLong)
+    );
+    assert_eq!(
+        paste_line(Err(ClipboardRefusal::TooLong)).err(),
+        Some(Text::AnthropicClipboardTooLong)
+    );
+    assert_eq!(
+        paste_line(Err(ClipboardRefusal::Invalid)).err(),
+        Some(Text::AnthropicClipboardInvalid)
+    );
     for invalid in [
         "",
         "\0",
         "a\rb",
         "a\nb",
-        "a\u{85}",
+        "a\u{85}b",
+        "\r\n",
         "\u{2028}a",
         "a\u{2029}b",
     ] {
-        assert!(!valid_paste(invalid));
+        assert_eq!(paste(invalid).err(), Some(Text::AnthropicClipboardInvalid));
     }
 }
 
@@ -652,6 +684,24 @@ pub(super) fn row(
 ) -> impl IntoElement {
     let strings = catalog();
     let (owner, exposed) = mount;
+    let feedback = Feedback::new();
+    let inline = computed(move || projection.with(|p| p.inline));
+    let status = computed(move || inline.get().map(indication));
+    effect(move || {
+        if let (Some(key), Some(status)) = (inline.get(), status.get()) {
+            if !status.disabled || !matches!(key.attempt, Some((_, KeyCheckOutcome::Unverified))) {
+                feedback.outcome(key.attempt);
+            }
+            if status.disabled && status.note.is_some()
+                || matches!(
+                    key.failure,
+                    Some(PasteFailure::Offline | PasteFailure::RemovalChanged)
+                )
+            {
+                feedback.error.set(None);
+            }
+        }
+    });
     let admission = computed(move || projection.with(|p| p.admission.clone()));
     let offered = move || {
         let (mut offered, recovery) =
@@ -683,14 +733,13 @@ pub(super) fn row(
                 let visit = visit.clone();
                 let send = send.clone();
                 dynamic(move || {
-                    let feedback = Feedback::new();
                     let session = admission.get();
                     let visit = visit.clone();
                     let send = send.clone();
                     dynamic(move || {
                         feedback.retry.get();
                         entry(
-                            projection,
+                            status,
                             feedback,
                             visit.clone(),
                             session.clone(),
@@ -707,9 +756,10 @@ pub(super) fn row(
                     && projection
                         .with(|p| p.inline.is_some_and(|key| key.removal == Removal::Retry))
             },
-            || muted(catalog().get(Text::AccountRetryInSettings)),
+            || muted(catalog().get(Text::AnthropicDisconnectInSettings)),
         ))
         .child(actions(Provider::ClaudeKey, offered, press))
+        .child(announcement(inline, status, feedback))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -725,22 +775,28 @@ fn indication(key: Inline) -> Indication {
     let outcome = key.attempt.map(|(_, outcome)| outcome);
     let pending = match key.removal {
         Removal::Waiting => Some(Text::AnthropicRemoving),
-        Removal::Retry => Some(Text::AnthropicRemovePending),
+        Removal::Retry => Some(Text::AnthropicDisconnectUnconfirmed),
         Removal::None => match outcome {
             Some(ReadyToSubmit | Checked) => Some(Text::AnthropicChecking),
             Some(Failed(KeyCheckFailure::Unknown)) => Some(Text::AnthropicCheckingSaved),
             Some(Committed(revision)) if key.revision != Some(revision) => {
                 Some(Text::AnthropicCheckingSaved)
             }
+            _ if key.access == KeyAccess::Checking => Some(Text::AnthropicChecking),
             _ => None,
         },
     };
-    let unavailable = outcome == Some(PairUnsupported) || key.view == KeyView::UnsupportedPlatform;
-    let dots =
-        pending.is_none() && matches!(key.revision, Some(1..)) && key.view != KeyView::Missing;
+    let unavailable = outcome == Some(PairUnsupported)
+        || key.view == KeyView::UnsupportedPlatform
+        || key.access == KeyAccess::Unavailable;
+    let dots = pending.is_none()
+        && key.failure != Some(PasteFailure::Unconfirmed)
+        && matches!(key.revision, Some(1..))
+        && key.view != KeyView::Missing;
     let note = match key.failure {
         Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
         Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
+        Some(PasteFailure::Unconfirmed) => Some(Text::AnthropicUnconfirmed),
         _ => match key.view {
             _ if unavailable => Some(Text::AnthropicEntryUnavailable),
             KeyView::Checking => Some(Text::AnthropicChecking),
@@ -753,28 +809,56 @@ fn indication(key: Inline) -> Indication {
         dots,
         verified: dots && key.view == KeyView::Ready && !unavailable,
         note: pending.or(note),
-        disabled: pending.is_some() || unavailable || key.view == KeyView::Checking,
+        disabled: pending.is_some()
+            || unavailable
+            || key.access != KeyAccess::Editable
+            || key.view == KeyView::Checking,
     }
 }
 
+fn announcement(
+    inline: Memo<Option<Inline>>,
+    status: Memo<Option<Indication>>,
+    feedback: Feedback,
+) -> impl IntoElement {
+    let previous = stored(None::<Inline>);
+    let words = computed(move || {
+        let key = inline.get()?;
+        let old = previous.replace(Some(key));
+        let status = status.get()?;
+        let checked = old.is_some_and(|old| {
+            old.view == KeyView::Checking
+                || old.access == KeyAccess::Checking && key.revision > old.revision
+                || matches!(old.attempt, Some((_, KeyCheckOutcome::Checked)))
+                    && key.attempt.is_none()
+        });
+        feedback
+            .error
+            .get()
+            .or(status.note)
+            .or((status.verified && checked).then_some(Text::AnthropicVerified))
+    });
+    view().absolute().h(px(0.0)).overflow_hidden().child(
+        text(move || SharedString::from(words.get().map_or_default(|word| catalog().get(word))))
+            .accessibility_live_region(|| LiveRegion::Polite),
+    )
+}
+
 fn entry(
-    projection: Signal<Projection>,
+    status: Memo<Option<Indication>>,
     feedback: Feedback,
     visit: Visit,
     admission: Option<Admission>,
     owner: Stored<Option<Arc<()>>>,
     send: impl Fn(Input) + 'static,
 ) -> impl IntoElement {
-    let inline = computed(move || projection.with(|p| p.inline));
-    let status = computed(move || inline.get().map(indication));
     let editor = Editor::new(
         computed(move || status.get().is_none_or(|s| s.disabled)),
         feedback,
+        send,
     );
-    let attempt = computed(move || inline.get().and_then(|k| k.attempt));
-    effect(move || editor.outcome(attempt.get()));
     if let Some(admission) = admission {
-        editor.bind(visit, admission, owner, send);
+        editor.bind(visit, admission, owner);
     }
     let filled = move || editor.observed.get().is_some_and(|s| s.filled);
     let standing = move || !filled() && feedback.error.get().is_none();
@@ -785,29 +869,25 @@ fn entry(
         .key(sensitive::next_epoch().to_string())
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(controls)
-        .child(
+        .child(dynamic(move || {
+            if let Some(reason) = feedback.error.get() {
+                return muted(catalog().get(reason))
+                    .text_color(|| theme().destructive)
+                    .into_element();
+            }
+            let note = status.get().and_then(|s| s.note);
+            let checking = matches!(
+                note,
+                Some(Text::AnthropicChecking | Text::AnthropicCheckingSaved)
+            );
             view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(dynamic(move || {
-                    if let Some((_, reason)) = feedback.error.get() {
-                        return muted(catalog().get(reason))
-                            .text_color(|| theme().destructive)
-                            .into_element();
-                    }
-                    let note = status.get().and_then(|s| s.note);
-                    let checking = matches!(
-                        note,
-                        Some(Text::AnthropicChecking | Text::AnthropicCheckingSaved)
-                    );
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .children(checking.then(crate::ui::glyph::spinner))
-                        .children(note.map(|n| muted(catalog().get(n)).flex_shrink(1.0)))
-                        .into_element()
-                })),
-        )
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .children(checking.then(crate::ui::glyph::spinner))
+                .children(note.map(|n| muted(catalog().get(n)).flex_shrink(1.0)))
+                .into_element()
+        }))
 }
 
 #[cfg(test)]
@@ -833,13 +913,30 @@ fn controls(
         .sensitive()
         .label(strings.get(Text::AnthropicTitle))
         .element_ref(&editor.field)
-        .readonly(disabled)
+        .readonly(move || {
+            disabled() && !(editor.taking.get() && editor.checking.get().is_none_or(|t| t.live()))
+        })
         .max_length(u32::try_from(MAX_KEY_CLIPBOARD_BYTES).expect("key bound fits u32"))
         .paste_behavior(PasteBehavior::Request)
         .submit_behavior(SubmitBehavior::Submit)
         .placeholder(move || placeholder.get())
-        .optional_hint(move || (!filled()).then(|| placeholder.get().into()))
+        .optional_hint(move || {
+            (!filled()).then(|| {
+                if dots.get() {
+                    catalog().get(Text::AnthropicSaved).into()
+                } else {
+                    placeholder.get().into()
+                }
+            })
+        })
         .on_sensitive_change(move |state: &SensitiveState| editor.observe(*state))
+        .on_key_press(move |key: &str| {
+            if key == "Escape"
+                && let Some(ticket) = editor.checking.get().filter(CheckTicket::live)
+            {
+                editor.send.get()(Input::CancelKey(ticket));
+            }
+        })
         .on_paste_request(move || editor.paste())
         .on_submit(move |_: &str| editor.submit())
         .flex_1()
@@ -885,18 +982,49 @@ fn controls(
             move || verified.get(),
             || muted(catalog().get(Text::AnthropicVerified)),
         ))
-        .child(
-            view()
-                .focusable(false)
-                .style_with(move |s| if verified.get() { s.hidden() } else { s })
-                .child(
-                    action(
-                        catalog().get(Text::AnthropicSubmit),
-                        Kind::Primary,
-                        move || disabled() || !filled() || editor.reading.get(),
-                        move || editor.submit(),
-                    )
-                    .element_ref(&editor.button),
-                ),
-        )
+        .child(submit_button(editor, verified, move || {
+            disabled() || !filled() || editor.reading.get()
+        }))
+}
+
+fn submit_button(
+    editor: Editor,
+    verified: Memo<bool>,
+    unavailable: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let held = signal(false);
+    editor.button.on_focus_in(move || held.set(true));
+    editor.button.on_focus_out(move || held.set(false));
+    let dim = move || held.get() && unavailable();
+    let submit = action(
+        catalog().get(Text::AnthropicSubmit),
+        Kind::Primary,
+        move || !held.get() && unavailable(),
+        move || {
+            if !untracked(unavailable) {
+                editor.submit();
+            }
+        },
+    )
+    .opacity(move || if dim() { 0.5_f32 } else { 1.0 })
+    .accessibility_label(move || {
+        let name = catalog().get(Text::AnthropicSubmit);
+        let label = if dim() {
+            catalog().with_model(Text::LocalUnavailable, &name)
+        } else {
+            name
+        };
+        Some(label.into())
+    })
+    .element_ref(&editor.button);
+    view()
+        .focusable(false)
+        .style_with(move |s| {
+            if verified.get() && !held.get() {
+                s.hidden()
+            } else {
+                s
+            }
+        })
+        .child(submit)
 }

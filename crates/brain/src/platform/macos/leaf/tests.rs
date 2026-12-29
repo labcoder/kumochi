@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::super::parent::ParentWatch;
+use super::super::speech_package::tests::package;
 use super::channel::{Nonce, grant};
 use super::{AuditToken, Channel, LeafRole, Refusal, Seat, exchange, io};
 use super::{Unconfirmed, Verdict, end, end_on_verdict};
@@ -31,7 +32,7 @@ fn token(pid: u32, version: u32) -> AuditToken {
 }
 
 fn transcript(
-    parent: u32,
+    (parent, role): (u32, LeafRole),
     reply: &[u8],
     peer: impl FnMut(&UnixStream) -> io::Result<AuditToken>,
     verify: impl FnOnce(&AuditToken) -> bool,
@@ -41,12 +42,16 @@ fn transcript(
     brain.set_read_timeout(Some(BOUND)).unwrap();
     brain.write_all(reply).unwrap();
     brain.shutdown(Shutdown::Write).unwrap();
+    let scratch = crate::scratch::dir("leaf-transcript");
     let seat = exchange(
         Channel::new(leaf, Instant::now() + BOUND),
-        parent,
-        ROLE,
+        (parent, role),
         NONCE,
         peer,
+        || {
+            assert_eq!(role, LeafRole::Speech);
+            Ok(package(&scratch, "Test.app"))
+        },
         verify,
         terminal,
     );
@@ -67,7 +72,7 @@ pub(in crate::platform::macos) fn refusal_after_parent_event(
 ) -> Box<dyn FnOnce()> {
     let pid = decision.pid();
     let (result, out) = transcript(
-        pid,
+        (pid, ROLE),
         &grant(NONCE, ROLE, LAUNCH),
         |_| Ok(token(pid, 1)),
         |_| {
@@ -84,6 +89,27 @@ pub(in crate::platform::macos) fn refusal_after_parent_event(
 }
 
 #[test]
+fn speech_admission_refuses_an_unbundled_image_before_the_parent_code_check() {
+    let (leaf, mut brain) = UnixStream::pair().unwrap();
+    brain.set_read_timeout(Some(BOUND)).unwrap();
+    brain.write_all(&grant(NONCE, ROLE, LAUNCH)).unwrap();
+    brain.shutdown(Shutdown::Write).unwrap();
+    let result = exchange(
+        Channel::new(leaf, Instant::now() + BOUND),
+        (PARENT, ROLE),
+        NONCE,
+        |_| Ok(token(PARENT, 1)),
+        std::env::current_exe,
+        |_| panic!("asked macOS about the parent before checking the package"),
+        || Ok(false),
+    );
+    assert_eq!(result, Err(Refusal::Unverified));
+    let mut out = Vec::new();
+    brain.read_to_end(&mut out).unwrap();
+    only_hello(&out);
+}
+
+#[test]
 fn wrong_or_unreadable_peer_never_reaches_code_validation() {
     for who in [
         Ok(token(PARENT + 1, 1)),
@@ -91,7 +117,7 @@ fn wrong_or_unreadable_peer_never_reaches_code_validation() {
     ] {
         let mut who = Some(who);
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, ROLE),
             &grant(NONCE, ROLE, LAUNCH),
             |_| who.take().expect("refused after the first observation"),
             |_| panic!("an unverified peer reaches the code check"),
@@ -110,9 +136,9 @@ fn code_nonce_role_build_and_record_shape_must_all_agree() {
     wrong[1][17] = 2; // another role
     wrong[2][26] ^= 1; // another build
     wrong[3][0] = 1; // a Hello isn't an Admit
-    let rejects = |reply: &[u8], signed| {
+    let rejects = |role, reply: &[u8], signed| {
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, role),
             reply,
             |_| Ok(token(PARENT, 1)),
             |_| signed,
@@ -121,12 +147,14 @@ fn code_nonce_role_build_and_record_shape_must_all_agree() {
         assert_eq!(seat, Err(Refusal::Unverified));
         only_hello(&out);
     };
-    rejects(&record, false);
-    for record in wrong {
-        rejects(&record, true);
+    for role in [LeafRole::Speech, LeafRole::Screen] {
+        rejects(role, &grant(NONCE, role, LAUNCH), false);
     }
-    rejects(&[], true);
-    rejects(&record[..record.len() - 1], true);
+    for record in wrong {
+        rejects(ROLE, &record, true);
+    }
+    rejects(ROLE, &[], true);
+    rejects(ROLE, &record[..record.len() - 1], true);
 }
 
 #[test]
@@ -144,7 +172,7 @@ fn the_last_look_requires_the_same_live_execution() {
     ] {
         let mut tokens = [Ok(token(PARENT, 1)), later].into_iter();
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, ROLE),
             &record,
             |_| tokens.next().unwrap(),
             |_| true,
@@ -164,10 +192,10 @@ fn a_partial_admit_cannot_refresh_the_absolute_deadline() {
     assert_eq!(
         exchange(
             Channel::new(leaf, by),
-            PARENT,
-            ROLE,
+            (PARENT, ROLE),
             NONCE,
             |_| panic!("partial record"),
+            || panic!("partial record"),
             |_| true,
             || Ok(false)
         ),
@@ -183,14 +211,15 @@ fn a_partial_admit_cannot_refresh_the_absolute_deadline() {
 fn a_healthy_exchange_returns_the_launch_and_acknowledges_the_brain() {
     let (leaf, brain) = UnixStream::pair().unwrap();
     let by = Instant::now() + BOUND;
+    let scratch = crate::scratch::dir("leaf-exchange");
     let launcher = thread::spawn(move || Channel::new(brain, by).admit(ROLE, LAUNCH));
     assert_eq!(
         exchange(
             Channel::new(leaf, by),
-            PARENT,
-            ROLE,
+            (PARENT, ROLE),
             NONCE,
             |_| Ok(token(PARENT, 1)),
+            || Ok(package(&scratch, "Test.app")),
             |_| true,
             || Ok(false)
         ),

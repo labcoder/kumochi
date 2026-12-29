@@ -1,13 +1,13 @@
-//! The image waiting to go with a conversation's next typed message: which conversation, connection,
-//! account and model it was attached for, and what each change to those does to it. Plain state,
+//! The images waiting to go with a conversation's next typed message: which conversation, connection,
+//! account and model they were attached for, and what each change to those does to them. Plain state,
 //! no I/O; the pump keeps one beside `Custody`. How it works: `docs/development/custody.md`,
-//! "An attached image".
+//! "Attached images".
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::ATTACH_IMAGES;
-use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
+use kumochi_protocol::message::{ConnectionKind, MAX_IMAGES, SavedChoice, ScreenRecipient};
 
 use super::{Attachment, Fit, Refusal, SealCancel, SealError, Unread};
 use crate::connections::Connections;
@@ -17,8 +17,9 @@ use crate::runs::{Choice, Runs};
 use crate::settings::Settings;
 use crate::strings::Text;
 
-/// One attached image, never reused: a press or a result that names another one does nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One attached image, or one state of a conversation's set, never reused: a press or a result that
+/// names another one does nothing. A newer one is greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AttachId(u64);
 
 /// Which model the shown conversation's next message goes to.
@@ -92,7 +93,7 @@ pub struct Context {
     pub to: Recipient,
 }
 
-/// What the image was attached for.
+/// What a conversation's images were attached for: one recipient for them all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bound {
     pair: u64,
@@ -189,29 +190,33 @@ impl fmt::Debug for FileLabel {
     }
 }
 
-/// Why an attached image is gone. Its words wait until the user chooses.
+/// Why a conversation's images are gone. Their words wait until the user chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removed {
     /// The conversation's model or an account changed.
     Changed,
     Reconnected,
-    /// Its words came back from a send that took it.
+    /// Their words came back from a send that took them.
     CameBack,
 }
 
-/// Why a conversation has no image though the user attached one.
+/// Why an image the user attached isn't there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
     /// The file window couldn't open.
     Window,
     Refused(SealError),
-    /// The images other conversations hold leave no room for it.
+    /// The images already held leave no room for it.
     Full,
-    Removed(Removed),
+    /// All of the conversation's, however many there were.
+    Removed {
+        why: Removed,
+        several: bool,
+    },
 }
 
 impl Blocked {
-    /// The line the box shows until the user chooses another image or goes on without one.
+    /// The line the box shows until the user chooses another image or goes on without it.
     pub const fn text(self) -> Text {
         match self {
             Self::Refused(SealError::Refused(Refusal::InputTooLarge)) => Text::AttachTooLarge,
@@ -233,12 +238,17 @@ impl Blocked {
                 | SealError::Lost
                 | SealError::TimedOut
                 | SealError::Cancelled
-                | SealError::Unreadable(Unread::Changed | Unread::Failed)
+                | SealError::Unreadable(Unread::Linked | Unread::Changed | Unread::Failed)
                 | SealError::Refused(Refusal::Encode | Refusal::OutputTooLarge),
             ) => Text::AttachFailed,
-            Self::Removed(Removed::Changed) => Text::AttachRemovedChanged,
-            Self::Removed(Removed::Reconnected) => Text::AttachRemovedReconnected,
-            Self::Removed(Removed::CameBack) => Text::AttachRemovedCameBack,
+            Self::Removed { why, several } => match (why, several) {
+                (Removed::Changed, false) => Text::AttachRemovedChanged,
+                (Removed::Changed, true) => Text::AttachSeveralRemovedChanged,
+                (Removed::Reconnected, false) => Text::AttachRemovedReconnected,
+                (Removed::Reconnected, true) => Text::AttachSeveralRemovedReconnected,
+                (Removed::CameBack, false) => Text::AttachRemovedCameBack,
+                (Removed::CameBack, true) => Text::AttachSeveralRemovedCameBack,
+            },
         }
     }
 }
@@ -260,25 +270,38 @@ impl fmt::Debug for Sealing {
 
 #[derive(Debug)]
 enum State {
-    Preparing {
-        bound: Bound,
-        name: FileLabel,
-        _sealing: Sealing,
-    },
-    Ready {
-        bound: Bound,
-        name: FileLabel,
-        image: Attachment,
-    },
+    Preparing(#[expect(dead_code, reason = "dropping it cancels the seal")] Sealing),
+    Ready(Attachment),
     /// No bytes: only the user clears it.
-    Blocked(Blocked),
+    Failed(Blocked),
+}
+
+#[derive(Debug)]
+struct Image {
+    id: AttachId,
+    name: FileLabel,
+    state: State,
+}
+
+#[derive(Debug)]
+enum Set {
+    /// In the order they were added, at least one.
+    Images {
+        bound: Bound,
+        images: Vec<Image>,
+        /// How many of the files last chosen were added, when not all fitted.
+        cut: Option<usize>,
+    },
+    /// They're gone, and only the user clears the line that says so.
+    Gone { why: Removed, several: bool },
 }
 
 #[derive(Debug)]
 struct Held {
     slot: SlotKey,
-    id: AttachId,
-    state: State,
+    /// Changes as images come and go, and names the line that they're gone.
+    stamp: AttachId,
+    set: Set,
 }
 
 /// The open file window, and the conversation it was opened for while that still exists.
@@ -286,6 +309,8 @@ struct Held {
 struct Picking {
     id: AttachId,
     slot: Option<SlotKey>,
+    /// The failed image its file replaces, if that is still there.
+    over: Option<AttachId>,
     bound: Bound,
     /// Why no file it gives may be read. Kept once seen, though what changed may change back.
     gone: Option<Removed>,
@@ -296,11 +321,13 @@ struct Picking {
 pub enum Picked<'a> {
     Cancelled,
     Failed,
-    File(&'a Path),
+    /// In the order the system gave them.
+    Files(&'a [PathBuf]),
 }
 
 /// How to seal a picked file, cancelled once its image is removed, replaced or no longer backed.
 pub struct SealAsk {
+    pub id: AttachId,
     pub fit: Fit,
     pub cancel: SealCancel,
 }
@@ -312,10 +339,14 @@ pub enum NoPick {
     /// One is still being prepared, here or in another conversation: a worker may take 512 MiB, so
     /// the app runs one at a time.
     Preparing,
+    /// A screenshot could still capture the file window.
+    Capturing,
     /// Its model isn't known yet, or not whether it takes an image.
     ModelUnknown,
     NoModel,
     TextOnly,
+    /// The conversation has [`MAX_IMAGES`].
+    Full,
     /// The next message includes the screen, and one carries at most one picture.
     Screen,
 }
@@ -329,36 +360,37 @@ pub enum Press {
     Kept(Text),
 }
 
-/// A chip as the view draws it.
+/// One image as the view draws it, or why it or all of them are gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown<'a> {
-    Preparing,
+    Preparing(&'a FileLabel),
     Ready(&'a FileLabel),
-    Blocked(Blocked),
+    Blocked(Blocked, Option<&'a FileLabel>),
 }
 
 /// The most bytes the ready images hold together: 24 of the largest a seal gives.
 const HELD_CAP: usize = 48 * 1024 * 1024;
 
-/// Every conversation's attached image: at most one each, and [`HELD_CAP`] in all.
+/// Every conversation's attached images: at most [`MAX_IMAGES`] each, and [`HELD_CAP`] in all.
 #[derive(Debug, Default)]
 pub struct Attachments {
     held: Vec<Held>,
     picking: Option<Picking>,
     next: u64,
+    /// Whether the newest send took several: a pair has one attached send at a time.
+    sent_several: bool,
     #[cfg(any(test, feature = "test-support"))]
     on: Option<bool>,
 }
 
 impl Attachments {
-    /// Whether an image can be attached at all: the release's switch, where a sealing worker's
-    /// memory can be capped.
+    /// Whether this build offers attachments and admits a picture worker.
     pub fn offered(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(on) = self.on {
             return on;
         }
-        ATTACH_IMAGES && crate::platform::CAPS_WORKERS
+        ATTACH_IMAGES && crate::platform::picture_workers()
     }
 
     /// Switched on whatever the release and the system say.
@@ -383,20 +415,56 @@ impl Attachments {
     }
 
     /// Replaces what `slot` holds, whose bytes are wiped as they drop.
-    fn put(&mut self, slot: SlotKey, id: AttachId, state: State) {
+    fn put(&mut self, slot: SlotKey, stamp: AttachId, set: Set) {
         self.held.retain(|held| held.slot != slot);
-        self.held.push(Held { slot, id, state });
+        self.held.push(Held { slot, stamp, set });
     }
 
-    /// The chip `slot` shows, and the id its buttons carry.
-    pub fn shown(&self, slot: SlotKey) -> Option<(AttachId, Shown<'_>)> {
-        self.at(slot).map(|held| {
-            let shown = match &held.state {
-                State::Preparing { .. } => Shown::Preparing,
-                State::Ready { name, .. } => Shown::Ready(name),
-                State::Blocked(why) => Shown::Blocked(*why),
-            };
-            (held.id, shown)
+    /// What `slot` shows, in order, each with the id its buttons carry.
+    pub fn shown(&self, slot: SlotKey) -> Vec<(AttachId, Shown<'_>)> {
+        let Some(held) = self.at(slot) else {
+            return Vec::new();
+        };
+        match &held.set {
+            Set::Gone { why, several } => {
+                let (why, several) = (*why, *several);
+                vec![(
+                    held.stamp,
+                    Shown::Blocked(Blocked::Removed { why, several }, None),
+                )]
+            }
+            Set::Images { images, .. } => images
+                .iter()
+                .map(|image| {
+                    let shown = match &image.state {
+                        State::Preparing(_) => Shown::Preparing(&image.name),
+                        State::Ready(_) => Shown::Ready(&image.name),
+                        State::Failed(why) => Shown::Blocked(*why, Some(&image.name)),
+                    };
+                    (image.id, shown)
+                })
+                .collect(),
+        }
+    }
+
+    /// What `slot`'s images are now: another one once any came, went or was replaced.
+    pub fn stamp(&self, slot: SlotKey) -> Option<AttachId> {
+        self.at(slot).map(|held| held.stamp)
+    }
+
+    /// How many of the files last chosen for `slot` were added, when that was the most it could
+    /// hold and not all. None once any image came or went since.
+    pub fn cut(&self, slot: SlotKey) -> Option<usize> {
+        match self.at(slot)?.set {
+            Set::Images { cut, .. } => cut,
+            Set::Gone { .. } => None,
+        }
+    }
+
+    fn images(&self) -> impl Iterator<Item = &Image> {
+        self.held.iter().flat_map(|held| match &held.set {
+            Set::Images { images, .. } => images.as_slice(),
+            Set::Gone { .. } => &[],
         })
     }
 
@@ -405,119 +473,246 @@ impl Attachments {
         self.picking.is_some()
     }
 
-    /// The conversation whose chip is `id`.
-    pub fn slot_of(&self, id: AttachId) -> Option<SlotKey> {
-        (self.held.iter().find(|held| held.id == id)).map(|held| held.slot)
+    /// How many images the open file window can add: the failed one it replaces leaves its place.
+    pub fn room(&self) -> usize {
+        let Some(picking) = &self.picking else {
+            return 0;
+        };
+        match (picking.slot.and_then(|slot| self.at(slot))).map(|held| &held.set) {
+            Some(Set::Images { images, .. }) => {
+                let stay = images.iter().filter(|image| Some(image.id) != picking.over);
+                MAX_IMAGES - stay.count()
+            }
+            Some(Set::Gone { .. }) | None => MAX_IMAGES,
+        }
     }
 
-    /// Whether an image could be picked for the shown conversation now, and why not.
+    /// The conversation whose set the file window `id` last changed.
+    pub fn slot_of(&self, id: AttachId) -> Option<SlotKey> {
+        (self.held.iter().find(|held| held.stamp == id)).map(|held| held.slot)
+    }
+
+    /// Whether an image could be picked for the shown conversation now, and why not. A failed one
+    /// leaves its place to the next.
     pub fn pickable(&self, now: &Context) -> Result<(), NoPick> {
         if now.pair.is_none() {
             return Err(NoPick::Offline);
         }
-        if (self.held.iter()).any(|held| matches!(held.state, State::Preparing { .. })) {
+        if (self.images()).any(|image| matches!(image.state, State::Preparing(_))) {
             return Err(NoPick::Preparing);
         }
         match now.to {
-            Recipient::Unknown => Err(NoPick::ModelUnknown),
-            Recipient::Missing => Err(NoPick::NoModel),
-            Recipient::TextOnly => Err(NoPick::TextOnly),
-            Recipient::Known(_) => Ok(()),
+            Recipient::Unknown => return Err(NoPick::ModelUnknown),
+            Recipient::Missing => return Err(NoPick::NoModel),
+            Recipient::TextOnly => return Err(NoPick::TextOnly),
+            Recipient::Known(_) => {}
+        }
+        match now
+            .shown
+            .and_then(|slot| self.at(slot))
+            .map(|held| &held.set)
+        {
+            Some(Set::Images { images, .. })
+                if images.len() >= MAX_IMAGES
+                    && !(images.iter()).any(|image| matches!(image.state, State::Failed(_))) =>
+            {
+                Err(NoPick::Full)
+            }
+            _ => Ok(()),
         }
     }
 
-    /// Opens a file window for `slot`, pressed while its chip was `over`. None while another is
-    /// open, for a chip that has changed since, or while no known model would get the image.
+    /// Opens a file window for `slot`: to add images, or to replace the failed one or the line
+    /// `over`. None while another is open, when `over` has changed since, or while no known model
+    /// would get the image.
     pub fn pick(
         &mut self,
         slot: SlotKey,
         over: Option<AttachId>,
         now: &Context,
     ) -> Option<AttachId> {
-        if self.picking.is_some()
-            || now.shown != Some(slot)
-            || self.at(slot).map(|held| held.id) != over
-            || self.pickable(now).is_err()
-        {
+        if self.picking.is_some() || now.shown != Some(slot) || self.pickable(now).is_err() {
             return None;
         }
-        let bound = Bound::new(now)?;
+        let mut bound = Bound::new(now)?;
+        match self.at(slot).map(|held| (held.stamp, &held.set)) {
+            Some((
+                _,
+                Set::Images {
+                    bound: theirs,
+                    images,
+                    ..
+                },
+            )) => {
+                let failed = |id| {
+                    (images.iter())
+                        .any(|image| image.id == id && matches!(image.state, State::Failed(_)))
+                };
+                if theirs.stands(slot, now) != Stands::Yes
+                    || over.map_or(images.len() >= MAX_IMAGES, |id| !failed(id))
+                {
+                    return None;
+                }
+                // One recipient for them all.
+                bound = theirs.clone();
+            }
+            Some((stamp, Set::Gone { .. })) if over == Some(stamp) => {}
+            None if over.is_none() => {}
+            _ => return None,
+        }
         let id = self.mint();
         self.picking = Some(Picking {
             id,
             slot: Some(slot),
+            over,
             bound,
             gone: None,
         });
         Some(id)
     }
 
-    /// The file window `id` answered. A file replaces the chip and is to be sealed as
-    /// returned; one picked for a connection, account or model that changed meanwhile isn't read.
-    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<SealAsk> {
-        let picking = self.picking.take_if(|picking| picking.id == id)?;
-        let slot = picking.slot?;
+    /// The file window `id` answered. Its files join the conversation's images as far as there is
+    /// room, the first in the failed one's place, and are to be sealed as returned, in order and one
+    /// at a time. Files picked for a connection, account or model that changed meanwhile aren't read.
+    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Vec<SealAsk> {
+        let room = self.room();
+        let Some(picking) = self.picking.take_if(|picking| picking.id == id) else {
+            return Vec::new();
+        };
+        let Some(slot) = picking.slot else {
+            return Vec::new();
+        };
         let bound = picking.bound;
         let stands = picking
             .gone
             .map_or_else(|| bound.stands(slot, now), Stands::No);
-        let (state, ask) = match picked {
-            Picked::Cancelled => return None,
-            Picked::Failed => (State::Blocked(Blocked::Window), None),
-            Picked::File(path) => match stands {
-                Stands::No(why) => (State::Blocked(Blocked::Removed(why)), None),
-                Stands::Yes | Stands::Unsure => {
-                    let (fit, cancel) = (bound.fit(), SealCancel::new());
-                    let preparing = State::Preparing {
-                        bound,
-                        name: FileLabel::of(path),
-                        _sealing: Sealing(cancel.clone()),
+        let fit = bound.fit();
+        let mut asks = Vec::new();
+        let cut = matches!(picked, Picked::Files(files) if files.len() > room).then_some(room);
+        let added: Vec<Image> = match picked {
+            Picked::Cancelled | Picked::Files([]) => return asks,
+            Picked::Failed => {
+                let state = State::Failed(Blocked::Window);
+                let name = FileLabel(String::new());
+                vec![Image { id, name, state }]
+            }
+            Picked::Files(files) => match stands {
+                Stands::No(why) => {
+                    let several = match self.at(slot).map(|held| &held.set) {
+                        Some(Set::Gone { several, .. }) => *several,
+                        held => held.is_some(),
                     };
-                    (preparing, Some(SealAsk { fit, cancel }))
+                    self.put(slot, id, Set::Gone { why, several });
+                    return asks;
+                }
+                Stands::Yes | Stands::Unsure => {
+                    (files.iter().take(room).enumerate())
+                        .map(|(at, path)| {
+                            // The first is the window's own, whose id the set takes too.
+                            let id = if at == 0 { id } else { self.mint() };
+                            let cancel = SealCancel::new();
+                            let state = State::Preparing(Sealing(cancel.clone()));
+                            let name = FileLabel::of(path);
+                            asks.push(SealAsk { id, fit, cancel });
+                            Image { id, name, state }
+                        })
+                        .collect()
                 }
             },
         };
-        self.put(slot, id, state);
-        ask
+        match self.held.iter_mut().find(|held| held.slot == slot) {
+            Some(Held {
+                stamp,
+                set:
+                    Set::Images {
+                        images,
+                        cut: before,
+                        ..
+                    },
+                ..
+            }) => {
+                (*stamp, *before) = (id, cut);
+                let mut added = added.into_iter();
+                if let Some(failed) = (images.iter_mut()).find(|held| Some(held.id) == picking.over)
+                    && let Some(first) = added.next()
+                {
+                    *failed = first;
+                }
+                images.extend(added);
+            }
+            _ => self.put(
+                slot,
+                id,
+                Set::Images {
+                    bound,
+                    images: added,
+                    cut,
+                },
+            ),
+        }
+        asks
     }
 
     /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is
-    /// one past [`HELD_CAP`], which never costs a conversation the image it holds.
+    /// one past [`HELD_CAP`], which never costs a conversation the images it holds.
     pub fn sealed(&mut self, id: AttachId, result: Result<Attachment, SealError>) {
-        let held_bytes: usize = (self.held.iter())
-            .filter_map(|held| match &held.state {
-                State::Ready { image, .. } => Some(image.jpeg().len()),
-                State::Preparing { .. } | State::Blocked(_) => None,
+        let held_bytes: usize = (self.images())
+            .filter_map(|image| match &image.state {
+                State::Ready(image) => Some(image.jpeg().len()),
+                State::Preparing(_) | State::Failed(_) => None,
             })
             .sum();
-        let Some(held) = self.held.iter_mut().find(|held| held.id == id) else {
-            return;
-        };
-        if let State::Preparing { bound, name, .. } = &held.state {
-            held.state = match result {
-                Ok(image) if held_bytes + image.jpeg().len() > HELD_CAP => {
-                    State::Blocked(Blocked::Full)
+        let image = (self.held.iter_mut())
+            .filter_map(|held| match &mut held.set {
+                Set::Images { images, .. } => Some(images),
+                Set::Gone { .. } => None,
+            })
+            .flatten()
+            .find(|image| image.id == id);
+        if let Some(image) = image
+            && matches!(image.state, State::Preparing(_))
+        {
+            image.state = match result {
+                Ok(sealed) if held_bytes + sealed.jpeg().len() > HELD_CAP => {
+                    State::Failed(Blocked::Full)
                 }
-                Ok(image) => State::Ready {
-                    bound: bound.clone(),
-                    name: name.clone(),
-                    image,
-                },
-                Err(why) => State::Blocked(Blocked::Refused(why)),
+                Ok(sealed) => State::Ready(sealed),
+                Err(why) => State::Failed(Blocked::Refused(why)),
             };
         }
     }
 
-    /// The chip's remove button or "Continue without it", pressed on `id`. False when `slot`'s chip
-    /// is another one now.
+    /// An image's remove button or "Continue without it", pressed on `id`: that image, or the line
+    /// that all are gone. False when `slot` doesn't show it now.
     pub fn remove(&mut self, slot: SlotKey, id: AttachId) -> bool {
-        let held = self.held.len();
-        self.held.retain(|held| (held.slot, held.id) != (slot, id));
-        self.held.len() != held
+        let stamp = self.mint();
+        let Some(at) = self.held.iter().position(|held| held.slot == slot) else {
+            return false;
+        };
+        let held = &mut self.held[at];
+        let (removed, empty) = match &mut held.set {
+            Set::Gone { .. } => (held.stamp == id, held.stamp == id),
+            Set::Images { images, cut, .. } => {
+                let before = images.len();
+                images.retain(|image| image.id != id);
+                let removed = images.len() < before;
+                if removed {
+                    *cut = None;
+                }
+                (removed, images.is_empty())
+            }
+        };
+        if removed {
+            held.stamp = stamp;
+        }
+        if empty {
+            self.held.remove(at);
+        }
+        removed
     }
 
     /// What a press in `slot` is now. None goes while its file window is open: whether an image goes
-    /// with the words isn't decided yet.
+    /// with the words isn't decided yet. Images go all together or not at all.
     pub fn press(&self, slot: SlotKey, now: &Context) -> Press {
         if matches!(&self.picking, Some(picking) if picking.slot == Some(slot)) {
             return Press::Kept(Text::AttachPicking);
@@ -525,53 +720,75 @@ impl Attachments {
         let Some(held) = self.at(slot) else {
             return Press::Plain;
         };
-        match &held.state {
-            State::Preparing { .. } => Press::Kept(Text::AttachNotReady),
-            State::Ready { bound, .. } => match bound.stands(slot, now) {
-                Stands::Yes => Press::Attached,
-                Stands::Unsure => Press::Kept(Text::AttachNotReady),
-                Stands::No(_) => Press::Kept(Text::AttachChoose),
-            },
-            State::Blocked(_) => Press::Kept(Text::AttachChoose),
+        let Set::Images { bound, images, .. } = &held.set else {
+            return Press::Kept(Text::AttachChoose);
+        };
+        if (images.iter()).any(|image| matches!(image.state, State::Failed(_))) {
+            return Press::Kept(Text::AttachChoose);
+        }
+        if (images.iter()).any(|image| matches!(image.state, State::Preparing(_))) {
+            return Press::Kept(Text::AttachNotReady);
+        }
+        match bound.stands(slot, now) {
+            Stands::Yes => Press::Attached,
+            Stands::Unsure => Press::Kept(Text::AttachNotReady),
+            Stands::No(_) => Press::Kept(Text::AttachChoose),
         }
     }
 
-    /// Hands `slot`'s image and who it goes to to the `write` that carries it, only while it stands.
-    /// It leaves the conversation once `write` keeps it; one given back stays as it was.
+    /// Hands all of `slot`'s images and who they go to to the `write` that carries them, only while
+    /// they stand. They leave the conversation once `write` keeps them; given back, they stay as they
+    /// were.
     pub fn send<T, E>(
         &mut self,
         slot: SlotKey,
         now: &Context,
-        write: impl FnOnce(ScreenRecipient, Attachment) -> Result<T, (E, Attachment)>,
+        write: impl FnOnce(ScreenRecipient, Vec<Attachment>) -> Result<T, (E, Vec<Attachment>)>,
     ) -> Option<Result<T, E>> {
-        let at = self.held.iter().position(|held| {
-            held.slot == slot
-                && matches!(&held.state, State::Ready { bound, .. } if bound.stands(slot, now) == Stands::Yes)
-        })?;
-        let Held { id, state, .. } = self.held.swap_remove(at);
-        let State::Ready { bound, name, image } = state else {
-            unreachable!("only a ready image stands")
+        if self.press(slot, now) != Press::Attached {
+            return None;
+        }
+        let at = self.held.iter().position(|held| held.slot == slot)?;
+        let Held { stamp, set, .. } = self.held.swap_remove(at);
+        let Set::Images { bound, images, cut } = set else {
+            unreachable!("only ready images go")
         };
-        Some(write(bound.to.clone(), image).map_err(|(why, image)| {
-            self.put(slot, id, State::Ready { bound, name, image });
+        let (names, sealed): (Vec<_>, Vec<_>) = (images.into_iter())
+            .filter_map(|image| match image.state {
+                State::Ready(sealed) => Some(((image.id, image.name), sealed)),
+                State::Preparing(_) | State::Failed(_) => None,
+            })
+            .unzip();
+        let several = sealed.len() > 1;
+        let sent = write(bound.to.clone(), sealed).map_err(|(why, back)| {
+            let images = (names.into_iter().zip(back))
+                .map(|((id, name), sealed)| Image {
+                    id,
+                    name,
+                    state: State::Ready(sealed),
+                })
+                .collect();
+            let set = Set::Images { bound, images, cut };
+            self.held.push(Held { slot, stamp, set });
             why
-        }))
+        });
+        if sent.is_ok() {
+            self.sent_several = several;
+        }
+        Some(sent)
     }
 
-    /// A send that took `slot`'s image brought its words back without it. An image attached since
+    /// A send that took `slot`'s images brought its words back without them. One attached since
     /// stays.
     pub fn came_back(&mut self, slot: SlotKey) {
         if self.at(slot).is_none() {
-            let id = self.mint();
-            self.put(
-                slot,
-                id,
-                State::Blocked(Blocked::Removed(Removed::CameBack)),
-            );
+            let (why, several) = (Removed::CameBack, self.sent_several);
+            let stamp = self.mint();
+            self.put(slot, stamp, Set::Gone { why, several });
         }
     }
 
-    /// Custody rekeyed a draft: its image goes with it.
+    /// Custody rekeyed a draft: its images go with it.
     pub fn moved(&mut self, from: SlotKey, to: SlotKey) {
         for held in &mut self.held {
             if held.slot == from {
@@ -586,8 +803,8 @@ impl Attachments {
     }
 
     /// Once per settle: wipes what `now` no longer backs, spoils an open file window's pick likewise,
-    /// and forgets a conversation `lives` says is gone. Returns the conversations whose image it
-    /// wiped with a line.
+    /// and forgets a conversation `lives` says is gone. Returns the conversations whose images
+    /// it wiped with a line.
     pub fn settle(&mut self, now: &Context, lives: impl Fn(SlotKey) -> bool) -> Vec<SlotKey> {
         self.held.retain(|held| lives(held.slot));
         if let Some(picking) = &mut self.picking {
@@ -600,11 +817,14 @@ impl Attachments {
         }
         let mut wiped = Vec::new();
         for held in &mut self.held {
-            let (State::Preparing { bound, .. } | State::Ready { bound, .. }) = &held.state else {
+            let Set::Images { bound, images, .. } = &held.set else {
                 continue;
             };
             if let Stands::No(why) = bound.stands(held.slot, now) {
-                held.state = State::Blocked(Blocked::Removed(why));
+                let several = images.len() > 1;
+                self.next += 1;
+                held.stamp = AttachId(self.next);
+                held.set = Set::Gone { why, several };
                 wiped.push(held.slot);
             }
         }

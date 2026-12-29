@@ -144,6 +144,8 @@ struct Fake {
     /// Taken by the first capture that reaches it.
     completion: Option<Failure>,
     sampled: mpsc::Sender<thread::ThreadId>,
+    /// Whether each capture's job had ended by the time its gates let it through.
+    ended: mpsc::Sender<bool>,
     _local: Rc<()>,
 }
 /// A display the shell named that the fake doesn't find under the point.
@@ -159,6 +161,7 @@ impl Capturer for Fake {
         _: u32,
         _: u64,
         _: Deadline,
+        phase: &std::sync::Arc<crate::screen::capture::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if let Some(gate) = self.foreground.take() {
@@ -172,6 +175,8 @@ impl Capturer for Fake {
         if let Some(gate) = self.capture.take() {
             gate.wait();
         }
+        let live = phase.moves(crate::screen::capture::JobPhase::LIVE);
+        self.ended.send(!live).unwrap_or_default();
         if point == PhysicalPoint([-1, 1]) || display == GONE {
             return Err(Refusal::DisplayChanged.into());
         }
@@ -256,6 +261,7 @@ struct Rig {
     scrubbed: mpsc::Receiver<Vec<u8>>,
     masks: mpsc::Receiver<MaskSink>,
     sampled: mpsc::Receiver<thread::ThreadId>,
+    ended: mpsc::Receiver<bool>,
     clock: Arc<Mutex<Instant>>,
     /// Capturers the worker opened.
     opened: Arc<std::sync::atomic::AtomicUsize>,
@@ -291,6 +297,7 @@ impl Rig {
         let (audit, scrubbed) = mpsc::channel();
         let (report, masks) = mpsc::channel();
         let (sample, sampled) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
         let clock = Arc::new(Mutex::new(Instant::now()));
         let time = Arc::clone(&clock);
         let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -326,6 +333,7 @@ impl Rig {
                         audit: audit.clone(),
                         completion,
                         sampled: sample.clone(),
+                        ended: end.clone(),
                         _local: Rc::new(()),
                     }))
                 },
@@ -372,6 +380,7 @@ impl Rig {
             scrubbed,
             masks,
             sampled,
+            ended,
             clock,
             opened,
             done,
@@ -470,6 +479,7 @@ fn a_stamp_that_expires_inside_pong_beats_a_current_nonfatal_completion() {
                     audit: audit.clone(),
                     completion: Some(failure),
                     sampled: sampled.clone(),
+                    ended: mpsc::channel().0,
                     _local: Rc::new(()),
                 }))
             },
@@ -511,6 +521,9 @@ fn a_stamp_that_expires_inside_pong_beats_a_current_nonfatal_completion() {
     }
 }
 
+/// A drop or a retirement taken while the capture is still out also ends its job, so the
+/// platform submits no screenshot for it once its native work goes on. Mutation: clear only the
+/// actor's own state.
 #[test]
 fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes_scrub() {
     for phase in ["foreground", "capture"] {
@@ -547,6 +560,11 @@ fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes
             );
             release.send(()).unwrap();
             assert_eq!(
+                rig.ended.recv_timeout(PATIENCE),
+                Ok(true),
+                "{phase}, {control}: the job ended before its native work went on"
+            );
+            assert_eq!(
                 rig.reply(),
                 (1, Reply::Refused(Refusal::Stale)),
                 "no late publication"
@@ -560,6 +578,43 @@ fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes
             );
             rig.finish();
         }
+    }
+}
+
+/// A request refused while a capture is out replaces what may be published, not the job that is
+/// out. A drop or a retirement of the first owner still ends that job, and a retirement of the
+/// refused owner, of another kind, doesn't. Mutation: compare the control with `current` alone.
+#[test]
+fn a_control_ends_the_job_that_is_out_after_a_refused_second_request() {
+    let typed = Owner {
+        epoch: 1,
+        input: OwnerInput::Typed(9),
+    };
+    let first = key(1).owner;
+    for (control, released, ends) in [
+        (Request::Retire(first), (first, None), true),
+        (Request::Drop(key(1)), (first, Some(CaptureId(1))), true),
+        (Request::Retire(typed), (typed, None), false),
+    ] {
+        let (gate, entered, release) = gate();
+        let rig = Rig::start(None, Some(gate), None);
+        rig.send(1, &context(1));
+        entered.recv_timeout(PATIENCE).unwrap();
+        rig.send(2, &context_for(2, typed));
+        assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Stale)));
+        rig.send(3, &control);
+        rig.send(4, &Request::Ping);
+        assert_eq!(rig.reply(), (4, Reply::Pong));
+        release.send(()).unwrap();
+        assert_eq!(
+            rig.ended.recv_timeout(PATIENCE),
+            Ok(ends),
+            "released {released:?}"
+        );
+        assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Stale)));
+        assert_eq!(rig.reply(), (3, Reply::Released(released.0, released.1)));
+        rig.scrubbed();
+        rig.finish();
     }
 }
 
@@ -759,6 +814,8 @@ fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
     rig.finish();
 }
 
+/// The actor that sees a capture's time run out also ends its job, so native work that goes on
+/// afterwards takes no screenshot. Mutation: mark the capture expired and leave its job live.
 #[test]
 fn actor_clock_expiry_scrubs_a_returning_capture_without_a_new_request() {
     let (gate, entered, release) = gate();
@@ -766,7 +823,10 @@ fn actor_clock_expiry_scrubs_a_returning_capture_without_a_new_request() {
     rig.send(1, &context(1));
     entered.recv_timeout(PATIENCE).unwrap();
     *rig.clock.lock().unwrap() += Duration::from_secs(31);
+    rig.send(2, &Request::Ping);
+    assert_eq!(rig.reply(), (2, Reply::Pong));
     release.send(()).unwrap();
+    assert_eq!(rig.ended.recv_timeout(PATIENCE), Ok(true));
     assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Expired)));
     rig.scrubbed();
     rig.finish();

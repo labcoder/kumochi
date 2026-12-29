@@ -1971,7 +1971,7 @@ fn day_labels_follow_the_local_date_across_midnight() {
 fn a_writing_reply_keeps_one_width_while_it_grows() {
     let mut mounted = Mounted::new(0);
     let run = RunId(7);
-    let width = |mounted: &mut Mounted, delta: &'static str| {
+    let width = |mounted: &mut Mounted, delta: &'static str, expected: &str| {
         mounted.chat.fixture_update(|_, runs| {
             runs.apply_state(run, MAIN, Phase::Answering, None);
             runs.apply_data(
@@ -1983,16 +1983,21 @@ fn a_writing_reply_keeps_one_width_while_it_grows() {
             );
         });
         mounted.change(Change::Publish);
-        let id = mounted
-            .props
+        let mut live = mounted
+            .text
             .iter()
-            .find_map(|(&id, p)| {
-                p.native_id
+            .filter_map(|(&id, text)| text.text.strip_suffix('\u{fffc}').map(|words| (id, words)));
+        let (id, words) = live.next().expect("the live text is mounted");
+        assert_eq!(words, expected);
+        assert!(live.next().is_none(), "one writing caret");
+        if expected == "Hi" {
+            assert!(
+                mounted.props[&id]
+                    .native_id
                     .as_deref()
-                    .filter(|tag| tag.starts_with("nsh:append:"))
-                    .map(|_| id)
-            })
-            .expect("the live text is mounted");
+                    .is_some_and(|tag| tag.starts_with("nsh:append:"))
+            );
+        }
         mounted
             .core
             .measure(id)
@@ -2005,8 +2010,15 @@ fn a_writing_reply_keeps_one_width_while_it_grows() {
         reply(threads, &older(None), 997..=999, None);
     });
     // A retained preparation is reused only at the width it was laid out at.
-    let short = width(&mut mounted, "Hi");
-    assert_eq!(width(&mut mounted, "\n- a longer second line"), short);
+    let short = width(&mut mounted, "Hi", "Hi");
+    assert_eq!(
+        width(
+            &mut mounted,
+            "\n- a longer second line",
+            "• a longer second line"
+        ),
+        short
+    );
 }
 
 #[test]
@@ -6200,7 +6212,7 @@ fn a_message_whose_provider_was_unreachable_reads_not_sent_and_names_it() {
     ] {
         for (screen, repeat) in [
             (None, "Try again"),
-            (Some(HeldScreen::Unsent), "Try again without the image"),
+            (Some(HeldScreen::Unsent), "Try again without images"),
         ] {
             let failure = HistoryFailure {
                 cause,
@@ -6267,7 +6279,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         ),
         (
             not_sent(Some(HeldScreen::Unsent)),
-            "Try again without the image",
+            "Try again without images",
             RepeatHow::TryAgain,
         ),
         (
@@ -6288,7 +6300,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Image,
             },
-            "Ask again without the image",
+            "Ask again without images",
             RepeatHow::AskAgain,
         ),
         (
@@ -6596,10 +6608,11 @@ fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_no
     }
 }
 
-const SCREEN_SENT: &str =
-    "A screenshot of your screen was sent in this message. Kumochi keeps no copy.";
+const SCREEN_SENT: &str = "A screenshot of your screen may have been sent with this message. Kumochi does not save the image in chat history.";
 
-const IMAGE_SENT: &str = "An image you attached may have been sent with this message. Kumochi does not save the image in chat history.";
+const WINDOW_SENT: &str = "A screenshot of the window under your pointer may have been sent with this message. Kumochi does not save the image in chat history.";
+
+const IMAGE_SENT: &str = "What you attached to this message may have been sent. Kumochi does not save images in chat history.";
 
 /// Each mounted screen mark, named by its note, with the opacity it shows at through its
 /// ancestors and whether they all take the pointer.
@@ -6634,15 +6647,20 @@ fn marks_named(m: &Mounted, note: &str) -> Vec<(NodeId, f32, bool)> {
     marks
 }
 
+/// History restores a picture that may have left, so the mark's note and name say "may have been
+/// sent", in the words the turn's kind has. Mutation: say it was sent.
 #[test]
 fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note() {
-    for screen in [HeldScreen::Screen, HeldScreen::Attached] {
+    for (screen, note) in [
+        (HeldScreen::Screen, SCREEN_SENT),
+        (HeldScreen::Attached, WINDOW_SENT),
+    ] {
         let mut m = stored(&[
             (PageEventKind::HeldTurn { screen }, MINE),
             (PageEventKind::AssistantText, ANSWER),
         ]);
         assert_eq!(
-            screen_marks(&m)
+            marks_named(&m, note)
                 .iter()
                 .map(|&(_, o, p)| (o, p))
                 .collect::<Vec<_>>(),
@@ -6667,10 +6685,14 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
         stops.sort_unstable();
         assert_eq!(
             stops,
-            [SCREEN_SENT, "Conversation with Kumo", COPY_MINE],
+            [note, "Conversation with Kumo", COPY_MINE],
             "Tab from the list reaches the cursor's Copy and mark"
         );
-        assert_eq!(screen_marks(&m)[0].1, 1.0, "the cursor doesn't fade it");
+        assert_eq!(
+            marks_named(&m, note)[0].1,
+            1.0,
+            "the cursor doesn't fade it"
+        );
     }
 }
 

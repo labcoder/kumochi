@@ -1,0 +1,26 @@
+sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT) for macOS on Apple silicon.
+Only libsherpa-onnx-c-api.dylib and libonnxruntime.dylib from the pinned sherpa-onnx archive
+are used, and only in a Mac build made with them; that build signs both again. The archive
+is sherpa-onnx's universal macOS build thinned to arm64. Its libonnxruntime.dylib is ONNX
+Runtime 1.28.2 built from Microsoft's source (microsoft/onnxruntime v1.28.2, commit
+33ca9628233dc8f002435e868d4c2e9f82766ca1) by csukuangfj/onnxruntime-libs with the Core ML
+provider, taken from onnxruntime-osx-universal2-1.28.2.zip (SHA-256
+b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191); it is not Microsoft's
+own binary.
+The texts under voice-native-runtime above cover these two libraries as well, from the
+same pinned sources: sherpa-onnx's license for its Apache-2.0 parts, utf8proc (with the
+notice for its data derived from the Unicode data files), hclust-cpp, nlohmann/json,
+KISS FFT, Darts-clone, ThreadPool, and
+ONNX Runtime's license and full retained notice. That notice also carries coremltools 7.1
+(BSD-3-Clause, Apple Inc.), which the Core ML provider compiles in, and MurmurHash3's
+public-domain statement. In that entry, MIT refers to the SMHasher test suite, not
+MurmurHash3 itself.
+Eigen (MPL-2.0) and Boost's header-only mp11 (BSL-1.0) are compiled in as on Windows, from
+the sources named there. Neither admits GPL-family code.
+Two texts for the Mac follow. FP16 (MIT) may be included in the Core ML build:
+ONNX Runtime's cmake/deps.txt pins it to 0a92994d729ff76a58f692d3028ca1b64b145d91
+(https://github.com/Maratyszcza/FP16/blob/0a92994d729ff76a58f692d3028ca1b64b145d91/LICENSE).
+Kaldifst's copy of libc++'s basic_filebuf compiles only in a build against libc++.
+This is not an exact-build SBOM: it comes from the build scripts and pins published at
+those tags, not from the builds' own records. docs/development/voice-natives.md says
+what was checked.

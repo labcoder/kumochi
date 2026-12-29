@@ -67,7 +67,7 @@ executable maps it to a code:
 | `EraseOwed`: a start that can't enter maintenance finds an owed erase through custody's held folder, or the ordinary open finds one only on its recheck. A Normal, unscoped Mac start that finds it at the initial gate enters maintenance instead. | 80, `BRAIN_EXIT_ERASE_OWED` |
 | `Refused`: the descriptors, hardening, the parent, a process not entitled to the instance item, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
-Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
+Detached keeps 75 for a busy profile, exits 78 when the start gate's folder chain isn't trusted, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
 which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The how-to lives in
 the user guide's quitting-and-recovery page. The shell offers the tray's Retry and opens its peek with "No room in
@@ -80,6 +80,16 @@ support check, and so does a Gate Mac build. A Dev or Release build with no pair
 goes through the parent, the item's entitlement, custody (a normal start can reopen a private root; the drawing replay must create one),
 the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
+
+Two one-shot modes of the brain start nothing and serve no shell ([updates.md](updates.md#the-install)).
+`--check` exits with 82 (`CHECK_OK`) when this brain can open this computer's profile: there is
+no store yet, or its schema isn't newer than this build knows. It opens the store read-only and
+writes nothing into it (SQLite may leave its empty log beside it); anything else exits 1.
+`--install-update`, with `now` after it when the person pressed Restart to update, exits with 81
+(`UPDATE_INSTALLING`) once it has started Setup for a downloaded version that passed every check
+again, or on the Mac has put that version's app in the old one's place itself, and with 0 when
+it did neither: also while an erase is owed or another install holds `updates/install.lock`,
+and in a copy that has reached the offered version, which only counts the file as installed.
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is
@@ -94,13 +104,19 @@ back to uncontained workers.
 
 ## The NativeShell shell's exit codes
 
+When the Windows brain observes a shell exit, it logs the hexadecimal code, including for a
+relaunch that ends before connecting. The Windows shell can log a brain exit code only for a
+brain it starts and sees exit during connection. The Mac shell logs the code or signal when it
+reaps its brain. These are observations, not crash diagnoses, and don't create panic records.
+
 `kumochi-nsh` ([shell-nsh.md](shell-nsh.md)) starts or is relaunched by a brain only when it is staged beside one as its shell.
 
 | Exit | When |
 |---|---|
-| 0 | NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
+| 0 | A start whose first act handed a downloaded version to the brain, which started Setup ([updates.md](updates.md#the-install)); NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
 | 1 | The lock's admission, the log, the flags or the lock failed; NativeShell's message loop ended with a nonzero result (its quit message's `wParam`), its main window couldn't be created (after its message box is dismissed), its UI thread couldn't start, or its UI thread started and ended without reporting a result (a panic in a build that unwinds; a release build aborts instead); or the deadline backstop couldn't start |
 | 69 | A Gate build on the Mac, and any build on a system other than Windows and the Mac, before the lock or the log |
+| 82 | `--check` alone on the line: Setup asks a staged shell whether it loads on this computer, before anything else runs |
 | 124 | The backstop ended it: 15 s past `--quit-after-ms`; with no flag, 30 s after start, or after the pump applied `Reconnecting`, with no open connection applied since; or 15 s after a quit was asked, or the flag's limit if that's sooner |
 
 ## Containment tiers
@@ -118,7 +134,8 @@ macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and ru
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-No macOS helper launch is enabled by this tier: a parent-bound brain starts no helper.
+This tier alone starts no helper: a parent-bound brain starts one only through the
+[helpers' gate](#the-helpers-lock), which can admit a speech leaf.
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a
@@ -182,15 +199,22 @@ restarts. The same limit applies if both brain and guard die, or the guard dies 
 it can send the token.
 
 The macOS `Job` keeps custody of leaf workers, the speech and screen workers, which start no
-descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
-under the edition's helpers lock (below), and it starts only the brain's own image with one
-argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
+descendants. It isn't a kernel tier. Outside test builds only the helpers' job, made
+under the edition's helpers lock (below), starts workers, and only the brain's own image with one
+argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. A voice worker also
+gets a job of its own (`Job::own`): both jobs hold the same child, so either can end it, and ending
+the voice's leaves the other workers alone. macOS can't cap how many processes run in a job, so
+unlike Windows' one-process job this one only ends its worker and confirms the exit. `Job::limited`
+still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
-holds Group, Group holds only Group, and speech still asks for Kernel, so it doesn't start. The
-screen worker needs only Group and starts through the helpers' gate (below), once the build
-captures displays (`platform::DISPLAY_CAPTURE`), which no Mac build does yet. A
-spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
-unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
+holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
+parent-bound screen and speech starts need Group and use the helpers' gate below.
+`platform::DISPLAY_CAPTURE` is on, so the screen worker starts, and `platform::MAC_SPEECH` starts
+speech input's worker and the other languages' voice.
+A drawing replay opens no gate, so no screen worker starts under it: its pictures are
+generated, and a real worker there would capture the real screen. A
+spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
+workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
 descriptor; the helpers' job also passes an admission socket on 3 and the helpers lock on 4.
@@ -213,9 +237,11 @@ reaped or lost, so one child that survives its kill never holds up another's rea
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
 `retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
-and `shut_down` refuse new workers for good, then are it with five seconds, and report any child
-that couldn't be killed or wasn't reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
-registered child has been seen reaped.
+refuses new workers for good, then is it with five seconds, and reports any child
+that couldn't be killed or wasn't reaped, never an empty job. `shut_down`, which ends a voice's own
+job, also waits for a start under way inside those five seconds: once it succeeds, nothing appears
+after it. If it fails, that start may still make a worker, which is ended as it registers.
+`all_reaped` takes one fresh look and succeeds only once every registered child has been seen reaped.
 
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,
@@ -239,13 +265,13 @@ The admission socket closes before the first request, so the framing pipes keep 
 behavior. Windows continues to admit workers through its Job Object. A stopped leaf still
 cannot run its watch.
 
-The screen worker (`--screen`) is the one shipping route that earns a seat. The executable takes
-descriptor 3 before anything else in the process can own it, `platform::serve_screen_leaf`
-admits it as `LeafRole::Screen` (role tag 2 in the grant; speech is 1), and only then does the
-worker serve its pipes, holding the seat until it exits. It opens no log: a leaf has no
-environment to find one in.
+The executable takes descriptor 3 before anything else in the process can own it. `--screen`
+earns a `LeafRole::Screen` seat (role tag 2). An enabled `--speech` takes no other arguments
+and earns a `LeafRole::Speech` seat (tag 1). Before checking the parent code, speech checks
+that the [helper's signing files](voice-natives.md#signed-mac-speech-package) are local.
+Only then can a seated worker serve its pipes. Neither leaf opens a log.
 
-The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
+The [optional Dev speech fixture](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
@@ -293,13 +319,14 @@ unavailable, not that a leaf is alive.
   claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
-  start, and drops every registered start unrun. No shipping feature registers a start yet.
-  The screen worker's start will be the first (`HoldClient::start_when_open`, behind
-  `DISPLAY_CAPTURE`, which is off on the Mac). It hands the worker's client to the brain's seat
+  start, and drops every registered start unrun. Drawing replay opens no gate.
+  `HoldClient::start_when_open`, behind `DISPLAY_CAPTURE`, hands the screen worker's client to the brain's seat
   (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
   since the first offer can go out before the gate opens.
-  The parent-bound tests register a simulated speech start only after ordinary admission,
-  never during erase maintenance or drawing replay. The gate hands its result to the
+  The one voice start registers only after ordinary admission, never during erase
+  maintenance or drawing replay. It brings English spoken replies, which run in the brain.
+  `platform::MAC_SPEECH` says which speech workers it also starts, from the job's own admitted
+  image. The gate hands its result to the
   [existing brain](voice.md#the-installer), not to the connection that happened to be open.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
@@ -323,6 +350,11 @@ Use copied verdicts and release all watch borrows before teardown, especially be
 the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
+
+For [verified key entry](accounts.md), `kumochi-process` checks both Windows
+process tokens at admission using the peer handle from the image check. It retains only
+the same-logon verdict. The shell drops the process handle; the brain still needs its
+shell handle to watch for exit. This adds no handshake or authority over the peer.
 
 Each process starts its scene dropper before accepting scene data and fails startup if the
 thread cannot start. Retirement never joins that thread from the shell's UI.
@@ -377,9 +409,11 @@ and are `Interrupted` after.
 - **The screen worker** sits in the brain job directly, so ending a run never touches it.
   Its [supervisor](screen.md) owns its pipes, deadlines and respawns. It waits up to 2 s for a lost
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
-- **The speech worker** sits there too, under the same supervisor. It's the only process that
-  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
-  voice, runs in a one-process job of its own nested in the brain job.
+- **The speech worker** sits there too, under the same supervisor. Only speech workers
+  call the engine linked into the Windows brain (see [voice.md](voice.md#the-speech-worker)).
+  A second one, for Supertonic's
+  voice, runs in a one-process job of its own nested in the brain job. The Mac's job for it has no
+  such limit.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. It
   runs only once the user installs that voice. A kind can set a process limit, and this one's is 1:
   the supervisor starts it in its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
@@ -438,9 +472,9 @@ and are `Interrupted` after.
 ### Reading a picked file
 
 The shell holds a picked image's bytes, and later its sealed JPEG, in `kumochi_process::ExcludedBytes`:
-one exact allocation, registered for dump exclusion as screen.md describes before anything is
-written to it. Dropping it, on every exit, wipes the bytes while they're still excluded, then ends
-the exclusion, then frees them; `DumpExclusion::end` asserts the wipe in debug builds.
+one exact allocation, registered on Windows for dump exclusion as screen.md describes before
+anything is written to it. Dropping it, on every exit, wipes the bytes before the exclusion
+ends and the allocation is freed. Mac has the wipe but no dump exclusion.
 
 `shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
 It blocks, so it runs off the UI thread:
@@ -453,6 +487,16 @@ It blocks, so it runs off the UI thread:
   Attributes are read before the open through a handle with no data access, so the open can't
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
+- The Mac reader checks the same build and OS requirements as the worker before any file access. Kumochi
+  doesn't download or read an online-only or network file, but macOS itself may contact a
+  server while looking up a path the person picked. The short-lived reader thread disables
+  automatic downloads and verifies the setting before looking up the path. It uses
+  the local video's no-link open and checks the handle for a local volume, a regular file,
+  one name and downloaded content. It takes the length from that handle. A Mac open can't
+  exclude writers like Windows' share mode: at EOF it checks the name without following links
+  and checks the same handle's identity, length, flags, link count and change and modification
+  times again. A mismatch or failed check discards the bytes as `Changed`. There is no second
+  data open. This detects observed changes, not a snapshot guarantee.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
   is read. It reads exactly that many bytes, 64 KiB at a time, into one `ExcludedBytes` buffer,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
@@ -460,26 +504,28 @@ It blocks, so it runs off the UI thread:
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
   passed or the seal was cancelled, and the caller waits for it only until then. Then that
-  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows), again every
+  thread's blocking open or read is cancelled on Windows (`CancelSynchronousIo`), again every
   10 ms for up to 50 ms until the thread ends, since a cancel between two calls finds nothing,
   and the caller gets `TimedOut` or `Cancelled`. A `SealCancel` from any thread wakes that wait, and the
   worker's watchdog below, at once.
-  An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
+  Mac has no matching cancellation call. An open or read the OS can't cancel ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
   and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal,
   the worker's start included.
 - A refused or failed open or read says why, as `Unreadable` with an `Unread` reason the composer
   can turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, a share or mapped
   drive, or an unreachable server or share, Windows errors 53 and 67), `NotAFile` (a folder,
-  link or device), `InUse` (another app is writing it, or has locked a range a read met, 32 and
+  device or Windows link), `Linked` (a Mac image with a second name or a link in the path),
+  `InUse` (another app is writing it, or has locked a range a read met, 32 and
   33), `Denied`, `Changed` or `Failed`. The reason carries no path.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
 
-The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
-so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
-runs off the UI thread:
+The shell starts its own child with `--seal-worker`: the brain executable on Windows and
+[the nested picture helper](#the-mac-picture-helper) on Mac. The image
+stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it runs
+off the UI thread. On Windows:
 
 - It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
   profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
@@ -537,16 +583,17 @@ runs off the UI thread:
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
-- Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
-  is no in-process fallback.
+
+Where the contained worker isn't enabled, sealing fails closed with `Unavailable`. There
+is no in-process fallback.
 
 ### The drawing worker
 
 The shell draws an SVG that [the check](svg-check.md) passed, a model's own or one written from a
-Mermaid flowchart, in `kumochid --svg-worker`, through
+Mermaid flowchart, in the same executable as sealing with `--svg-worker`, through
 `shell-core::svg_draw::draw_in_worker`. Chat calls it only while `DIAGRAM_PICTURES` is on
 ([shell-nsh.md](shell-nsh.md)). It starts, contains and
-ends its worker as sealing does (`shell-core::worker`), with these differences:
+ends its worker as sealing does (`shell-core::worker`). On Windows:
 
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
 - One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
@@ -574,11 +621,12 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 
 A refusal, a crash and a broken reply all leave the source as code.
 
-### The dormant Mac picture helper
+### The Mac picture helper
 
 The brain package's `picture-helper` feature builds `kumochi-picture`, not another mode of
-the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
-as code and attaching is off.
+the Keychain-enabled brain. The [bundle task](mac-dev-bundle.md#picture-helper-container)
+requires it in Dev and Release but never launches it. The shell starts a new helper for
+each image or drawing.
 
 Before reading stdin the helper checks its live code against the edition's picture identifier
 from `AppleIds::admitted` (exit 75 on refusal). It requires App Sandbox on the task and exactly
@@ -603,10 +651,29 @@ pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
 
-The disabled shell adapter refuses Release. It starts the fixed nested Dev helper in a new
-session with an empty environment, two one-way sockets and null stderr. It checks the live
-IDs, common Apple Development team, hardened runtime, exact grants and footprint before
-handing out either socket. A refusal needs a confirmed reap. Suspending the child could strand
+The picker, file reader and both worker starts share `picture_identity`: Dev and Release
+on macOS 14 or later, never Gate, first-light, tests or `test-support`. This isn't a
+signature check. The shell looks up the fixed nested helper in its own bundle and starts it in a new
+session with an empty environment, two one-way sockets, null stderr and a read-only lock on
+descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it.
+
+Before handing out either socket the shell checks both live processes without network access.
+Each must be valid and not debugged, with its own edition's identifier, the shell's team
+and the same certificate class: Apple Development for Dev, Developer ID Application for
+Release. The child must have the hardened runtime alone, exactly the sandbox grant and
+an admitted footprint. A missing or refused helper gets no request. The image can't be
+sent and the words wait for a choice; a failed drawing stays code. Neither falls back
+to the brain or an in-process codec.
+
+For a live admission refusal the shell logs the rule, not the path, team or name:
+`lookup`, `certificate` (including team), `identifier`, `status`, `debugged`, `runtime`,
+`grants` or `footprint`. The certificate and identifier share one requirement. Only
+after it fails does the shell compare the signed identifier to diagnose a mismatch.
+The word can be about the shell itself or the helper; `certificate` is every failed
+signature check that isn't an identifier mismatch, and `footprint` also covers a helper
+that had already exited.
+
+A refusal after spawn needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
 Checking the live image can't prove no earlier program passed on a pipe if the install was replaced.
 
@@ -628,11 +695,12 @@ desktop access. Mac App Sandbox lets the helper find the clipboard, Services, wi
 and settings services. Finding a service doesn't establish what it will let the caller do.
 We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
 
-#### Before turning on either Mac picture feature
+#### What the Mac sandbox allows
 
-Keep both features off. Enabling either needs a separate decision accepting both risks
-together, after disclosure. These come from **inspection of the macOS 26.5.1 App Sandbox
-profile, not measurement**. Other privacy and file permissions can still deny access:
+Both editions accept these two limits for 1.0. A compromised helper could do either of
+the following. These limits come from **inspection
+of the macOS 26.5.1 App Sandbox profile, not measurement**. Other privacy and file
+permissions can still deny access:
 
 - Ask macOS to open an app, file or address. An app opened this way runs outside the
   helper's limits. No network and no new processes cover only what the helper does itself.
@@ -647,8 +715,25 @@ After format limits, one owner watches physical footprint about every millisecon
 failed sample or above 256 MiB for drawing or 512 MiB for sealing. This is a watch, not a hard
 cap. Zero during teardown stops sampling, not polling for exit. The caller's deadline and exit
 grace still apply. Only a timely reply and clean exit count. Ending wakes both sockets.
-Erase needs an edition lock and must stay incomplete while a worker
-holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+If the Mac shell loses custody of the child, can't start its owner thread and still can't
+confirm exit after 2 s, or can't start the slot's exit waiter, it keeps the drawing slot
+until restart. Further diagrams stay as code.
+
+#### Picture work and Delete everything
+
+The Mac reader and its caller share a read-only lock on `<DATA_DIR>.pictures.lock` in
+Application Support. The reader keeps its share through a late read and the caller through
+sealing. Every drawing or sealing child inherits its own shared lock at spawn. Last close
+releases it, not cancellation, the caller's deadline or the death of the shell.
+
+On startup and Try again, the brain needs the exclusive lock before either a sweep or a
+retry of marker removal. A stopped orphan that never exits keeps deletion incomplete until
+it exits or the Mac shuts down. No attempt waits for a worker or signals an old PID.
+Like the helpers lock, the empty file stays after deletion so overlapping opens always meet
+at one file. The lock coordinates cooperating processes. It can't stop another writer
+replacing the file between launches or a compromised helper closing its share early.
+Taking the lock doesn't prove the helper has exited.
+[Container removal](mac-dev-bundle.md#picture-helper-container) is separate.
 
 ### Resource command receipts
 
@@ -761,7 +846,15 @@ Dev NativeShell build links, so only it starts a child.
   `BRAIN_EXIT_FOLDER_UNTRUSTED` (78) before READY, and the attempt is `FolderUntrusted`, its own
   `Refusal`. The Mac's NativeShell, ending with nothing admitted, writes one stderr line
   naming the code, its meaning and the folder's name; it's a developer's diagnostic, so it isn't in
-  `locales/en/`.
+  `locales/en/`. On Windows the brain's start gate exits the same way when the chain down to the
+  data folder isn't trusted. The link then walks that chain once more itself
+  (`platform::named_refusal`, on its own thread) and keeps the folder it stops at beside the
+  reason (`LinkHandle::failure`): the peek names that folder, as a link when it is a junction or
+  link and otherwise as one whose permissions need checking. The shell's log gets the folder's
+  place in the chain and the check that refused, never its path, which names the person's
+  account. If the chain holds on that second look, the attempt is a plain `Connect` failure.
+  A scoped Gate build, which only tests run, ends without 78: its own admission refuses a chain
+  first, with 76, and its link doesn't read the exit code of a child that ended.
 - **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
   old copy (79) or a possible pending erase (80) also gets its own refusal and stderr line.
   If Quit arrives during settlement the link keeps that reason alongside the Quit receipt.

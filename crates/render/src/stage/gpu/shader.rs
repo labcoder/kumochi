@@ -20,13 +20,15 @@ fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Dev
         .and_then(Result::ok)
         .expect("an adapter");
     let required_limits = wgpu::Limits {
-        max_non_sampler_bindings: 65_536,
+        max_non_sampler_bindings: 4_096,
         ..wgpu::Limits::downlevel_webgl2_defaults()
     }
     .using_resolution(adapter.limits());
     let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits,
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: 4 << 20..64 << 20,
+        },
         ..wgpu::DeviceDescriptor::default()
     }))
     .and_then(Result::ok)

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, DockPosition, GestureId, HoldStatus, Incarnation, PartState,
-    Phase, RunId, RunOrigin, SegmentId, ThreadId, ThreadOp, VoiceView,
+    ControlToBrain, DataToShell, DockPosition, GestureId, HoldStatus, Incarnation, MicrophoneId,
+    PartState, Phase, RunId, RunOrigin, SegmentId, ThreadId, ThreadOp, VoiceView,
 };
 use kumochi_shell_core::escape::Panel;
 use kumochi_shell_core::input::TalkHeld;
@@ -33,6 +33,7 @@ use super::super::{
     Act, DockGeometry, HoldEnd, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy,
     Shell, SurfaceEvent,
 };
+use super::Start;
 
 #[path = "stop_voice_tests.rs"]
 mod stop_voice;
@@ -127,6 +128,7 @@ pub(in crate::platform::shell) fn recognize(
     assert!(generation.is_ok(), "armed");
     let recognized = HoldKey::Recognized {
         gesture,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,
@@ -199,6 +201,83 @@ fn a_hold_refused_with_only_a_refresh_gives_its_talk_escape_back() {
     );
     shell.native(NativeEvent::Tick, now);
     assert!(drained(&mut shell).0.is_empty(), "once");
+}
+
+/// The settings with `microphone` saved.
+pub(in crate::platform::shell) fn saved(microphone: Option<&str>) -> LinkEvent {
+    let mut settings = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!("the fixture sends settings")
+    };
+    view.microphone = microphone.map(|id| MicrophoneId::new(id).expect("a valid id"));
+    settings
+}
+
+/// A microphone that won't start, telling which one it was asked for.
+pub(in crate::platform::shell) fn asked() -> (Start, async_channel::Receiver<Option<MicrophoneId>>)
+{
+    let (tell, asked) = async_channel::bounded(1);
+    let start: Start = Box::new(move |reserved, _| {
+        tell.try_send(reserved.microphone_for_tests().cloned())
+            .expect("asked once");
+        Err(MicError::Unavailable)
+    });
+    (start, asked)
+}
+
+/// A hold opens the microphone saved as it starts, not the one saved at key-down. Mutations: start
+/// without the choice; read it as the hold is recognized.
+#[test]
+fn a_hold_opens_the_microphone_saved_when_it_starts() {
+    for (before, at_start) in [
+        (None, None),
+        (Some("usb"), Some("usb")),
+        (Some("usb"), Some("headset")),
+        (Some("usb"), None),
+    ] {
+        let now = Instant::now();
+        let (mut shell, _heard) = ready(now, saved(before));
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, None, now);
+        shell.apply(saved(at_start));
+        let (start, asked) = asked();
+        shell.hold.start = Some(start);
+        shell.apply(LinkEvent::VoiceHold {
+            generation: 1,
+            gesture: G1,
+            status: HoldStatus::Admitted,
+        });
+        shell.native(NativeEvent::Tick, now);
+        let opened = asked.try_recv().expect("the microphone started");
+        assert_eq!(opened.as_ref().map(MicrophoneId::as_str), at_start);
+    }
+}
+
+/// A hold has the Voice row read its list again as it starts a saved microphone and when that never
+/// runs, and never for the system default. Mutations: skip either; count whatever the choice.
+#[test]
+fn a_hold_asks_for_a_fresh_list_only_with_a_saved_microphone() {
+    for (microphone, starts, fails) in [(Some("usb"), 1, 2), (None, 0, 0)] {
+        let now = Instant::now();
+        let (mut shell, _heard) = ready(now, saved(microphone));
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, None, now);
+        assert_eq!(shell.microphone_view().opens, 0, "not before it opens");
+        shell.hold.start = Some(Box::new(|reserved, alive| {
+            MicOwner::start_reserved_with_for_tests(reserved, alive, |_, _, _, _| {
+                Err(MicError::Unavailable)
+            })
+        }));
+        shell.apply(LinkEvent::VoiceHold {
+            generation: 1,
+            gesture: G1,
+            status: HoldStatus::Admitted,
+        });
+        shell.native(NativeEvent::Tick, now);
+        assert_eq!(shell.microphone_view().opens, starts);
+        shell.native(NativeEvent::Mic(MicEvent::Running(G1, None)), now);
+        assert_eq!(shell.microphone_view().opens, fails);
+    }
 }
 
 /// The brain admits the hold, and its microphone can't start: the Esc goes back, the gate and
@@ -294,6 +373,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
     let generation = gate.arm(G1).expect("armed");
     let recognized = HoldKey::Recognized {
         gesture: G1,
+        released_at: std::sync::Arc::default(),
         generation: Ok(generation),
         qpc: 2,
         checked: None,
@@ -1347,6 +1427,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     assert!(generation.is_ok(), "armed");
     let recognized = HoldKey::Recognized {
         gesture: G1,
+        released_at: std::sync::Arc::default(),
         generation,
         qpc: 2,
         checked: None,

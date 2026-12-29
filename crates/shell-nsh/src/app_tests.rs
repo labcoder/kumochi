@@ -600,6 +600,7 @@ impl Component for WelcomeConnect {
         });
         settings.connections.set(Projection {
             inline: Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: kumochi_shell_core::key_paste::Removal::None,
                 failure: None,
                 view: kumochi_protocol::message::KeyView::Ready,
@@ -2964,7 +2965,7 @@ fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
                         "Use voice",
                         "Check microphone",
                         "Speak answers aloud",
-                        "Play",
+                        "Juniper, Play",
                         "Kumo’s voice",
                         "Free memory when idle",
                     ],
@@ -3203,11 +3204,11 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
             &[
                 "Voice",
                 "Use voice",
-                "Remove",
+                "Parakeet TDT 0.6B v3 · int8, Remove",
                 "Microphone",
                 "Speak answers aloud",
-                "Remove",
-                "Play",
+                "Phonon 31M (Q8) · Juniper, Remove",
+                "Juniper, Play",
                 "Kumo’s voice",
                 "Free memory when idle",
             ],
@@ -3770,7 +3771,11 @@ fn the_window_grant_admits_the_dock_its_panel_both_app_windows_the_helper_and_th
         "the helper beside System Settings has its own slot"
     );
     assert_eq!(
-        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 5),
+        access.check_window(
+            WindowKind::Dialog,
+            &quit_question::attributes(kumochi_shell_core::strings::Text::QuitQuestion),
+            5
+        ),
         Ok(()),
         "the quit question opens over every other window"
     );
@@ -4061,6 +4066,15 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             ..Default::default()
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
+        assert!(
+            ready_text(
+                &items,
+                "Open the dock to start a conversation. You can change these choices in Settings. \
+                 Kumo is an AI and can make mistakes."
+            )
+            .is_some(),
+            "Ready's help includes the AI notice before any interaction"
+        );
         assert_eq!(
             ready_text(&items, READY_TIPS),
             None,

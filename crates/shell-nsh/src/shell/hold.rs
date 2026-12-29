@@ -455,6 +455,7 @@ impl Shell {
             HoldKey::Recognized {
                 gesture,
                 generation,
+                released_at,
                 qpc,
                 checked,
                 pointer,
@@ -482,6 +483,11 @@ impl Shell {
                         self.show_stopped(now);
                     }
                     return;
+                }
+                if generation.is_ok()
+                    && let Scenes::Drawn(drawings) = &mut self.scenes
+                {
+                    drawings.line_end = Some((gesture, released_at));
                 }
                 let generation = match (cut, generation) {
                     (Some(cut), Ok(token)) => {
@@ -835,6 +841,7 @@ impl Shell {
         };
         let (token, session, stamp) = (hold.token().clone(), hold.session().clone(), hold.stamp());
         let level = hold.level().clone();
+        let reserved = reserved.on(self.saved_microphone());
         #[cfg(test)]
         let started = match self.hold.start.take() {
             Some(start) => start(reserved, session.alive()),
@@ -842,6 +849,7 @@ impl Shell {
         };
         #[cfg(not(test))]
         let started = MicOwner::start_reserved(reserved, session.alive());
+        self.microphone_opened();
         let mic = match started {
             Ok(mic) => mic,
             Err(reason) => return self.hold_source(SourceEvent::Started(Err(reason)), now),
@@ -872,13 +880,13 @@ impl Shell {
                 let Some(mut started) = self.hold.mic.take_if(|started| mine(started)) else {
                     return;
                 };
-                match running {
-                    Some(running) => {
-                        started.running = Some((running, now));
-                        self.hold.mic = Some(started);
-                        self.hold_collect(now);
-                    }
-                    None => self.hold_join(started),
+                if let Some(running) = running {
+                    started.running = Some((running, now));
+                    self.hold.mic = Some(started);
+                    self.hold_collect(now);
+                } else {
+                    self.microphone_opened();
+                    self.hold_join(started);
                 }
             }
             MicEvent::NearLimit(watch, alive, stamp) => {
@@ -1161,7 +1169,14 @@ impl Shell {
     fn screen_stamp(&self) -> (u64, u64, bool) {
         let epoch = self.chat.runs().screen_epoch();
         let choice = self.link.choice_revision();
-        (epoch, choice, self.screen_hold_lasts())
+        (epoch, choice, self.screen_hold_shows())
+    }
+
+    /// [`Self::screen_hold_lasts`] in a build that hears, and Screen Recording's row didn't read
+    /// off. Only what is said waits on it: a typed message's screenshot needs no speech input, and
+    /// the hold itself still asks, so its line can name the permission.
+    pub(super) fn screen_hold_shows(&self) -> bool {
+        self.screen_hold_lasts() && self.voice_models.speech_input && !self.recording_off()
     }
 
     /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
@@ -1179,7 +1194,7 @@ impl Shell {
         self.chat.runs_mut().observe_screen_target(target);
         let runs = self.chat.screen_runs();
         let target = runs
-            .filter(|_| self.screen_hold_lasts())
+            .filter(|_| self.screen_hold_shows())
             .map_or(ScreenTarget::Unsettled, |runs| {
                 runs.screen_target(&self.prefs)
             });

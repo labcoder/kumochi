@@ -147,6 +147,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+fluent-syntax = "0.12"
+
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1.10"
 
@@ -178,9 +181,8 @@ windows = { version = "0.62", features = [
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
-# The Mac key row's Paste needs it with `key-paste-acceptance`. Debug builds only.
 first-light = []
-# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+# Legacy Mac stage writer, not inline key entry. Debug builds only.
 key-paste-acceptance = []
 
 [[test]]

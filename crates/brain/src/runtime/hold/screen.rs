@@ -342,6 +342,8 @@ impl super::Holds {
             Outcome::Closed(_) | Outcome::Unsupported => event.generation.is_none(),
             Outcome::Retired => true,
         };
+        let refused = Closed::Refused(Refusal::NotPermitted);
+        let refused = matches!(&event.outcome, Outcome::Closed(closed) if *closed == refused);
         let accepted = self.screen_event(event);
         let terminal = self
             .publication
@@ -365,6 +367,11 @@ impl super::Holds {
                 (PublicationEnd::Raw, ScreenAcceptance::Held)
                 | (PublicationEnd::Seal, ScreenAcceptance::Sealed) => ControlToShell::CaptureDone {
                     capture_for: key.capture_for(),
+                },
+                // The system's refusal is the capture's own end, told whether or not a run follows.
+                (_, ScreenAcceptance::Closed) if refused => ControlToShell::CaptureFailed {
+                    capture_for: key.capture_for(),
+                    reason: CaptureFailure::NotPermitted,
                 },
                 _ => publication.failure(),
             });
@@ -620,6 +627,9 @@ impl crate::runtime::Brain {
             !hold.matches_screen_recipient(snapshot.defaults.choice.as_ref())
         }) {
             return Err(NoScreen::NotArmed);
+        }
+        if self.coordinator.erasing().is_some() {
+            return Err(NoScreen::Erasing);
         }
         // Read before the age, so the ticket can only end sooner than the check allows.
         let deadline = CaptureDeadline::after(MAX_TTL);

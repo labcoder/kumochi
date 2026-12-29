@@ -1,5 +1,5 @@
 use super::*;
-use crate::mac_bundle::{Timestamp, sign};
+use crate::mac_bundle::{Mode, sign};
 
 const TEAM: &str = "ABCDE12345";
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -51,7 +51,7 @@ fn the_sealed_record_is_checked_against_both_final_files_in_order() {
     };
     fs::write(&path, pins.encode()).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    check_record(&path, pins).unwrap();
+    check_record(&path, pins, Mode::Dev).unwrap();
     for other in [
         SignedLibraries {
             ort: pins.sherpa,
@@ -65,14 +65,44 @@ fn the_sealed_record_is_checked_against_both_final_files_in_order() {
             ..pins
         },
     ] {
-        assert!(check_record(&path, other).is_err());
+        assert!(check_record(&path, other, Mode::Dev).is_err());
     }
     fs::remove_file(&path).unwrap();
     let mut longer = pins.encode().to_vec();
     longer.push(0);
     fs::write(&path, longer).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    assert!(check_record(&path, pins).is_err());
+    assert!(check_record(&path, pins, Mode::Dev).is_err());
+}
+
+/// One installed beta serves every login of a Mac, so each of them must read its record and both
+/// libraries, and none may write them. With a Dev bundle's modes only the installing login could.
+#[test]
+fn every_login_reads_the_betas_speech_files_and_only_its_builder_a_dev_bundles() {
+    let root = crate::scratch::dir("speech-modes");
+    let file = root.join("file");
+    File::create_new(&file).unwrap();
+    let (beta, dev) = (modes(Mode::Beta), modes(Mode::Dev));
+    for (shared, private) in [(beta.0, dev.0), (beta.1, dev.1)] {
+        assert_eq!(shared & 0o666, 0o444, "{shared:o}");
+        assert_eq!(private & 0o077, 0, "{private:o}");
+        fs::set_permissions(&file, fs::Permissions::from_mode(shared)).unwrap();
+        sealed(&file, shared).unwrap();
+        assert!(sealed(&file, private).is_err());
+    }
+    assert_eq!(beta.0 & 0o111, 0o111, "every login loads the libraries");
+}
+
+#[test]
+fn a_local_signing_time_is_not_a_timestamp() {
+    check_timestamp(b"Timestamp=28 Dec 2026\n").unwrap();
+    for display in [
+        "Signed Time=28 Dec 2026\n",
+        "Timestamp=\n",
+        "Timestamp=a\nTimestamp=b\n",
+    ] {
+        assert!(check_timestamp(display.as_bytes()).is_err());
+    }
 }
 
 #[test]
@@ -103,11 +133,11 @@ fn a_real_signature_must_constrain_both_codes_not_just_the_team() {
     let path = root.join("speech.plist");
     let hashes = [HASH.to_owned(), "ff".repeat(20)];
     write_constraint(&path, TEAM, &hashes).unwrap();
-    sign(&exe, &entitlements, "-", Timestamp::Omitted, Some(&path)).unwrap();
+    sign(&exe, &entitlements, "-", Mode::Dev, Some(&path)).unwrap();
     check_constraint(&exe, TEAM, &hashes).unwrap();
     assert!(check_constraint(&exe, "OTHER12345", &hashes).is_err());
     assert!(check_constraint(&exe, TEAM, &[HASH.to_owned(), "00".repeat(20)]).is_err());
-    sign(&exe, &entitlements, "-", Timestamp::Omitted, None).unwrap();
+    sign(&exe, &entitlements, "-", Mode::Dev, None).unwrap();
     assert!(check_constraint(&exe, TEAM, &hashes).is_err());
 }
 

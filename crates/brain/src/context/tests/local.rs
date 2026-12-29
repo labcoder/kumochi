@@ -649,6 +649,85 @@ Drawings on screen: [{"begin":{"name":"box"},"objects":[]}]"#,
     }
 }
 
+/// Pictures take room from the words: the older turn goes first, then nothing is built at all.
+/// Mutation: build beside the pictures as if they took none.
+#[test]
+fn pictures_push_out_older_turns_then_the_message_itself() {
+    let mut world = world("ctx-local-pictures");
+    let (task, _) = world.run(None, "first ask", Some("first answer"));
+    on_local(&mut world, task);
+    let (_, current) = local_run(&mut world, task, "second ask", None);
+    let run = local_snapshot(task);
+    let none = crate::drawing::Digest::default();
+    let beside = |bound, pictures| {
+        let limits = Limits {
+            bound,
+            draw: None,
+            pictures,
+            ..Window::of(None).limits()
+        };
+        limited(&world, &run, (task, current), &none, limits)
+    };
+    let whole = beside(BOUND, 0).expect("built").request;
+    let need = crate::context::bound::request_bytes(&whole);
+    for pictures in [1, 5] {
+        let room = need + pictures * 768 * 3;
+        let fits = beside(room, pictures).expect("fits");
+        assert_eq!((fits.request.input.len(), fits.left_out), (3, false));
+        let tight = beside(room - 1, pictures).expect("the message fits");
+        assert_eq!((tight.request.input.len(), tight.left_out), (1, true));
+    }
+    assert!(matches!(
+        beside(need, 5),
+        Err(BuildError::TooLarge { room: None })
+    ));
+}
+
+/// On a small context, one picture pushes out older turns, but the longest words that go without
+/// it still go with it, for a hold's screenshot as for an attached image, with the same tool.
+/// Mutation: refuse a message that doesn't fit beside its one picture.
+#[test]
+fn one_picture_never_refuses_a_message_that_fits_without_it() {
+    let none = crate::drawing::Digest::default();
+    for (size, screen) in [2_048, 4_096]
+        .into_iter()
+        .flat_map(|size| [(size, "pending_screen"), (size, "pending_image")])
+    {
+        let mut world = world("ctx-local-one-picture");
+        let window = Window::of(Some(size)).limits();
+        let mut sent = |words: usize, pictures| {
+            let (task, _) = world.run(None, "first ask", Some("first answer"));
+            on_local(&mut world, task);
+            let (_, current) = local_run(&mut world, task, &"a".repeat(words), None);
+            let id = i64::try_from(current.0).expect("small");
+            (world.store.conn_for_tests())
+                .execute(
+                    "UPDATE runs SET screen = ?2 WHERE id = ?1",
+                    rusqlite::params![id, screen],
+                )
+                .expect("held");
+            let limits = Limits {
+                pictures,
+                ..window.clone()
+            };
+            let run = local_snapshot(task);
+            limited(&world, &run, (task, current), &none, limits)
+                .map(|built| (built.request.input.len(), built.request.tools.len()))
+        };
+        let most = (0..window.bound)
+            .collect::<Vec<_>>()
+            .partition_point(|&words| sent(words, 0).is_ok())
+            - 1;
+        assert_eq!(
+            sent(most, 1).expect("still goes"),
+            (1, 1),
+            "{size} {screen}"
+        );
+        assert!(sent(most + 1, 1).is_err(), "{size} {screen}");
+        assert!(sent(most, 2).is_err(), "{size} {screen}");
+    }
+}
+
 /// An answer whose drawings were refused gets the tool for three more rounds, or fewer once they
 /// don't fit beside it, then only words.
 #[test]

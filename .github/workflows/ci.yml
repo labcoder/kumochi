@@ -31,6 +31,8 @@ jobs:
     name: fmt, deny, clippy
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      voice: ${{ steps.select.outputs.voice }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -50,6 +52,7 @@ jobs:
           deny=true
           nsh=false
           vendor=false
+          voice=false
           if [[ "$EVENT" == pull_request || "$EVENT" == push ]]; then
             paths=$(mktemp)
             trap 'rm -f -- "$paths"' EXIT
@@ -70,6 +73,10 @@ jobs:
             while IFS= read -r -d '' path; do
               [[ "$path" != vendor/* ]] || vendor=true
               case "$path" in
+                xtask/src/voice_engine.rs|xtask/src/voice_engine/*|xtask/src/file_digest.rs|xtask/src/windows_imports.rs|.github/actions/voice-engine/*|.github/workflows/ci.yml|.github/workflows/windows-installer*.yml)
+                  voice=true ;;
+              esac
+              case "$path" in
                 Cargo.lock|Cargo.toml|*/Cargo.toml|rust-toolchain.toml|deny.toml|.cargo|.cargo/*|.github/workflows|.github/workflows/*)
                   full=true; deny=true ;;
                 crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json|docs/development/shell-nsh.md) nsh=true ;;
@@ -79,6 +86,7 @@ jobs:
             [[ "$nsh" == true ]] || full=true
           fi
           [[ "$full" == false ]] || nsh=true
+          echo "voice=$voice" >> "$GITHUB_OUTPUT"
           printf '%s\n' "base=$BASE" "full=$full" "nsh=$nsh" "deny=$deny" "vendor=$vendor" >> "$GITHUB_OUTPUT"
           echo "CI selection: full=$full, NativeShell=$nsh, deny=$deny, vendor=$vendor"
       - name: Install the pinned toolchain
@@ -126,6 +134,21 @@ jobs:
       - name: Clippy (NativeShell shell)
         if: steps.select.outputs.nsh == 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
+
+  voice-engine:
+    needs: lint
+    if: github.ref == 'refs/heads/main' || needs.lint.outputs.voice == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: *install_toolchain
+      - uses: ./.github/actions/voice-engine
+      - name: Check the brain and its tests with Windows speech
+        run: cargo check --locked -p kumochi-brain --features windows-speech --tests
 
   # Main warms one cache with all test variants; the parallel lanes share it read-only.
   check:
@@ -272,7 +295,8 @@ jobs:
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
             render::tests::backdrop_placements_reuse render::tests::areas_close_ \
             shader::host::tests:: surface::tests::compositor_ decor::tests::an_outline_takes_ native::video:: \
-            window_state::tests::a_frameless_window_ app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_
+            window_state::tests::a_frameless_window_ app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_ \
+            window::tests::dispatcher_
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

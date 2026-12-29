@@ -120,6 +120,102 @@ fn general_saves_kumo_s_name_and_a_refusal_returns_to_the_saved_one() {
     );
 }
 
+/// About's switch and Check for updates reach the brain only once it has said this copy updates
+/// itself: the switch only to change it, a check only while the switch is on and none is asking,
+/// and one of them at a time. A lost connection forgets what the brain said. Without the test in
+/// `send_update`, a copy that doesn't update itself could send them.
+#[test]
+fn about_sends_the_update_switch_and_a_check_only_where_the_copy_updates_itself() {
+    use kumochi_protocol::message::{UpdateCheck, UpdateView};
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let press = |shell: &mut Shell, press| {
+        panel_press(shell, 1, press, now);
+        sent(&heard)
+    };
+    let told = |shell: &mut Shell, automatic, check| {
+        shell.apply(LinkEvent::Update {
+            generation: 1,
+            view: UpdateView {
+                automatic,
+                checked: None,
+                newer: None,
+                check,
+                download: kumochi_protocol::message::UpdateDownload::None,
+                page: "https://example.test/get".to_owned(),
+                tried: 0,
+            },
+        });
+        shell.erase_screen();
+    };
+    let answered = |shell: &mut Shell| {
+        let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+            unreachable!("settings_at makes a settings event")
+        };
+        shell.apply(LinkEvent::Settings {
+            generation: 1,
+            view,
+            answer: true,
+        });
+    };
+    let check = [ControlToBrain::Settings(SettingsOp::CheckForUpdates)];
+    let off = [ControlToBrain::Settings(SettingsOp::SetAutoUpdate(false))];
+
+    assert_eq!(shell.screen.update, None);
+    for update in [
+        GeneralPress::AutoUpdate(false),
+        GeneralPress::CheckForUpdates,
+    ] {
+        assert_eq!(press(&mut shell, update), [], "nothing to switch or check");
+    }
+
+    told(&mut shell, true, UpdateCheck::Idle);
+    assert_eq!(
+        shell.screen.update.as_ref().map(|update| update.automatic),
+        Some(true)
+    );
+    assert_eq!(
+        press(&mut shell, GeneralPress::AutoUpdate(true)),
+        [],
+        "already on"
+    );
+    assert_eq!(press(&mut shell, GeneralPress::CheckForUpdates), check);
+    assert_eq!(
+        press(&mut shell, GeneralPress::AutoUpdate(false)),
+        [],
+        "one at a time"
+    );
+    answered(&mut shell);
+    told(&mut shell, true, UpdateCheck::Running);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        check,
+        "the brain joins it to the one asking"
+    );
+    answered(&mut shell);
+    told(&mut shell, true, UpdateCheck::Failed);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        check,
+        "Try again"
+    );
+    answered(&mut shell);
+
+    assert_eq!(press(&mut shell, GeneralPress::AutoUpdate(false)), off);
+    answered(&mut shell);
+    told(&mut shell, false, UpdateCheck::Idle);
+    assert_eq!(
+        press(&mut shell, GeneralPress::CheckForUpdates),
+        [],
+        "the switch is off"
+    );
+
+    shell.prefs.disconnected();
+    shell.erase_screen();
+    assert_eq!(shell.screen.update, None, "a new brain says it again");
+}
+
 /// The help box saves its whole text like a name, and a refusal keeps the draft, with the reason,
 /// so it can be retried; Esc restores the saved text.
 #[test]
@@ -1123,6 +1219,15 @@ impl Mounted {
         }
     }
 
+    fn close_host(&self, shell: &mut Shell, now: Instant) {
+        let close = match self.window {
+            Some(window) => NativeEvent::Window(WindowEvent::Report(window, WindowReport::Closed)),
+            None => NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        };
+        shell.native(close, now);
+        assert!(self.dismissed(shell));
+    }
+
     /// Presses `keys` where the focus is, when a binding of the window takes them.
     fn bound(&mut self, shell: &mut Shell, keys: &str) -> bool {
         let map = self.items.iter().rev().find_map(|item| match item {
@@ -1171,6 +1276,48 @@ fn shown(shell: &Shell) -> [&str; 3] {
 }
 
 #[test]
+fn closing_either_host_saves_instructions_before_a_late_blur() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, HELP, "Answer in Spanish.");
+        sent(&general.heard);
+        general.close_host(&mut shell, now);
+        let help = HelpInstructions::new("Answer in Spanish.").expect("valid instructions");
+        assert_eq!(
+            sent(&general.heard),
+            [ControlToBrain::Settings(SettingsOp::SetHelpInstructions(
+                Some(help)
+            ))]
+        );
+        general.leaves(&mut shell, HELP);
+        assert_eq!(sent(&general.heard), []);
+    }
+}
+
+#[test]
+fn invalid_or_disconnected_instructions_warn_and_only_unsent_words_retry() {
+    let now = Instant::now();
+    let valid = "Answer in Spanish.";
+    let help = HelpInstructions::new(valid).expect("valid instructions");
+    let retry = ControlToBrain::Settings(SettingsOp::SetHelpInstructions(Some(help)));
+    for (instructions, expected) in [("two\u{c}lines", None), (valid, Some(retry))] {
+        let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+        general.types(&mut shell, HELP, instructions);
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        general.close_host(&mut shell, now);
+        let (_, open) = super::tests::peek_at(1.0);
+        shell.native(NativeEvent::DockPlaced(Some(open)), now);
+        assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == "Settings not saved")));
+        shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+        sent(&general.heard);
+        shell.apply(settings_at(2, DockPosition::Center));
+        shell.apply(settings_at(2, DockPosition::Center));
+        assert_eq!(sent(&general.heard), expected.as_slice());
+    }
+}
+
+#[test]
 fn closing_the_host_saves_or_warns_before_the_name_loses_focus() {
     let now = Instant::now();
     for host in [Host::Dock, Host::Window] {
@@ -1178,14 +1325,7 @@ fn closing_the_host_saves_or_warns_before_the_name_loses_focus() {
             let (mut general, mut shell) = Mounted::on(host, now);
             general.types(&mut shell, "Kumo’s name", name);
             sent(&general.heard);
-            let close = match general.window {
-                Some(window) => {
-                    NativeEvent::Window(WindowEvent::Report(window, WindowReport::Closed))
-                }
-                None => NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
-            };
-            shell.native(close, now);
-            assert!(general.dismissed(&shell));
+            general.close_host(&mut shell, now);
             if name == LONG_NAME {
                 assert_eq!(shell.prefs.dock_notice(), Some(Text::SettingsNotSaved));
                 assert_eq!(sent(&general.heard), []);

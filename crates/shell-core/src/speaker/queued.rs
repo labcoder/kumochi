@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
 };
 use zeroize::Zeroize as _;
 
-use super::{SEGMENT_WORDS, SPEECH_GRACE};
+use super::{PlaybackFailure, SEGMENT_WORDS, SPEECH_GRACE};
 use crate::voice::level::VoiceLevel;
 
 mod backend;
@@ -104,14 +104,18 @@ impl Drop for Packet {
 pub(crate) struct Speech {
     base: Instant,
     until: Arc<AtomicU64>,
-    /// The playback frontier, packed: started and finished as id + 1 (0 for none), heard and
-    /// silent.
-    frontier: Arc<AtomicU64>,
-    /// Segments that completed with no presented sample, by segment id.
-    unspoken: Arc<[AtomicU64; SEGMENT_WORDS]>,
+    published: Arc<Published>,
     changed: async_channel::Sender<()>,
     /// What the speaker plays, shared by every run of one output owner.
     spoken: VoiceLevel,
+}
+
+#[derive(Default)]
+struct Published {
+    /// Started and finished as id + 1 (0 for none), heard and silent.
+    frontier: AtomicU64,
+    unspoken: [AtomicU64; SEGMENT_WORDS],
+    failure: OnceLock<PlaybackFailure>,
 }
 
 impl fmt::Debug for Speech {
@@ -125,8 +129,7 @@ impl Speech {
         Self {
             base: Instant::now(),
             until: Arc::default(),
-            frontier: Arc::default(),
-            unspoken: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
+            published: Arc::default(),
             changed,
             spoken,
         }
@@ -171,13 +174,13 @@ impl Speech {
     /// half-updated snapshot is woken again by the change it missed.
     pub(crate) fn reached(&self, level: crate::speaker::Frontier) {
         let mark = |id: Option<SegmentId>| id.map_or(0, |id| u64::from(id.0) + 1);
-        let silent = level.silent || self.frontier.load(Ordering::Acquire) >> 63 == 1;
+        let silent = level.silent || self.published.frontier.load(Ordering::Acquire) >> 63 == 1;
         let packed = mark(level.started)
             | mark(level.finished) << 32
             | u64::from(level.heard) << 62
             | u64::from(silent) << 63;
-        let mut changed = self.frontier.swap(packed, Ordering::AcqRel) != packed;
-        for (slot, word) in self.unspoken.iter().zip(level.unspoken) {
+        let mut changed = self.published.frontier.swap(packed, Ordering::AcqRel) != packed;
+        for (slot, word) in self.published.unspoken.iter().zip(level.unspoken) {
             let before = slot.load(Ordering::Acquire);
             if word & !before != 0 {
                 let before = slot.fetch_or(word, Ordering::AcqRel);
@@ -192,14 +195,25 @@ impl Speech {
     /// No more sound comes for this run: its playback stopped, by Esc, a revoke or a fault, or
     /// it was bound with talk-back off.
     pub(crate) fn silenced(&self) {
-        if self.frontier.fetch_or(1 << 63, Ordering::AcqRel) >> 63 == 0 {
+        if self.published.frontier.fetch_or(1 << 63, Ordering::AcqRel) >> 63 == 0 {
             let _woken = self.changed.try_send(());
         }
     }
 
+    pub(crate) fn failed(&self, reason: PlaybackFailure) {
+        if self.published.failure.set(reason).is_ok() {
+            tracing::warn!(kind = ?reason, "speech playback missed audio");
+            let _woken = self.changed.try_send(());
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Option<PlaybackFailure> {
+        self.published.failure.get().copied()
+    }
+
     /// How far playback of `run`, this speech's run, has got.
     pub(crate) fn frontier(&self, run: RunId) -> crate::speaker::Frontier {
-        let packed = self.frontier.load(Ordering::Acquire);
+        let packed = self.published.frontier.load(Ordering::Acquire);
         let mark = |bits: u64| {
             u32::try_from(bits & 0xffff_ffff)
                 .ok()
@@ -207,7 +221,7 @@ impl Speech {
                 .map(SegmentId)
         };
         let mut unspoken = [0; SEGMENT_WORDS];
-        for (word, slot) in unspoken.iter_mut().zip(self.unspoken.iter()) {
+        for (word, slot) in unspoken.iter_mut().zip(self.published.unspoken.iter()) {
             *word = slot.load(Ordering::Acquire);
         }
         crate::speaker::Frontier {

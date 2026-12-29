@@ -142,6 +142,11 @@ mkdir "$pair" && cp "$target/release/xtask.exe" "$target/release/kumochid.exe" "
 sha256sum "$pair/xtask.exe" "$pair/kumochi.exe" "$pair/kumochid.exe"
 ```
 
+To measure the Windows package's process tree, [build the kit](voice-natives.md#building-the-static-windows-cpu-kit)
+and add `,kumochi-brain/windows-speech` to that feature list. Building the driver and both
+images together makes the driver require the speech worker too. Kit-free runs still track
+that worker when present in an older baseline.
+
 After verifying the driver hash, run it directly in the assigned quiet window. For cold-start,
 retain stdout and stderr in a new absolute `*-session.txt` as usual. Use the recorded shell and
 brain pins in that order, not hashes taken from a different build for this invocation.
@@ -255,8 +260,8 @@ flowchart TD
      or one with only settled records can be removed normally. A failed run keeps its folders
      with the product logs for recovery.
 
-   No files outside the run's root are deleted. Claude Code's lock and the speech staging folder
-   land in each launch's `local` folder, so a run makes no `Kumochi Gate` profile folder in the
+   No files outside the run's root are deleted. Claude Code's lock lands in each launch's
+   `local` folder, so a run makes no `Kumochi Gate` profile folder in the
    system's Local AppData and leaves one it finds there alone, along with the separate host anchor.
 
 A run creates its root folder, `<task>-<time>`, in `kumochi-gate-runs` in the system's Local

@@ -34,11 +34,11 @@ enum Status {
     Closing,
 }
 
-/// The question's frame: fixed in size, its close press and Escape answered as Cancel, and at the
-/// dock's level, so the open dock doesn't cover it.
-pub(super) fn attributes() -> WindowAttributes {
+/// The question's frame, under its `title`: fixed in size, its close press and Escape answered as
+/// Cancel, and at the dock's level, so the open dock doesn't cover it.
+pub(super) fn attributes(title: Text) -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
-    attributes.title = Some(catalog().with_app(Text::QuitQuestion));
+    attributes.title = Some(catalog().with_app(title));
     attributes.resizable = Some(false);
     attributes.minimizable = Some(false);
     attributes.close_on_press = Some(false);
@@ -69,7 +69,11 @@ impl QuitQuestion {
     pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
             Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
-            Ask::Question(ticket) => self.open(ticket),
+            Ask::Question(ticket) => self.open(ticket, Text::QuitQuestion, Some(Text::QuitWorking)),
+            Ask::UpdateQuestion(ticket, working) => {
+                let working = working.then_some(Text::UpdateWorking);
+                self.open(ticket, Text::UpdateQuestion, working);
+            }
             Ask::Saving(ticket) => self.set(ticket, Status::Saving),
             Ask::SaveFailed(ticket) => {
                 if self.current(ticket).is_some() {
@@ -82,7 +86,10 @@ impl QuitQuestion {
         }
     }
 
-    fn open(self: &Rc<Self>, ticket: Ticket) {
+    /// Opens the question `title` asks, with `working` as its sentence about a task: Quit's, or
+    /// Restart to update's, which has its own words, a line about an unsent message every time
+    /// and no "Don't show this again".
+    fn open(self: &Rc<Self>, ticket: Ticket, title: Text, working: Option<Text>) {
         if self.status.get_untracked().is_some() {
             return;
         }
@@ -94,7 +101,7 @@ impl QuitQuestion {
         let dialog = window()
             .id(format!("working-quit-{}", ticket.serial()))
             .kind(WindowKind::Dialog)
-            .attributes(attributes())
+            .attributes(attributes(title))
             .default_size(size(px(380.0 * scale), px(272.0 * scale)))
             .default_position(WindowPosition::Center);
         let dialog = if let Some(primary) = displays().into_iter().find(|display| display.primary) {
@@ -107,7 +114,7 @@ impl QuitQuestion {
         let Some(window) = open_window(
             dialog
                 .on_close_press(move |_| close.answer(ticket, Decision::Cancel))
-                .content(move || this.content(ticket)),
+                .content(move || this.content(ticket, title, working)),
         ) else {
             self.closed(ticket);
             return;
@@ -245,8 +252,19 @@ impl QuitQuestion {
         );
     }
 
-    fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
+    fn content(
+        self: &Rc<Self>,
+        ticket: Ticket,
+        title: Text,
+        working: Option<Text>,
+    ) -> impl IntoElement + use<> {
         let strings = catalog();
+        let update = title == Text::UpdateQuestion;
+        let (cancel_label, answer) = if update {
+            (Text::UpdateLater, Text::UpdateRestart)
+        } else {
+            (Text::QuitCancel, Text::Quit)
+        };
         let window = current_window();
         let adopted = window.clone();
         let cancel = element_ref();
@@ -279,16 +297,17 @@ impl QuitQuestion {
             )
             .child(body(strings.get(Text::QuitSuppress)).flex_shrink(1.0));
         question::content(
-            strings.with_app(Text::QuitQuestion),
+            strings.with_app(title),
             view()
                 .gap(px(14.0))
-                .child(body(strings.get(Text::QuitWorking)))
-                .child(suppressing)
+                .children(working.map(|working| body(strings.get(working))))
+                .children(update.then(|| body(strings.get(Text::UpdateUnsent))))
+                .children((!update).then_some(suppressing))
                 .child(when(
                     move || state.get() == Some((ticket, Status::SaveFailed)),
                     || muted(catalog().get(Text::QuitSaveFailed)),
                 )),
-            (strings.get(Text::QuitCancel), strings.get(Text::Quit)),
+            (strings.get(cancel_label), strings.get(answer)),
             move || !can_quit(),
             (cancel, move || cancelled.answer(ticket, Decision::Cancel)),
             move || {

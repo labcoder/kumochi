@@ -1,13 +1,13 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::voice::NativeFile;
 use kumochi_protocol::voice::mac_arm64::{ORT, RECORD_BYTES, SHERPA, SignedFile, SignedLibraries};
 
-use super::{BRAIN_EXE, command, description, hardened, identifier, pipe};
+use super::{Args, BRAIN_EXE, Mode, command, description, hardened, identifier, pipe};
 
 mod imports;
 #[cfg(test)]
@@ -16,25 +16,17 @@ mod tests;
 const CODESIGN: &str = "/usr/bin/codesign";
 const RECORD: &str = "Contents/Resources/speech-libraries.bin";
 
-pub(super) fn private_output(out: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(out)
-        .context("creating the private speech output folder, which must not exist")?;
-    ensure!(
-        out.metadata()?.mode() & 0o777 == 0o700,
-        "speech output needs mode 0700"
-    );
-    Ok(())
+/// The modes of a speech library and of the record. One installed beta serves every login of a
+/// Mac, so each of them reads its files and none writes them; a Dev bundle is its builder's alone.
+const fn modes(mode: Mode) -> (u32, u32) {
+    match mode {
+        Mode::Dev => (0o500, 0o400),
+        Mode::Beta => (0o555, 0o444),
+    }
 }
 
-pub(super) fn stage(
-    source: &Path,
-    brain: &Path,
-    out: &Path,
-    identity: &str,
-    team: &str,
-) -> Result<PathBuf> {
+pub(super) fn stage(source: &Path, brain: &Path, args: &Args, team: &str) -> Result<PathBuf> {
+    let (library, record_mode) = modes(args.mode);
     let folder = brain.join("Contents/Frameworks");
     fs::create_dir(&folder)?;
     let ort = folder.join(ORT.name);
@@ -47,39 +39,46 @@ pub(super) fn stage(
             CODESIGN,
             &[
                 "--force",
-                "--timestamp=none",
+                args.mode.timestamp(),
                 "--options",
                 "runtime",
                 "--sign",
-                identity,
+                &args.identity,
             ],
             path,
         )?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(library))?;
     }
-    let (pins, hashes) = signed_pair(brain, identity, team)?;
+    let (pins, hashes) = signed_pair(brain, &args.identity, team, args.mode)?;
     fs::create_dir(brain.join("Contents/Resources"))?;
     let record = brain.join(RECORD);
     File::create_new(&record)?.write_all(&pins.encode())?;
-    fs::set_permissions(&record, fs::Permissions::from_mode(0o400))?;
-    let constraint = out.join("speech-library-constraint.plist");
+    fs::set_permissions(&record, fs::Permissions::from_mode(record_mode))?;
+    let constraint = args.out.join("speech-library-constraint.plist");
     write_constraint(&constraint, team, &hashes)?;
     Ok(constraint)
 }
 
-pub(super) fn verify(brain: &Path, identity: &str, team: &str) -> Result<()> {
+pub(super) fn verify(brain: &Path, identity: &str, team: &str, mode: Mode) -> Result<u64> {
     imports::check(brain)?;
-    let (pins, hashes) = signed_pair(brain, identity, team)?;
-    check_record(&brain.join(RECORD), pins)?;
-    check_constraint(brain, team, &hashes)
+    let (pins, hashes) = signed_pair(brain, identity, team, mode)?;
+    check_record(&brain.join(RECORD), pins, mode)?;
+    check_constraint(brain, team, &hashes)?;
+    Ok(pins.ort.bytes.get() + pins.sherpa.bytes.get())
 }
 
-fn check_record(record: &Path, pins: SignedLibraries) -> Result<()> {
-    let meta = record.symlink_metadata()?;
+/// One plain file with exactly `mode`, as [`stage`] left it.
+fn sealed(file: &Path, mode: u32) -> Result<fs::Metadata> {
+    let meta = file.symlink_metadata()?;
     ensure!(
-        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o400,
-        "expected a private sealed speech record"
+        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == mode,
+        "expected one sealed speech file with its edition's mode"
     );
+    Ok(meta)
+}
+
+fn check_record(record: &Path, pins: SignedLibraries, mode: Mode) -> Result<()> {
+    sealed(record, modes(mode).1)?;
     let mut bytes = Vec::new();
     File::open(record)?
         .take(u64::try_from(RECORD_BYTES + 1)?)
@@ -145,16 +144,17 @@ fn check_folder(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibraries, [String; 2])> {
+fn signed_pair(
+    brain: &Path,
+    identity: &str,
+    team: &str,
+    mode: Mode,
+) -> Result<(SignedLibraries, [String; 2])> {
     let folder = brain.join("Contents/Frameworks");
     check_folder(&folder)?;
     let inspect = |name: &str| -> Result<(SignedFile, String)> {
         let path = folder.join(name);
-        let meta = path.symlink_metadata()?;
-        ensure!(
-            meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o500,
-            "expected a private signed speech library"
-        );
+        let meta = sealed(&path, modes(mode).0)?;
         command(
             CODESIGN,
             &[
@@ -168,7 +168,11 @@ fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibrar
             command(CODESIGN, &["-d", "--xml", "--entitlements", "-"], &path)?.is_empty(),
             "a speech library has entitlements"
         );
-        let hash = code_hash(&description(&path)?, team)?;
+        let display = description(&path)?;
+        if mode == Mode::Beta {
+            check_timestamp(&display)?;
+        }
+        let hash = code_hash(&display, team)?;
         let pin = SignedFile {
             bytes: meta
                 .len()
@@ -181,6 +185,17 @@ fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibrar
     let (ort, first) = inspect(ORT.name)?;
     let (sherpa, second) = inspect(SHERPA.name)?;
     Ok((SignedLibraries { ort, sherpa }, [first, second]))
+}
+
+fn check_timestamp(display: &[u8]) -> Result<()> {
+    let mut timestamps = std::str::from_utf8(display)?
+        .lines()
+        .filter_map(|line| line.strip_prefix("Timestamp="));
+    ensure!(
+        timestamps.next().is_some_and(|t| !t.trim().is_empty()) && timestamps.next().is_none(),
+        "beta speech library needs a secure timestamp"
+    );
+    Ok(())
 }
 
 fn code_hash(display: &[u8], team: &str) -> Result<String> {

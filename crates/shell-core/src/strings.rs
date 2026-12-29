@@ -1,14 +1,17 @@
-//! User-facing text, from `locales/en/`. English only for now.
+//! The shell's compiled Fluent catalogs. English is the fallback and the only one shipped.
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
     DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS, ScreenClass,
     ShortcutChord, UserError,
 };
-use unic_langid::LanguageIdentifier;
 
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
+mod catalog;
+pub use catalog::Catalog;
 mod claude;
+#[cfg(test)]
+mod comparison;
 mod issues;
 pub use issues::IssueRowText;
 mod work;
@@ -61,6 +64,11 @@ texts! {
     QuitSuppress => "quit-suppress",
     QuitCancel => "quit-cancel",
     QuitSaveFailed => "quit-save-failed",
+    UpdateQuestion => "update-question",
+    UpdateWorking => "update-working",
+    UpdateUnsent => "update-unsent",
+    UpdateLater => "update-later",
+    UpdateRestart => "update-restart",
     OpenApp => "action-open-app",
 
     // Dock
@@ -85,6 +93,7 @@ texts! {
     KumoDone => "kumo-done",
     KumoNeedsYou => "kumo-needs-you",
     KumoFailed => "kumo-failed",
+    KumoNoSpeech => "kumo-no-speech",
     KumoOffline => "kumo-offline",
     KumoQuiet => "kumo-quiet",
     PeekVoiceOff => "peek-voice-off",
@@ -119,6 +128,8 @@ texts! {
     PeekStoreFull => "peek-store-full",
     PeekBusy => "peek-busy",
     PeekFailedFolder => "peek-failed-folder",
+    PeekFailedFolderRights => "peek-failed-folder-rights",
+    PeekFailedFolderLink => "peek-failed-folder-link",
     PeekFailedStoreRetired => "peek-failed-store-retired",
     PeekFailedEraseOwed => "peek-failed-erase-owed",
     PeekReplyFailed => "peek-reply-failed",
@@ -141,6 +152,7 @@ texts! {
     PerchUntitled => "carry-perch-untitled",
 
     // Turns
+    DismissNotice => "dismiss-notice",
     ChatGreetingHowto => "chat-greeting-howto",
     ChatGreetingTyping => "chat-greeting-typing",
     ChatLoading => "chat-loading",
@@ -163,6 +175,7 @@ texts! {
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",
     ChatConversation => "chat-conversation",
+    ChatAiNotice => "chat-ai-notice",
     ChatToday => "chat-today",
     ChatYesterday => "chat-yesterday",
     ChatNotSent => "chat-not-sent",
@@ -208,7 +221,6 @@ texts! {
     ChatCopiedMark => "chat-copied-mark",
     ChatCopyMine => "chat-copy-mine",
     ChatCopyAssistant => "chat-copy-assistant",
-    ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
     ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",
@@ -270,12 +282,14 @@ texts! {
     TypedScreenNotReady => "typed-screen-not-ready",
     TypedScreenWindow => "typed-screen-window",
     TypedScreenImage => "typed-screen-image",
+    TypedScreenImages => "typed-screen-images",
     TypedScreenRecording => "typed-screen-recording",
     TypedScreenKeys => "typed-screen-keys",
     TypedScreenReopen => "typed-screen-reopen",
     TypedScreenOther => "typed-screen-other",
     TypedScreenRemoved => "typed-screen-removed",
     TypedScreenInclude => "typed-screen-include",
+    TypedScreenIncludeRefused => "typed-screen-include-refused",
     TypedScreenChip => "typed-screen-chip",
     TypedScreenRemove => "typed-screen-remove",
     TypedScreenReady => "typed-screen-ready",
@@ -299,25 +313,38 @@ texts! {
     AttachRemovedChanged => "attach-removed-changed",
     AttachRemovedReconnected => "attach-removed-reconnected",
     AttachRemovedCameBack => "attach-removed-came-back",
+    AttachSeveralRemovedChanged => "attach-several-removed-changed",
+    AttachSeveralRemovedReconnected => "attach-several-removed-reconnected",
+    AttachSeveralRemovedCameBack => "attach-several-removed-came-back",
+    AttachFileWhy => "attach-file-why",
+    AttachOthersKept => "attach-others-kept",
     AttachOpen => "attach-open",
-    AttachReplace => "attach-replace",
+    AttachAnother => "attach-another",
     AttachOffOffline => "attach-off-offline",
     AttachOffModelUnknown => "attach-off-model-unknown",
     AttachOffNoModel => "attach-off-no-model",
     AttachOffTextOnly => "attach-off-text-only",
     AttachOffPreparing => "attach-off-preparing",
+    AttachOffCapturing => "attach-off-capturing",
     AttachOffPicking => "attach-off-picking",
     AttachOffScreen => "attach-off-screen",
+    AttachOffFull => "attach-off-full",
+    AttachCut => "attach-cut",
     AttachWindowTitle => "attach-window-title",
+    AttachWindowTitleSeveral => "attach-window-title-several",
     AttachWindowTypes => "attach-window-types",
     AttachPreparing => "attach-preparing",
     AttachRemove => "attach-remove",
     AttachStop => "attach-stop",
     AttachChooseAgain => "attach-choose-again",
     AttachContinue => "attach-continue",
+    AttachContinueSeveral => "attach-continue-several",
     AttachHint => "attach-hint",
+    AttachImages => "attach-images",
     AttachReady => "attach-ready",
     AttachReadyUnsure => "attach-ready-unsure",
+    AttachReadySeveral => "attach-ready-several",
+    AttachReadySeveralUnsure => "attach-ready-several-unsure",
     MessageSend => "message-send",
     MessageSendAsking => "message-send-asking",
     MessageSendPicking => "message-send-picking",
@@ -480,6 +507,35 @@ texts! {
     LocalAddressWrong => "settings-local-address-wrong",
     LocalFind => "settings-local-find",
     LocalFinding => "settings-local-finding",
+    OllamaLooking => "ollama-looking",
+    OllamaUnknown => "ollama-unknown",
+    OllamaInstall => "ollama-install",
+    OllamaGet => "ollama-get",
+    OllamaUpdate => "ollama-update",
+    OllamaUpdateForDownloads => "ollama-update-for-downloads",
+    OllamaStores => "ollama-stores",
+    OllamaLight => "ollama-light",
+    OllamaLicense => "ollama-license",
+    OllamaBalanced => "ollama-balanced",
+    OllamaUnavailable => "ollama-unavailable",
+    OllamaUntried => "ollama-untried",
+    OllamaDownload => "ollama-download",
+    OllamaDownloaded => "ollama-downloaded",
+    OllamaUse => "ollama-use",
+    OllamaKeepOpen => "ollama-keep-open",
+    OllamaBusy => "ollama-busy",
+    OllamaStarting => "ollama-starting",
+    OllamaProgress => "ollama-progress",
+    OllamaChecking => "ollama-checking",
+    OllamaCancel => "ollama-cancel",
+    OllamaCancelling => "ollama-cancelling",
+    OllamaCancelled => "ollama-cancelled",
+    OllamaDisk => "ollama-disk",
+    OllamaStopped => "ollama-stopped",
+    OllamaOffline => "ollama-offline",
+    OllamaInterrupted => "ollama-interrupted",
+    OllamaFailed => "ollama-failed",
+    OllamaLost => "ollama-lost",
     LocalPick => "settings-local-pick",
     LocalNoModels => "settings-local-no-models",
     LocalChecking => "settings-local-checking",
@@ -576,6 +632,15 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    StoppedUnexpectedly => "stopped-unexpectedly",
+    ReportProblem => "report-problem",
+    ReportHelp => "report-help",
+    ReportCopyAddress => "report-copy-address",
+    ReportCopyDetails => "report-copy-details",
+    ReportMailFailed => "report-mail-failed",
+    ReportAttach => "report-attach",
+    ReportSubject => "report-subject",
+    ReportDetails => "report-details",
     AboutLicenses => "about-licenses",
     AboutLicense => "about-license",
     AboutNotices => "about-notices",
@@ -584,6 +649,30 @@ texts! {
     AboutSupertonic => "about-supertonic",
     AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
+    AboutUpdateSwitch => "about-update-switch",
+    AboutUpdateSwitchHelp => "about-update-switch-help",
+    AboutUpdateCheck => "about-update-check",
+    AboutUpdateRetry => "about-update-retry",
+    AboutUpdateToday => "about-update-today",
+    AboutUpdateYesterday => "about-update-yesterday",
+    AboutUpdateOn => "about-update-on",
+    AboutUpdateOff => "about-update-off",
+    AboutUpdateGet => "about-update-get",
+    UpdateRepair => "update-repair",
+    AboutUpdateFailed => "about-update-failed",
+    AboutUpdateFailedHelp => "about-update-failed-help",
+    AboutUpdateDownloading => "about-update-downloading",
+    AboutUpdateReady => "about-update-ready",
+    AboutUpdateReadyHelp => "about-update-ready-help",
+    AboutUpdateReadyOffHelp => "about-update-ready-off-help",
+    AboutUpdateRestart => "about-update-restart",
+    AboutUpdateInstallFailed => "about-update-install-failed",
+    AboutUpdateInstallAgain => "about-update-install-again",
+    AboutUpdateInstallWaits => "about-update-install-waits",
+    AboutUpdateCut => "about-update-cut",
+    AboutUpdateRefused => "about-update-refused",
+    AboutUpdateNoSpace => "about-update-no-space",
+    AboutUpdateNoPlace => "about-update-no-place",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
@@ -620,6 +709,8 @@ texts! {
     PrivacyOpenFolder => "privacy-open-folder",
     PrivacyFolderFailed => "privacy-folder-failed",
     SpokenRepliesInstall => "voice-spoken-replies-install",
+    SpokenPlaybackUnavailable => "voice-spoken-playback-unavailable",
+    SpokenPlaybackFailed => "voice-spoken-playback-failed",
     SpokenRepliesRetry => "voice-spoken-replies-retry",
     SpokenRepliesUnknown => "voice-spoken-replies-unknown",
     SpokenRepliesVerifying => "voice-spoken-replies-verifying",
@@ -668,6 +759,7 @@ texts! {
     VoiceGraphicsCard => "voice-graphics-card",
     VoiceGraphicsCardDoes => "voice-graphics-card-does",
     VoiceGraphicsCardName => "voice-graphics-card-name",
+    VoiceRuntimePackage => "voice-runtime-package",
     VoiceGraphicsCardWaiting => "voice-graphics-card-waiting",
     VoiceGraphicsCardFailed => "voice-graphics-card-failed",
     VoiceGraphicsCardUnfit => "voice-graphics-card-unfit",
@@ -721,6 +813,8 @@ texts! {
     ScreenNotIncludedMirrored => "screen-not-included-mirrored",
     ScreenNotIncludedNotPermitted => "screen-not-included-not-permitted",
     ScreenNotIncludedTurnedOff => "screen-not-included-turned-off",
+    ScreenHistoryAttached => "screen-history-attached",
+    ShowScreenHistory => "show-screen-history",
     ImageHistory => "image-history",
     ShowScreen => "show-screen",
     ShowScreenSaveOnly => "show-screen-save-only",
@@ -746,6 +840,7 @@ texts! {
     VoiceRetryModel => "voice-retry-model",
     VoiceLoadModel => "voice-load-model",
     VoiceCancelSetup => "voice-cancel-setup",
+    VoiceCancelAccessible => "voice-cancel-accessible",
     VoiceStarting => "voice-starting",
     VoiceReloading => "voice-reloading",
     VoiceCancelling => "voice-cancelling",
@@ -889,6 +984,7 @@ texts! {
     GrantFinish => "grant-finish",
     GrantAllowed => "grant-allowed",
     GrantReopen => "grant-reopen",
+    GrantScreenRefused => "grant-screen-refused",
     GrantAllow => "grant-allow",
     GrantOpenSettings => "grant-open-settings",
     GrantCheckAgain => "grant-check-again",
@@ -1095,6 +1191,8 @@ texts! {
     AnthropicSaveUnconfirmed => "anthropic-save-unconfirmed",
     AnthropicRemoving => "anthropic-removing",
     AnthropicRemovePending => "anthropic-remove-pending",
+    AnthropicDisconnectUnconfirmed => "anthropic-disconnect-unconfirmed",
+    AnthropicDisconnectInSettings => "anthropic-disconnect-in-settings",
     AnthropicRemoveChanged => "anthropic-remove-changed",
     AnthropicRemoveBody => "anthropic-remove-body",
     AnthropicFormat => "error-anthropic-key-format",
@@ -1151,7 +1249,7 @@ impl Text {
     }
 
     /// The history line under a held turn saying why its screen hold's picture wasn't included.
-    /// None for a turn whose picture was taken.
+    /// None for a turn whose picture was taken, which [`Strings::pictured`] speaks for.
     pub const fn held_screen(screen: HeldScreen) -> Option<Self> {
         Some(match screen {
             // A stored turn doesn't say which flow it came from, so these two read true for both.
@@ -1168,9 +1266,10 @@ impl Text {
     }
 }
 
-/// The loaded catalog.
+/// A thread's loaded catalog, including its English fallback when needed.
 pub struct Strings {
     bundle: FluentBundle<FluentResource>,
+    fallback: Option<Box<Self>>,
     /// The platform's name for its credential store, every message's `$store`.
     store: String,
     /// The platform's name for the app's tray menu, every message's `$tray`.
@@ -1184,6 +1283,22 @@ impl std::fmt::Debug for Strings {
 }
 
 impl Strings {
+    /// A notice followed by a second sentence explaining the outcome.
+    pub fn notice_pair(&self, notice: &str, detail: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("notice", notice);
+        args.set("detail", detail);
+        self.format("notice-pair", Some(&args))
+    }
+
+    /// A screen reader's name for an action in a named row.
+    pub fn row_action(&self, row: &str, action: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("row", row);
+        args.set("action", action);
+        self.format("row-action", Some(&args))
+    }
+
     /// Two pieces of one glanceable line, in the locale's order.
     pub fn peek_pair(&self, lead: &str, detail: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1211,6 +1326,24 @@ impl Strings {
         );
         args.set("state", self.get(state));
         self.format(Text::DockTooltip.id(), Some(&args))
+    }
+
+    /// What the icon under a held turn says: which picture may have been sent with the turn. None for a
+    /// turn with no picture. The brain clears a picture no request carried, so this over-reports
+    /// only for a request that failed before its upload began, or after a crash before the
+    /// clear. The catalog may name the app.
+    pub fn pictured(&self, screen: HeldScreen) -> Option<String> {
+        let text = match screen {
+            HeldScreen::Attached => Text::ScreenHistoryAttached,
+            HeldScreen::Screen => Text::ShowScreenHistory,
+            HeldScreen::Image => Text::ImageHistory,
+            HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent => {
+                return None;
+            }
+        };
+        let mut args = FluentArgs::new();
+        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        Some(self.format(text.id(), Some(&args)))
     }
 
     /// Why the help box's text was refused, its bound from the protocol.
@@ -1262,6 +1395,35 @@ impl Strings {
         self.format(Text::AboutVersion.id(), Some(&args))
     }
 
+    /// About's line for a copy that is up to date: `text` is the one for the day it last
+    /// checked, and `when` is the time that day or, for an older day, its date.
+    pub fn update_checked(&self, text: Text, when: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("when", when);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// About's line about a newer `version`: so many hundredths of it are here, and this copy
+    /// is `current`.
+    pub fn update_newer(&self, text: Text, version: &str, percent: u8, current: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("version", version);
+        args.set("percent", percent);
+        args.set("current", current);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// The complete text offered to the clipboard and the mail app.
+    pub fn report_details(&self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("build", kumochi_protocol::BUILD_ID);
+        args.set("system", std::env::consts::OS);
+        args.set("version", kumochi_logging::platform::system_version());
+        args.set("architecture", std::env::consts::ARCH);
+        self.format(Text::ReportDetails.id(), Some(&args))
+            .replace('\n', "\r\n")
+    }
+
     /// A text that names the assistant as well as the product.
     pub fn with_names(&self, text: Text, assistant: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1277,27 +1439,6 @@ impl Strings {
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         args.set("count", count);
         self.format(Text::EraseOthersLeft.id(), Some(&args))
-    }
-
-    /// Loads the English catalog compiled into the binary.
-    pub fn english() -> Self {
-        let resource = FluentResource::try_new(ENGLISH.to_owned())
-            .expect("the bundled English catalog parses; strings::tests checks it");
-        let language: LanguageIdentifier = "en".parse().expect("\"en\" is a valid language id");
-        let mut bundle = FluentBundle::new(vec![language]);
-        // shortcut: isolation is off because nothing proves the shell draws FSI/PDI invisibly; revisit with the first right-to-left locale.
-        bundle.set_use_isolating(false);
-        bundle
-            .add_resource(resource)
-            .expect("the bundled catalog has no duplicate ids; strings::tests checks it");
-        let mut strings = Self {
-            bundle,
-            store: String::new(),
-            tray: String::new(),
-        };
-        strings.store = strings.get(crate::platform::credential::STORE_NAME);
-        strings.tray = strings.with_app(crate::platform::TRAY_MENU);
-        strings
     }
 
     /// The text for `text`. A missing entry shows its id, which the unit test rules out.
@@ -1328,6 +1469,14 @@ impl Strings {
         self.format("chat-picture-described", Some(&args))
     }
 
+    /// The model and effort shown in the picker and the conversation.
+    pub fn model_effort(&self, model: &str, effort: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("model", model);
+        args.set("effort", self.get(effort));
+        self.format("model-effort", Some(&args))
+    }
+
     /// A model row whose name another connection's model shares, with its connection's name.
     pub fn model_on(&self, model: &str, connection: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1356,15 +1505,20 @@ impl Strings {
 
     /// A chord by every key's sided name in this platform's key names, such as "Left Ctrl + F6".
     pub fn shortcut_name(&self, chord: ShortcutChord) -> String {
-        let mut keys: Vec<_> = crate::platform::KEY_NAMES
+        let keys: Vec<_> = crate::platform::KEY_NAMES
             .into_iter()
             .filter(|(bit, ..)| chord.modifiers() & bit != 0)
             .map(|(.., name)| self.get(name))
+            .chain(chord.function().map(|key| self.function_key(key)))
             .collect();
-        if let Some(function) = chord.function() {
-            keys.push(format!("F{function}"));
-        }
-        keys.join(" + ")
+        keys.join(&format!(" {} ", self.get(Text::KeycapJoin)))
+    }
+
+    /// A shortcut candidate not yet saved.
+    pub fn unsaved_shortcut(&self, chord: ShortcutChord) -> String {
+        let mut args = FluentArgs::new();
+        args.set("keys", self.shortcut_name(chord));
+        self.format(Text::ShortcutUnsaved.id(), Some(&args))
     }
 
     /// A line naming a chord's keys in words, such as "Hold Ctrl + Alt to speak".
@@ -1392,11 +1546,7 @@ impl Strings {
     pub fn delete_body(&self, assistant: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("assistant", assistant);
-        format!(
-            "{} {}",
-            self.get(Text::DeleteThreadBody),
-            self.format("thread-delete-kumo", Some(&args))
-        )
+        self.format("thread-delete-confirmation", Some(&args))
     }
 
     /// The drop label under a carried Kumo: `app` is the window's title, which is screen text.
@@ -1443,6 +1593,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", app);
         self.format(Text::TasksLinked.id(), Some(&args))
+    }
+
+    /// A peek line that names the `folder` the data folder's chain stops at.
+    pub fn with_folder(&self, text: Text, folder: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("folder", folder);
+        self.format(text.id(), Some(&args))
     }
 
     /// A line that names a task by its title.
@@ -1511,18 +1668,53 @@ impl Strings {
         self.format("privacy-local-screenshots", Some(&args))
     }
 
-    /// What the chip of the attached image `file` says: which model takes it, once that's known.
-    pub fn attached(&self, file: &str, model: Option<&str>) -> String {
+    /// What the chip of the attached image `file` says: which it is of several, and which model
+    /// takes it, once that's known.
+    pub fn attached(&self, file: &str, [at, count]: [usize; 2], model: Option<&str>) -> String {
         let mut args = FluentArgs::new();
         args.set("file", file);
-        let text = match model {
-            Some(model) => {
-                args.set("model", model);
-                Text::AttachReady
-            }
-            None => Text::AttachReadyUnsure,
+        args.set("at", at);
+        args.set("count", count);
+        if let Some(model) = model {
+            args.set("model", model);
+        }
+        let text = match (count > 1, model.is_some()) {
+            (false, true) => Text::AttachReady,
+            (false, false) => Text::AttachReadyUnsure,
+            (true, true) => Text::AttachReadySeveral,
+            (true, false) => Text::AttachReadySeveralUnsure,
         };
         self.format(text.id(), Some(&args))
+    }
+
+    /// A text that names an attached image's `file`.
+    pub fn with_file(&self, text: Text, file: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// Why `file`, one of several, couldn't be attached.
+    pub fn file_why(&self, file: &str, why: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        args.set("why", self.get(why));
+        self.format(Text::AttachFileWhy.id(), Some(&args))
+    }
+
+    /// That a message has as many images as it may.
+    pub fn images_full(&self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", kumochi_protocol::message::MAX_IMAGES);
+        self.format(Text::AttachOffFull.id(), Some(&args))
+    }
+
+    /// That only the first `added` of the chosen images fitted on the message.
+    pub fn images_cut(&self, added: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set("max", kumochi_protocol::message::MAX_IMAGES);
+        args.set("count", added);
+        self.format(Text::AttachCut.id(), Some(&args))
     }
 
     /// A text that names the service behind a connection.
@@ -1557,29 +1749,6 @@ impl Strings {
             }
         }
         self.format(error_id(error.key()), Some(&args))
-    }
-
-    fn format(&self, id: &'static str, args: Option<&FluentArgs<'_>>) -> String {
-        let Some(pattern) = self.bundle.get_message(id).and_then(|m| m.value()) else {
-            tracing::error!(id, "missing string");
-            return id.to_owned();
-        };
-        let mut all = FluentArgs::new();
-        all.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        all.set("store", self.store.as_str());
-        all.set("tray", self.tray.as_str());
-        for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
-            all.set(name, value.clone());
-        }
-        let mut errors = Vec::new();
-        let value = self
-            .bundle
-            .format_pattern(pattern, Some(&all), &mut errors)
-            .into_owned();
-        if !errors.is_empty() {
-            tracing::error!(id, ?errors, "string failed to format");
-        }
-        value
     }
 }
 
@@ -1685,6 +1854,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::VoiceCorrupt => "error-voice-corrupt",
         ErrorKey::VoiceStorage => "error-voice-storage",
         ErrorKey::VoiceLoad => "error-voice-load",
+        ErrorKey::VoiceRuntimeMissing => "error-voice-runtime-missing",
         ErrorKey::VoiceUnavailable => "error-voice-unavailable",
         ErrorKey::VoiceModelPath => "error-voice-model-path",
         ErrorKey::HoldToTalkOff => "hold-disabled",
@@ -1696,6 +1866,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
         ErrorKey::ScreenDisplayChanged => "error-screen-display-changed",
         ErrorKey::ScreenMirrored => "error-screen-mirrored",
+        ErrorKey::ScreenNotPermitted => "error-screen-not-permitted",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
         ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
@@ -2044,6 +2215,7 @@ mod tests {
         bundle.add_resource(resource).expect("one message");
         let strings = Strings {
             bundle,
+            fallback: None,
             store: String::new(),
             tray: String::new(),
         };
@@ -2097,6 +2269,10 @@ mod tests {
         assert_eq!(
             text(ErrorKey::ScreenMirrored),
             "Your screen couldn't be included: screenshots don't work on a mirrored display yet. Nothing was sent."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenNotPermitted),
+            "Your screen couldn't be included: macOS didn't allow the screenshot. Nothing was sent."
         );
     }
 
@@ -2170,32 +2346,51 @@ mod tests {
             strings.get(Text::ShowScreenChanged),
             "Screen not included: the display changed"
         );
-        // A held turn's history says why no picture was included, and nothing for one taken.
-        for (screen, line) in [
-            (HeldScreen::Attached, None),
-            (HeldScreen::Screen, None),
+        // A held turn's history says one thing: why no picture was included, as a line, or
+        // which picture was taken, on its icon.
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        for (screen, line, icon) in [
+            (
+                HeldScreen::Attached,
+                None,
+                Some(format!(
+                    "A screenshot of the window under your pointer may have been sent with this message. {app} does not save the image in chat history."
+                )),
+            ),
+            (
+                HeldScreen::Screen,
+                None,
+                Some(format!(
+                    "A screenshot of your screen may have been sent with this message. {app} does not save the image in chat history."
+                )),
+            ),
             // A stored turn doesn't say which flow it came from, so these two read true of both.
             (
                 HeldScreen::NotIncluded(ScreenClass::Changed),
                 Some("Screen not included: it changed while the screenshot was being taken"),
+                None,
             ),
             (
                 HeldScreen::NotIncluded(ScreenClass::TooLarge),
                 Some("Screen not included: the screenshot was too large"),
+                None,
             ),
             (
                 HeldScreen::NotIncluded(ScreenClass::NotReady),
                 Some("Screen not included: the screen wasn't ready"),
+                None,
             ),
             (
                 HeldScreen::Withdrawn,
                 Some("Screen not included: you turned screen sharing off"),
+                None,
             ),
             // No request carried it, so there is no picture to speak of.
-            (HeldScreen::Unsent, None),
+            (HeldScreen::Unsent, None, None),
         ] {
             let shown = Text::held_screen(screen).map(|text| strings.get(text));
             assert_eq!(shown.as_deref(), line, "{screen:?}");
+            assert_eq!(strings.pictured(screen), icon, "{screen:?}");
         }
     }
 

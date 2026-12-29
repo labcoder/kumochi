@@ -61,6 +61,8 @@ pub(crate) struct MicrophoneView {
     pub(crate) failed: bool,
     /// This system's capture can run a check; listing a microphone doesn't prove it.
     pub(crate) captures: bool,
+    /// Grows as a start opens a saved microphone or fails to, for the row to list them again.
+    pub(crate) opens: u64,
 }
 
 impl MicrophoneView {
@@ -163,6 +165,7 @@ pub(super) struct Devices {
     launching: Option<(u64, Admission)>,
     failed: bool,
     captures: bool,
+    opens: u64,
 }
 
 impl Devices {
@@ -249,8 +252,7 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
-    /// The first Spoken Replies install ended its snapshot: a pair opened Off takes the checkbox's
-    /// switch through the shared rule, once. A refusal stays refused, with no retry of its own.
+    /// Only a link that can reconnect can switch to the saved default without quitting.
     pub(super) fn offer_deferred_talk_back(&mut self, generation: u64) {
         let Some(session) = self
             .session
@@ -260,7 +262,9 @@ impl Shell {
             return;
         };
         let Self { prefs, link, .. } = self;
-        let _offered = prefs.send_deferred_talk_back(|| link.send_talk_back(session, true));
+        if link.retries() {
+            let _offered = prefs.send_deferred_talk_back(|| link.send_talk_back(session, true));
+        }
     }
 
     pub(super) fn voice_host(&self) -> VoiceHost<'static> {
@@ -428,16 +432,29 @@ impl Shell {
         self.sample.view = SampleView::default();
     }
 
+    /// The saved microphone as the brain last confirmed it: none for the system default.
+    pub(super) fn saved_microphone(&self) -> Option<MicrophoneId> {
+        self.prefs.view()?.microphone.clone()
+    }
+
     pub(super) fn microphone_view(&self) -> MicrophoneView {
         MicrophoneView {
             observed: self.devices.observed.clone(),
             revision: self.devices.revision,
-            selected: self.prefs.view().and_then(|view| view.microphone.clone()),
+            selected: self.saved_microphone(),
             busy: self.microphone_busy(),
             saving: self.prefs.microphone_saving(),
             refused: self.prefs.microphone_error().cloned(),
             failed: self.devices.failed,
             captures: self.devices.captures,
+            opens: self.devices.opens,
+        }
+    }
+
+    /// A start opened the saved microphone or failed to: a row on show may be out of date.
+    pub(super) fn microphone_opened(&mut self) {
+        if self.saved_microphone().is_some() {
+            self.devices.opens += 1;
         }
     }
 
@@ -586,6 +603,7 @@ mod tests {
     use kumochi_protocol::message::{DockPosition, Incarnation, PartState, SettingsOp, VoiceView};
     use kumochi_shell_core::link::LinkEvent;
 
+    use super::super::tests::{controls, recording, settings_at};
     use super::*;
 
     /// Mutation: let a listed microphone alone offer the check.
@@ -623,6 +641,108 @@ mod tests {
             };
             assert_eq!(view.can_check(), offered);
         }
+    }
+
+    fn with_english_ready(state: PartState) -> LinkEvent {
+        LinkEvent::Voice {
+            generation: 7,
+            view: VoiceView {
+                speech_input: PartState::Ready,
+                spoken_replies: PartState::Ready,
+                multilingual: Some(state),
+                gpu: None,
+            },
+        }
+    }
+
+    #[test]
+    fn the_first_voice_waits_for_the_last_install_before_switching_once() {
+        for last in [
+            PartState::Ready,
+            PartState::NotInstalled,
+            PartState::Failed {
+                key: kumochi_protocol::message::ErrorKey::VoiceLoad,
+                installed: false,
+            },
+        ] {
+            let (link, heard) = recording();
+            let mut shell = Shell::new(link);
+            shell.apply(LinkEvent::Connected(Session::detached(7, Incarnation(1))));
+            let on = ControlToBrain::Settings(SettingsOp::SetTalkBack(true));
+            shell.apply(with_english_ready(PartState::Downloading {
+                done: 1,
+                total: 2,
+            }));
+            shell.apply(defaulted());
+            assert!(!controls(&heard).contains(&on));
+            assert!(!shell.prefs.talk_back_restart_needed());
+            shell.apply(with_english_ready(PartState::Loading));
+            assert!(!controls(&heard).contains(&on));
+            shell.apply(with_english_ready(last));
+            shell.apply(with_english_ready(last));
+            assert_eq!(
+                controls(&heard).iter().filter(|sent| **sent == on).count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn an_install_answer_is_not_the_installs_final_voice_report() {
+        use kumochi_protocol::voice::VoicePart;
+
+        let (link, heard) = recording();
+        let mut shell = Shell::new(link);
+        shell.apply(LinkEvent::Connected(Session::detached(7, Incarnation(1))));
+        shell.apply(settings_at(7, DockPosition::Center));
+        shell.apply(with_english_ready(PartState::NotInstalled));
+        let intent = shell
+            .prefs
+            .voice_setup_intent(VoicePart::SpokenRepliesMultilingual)
+            .expect("multilingual can be installed");
+        assert!(shell.prefs.send_voice_setup(intent, Some(7), |_| true));
+        shell.apply(defaulted());
+        assert!(!shell.prefs.talk_back_restart_needed());
+        let LinkEvent::SpokenRepliesDefaulted { generation, view } = defaulted() else {
+            unreachable!()
+        };
+        shell.apply(LinkEvent::Settings {
+            generation,
+            view,
+            answer: true,
+        });
+        assert!(!shell.prefs.talk_back_restart_needed());
+        shell.apply(with_english_ready(PartState::Verifying));
+        let on = ControlToBrain::Settings(SettingsOp::SetTalkBack(true));
+        assert!(!controls(&heard).contains(&on));
+        shell.apply(with_english_ready(PartState::Ready));
+        assert!(controls(&heard).contains(&on));
+    }
+
+    fn defaulted() -> LinkEvent {
+        let LinkEvent::Settings { mut view, .. } = settings_at(7, DockPosition::Center) else {
+            unreachable!()
+        };
+        view.talk_back = true;
+        LinkEvent::SpokenRepliesDefaulted {
+            generation: 7,
+            view,
+        }
+    }
+
+    #[test]
+    fn a_capped_link_keeps_the_first_voice_saved_without_ending_the_pair() {
+        let mut link = LinkHandle::detached_without_retry();
+        let heard = link.record_controls();
+        let mut shell = Shell::new(link);
+        shell.apply(LinkEvent::Connected(Session::detached(7, Incarnation(1))));
+        shell.apply(with_english_ready(PartState::Ready));
+        shell.apply(defaulted());
+        assert_eq!(shell.prefs.talk_back_choice(), Some(true));
+        assert!(shell.prefs.talk_back_restart_needed());
+        assert!(
+            !controls(&heard).contains(&ControlToBrain::Settings(SettingsOp::SetTalkBack(true)))
+        );
     }
 
     #[test]

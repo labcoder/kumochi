@@ -10,7 +10,7 @@ use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{AudioSession, Hello};
 
-use super::detached::open_if;
+use super::detached::{Server, open_for};
 use super::{
     Connection, Failed, LinkError, RETRY_DELAY, check_attempt, handshake_pair, not_spawned,
 };
@@ -87,9 +87,7 @@ fn gate_handshake(
         ready()?;
         let name = crate::platform::GateRun::name(pipe.name(session))
             .map_err(|e| LinkError::Io(std::io::Error::other(e)))?;
-        let client = open_if(&name, brain, Some(deadline), |client| {
-            gate_server(client, pid)
-        })?;
+        let client = open_for(&name, brain, Some(deadline), Server::Gate(pid))?;
         ready()?;
         Ok(client)
     };

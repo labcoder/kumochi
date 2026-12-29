@@ -1,6 +1,6 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{PartState, SpokenLanguage, SttUnload, UserError};
+use kumochi_protocol::message::{ErrorKey, PartState, SpokenLanguage, SttUnload, UserError};
 use kumochi_protocol::voice::VoicePart;
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
@@ -8,10 +8,10 @@ use kumochi_shell_core::settings::{
     VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::Text;
-use nsh_base::{progress, theme};
+use nsh_base::{TextViewLinkPressEvent, TextViewLinks, text_view, theme};
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
-    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
+    Styled, computed, dynamic, element_ref, font_scale, px, signal, view, when,
 };
 
 use super::super::erase::Screen;
@@ -27,8 +27,12 @@ use crate::ui::setting::{
     Placement, action_strip, large_text, row, row_with_placement, saving_notes, title,
 };
 use crate::ui::switch::switch;
-use crate::ui::text::caption;
+use crate::ui::text::{caption, link_classes, link_menu};
+use crate::ui::theme::{Size as ThemeSize, length};
 use crate::words::catalog;
+
+const RUNTIME_GUIDE: &str =
+    "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -295,6 +299,7 @@ impl VoiceDisplay {
                 refused: None,
                 failed: false,
                 captures: true,
+                opens: 0,
             },
             speak_answers: on(),
             speak_restart_needed: false,
@@ -438,24 +443,6 @@ fn preview(
             !can_play
         }
     };
-    let play = action_button(
-        move || {
-            local(if status().0.active {
-                Text::VoiceStopPreview
-            } else {
-                Text::VoicePlay
-            })
-        },
-        Kind::Secondary,
-        disabled,
-    )
-    .on_press(move || {
-        press(if status().0.active {
-            VoicePress::StopSample
-        } else {
-            VoicePress::PlaySample
-        });
-    });
     let named = computed(move || {
         let on_card = |v: &VoiceDisplay| v.graphics_card.as_ref()?.state;
         if screen.with(|s| on_card(s.voice.as_ref()?)) == Some(PartState::Ready) {
@@ -467,6 +454,29 @@ fn preview(
             _ => Text::VoiceJuniper,
         }
     });
+    let verb = move || {
+        local(if status().0.active {
+            Text::VoiceStopPreview
+        } else {
+            Text::VoicePlay
+        })
+    };
+    let play = action_button(verb, Kind::Secondary, disabled)
+        .accessibility_label(move || {
+            let target = if status().0.active {
+                Text::VoiceKumo
+            } else {
+                named.get()
+            };
+            Some(catalog().row_action(&local(target), &verb()).into())
+        })
+        .on_press(move || {
+            press(if status().0.active {
+                VoicePress::StopSample
+            } else {
+                VoicePress::PlaySample
+            });
+        });
     // shortcut: each language has one voice, so the dropdown offers only that one until more ship.
     let voice = dynamic(move || {
         dropdown(
@@ -703,8 +713,29 @@ pub(super) fn toggle(
     )
 }
 
+fn runtime_guide(message: &str) -> impl IntoElement {
+    let package = local(Text::VoiceRuntimePackage);
+    let linked = message.replacen(&package, &format!("[{package}]({RUNTIME_GUIDE})"), 1);
+    let failed = signal(false);
+    view()
+        .child(
+            text_view()
+                .markdown(Some(linked.into()))
+                .text_size(|| px(length(ThemeSize::TextCaption, 12.0)))
+                .line_height(|| px(length(ThemeSize::LeadingCaption, 16.0)))
+                .text_color(|| theme().muted_foreground)
+                .links(TextViewLinks::Report)
+                .classes(link_classes)
+                .context_menu(Vec::from(link_menu(&catalog())))
+                .on_link_press(move |_: &TextViewLinkPressEvent| {
+                    super::launch(RUNTIME_GUIDE, failed);
+                }),
+        )
+        .child(super::problem(move || failed.get(), Text::AboutOpenFailed))
+}
+
 /// A voice model's row: one line with what it does, its status and its size, which carries the
-/// model's name for screen readers. Its buttons name the model they act on as their hint.
+/// model's name for screen readers. Each model action includes that name in its accessible label.
 fn model(
     label: Text,
     does: Text,
@@ -733,6 +764,10 @@ fn model(
             }
         })
     });
+    let note = computed(move || {
+        let m = read_model()?;
+        Some((m.request_error.or(m.failure), m.notice))
+    });
     let notes = view()
         .child(dynamic(move || match summary.get() {
             Some(summary) => caption(summary)
@@ -743,51 +778,42 @@ fn model(
         .child(when(
             move || downloading.get(),
             move || {
-                progress()
-                    .accessibility_label(Some(local(label).into()))
-                    .mt(px(4.0))
-                    .value(move || percent(read_model().and_then(|m| m.state)))
-                    .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
-                    .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
+                super::download_bar(local(label), move || {
+                    percent(read_model().and_then(|m| m.state))
+                })
             },
         ))
-        .child(line(move || {
-            read_model().and_then(|m| {
-                m.request_error
-                    .as_ref()
-                    .or(m.failure.as_ref())
-                    .map(|error| catalog().error(error))
-                    .or_else(|| m.notice.map(local))
-            })
+        .child(dynamic(move || match note.get() {
+            Some((Some(error), _)) if error.key() == ErrorKey::VoiceRuntimeMissing => {
+                runtime_guide(&catalog().error(&error)).into_element()
+            }
+            Some((Some(error), _)) => caption(catalog().error(&error)).into_element(),
+            Some((None, Some(text))) => caption(local(text)).into_element(),
+            _ => view().into_element(),
         }));
     let buttons = dynamic(move || {
         let press = press.clone();
         let [setup, remove] = intents.get();
-        action_strip().children(
-            setup
-                .map(|intent| {
-                    (
-                        intent,
-                        action_button(local(button_label(intent)), Kind::Secondary, || false),
-                    )
-                })
-                .into_iter()
-                .chain(remove.map(|intent| {
-                    (
-                        intent,
-                        growing(
-                            compact(local(button_label(intent)), Kind::Secondary, || false),
-                            ButtonSize::Compact,
-                        ),
-                    )
-                }))
-                .map(move |(intent, button)| {
-                    let press = press.clone();
-                    button
-                        .accessibility_hint(Some(local(name).into()))
-                        .on_press(move || press(VoicePress::Model(intent)))
-                }),
-        )
+        action_strip().children(setup.into_iter().chain(remove).map(move |intent| {
+            let words = local(button_label(intent));
+            let label = if intent.action == VoiceAction::Cancel {
+                local(Text::VoiceCancelAccessible)
+            } else {
+                catalog().row_action(&local(name), &words)
+            };
+            let button = if intent.action == VoiceAction::Remove {
+                growing(
+                    compact(words, Kind::Secondary, || false),
+                    ButtonSize::Compact,
+                )
+            } else {
+                action_button(words, Kind::Secondary, || false)
+            };
+            let press = press.clone();
+            button
+                .accessibility_label(label)
+                .on_press(move || press(VoicePress::Model(intent)))
+        }))
     });
     row(local(label), notes, |_| buttons).style_when(
         move || intents.with(|intents| intents.iter().all(Option::is_some)) || font_scale() > 1.0,
@@ -795,7 +821,7 @@ fn model(
     )
 }
 
-/// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.
+/// Install and Remove draw only the verb, so the model's line fits beside them.
 fn button_label(intent: VoiceIntent) -> Text {
     match intent.action {
         VoiceAction::Install => Text::VoiceInstall,
@@ -989,6 +1015,7 @@ mod tests {
                     refused: None,
                     failed: false,
                     captures: true,
+                    opens: 0,
                 },
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
@@ -1379,6 +1406,13 @@ mod tests {
 
     fn mounted_voice(
         props: PageProps,
+        size: (f32, f32, bool),
+    ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        mounted_page(&Root::new::<Page>(move || props.clone()), size)
+    }
+
+    fn mounted_page(
+        page: &Root,
         (width, font_scale, rtl): (f32, f32, bool),
     ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         let window = Size::new(Points(width), Points(656.0));
@@ -1391,7 +1425,7 @@ mod tests {
             rtl,
             ..Default::default()
         });
-        core.mount_root(&Root::new::<Page>(move || props.clone()));
+        core.mount_root(page);
         let mut items = core.commit().expect("the Voice rows mounted").items;
         core.run_component_tasks();
         items.extend(core.commit().map_or_default(|batch| batch.items));
@@ -1654,15 +1688,191 @@ mod tests {
         }
     }
 
+    fn mounted_runtime_guide() -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        use nsh_core::element::Environment;
+
+        struct Missing;
+        impl Component for Missing {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mut voice = VoiceDisplay::with_every_voice();
+                let gpu = voice.graphics_card.as_mut().unwrap();
+                gpu.failure = Some(ErrorKey::VoiceRuntimeMissing.into());
+                let screen = signal(Screen {
+                    voice: Some(Arc::new(voice)),
+                    ..Screen::default()
+                });
+                graphics_card(screen, |_| {})
+            }
+        }
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(332.0), Points(480.0)));
+        core.set_tokens(tokens::tokens().unwrap());
+        core.set_environment(Environment {
+            os: nsh_core::platform::Os::Windows,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<Missing>(|| ()));
+        let mut items = core.commit().unwrap().items;
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        (core, items)
+    }
+
+    fn runtime_message(items: &[MountItem]) -> &nsh_core::AttributedText {
+        let message = "This needs the Microsoft Visual C++ Redistributable (x64). Install it, then try again.";
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { text, .. } if &*text.text == message => Some(text.as_ref()),
+                _ => None,
+            })
+            .expect("the complete message without markup")
+    }
+
     #[test]
-    fn a_model_row_says_what_it_does_its_status_and_size_and_names_the_model_to_screen_readers() {
-        let (_, items) = mounted_voice(
-            PageProps {
-                welcome: false,
-                selected_mic: None,
-            },
-            (584.0, 1.0, false),
+    fn the_graphics_card_runtime_message_links_only_the_package_name_to_microsoft() {
+        use nsh_core::{EventKind, EventPayload, PressEvent};
+
+        let (mut core, mut items) = mounted_runtime_guide();
+        let text = runtime_message(&items);
+        assert_eq!(text.links.len(), 1);
+        assert_eq!(text.link_href(0), Some(RUNTIME_GUIDE));
+        let link = text.links[0];
+        assert!(link.focus_stop);
+        let range = usize::try_from(link.start).unwrap()..usize::try_from(link.end).unwrap();
+        assert_eq!(&text.text[range], local(Text::VoiceRuntimePackage));
+        let mut opens = Vec::new();
+        core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 0);
+        assert!(core.component_event(
+            link.node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ));
+        core.run_component_tasks();
+        core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].1, RUNTIME_GUIDE);
+        core.answer_open_url(opens[0].0, false);
+        core.run_component_tasks();
+        items.extend(core.commit().unwrap().items);
+        let failure = text_id(&items, &local(Text::AboutOpenFailed));
+        let mut path = Vec::new();
+        core.key_path(failure, &mut path);
+        assert!(
+            items.iter().any(|item| matches!(item,
+                MountItem::ViewProps { id, props } if path.contains(id)
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )),
+            "a failed open is announced"
         );
+    }
+
+    #[test]
+    fn the_runtime_guide_shows_keyboard_focus_on_the_package_name() {
+        let (mut core, mut items) = mounted_runtime_guide();
+        let link = runtime_message(&items).links[0];
+        let style = |items: &[MountItem]| {
+            runtime_message(items)
+                .spans
+                .iter()
+                .find(|span| span.start <= link.start && link.start < span.end)
+                .unwrap()
+                .style
+        };
+        let resting = style(&items);
+        assert_eq!(resting.background, None);
+        assert_eq!(resting.decoration_color, Some(resting.color));
+        core.set_input_modality(nsh_core::platform::InputModality::Keyboard);
+        core.set_states(link.node, state::FOCUSED);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        let focused = style(&items);
+        assert_eq!(focused.background.map(|b| b.color), Some(resting.color));
+        assert_ne!(focused.color, resting.color);
+        assert_eq!(focused.color.0, 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn the_runtime_guide_menu_offers_only_open_and_copy_link() {
+        use nsh_core::desktop::{DesktopCommand, MenuItem};
+        use nsh_core::{Command, ContextMenuEvent, EventKind, EventPayload};
+
+        let (mut core, items) = mounted_runtime_guide();
+        let link = runtime_message(&items).links[0];
+        assert!(core.component_event(
+            link.node,
+            EventKind::ContextMenu,
+            &EventPayload::ContextMenu(ContextMenuEvent::default())
+        ));
+        let batch = core.commit().unwrap();
+        let menu = batch.items.iter().find_map(|item| {
+            if let MountItem::Command {
+                command: Command::Desktop(command),
+                ..
+            } = item
+                && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+            {
+                Some(&items[..])
+            } else {
+                None
+            }
+        });
+        let Some([MenuItem::Action(open), MenuItem::Action(copy)]) = menu else {
+            panic!("the guide offers two link actions");
+        };
+        assert_eq!(
+            [open.label.as_str(), copy.label.as_str()],
+            [local(Text::ChatOpenLink), local(Text::ChatCopyLink)]
+        );
+    }
+
+    #[test]
+    fn voice_actions_name_their_targets_without_changing_the_drawn_words() {
+        struct Voices<const PLAYING: bool>;
+
+        impl<const PLAYING: bool> Component for Voices<PLAYING> {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mut voice = VoiceDisplay::with_every_voice();
+                let languages = voice.languages.as_mut().unwrap();
+                if PLAYING {
+                    languages.model.state = Some(PartState::Ready);
+                    languages.model.setup = None;
+                    voice.hearing_you.state = Some(PartState::Downloading { done: 1, total: 2 });
+                    voice.hearing_you.setup = Some(VoiceIntent::for_tests(
+                        VoicePart::SpeechInput,
+                        VoiceAction::Cancel,
+                    ));
+                    voice.hearing_you.remove = None;
+                    voice.sample.active = true;
+                } else {
+                    languages.choice.choice = Some(SpokenLanguage::English);
+                }
+                let gpu = voice.graphics_card.as_mut().unwrap();
+                gpu.state = Some(PartState::Failed {
+                    key: ErrorKey::VoiceStorage,
+                    installed: true,
+                });
+                gpu.setup = Some(VoiceIntent::for_tests(
+                    VoicePart::SpokenRepliesGpu,
+                    VoiceAction::Retry,
+                ));
+                let screen = signal(Screen {
+                    voice: Some(Arc::new(voice)),
+                    ..Screen::default()
+                });
+                content(screen, |_| {}, Mode::Settings)
+            }
+        }
+
+        let mount = |page: &Root| mounted_page(page, (584.0, 1.0, false)).1;
+        let items = mount(&Root::of::<Voices<false>>());
         let description = |words: &str| {
             let id = text_id(&items, words);
             items.iter().rev().find_map(|item| match item {
@@ -1691,29 +1901,35 @@ mod tests {
             assert_eq!(shown, [local(label).as_str(), line], "{line}");
             assert_eq!(description(line).as_deref(), Some(name));
         }
-        let removes: Vec<_> = items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.accessibility.role == AccessibilityRole::Button
-                        && texts_under(&items, *id) == [local(Text::VoiceRemove)] =>
-                {
-                    props.accessibility.hint.as_deref()
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            removes,
-            ["Parakeet TDT 0.6B v3 · int8", "Phonon 31M (Q8) · Juniper"],
-            "each Remove names the model it removes"
-        );
+        let assert_button = |items: &[MountItem], name: &str, drawn: &str| {
+            let (id, accessibility) = control(items, name);
+            assert_eq!(accessibility.role, AccessibilityRole::Button, "{name}");
+            assert_eq!(texts_under(items, id), [drawn], "{name}");
+        };
+        for (name, drawn) in [
+            ("Parakeet TDT 0.6B v3 · int8, Remove", "Remove"),
+            ("Phonon 31M (Q8) · Juniper, Remove", "Remove"),
+            ("Supertonic 3 (int8), Install", "Install"),
+            ("LFM3-Audio 2B (Q4_K_M), Retry setup", "Retry setup"),
+            ("LFM3-Audio 2B (Q4_K_M), Remove", "Remove"),
+            ("Juniper, Play", "Play"),
+        ] {
+            assert_button(&items, name, drawn);
+        }
         assert!(
             items.iter().all(|item| !matches!(
                 item,
                 MountItem::Text { text, .. } if text.text.contains("Parakeet") || text.text.contains("Phonon")
             )),
             "the model names are not shown"
+        );
+
+        let items = mount(&Root::of::<Voices<true>>());
+        assert_button(&items, "Kumo’s voice, Stop", "Stop");
+        assert_button(
+            &items,
+            &local(Text::VoiceCancelAccessible),
+            "Cancel voice setup",
         );
     }
 
@@ -1777,7 +1993,7 @@ mod tests {
         for (reduce_motion, quiet, heard) in rows {
             let stop = local(Text::OnboardingVoiceCheckStop);
             assert!(quiet.contains(&stop), "reduced {reduce_motion}: {quiet:?}");
-            assert!(quiet.iter().any(|line| line.contains("default microphone")));
+            assert!(quiet.iter().any(|line| line.contains("your microphone")));
             assert!(
                 !quiet.iter().any(|text| text.contains("hears you")),
                 "reduced {reduce_motion}: {quiet:?}"

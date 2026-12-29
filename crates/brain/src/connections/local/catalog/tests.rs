@@ -417,6 +417,239 @@ fn starts(asked: &[String]) -> Vec<&str> {
     starts.collect()
 }
 
+fn empty_ollama(version: &str) -> Vec<Vec<u8>> {
+    vec![
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"models":[]}"#),
+        ok("Ollama is running"),
+        ok(&format!(r#"{{"version":"{version}"}}"#)),
+    ]
+}
+
+#[tokio::test]
+async fn an_empty_ollama_04013_lists_null_data_but_an_empty_array_of_tags() {
+    use kumochi_protocol::message::{OllamaCatalog, OllamaFile};
+
+    let mut answers = empty_ollama("0.40.13");
+    answers[0] = ok(r#"{"object":"list","data":null}"#);
+    let (endpoint, server) = answering(answers).await;
+    let (rows, catalog) = super::pull::discover(endpoint, &Fence::default())
+        .await
+        .unwrap();
+    assert_eq!(rows, []);
+    assert_eq!(
+        catalog,
+        Some(OllamaCatalog::Ready([OllamaFile::Missing; 2]))
+    );
+    timeout(BOUND, server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ollama_progress_can_outlast_the_chat_wire_limit() {
+    use kumochi_protocol::message::{OllamaModel, PullState};
+
+    let (listener, endpoint) = listener().await;
+    let peer = tokio::spawn(async move {
+        let mut socket = pull_socket(listener).await;
+        let line = include_str!("../../../../fixtures/local/synthetic-ollama-pull.ndjson")
+            .lines()
+            .nth(1)
+            .unwrap();
+        let block = format!("{line}\n").repeat(256);
+        for _ in 0..=17 * 1024 * 1024 / block.len() {
+            if socket.write_all(block.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        socket
+            .write_all(b"{\"status\":\"success\"}\n")
+            .await
+            .unwrap();
+    });
+    let state = super::pull::download(
+        endpoint,
+        &Fence::default(),
+        OllamaModel::Balanced,
+        super::ModelTuning::default(),
+        |_| {},
+    )
+    .await;
+    assert_eq!(state, PullState::Finished);
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+async fn pull_socket(listener: TcpListener) -> tokio::net::TcpStream {
+    for answer in empty_ollama("0.40.13") {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        socket.write_all(&answer).await.unwrap();
+    }
+    let (mut socket, _) = listener.accept().await.unwrap();
+    read_request(&mut socket).await;
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn ollama_verification_may_be_silent_longer_than_the_idle_limit() {
+    use kumochi_protocol::message::{OllamaModel, PullState};
+
+    let (listener, endpoint) = listener().await;
+    let peer = tokio::spawn(async move {
+        let mut socket = pull_socket(listener).await;
+        socket
+            .write_all(b"{\"status\":\"verifying sha256 digest\"}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        socket
+            .write_all(b"{\"status\":\"success\"}\n")
+            .await
+            .unwrap();
+    });
+    let tuning = super::ModelTuning {
+        idle: QUIET,
+        ..super::ModelTuning::default()
+    };
+    let state = super::pull::download(
+        endpoint,
+        &Fence::default(),
+        OllamaModel::Light,
+        tuning,
+        |_| {},
+    )
+    .await;
+    assert_eq!(state, PullState::Finished);
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ollama_stalling_after_progress_drops_the_socket_at_the_idle_deadline() {
+    let (listener, endpoint) = listener().await;
+    let peer = tokio::spawn(async move {
+        let mut socket = pull_socket(listener).await;
+        socket
+            .write_all(b"{\"status\":\"pulling manifest\"}\n")
+            .await
+            .unwrap();
+        socket.read(&mut [0]).await.unwrap_or(0)
+    });
+    let tuning = super::ModelTuning {
+        idle: QUIET,
+        ..super::ModelTuning::default()
+    };
+    let state = super::pull::download(
+        endpoint,
+        &Fence::default(),
+        kumochi_protocol::message::OllamaModel::Light,
+        tuning,
+        |_| {},
+    )
+    .await;
+    assert_eq!(state, kumochi_protocol::message::PullState::Interrupted);
+    assert_eq!(timeout(BOUND, peer).await.unwrap().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn only_a_confirmed_current_ollama_is_asked_to_pull_an_absent_file() {
+    use kumochi_protocol::message::{OllamaModel, PullState};
+
+    let model = OllamaModel::Light;
+    let mut wrong = empty_ollama("0.40.13");
+    wrong.pop();
+    wrong[2] = ok("different server");
+    let mut malformed = empty_ollama("0.40.13");
+    malformed.truncate(2);
+    malformed[1] = ok(r#"{"models":null}"#);
+    let mut positional = empty_ollama("0.40.13");
+    positional[3] = ok(r#"["0.40.13"]"#);
+    let mut present = empty_ollama("0.40.13");
+    present[1] = tags(model.tag(), r#","remote_host":"somewhere""#);
+    let mut fresh = empty_ollama("0.40.13");
+    fresh.push(ok(include_str!(
+        "../../../../fixtures/local/synthetic-ollama-pull.ndjson"
+    )));
+    for (answers, expected) in [
+        (wrong, PullState::Failed),
+        (malformed, PullState::Failed),
+        (positional, PullState::Failed),
+        (empty_ollama("unknown"), PullState::Failed),
+        (empty_ollama("0.40.12"), PullState::Update),
+        (present, PullState::Finished),
+        (fresh, PullState::Finished),
+    ] {
+        let pulling = answers.len() == 5;
+        let (endpoint, server) = answering(answers).await;
+        let updates = std::cell::RefCell::new(Vec::new());
+        let state = super::pull::download(
+            endpoint,
+            &Fence::default(),
+            model,
+            super::ModelTuning::default(),
+            |state| updates.borrow_mut().push(state),
+        )
+        .await;
+        assert_eq!(state, expected);
+        let requests = timeout(BOUND, server).await.unwrap().unwrap();
+        if pulling {
+            assert_eq!(
+                starts(&requests),
+                [
+                    "GET /v1/models",
+                    "GET /api/tags",
+                    "GET /",
+                    "GET /api/version",
+                    "POST /api/pull"
+                ]
+            );
+            let (head, body) = requests[4].split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("Accept: application/x-ndjson"));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                serde_json::json!({"model":"lfm3-vl:2b-q4_K_M","stream":true})
+            );
+            let updates = updates.into_inner();
+            assert!(updates.contains(&PullState::Downloading(1_478_623_840)));
+            assert_eq!(updates.last(), Some(&PullState::Checking));
+        } else {
+            assert!(requests.iter().all(|r| r.starts_with("GET ")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_changed_digest_is_untried_but_only_a_remote_model_is_blocked() {
+    use kumochi_protocol::message::{OllamaCatalog, OllamaFile, OllamaModel};
+
+    let name = OllamaModel::Balanced.tag();
+    for (extra, file, remote) in [
+        (
+            r#","digest":"6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b""#,
+            OllamaFile::Known,
+            false,
+        ),
+        (r#","digest":"changed""#, OllamaFile::Untried, false),
+        (r#","remote_model":"remote""#, OllamaFile::Untried, true),
+    ] {
+        let mut answers = empty_ollama("0.40.25");
+        answers[0] = ok(&entries([name.to_owned()]));
+        answers[1] = tags(name, extra);
+        let (endpoint, server) = answering(answers).await;
+        let (rows, files) = super::pull::discover(endpoint, &Fence::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            files,
+            Some(OllamaCatalog::Ready([OllamaFile::Missing, file]))
+        );
+        assert_eq!(rows[0].remote, remote);
+        timeout(BOUND, server).await.unwrap().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_server_without_ollama_must_still_confirm_the_exact_model_before_a_picture() {
     for (answer, vision) in [

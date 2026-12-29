@@ -1,13 +1,8 @@
-use std::sync::Arc;
-
 use core_foundation::date::CFDate;
 use objc2_security::errSecCertificateRevoked;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::{Resumption, verify_server_name};
-use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
+use rustls::client::danger::ServerCertVerified;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::server::ParsedCertificate;
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
+use rustls::{CertificateError, ClientConfig, Error};
 use security_framework::certificate::SecCertificate;
 use security_framework::policy::{RevocationPolicy, SecPolicy};
 use security_framework::secure_transport::SslProtocolSide;
@@ -15,7 +10,9 @@ use security_framework::trust::SecTrust;
 use x509_parser::der_parser::der::{parse_der_sequence_of_v, parse_der_u32};
 use x509_parser::der_parser::oid;
 
+use super::Attempt;
 use super::staple;
+use super::verifier::{Verifier, build};
 
 const REVOCATION: RevocationPolicy = RevocationPolicy::USE_ANY_METHOD_AVAILABLE;
 
@@ -43,7 +40,7 @@ pub(super) fn fixture_config(
 }
 
 #[cfg(test)]
-struct Fixture {
+pub(super) struct Fixture {
     anchors: Vec<SecCertificate>,
     policy: Option<RevocationPolicy>,
     observe: Option<Box<dyn Fn(EvaluationPoint) + Send + Sync>>,
@@ -64,149 +61,91 @@ impl Fixture {
     }
 }
 
-fn build(#[cfg(test)] fixture: Option<Fixture>) -> Result<ClientConfig, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = Verifier {
-        signatures: provider.signature_verification_algorithms,
-        #[cfg(test)]
-        fixture,
-    };
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    config.resumption = Resumption::disabled();
-    config.enable_early_data = false;
-    Ok(config)
-}
-
-struct Verifier {
-    signatures: WebPkiSupportedAlgorithms,
-    #[cfg(test)]
-    fixture: Option<Fixture>,
-}
-
-impl std::fmt::Debug for Verifier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MacTrust")
-    }
-}
-
-impl ServerCertVerifier for Verifier {
-    fn verify_server_cert(
+impl Verifier {
+    pub(super) fn verify_chain(
         &self,
+        attempt: &Attempt,
         leaf: &CertificateDer<'_>,
         chain: &[CertificateDer<'_>],
         name: &ServerName<'_>,
         staple: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        super::evaluate(|attempt| {
-            let parsed =
-                ParsedCertificate::try_from(leaf).map_err(|_| CertificateError::BadEncoding)?;
-            verify_server_name(&parsed, name).map_err(|_| CertificateError::NotValidForName)?;
-            let must_staple = must_staple(leaf)?;
-            if must_staple && staple.is_empty() {
-                return Err(CertificateError::UnknownRevocationStatus.into());
-            }
-            let name = name.to_str();
-            let peer = std::iter::once(leaf)
-                .chain(chain)
-                .map(|der| SecCertificate::from_der(der).map_err(|_| CertificateError::BadEncoding))
-                .collect::<Result<Vec<_>, _>>()?;
-            let ssl = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(&name));
-            let flags = REVOCATION;
-            #[cfg(test)]
-            let flags = self
-                .fixture
-                .as_ref()
-                .and_then(|fixture| fixture.policy)
-                .unwrap_or(flags)
-                .union(RevocationPolicy::NETWORK_ACCESS_DISABLED);
-            let revocation = SecPolicy::create_revocation(flags).map_err(|_| refused())?;
-            let mut trust = SecTrust::create_with_certificates(&peer, &[ssl, revocation])
+        let must_staple = must_staple(leaf)?;
+        if must_staple && staple.is_empty() {
+            return Err(CertificateError::UnknownRevocationStatus.into());
+        }
+        let name = name.to_str();
+        let peer = std::iter::once(leaf)
+            .chain(chain)
+            .map(|der| SecCertificate::from_der(der).map_err(|_| CertificateError::BadEncoding))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ssl = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(&name));
+        let flags = REVOCATION;
+        #[cfg(test)]
+        let flags = self
+            .fixture
+            .as_ref()
+            .and_then(|fixture| fixture.policy)
+            .unwrap_or(flags)
+            .union(RevocationPolicy::NETWORK_ACCESS_DISABLED);
+        let revocation = SecPolicy::create_revocation(flags).map_err(|_| refused())?;
+        let mut trust =
+            SecTrust::create_with_certificates(&peer, &[ssl, revocation]).map_err(|_| refused())?;
+        trust
+            .set_network_fetch_allowed(!cfg!(test))
+            .map_err(|_| refused())?;
+        trust
+            .set_trust_verify_date(&verify_date(now)?)
+            .map_err(|_| refused())?;
+        if !staple.is_empty() {
+            trust
+                .set_trust_ocsp_response(std::iter::once(staple))
+                .map_err(|_| refused())?;
+        }
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture {
+            trust
+                .set_anchor_certificates(&fixture.anchors)
                 .map_err(|_| refused())?;
             trust
-                .set_network_fetch_allowed(!cfg!(test))
+                .set_trust_anchor_certificates_only(true)
                 .map_err(|_| refused())?;
-            trust
-                .set_trust_verify_date(&verify_date(now)?)
-                .map_err(|_| refused())?;
-            if !staple.is_empty() {
-                trust
-                    .set_trust_ocsp_response(std::iter::once(staple))
-                    .map_err(|_| refused())?;
+            fixture.observe(EvaluationPoint::Prepared);
+        }
+        attempt.with(|| ()).map_err(|_| refused())?;
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture {
+            fixture.observe(EvaluationPoint::Admitted);
+        }
+        trust.evaluate_with_error().map_err(|error| {
+            if i32::try_from(error.code()) == Ok(errSecCertificateRevoked) {
+                CertificateError::Revoked
+            } else {
+                refused()
             }
-            #[cfg(test)]
-            if let Some(fixture) = &self.fixture {
-                trust
-                    .set_anchor_certificates(&fixture.anchors)
-                    .map_err(|_| refused())?;
-                trust
-                    .set_trust_anchor_certificates_only(true)
-                    .map_err(|_| refused())?;
-                fixture.observe(EvaluationPoint::Prepared);
-            }
-            attempt.with(|| ()).map_err(|_| refused())?;
-            #[cfg(test)]
-            if let Some(fixture) = &self.fixture {
-                fixture.observe(EvaluationPoint::Admitted);
-            }
-            trust.evaluate_with_error().map_err(|error| {
-                if i32::try_from(error.code()) == Ok(errSecCertificateRevoked) {
-                    CertificateError::Revoked
-                } else {
-                    refused()
-                }
-            })?;
-            if must_staple {
-                // SecTrust may have passed on its cache, so the staple must vouch for the leaf
-                // itself, under the issuer of the chain SecTrust built.
-                // shortcut: `certificate_at_index` is deprecated; switch to `SecTrust::chain()`
-                // (security-framework's `macos-12` feature) once the project sets a macOS 12+ floor.
-                #[expect(
-                    deprecated,
-                    reason = "`chain()` needs macOS 12, and a security fix mustn't set the platform floor"
-                )]
-                let issuer = trust
-                    .certificate_at_index(1)
-                    .ok_or(CertificateError::UnknownRevocationStatus)?;
-                match staple::check(staple, leaf, &issuer.to_der(), now, &self.signatures) {
-                    Ok(staple::Status::Good) => {}
-                    Ok(staple::Status::Revoked) => return Err(CertificateError::Revoked.into()),
-                    Err(staple::Refused) => {
-                        return Err(CertificateError::UnknownRevocationStatus.into());
-                    }
+        })?;
+        if must_staple {
+            // SecTrust may have passed on its cache, so the staple must vouch for the leaf
+            // itself, under the issuer of the chain SecTrust built.
+            // shortcut: `certificate_at_index` is deprecated; switch to `SecTrust::chain()`
+            // (security-framework's `macos-12` feature) once the project sets a macOS 12+ floor.
+            #[expect(
+                deprecated,
+                reason = "`chain()` needs macOS 12, and a security fix mustn't set the platform floor"
+            )]
+            let issuer = trust
+                .certificate_at_index(1)
+                .ok_or(CertificateError::UnknownRevocationStatus)?;
+            match staple::check(staple, leaf, &issuer.to_der(), now, &self.signatures) {
+                Ok(staple::Status::Good) => {}
+                Ok(staple::Status::Revoked) => return Err(CertificateError::Revoked.into()),
+                Err(staple::Refused) => {
+                    return Err(CertificateError::UnknownRevocationStatus.into());
                 }
             }
-            Ok(ServerCertVerified::assertion())
-        })
-        .map_err(|_| refused())?
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls12_signature(message, cert, signature, &self.signatures)
-            .map_err(|_| CertificateError::BadSignature.into())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls13_signature(message, cert, signature, &self.signatures)
-            .map_err(|_| CertificateError::BadSignature.into())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.signatures.supported_schemes()
+        }
+        Ok(ServerCertVerified::assertion())
     }
 }
 

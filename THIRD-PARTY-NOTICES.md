@@ -1,5 +1,13 @@
 # Third-party source notices
 
+## Microsoft runtime (Windows)
+
+The Windows shell and brain link the [C runtime](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features)
+statically. The Windows CPU speech libraries also use the static C++ runtime.
+[Microsoft's toolchain terms](https://visualstudio.microsoft.com/license-terms/) apply
+to code from the Visual C++ build tools and Windows SDK. Kumochi does not bundle the
+Visual C++ Redistributable.
+
 ## NativeShell
 
 `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
@@ -175,6 +183,13 @@ Copyright 2026 Longbridge <https://longbridge.com>
   the whole change is `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
+## Local chat models (downloaded by Ollama on request, not distributed with Kumochi)
+
+- Google's [Gemma 4 12B](https://ollama.com/library/gemma4:12b-it-q4_K_M), Apache-2.0.
+- Liquid AI's [LFM3-VL 2B](https://ollama.com/library/lfm3-vl:2b-q4_K_M),
+  [LFM Open License](https://ollama.com/library/lfm3-vl:2b-q4_K_M/blobs/30adf9d64781).
+  See section 5 for commercial use restrictions.
+
 ## Voice models (downloaded on request, not in the repo)
 
 Kumochi downloads these only when the user installs voice. Pins and provenance are in
@@ -205,24 +220,37 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
   research purposes. Kumochi downloads it only when the user installs it.
 
-## Voice native runtime (shipped beside `kumochid.exe`)
+## CPU speech libraries
 
-- **sherpa-onnx** 2.0.1 (`sherpa-onnx-c-api.dll`), Apache-2.0, from
+Kumochi builds the static Windows libraries from [pinned sources](https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock).
+The [Mac libraries](assets/licenses/voice-native-runtime-mac.txt) share the upstream
+credits below and have their own build and additional notices.
+
+- **sherpa-onnx** 2.0.1, Apache-2.0, from
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
   (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
-  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT, with the
-  Unicode data notice), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
-  vendored Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
-- **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
-  [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
-  [csukuangfj/onnxruntime-libs](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)
-  and shipped in sherpa-onnx's archive. It includes protobuf, re2, abseil, flatbuffers, cpuinfo,
-  ONNX, Eigen (MPL-2.0; source at
+  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT),
+  nlohmann/json (MIT), and simple-sentencepiece's vendored Darts-clone (BSD-2-Clause)
+  and ThreadPool (Zlib). utf8proc transforms [Unicode 18.0.0 data](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile)
+  into tables. We retain Unicode License v3 and the older notice utf8proc prints.
+  Supertone's Supertonic **code** (MIT) is distinct from the model weights. The
+  Whisper code credits OpenAI and whisper.cpp (MIT).
+- **ONNX Runtime** 1.28.2, MIT, from
+  [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2).
+  Its Windows build uses protobuf, Abseil, FlatBuffers, cpuinfo, ONNX, Boost mp11
+  (BSL-1.0) and Eigen (MPL-2.0; source at
   [eigen-mirror/eigen@1d8b82b0](https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33)
-  with ONNX Runtime's two s390x patches) and Boost (BSL-1.0), among the components its
-  `ThirdPartyNotices.txt` lists. This is a summary: that file and the other upstream license and
-  NOTICE texts ship beside the DLLs.
+  with ONNX Runtime's two s390x patches). The version pattern comes unchanged from
+  [*Semantic Versioning 2.0.0*](https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/semver.md#L357-L373),
+  originally by Tom Preston-Werner ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
+
+The [source credits](assets/licenses/voice-native-runtime.txt) identify the patches
+and adaptations, including Galik's string trimming, njuffa's error function and
+Payne–Hanek reduction, Abseil's division reference and the cppreference contributors'
+`bit_cast` example. The full license texts in `third-party.txt` include CC BY-SA 3.0
+and 4.0, ONNX Runtime's broader notices and ONNX's Python wheel NOTICE. Not every
+component mentioned in those notices is linked.
 
 ## Voice GPU runtime (downloaded on request, not in the repo)
 

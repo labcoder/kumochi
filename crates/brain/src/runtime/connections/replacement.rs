@@ -13,7 +13,6 @@ use kumochi_protocol::message::{
 };
 use std::num::NonZeroU64;
 use std::pin::Pin;
-use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -63,9 +62,11 @@ impl Job {
                 reply.send(result).ok();
             }
             Self::Read(reply) => {
-                reply
-                    .send(Accounts::local_read(&worker.anthropic(KeyOp::Load)))
-                    .ok();
+                if !reply.is_closed() {
+                    reply
+                        .send(Accounts::local_read(&worker.anthropic(KeyOp::Load)))
+                        .ok();
+                }
             }
         }
     }
@@ -129,7 +130,7 @@ enum State {
     Pending(Candidate),
     Saving(Saving),
     Unknown,
-    Reading(Attempt, oneshot::Receiver<Option<KeyRecoveryRead>>),
+    Reading(Attempt, Instant, oneshot::Receiver<Option<KeyRecoveryRead>>),
     ReadInterrupted(Attempt),
 }
 
@@ -277,7 +278,7 @@ impl Replacement {
                 slot.superseded = Some(candidate.id);
                 slot.interrupt();
             }
-            State::Reading(id, _) => slot.state = State::ReadInterrupted(*id),
+            State::Reading(id, ..) => slot.state = State::ReadInterrupted(*id),
             _ => {}
         }
     }
@@ -334,7 +335,7 @@ impl Accounts {
             .ok_or(Outcome::Failed(Failure::Changed))?;
         replacement.claim(id)?;
         let by = started
-            .checked_add(Duration::from_secs(30))
+            .checked_add(super::KEY_TIMEOUT)
             .ok_or(Outcome::Unverified)?;
         let c = &self.connections;
         let slot = c.replacement.slot.as_ref().ok_or(Outcome::Unverified)?;
@@ -527,11 +528,15 @@ impl Accounts {
         }
         c.replacement.supersede();
         c.replacement.enter(State::Unknown);
+        let by = Instant::now() + super::KEY_TIMEOUT;
         let (reply, read) = oneshot::channel();
         if self.gate().fenced() || !self.send_key_work(Work::Replacement(Job::Read(reply))) {
+            self.connections.unlisted = Some(FallbackReason::Unavailable);
             return Err(Outcome::Reconciled(None));
         }
-        self.connections.replacement.enter(State::Reading(id, read));
+        self.connections
+            .replacement
+            .enter(State::Reading(id, by, read));
         Ok(())
     }
 }
@@ -590,9 +595,12 @@ impl Connections {
                 slot.state = State::Unknown;
                 Some((id, Outcome::Reconciled(None)))
             }
-            State::Reading(id, reply) => {
+            State::Reading(id, by, reply) => {
                 let id = *id;
-                let read = reply.await.ok().flatten();
+                let read = match tokio::time::timeout_at(*by, reply).await {
+                    Ok(Ok(read)) if Instant::now() < *by => read,
+                    _ => None,
+                };
                 slot.state = if read.is_some() {
                     State::Idle
                 } else {
@@ -600,6 +608,8 @@ impl Connections {
                 };
                 if let Some(read) = read {
                     self.reconciled(read);
+                } else {
+                    self.unlisted = Some(FallbackReason::Unavailable);
                 }
                 Some((id, Outcome::Reconciled(read)))
             }
@@ -720,7 +730,7 @@ impl Connections {
             }
             Err(error) => {
                 if current {
-                    self.view.anthropic = KeyView::Unconfirmed;
+                    self.unavailable();
                     if error == Failure::Unavailable {
                         self.view.anthropic_revision = job.previous;
                     }
@@ -754,6 +764,10 @@ impl Connections {
         self.advance();
         self.view.anthropic_revision = revision;
         self.view.anthropic = view;
-        self.unlisted = matches!(view, KeyView::Rejected(_)).then_some(FallbackReason::SignedOut);
+        self.unlisted = Some(if view == KeyView::Unconfirmed {
+            FallbackReason::Unavailable
+        } else {
+            FallbackReason::SignedOut
+        });
     }
 }

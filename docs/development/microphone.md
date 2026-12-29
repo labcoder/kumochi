@@ -13,8 +13,43 @@ the fixed microphone privacy Settings URI; the worker checks again before openin
 API cannot establish access for the desktop app, endpoint names can still be listed but do not
 imply capture permission. The profile stores the chosen opaque endpoint ID, not its name, and
 never changes the Windows default. Selecting System default removes the saved choice.
-Neither backend routes by that choice yet: Windows opens the default communications
-input and the Mac opens the system default input.
+
+## Which microphone a start opens
+
+A hold and Welcome's check read the saved choice from the brain's last confirmed settings as they
+start, and hand it over with the claimed start (`Reserved::on`). Shared `stream::open_saved` then
+picks the device, and each adapter supplies only its lookup, its default and its open:
+
+```mermaid
+flowchart TD
+    start([start]) --> saved{saved choice?}
+    saved -- System default --> fallback[open the system default]
+    saved -- a microphone --> there{connected?}
+    there -- no --> fallback
+    there -- yes --> open[open it]
+    open -- opened --> hold([capture])
+    open -- failed --> still{still connected?}
+    still -- no, it left --> fallback
+    still -- yes, or unknown --> ended([the hold ends])
+    fallback -- opened --> hold
+    fallback -- failed --> ended
+```
+
+- **Connected** means what the Voice row lists: on Windows an endpoint `GetDevice` knows by ID and
+  reports active, on the Mac a live, visible input that Core Audio's UID translation finds. The row
+  says when the saved one isn't connected, as of the last time it read the list: as Voice opens, and
+  while it shows, each time a start opens a saved microphone or fails to (`MicrophoneView::opens`).
+- **A failed read isn't absence.** On the Mac, a device whose state can't be read is asked for by UID
+  once more, and only Core Audio's unknown object means it left. The row leaves such a device out,
+  so it can say "Not connected" of one whose hold then ends.
+- **System default** is the default communications input on Windows and the system default input on
+  the Mac.
+- **A connected microphone that won't open ends the hold,** whether it's busy, in an unsupported
+  format or refused. So does a lookup that fails, a cancel or an unconfirmed teardown.
+- One start opens at most two devices, and the first is closed before the second opens. A device
+  lost after it was opened, even before sound starts, ends that hold, and the next one falls back.
+- The row shows the choice for the next start; changing it during a hold or a check doesn't move the
+  open one.
 
 ## Handoff
 
@@ -198,9 +233,10 @@ error path has the same problem. The Windows fallback uses the existing
 `Win32_Media_Audio`, `Win32_System_Com`,
 `Win32_System_Com_StructuredStorage`, and `Win32_System_Variant`.
 
-The dedicated COM worker selects `eCapture`/`eCommunications` once, pins that device
-and its mix rate, checks the mix format between borrowed buffers, and starts shared input with flags zero: never loopback or
-automatic application-side conversion/migration/reopen. It supports mono/stereo
+The dedicated COM worker selects the [saved endpoint](#which-microphone-a-start-opens) or
+`eCapture`/`eCommunications` once, pins that device and its mix rate,
+checks the mix format between borrowed buffers, and starts shared input with flags zero: never
+loopback or automatic application-side conversion/migration/reopen. It supports mono/stereo
 unsigned PCM8, signed little-endian PCM16/24/32 and IEEE float32. Extensible formats
 must have the same valid/container bit width; padded 24-in-32 and other formats
 refuse. Rates must meet the existing 8–192 kHz wire bounds and be divisible by 50.
@@ -280,7 +316,8 @@ raw pointer for the device's IO-proc registration.
 against a scripted fake.
 
 - **Open.** It reads the permission first, and anything but granted refuses
-  before any Core Audio call. It then pins the system default input: alive,
+  before any Core Audio call. It then pins the
+  [saved input](#which-microphone-a-start-opens) or the system default one: alive,
   not hogged by another process, exactly one active input stream in the
   accepted format, and a fixed cycle. Loss or hog is `Unavailable`; any other
   shape is `Format`. It checks the generation before registering the block,
@@ -313,8 +350,8 @@ proc, and any status but `noErr` becomes a fixed error kind that is never
 logged. The block is registered with no dispatch queue, so it runs on the IO
 thread. Core Audio keeps its own copy of the block until the proc is destroyed.
 The proc's stream usage turns every output stream off and the one input stream
-on, then is read back. Capture reads only device ids, rates, formats and flags:
-no device names or UIDs.
+on, then is read back. Capture reads only device ids, rates, formats and flags,
+and UIDs when a microphone is saved, to find it. It never reads a device name.
 
 `input_devices` is the Voice settings row's inventory, also over Core Audio:
 every live device that isn't hidden and has an input stream, by UID and name.
@@ -346,7 +383,8 @@ cargo test -p kumochi-shell-core --lib platform::macos::microphone::core_audio::
 - **N3:** unplugging a USB input mid-hold ends it `Unavailable`, or
   `Unconfirmed`, after which holds refuse until the shell restarts.
 - **N4:** revoking access in System Settings mid-hold, then key-up, must end
-  `Discarded(Permission)`. This remains a gate for Mac dictation.
+  `Discarded(Permission)`. It hasn't been run. Dev builds take holds now, so it is owed before
+  the beta.
 - **N5:** killing the shell mid-hold clears the indicator.
 - **N6:** AirPods and other Bluetooth inputs are recorded as they behave.
 

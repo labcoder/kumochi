@@ -90,7 +90,8 @@ pub(in crate::startup) trait Prerequisites {
         bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError>;
     /// The helpers' gate on the edition's helpers lock beside `custody`'s product folder, or None
-    /// where the mode's tier doesn't hold Group; workers that need it don't start.
+    /// where the mode's tier doesn't hold Group or the start is a drawing replay; workers that
+    /// need it don't start.
     ///
     /// # Errors
     /// When the lock file can't be opened or the gate can't start. A busy lock isn't one.
@@ -138,8 +139,7 @@ impl ProcessInit {
 /// The parent-bound prerequisites: ready only where parent-bound is supported, the macOS build.
 /// No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. The log is in its `logs`; its one helper is the screen worker, which
-/// starts through the helpers' gate once the build captures displays.
+/// judge what's in it. The log is in its `logs`; the helpers' gate starts enabled workers.
 pub(in crate::startup) struct Ordinary {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -153,6 +153,25 @@ pub(in crate::startup) struct Ordinary {
 }
 
 impl Ordinary {
+    /// The one voice start. English spoken replies run in the brain, so a normal start offers it
+    /// even when `mode` has no speech worker.
+    fn speech(&self, mode: platform::SpeechMode) -> Option<gate::SpeechStart> {
+        if self.mode != StartMode::Normal {
+            return None;
+        }
+        Some(match mode {
+            platform::SpeechMode::Off => Box::new(|_| {
+                (
+                    crate::runtime::voice::absent(),
+                    crate::runtime::voice::absent(),
+                )
+            }),
+            platform::SpeechMode::Replies | platform::SpeechMode::Leaf => {
+                Box::new(move |job| native_workers::late_speech(mode, job))
+            }
+        })
+    }
+
     /// Opens the profile custody lent, once its root passed the checks, with this start's replay.
     fn open_lent(
         &self,
@@ -237,6 +256,10 @@ fn untouched(folder: &Path) -> bool {
 }
 
 impl Prerequisites for Ordinary {
+    fn speech_start(&mut self) -> Option<gate::SpeechStart> {
+        self.speech(platform::speech_mode())
+    }
+
     fn probe_erase(&mut self, custody: &SessionCustody) {
         self.erase_probe = Some(custody.lock().ok_or_else(no_lock).and_then(clear_held));
     }
@@ -337,7 +360,11 @@ impl Prerequisites for Ordinary {
         custody: &SessionCustody,
         launch: LeafLaunch,
     ) -> Result<Option<HelpersGate>, BrainError> {
-        if native_workers::contained(Mode::ParentBound, ContainmentTier::Group).is_err() {
+        // The drawing replay has no helper: its picture is generated, and a screen worker under
+        // it would capture the real screen.
+        if self.mode == StartMode::Draw
+            || native_workers::contained(Mode::ParentBound, ContainmentTier::Group).is_err()
+        {
             return Ok(None);
         }
         let file = custody
@@ -689,8 +716,7 @@ impl<S: InstanceStore> Root<S> {
     /// preflight only while the parent, the clock and the session's `cell` all pass, and checks
     /// again when it returns. Then the log's blocking start runs off the dispatcher, followed
     /// by another fence so a slow log opens nothing for a shell that's gone.
-    /// Voice never starts here: this mode builds no models, and the helpers start only what their
-    /// containment allows.
+    /// Speech registers with the gate only after an ordinary start completes.
     ///
     /// # Errors
     /// `Unsupported` when the prerequisites aren't ready, the preflight's own refusal while the
@@ -756,8 +782,7 @@ impl<S: InstanceStore> Root<S> {
         self.helpers = pre
             .containment(custody, launch)
             .map_err(|_| ParentBoundError::Refused)?;
-        // Only a gate starts a worker here, and the Mac's capture is off until it takes
-        // screenshots, so none starts before then.
+        // Only a gate starts a worker here, and a drawing replay has none.
         if platform::DISPLAY_CAPTURE
             && let (Some(gate), Some(brain)) = (&self.helpers, self.stages.brain.as_mut())
         {

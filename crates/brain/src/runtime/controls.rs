@@ -373,7 +373,9 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::QueuedHello(_)
         | ControlToBrain::QueuedAudioReconnect(..)
         | ControlToBrain::Quitting
+        | ControlToBrain::RestartToUpdate
         | ControlToBrain::Settings(_)
+        | ControlToBrain::Ollama(_)
         | ControlToBrain::VoicePreview { .. }
         | ControlToBrain::AccountOp(_)
         | ControlToBrain::Connection(_)
@@ -410,7 +412,7 @@ impl Brain {
     /// Applies a control frame with no shell to tell, as `serve` does once the core has gone.
     pub(super) fn control_offline(&mut self, message: ControlToBrain, len: usize, tap: &mut Tap) {
         tap.record(Pipe::Control, Direction::ToBrain, &message, len);
-        if self.erase_fenced() && reaches_out(&message) {
+        if (self.erase_fenced() && reaches_out(&message)) || self.restart_to_update(&message) {
             return;
         }
         if let ControlToBrain::VoiceHoldStopped { gesture } = &message {
@@ -492,6 +494,9 @@ impl Brain {
             }
             return Ok(None);
         }
+        if self.restart_to_update(&message) {
+            return Ok(None);
+        }
         if let Some(registration) = link.registration
             && let Some((rate, output, narration)) = registration.get().control(&message)?
         {
@@ -503,6 +508,10 @@ impl Brain {
             link.control(&ControlToShell::QueuedAudioRegistered(output))
                 .map_err(|Full| Ended::Lost)?;
             registration.set(Registration::Applied(output));
+            return Ok(None);
+        }
+        if let ControlToBrain::Ollama(request) = message {
+            self.ollama(request, link).map_err(|Full| Ended::Lost)?;
             return Ok(None);
         }
         if let ControlToBrain::VoicePreview { request, action } = message {

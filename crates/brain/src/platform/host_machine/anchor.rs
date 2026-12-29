@@ -2,7 +2,7 @@
 //! custody of it. Fixture builds never resolve it, so this module owns that rule once.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read as _},
     path::Path,
 };
@@ -10,6 +10,7 @@ use std::{
 use kumochi_protocol::constants::HOST_ANCHOR_DIR;
 
 use super::{Access, Machine};
+use crate::platform::{Untrusted, hold_chain, marker, unmark};
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -19,6 +20,8 @@ pub(super) mod native;
 pub(super) mod native;
 
 pub(super) const ANCHOR: &str = "host.anchor";
+/// What a file being published is called until it takes the anchor's name.
+const STAGE_SUFFIX: &str = ".part";
 
 /// Whether an adapter makes the anchor folder or only holds the one already there.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +83,37 @@ pub(super) fn load_anchor(
     Ok(bytes)
 }
 
+/// Removes the anchor below `root` and what stopped publishes left, each checked first, then the
+/// folder if nothing else is in it.
+pub(super) fn forget(root: &Path) -> Result<(), Untrusted> {
+    let folder = root.join(HOST_ANCHOR_DIR);
+    let held = match hold_chain(&folder) {
+        Err(Untrusted::Missing) => return Ok(()),
+        held => held?,
+    };
+    for entry in fs::read_dir(&folder).map_err(|_| Untrusted::Io)? {
+        let name = entry.map_err(|_| Untrusted::Io)?.file_name();
+        if (name == ANCHOR || name.to_str().is_some_and(is_stage))
+            && let Some(file) = marker(&folder.join(name))?
+        {
+            unmark(file)?;
+        }
+    }
+    drop(held);
+    fs::remove_dir(folder).ok();
+    Ok(())
+}
+
+/// Whether `name` is one [`stage_name`] makes.
+fn is_stage(name: &str) -> bool {
+    name.strip_suffix(STAGE_SUFFIX).is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| io::ErrorKind::Other)?;
@@ -88,7 +122,7 @@ fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
 
 fn stage_name() -> io::Result<String> {
     Ok(format!(
-        "{:032x}.part",
+        "{:032x}{STAGE_SUFFIX}",
         u128::from_le_bytes(random_bytes()?)
     ))
 }

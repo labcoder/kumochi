@@ -13,6 +13,7 @@ pub mod credential;
 pub mod delivery;
 pub mod host;
 pub mod input;
+pub(crate) mod key_sealer;
 #[cfg(test)]
 #[path = "keys_conformance_tests.rs"]
 mod keys_conformance_tests;
@@ -73,7 +74,9 @@ pub use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
-pub(crate) use unix::contained;
+pub(crate) use macos::{picked, picked::read as read_picked, picture_path};
+#[cfg(target_os = "macos")]
+pub(crate) use unix::contained::{self, picture_lock, picture_workers};
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
 #[cfg(target_os = "macos")]
@@ -84,7 +87,7 @@ pub(crate) use unsupported::PipeClient;
 pub(crate) use unsupported::contained;
 #[cfg(not(any(windows, target_os = "macos")))]
 use unsupported::launch_detached;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::picked;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
@@ -104,7 +107,7 @@ pub use windows::presence;
 #[cfg(windows)]
 pub(crate) use windows::{contained, picked};
 #[cfg(windows)]
-pub use windows::{data_dir, keyboard_ticks, session_id};
+pub use windows::{data_dir, keyboard_ticks, run_brain, session_id};
 
 /// One role and memory budget. Windows also names its container profile.
 #[derive(Clone, Copy, Debug)]
@@ -123,14 +126,41 @@ pub(crate) struct ContainedWorker<'a> {
     pub(crate) memory: usize,
 }
 
-/// Whether this system can cap what a contained worker commits.
-pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn picture_workers() -> bool {
+    cfg!(windows)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) use brain_path as picture_path;
+
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "only the Mac reader needs an edition lock"
+)]
+pub(crate) fn picture_lock() -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn read_picked<T>(
+    path: &std::path::Path,
+    read: impl FnOnce(&std::fs::File, u64) -> Result<T, crate::attach::SealError>,
+) -> Result<T, crate::attach::SealError> {
+    let (file, len) = picked::open(path)
+        .inspect_err(|error| tracing::warn!(?error, "a picked file wasn't opened"))?;
+    read(&file, len)
+}
+
+/// Whether an installer at work keeps everyone else from opening the install's lock, as
+/// Windows' Setup does. Elsewhere the lock opens, and only a try to lock it tells.
+pub(crate) const INSTALL_LOCK_OPENS_ALONE: bool = cfg!(windows);
 
 /// Whether this system can take a screenshot for a typed message, as the brain's
 /// `DISPLAY_CAPTURE` says of its worker. Known before the brain connects, so where it can't, the
 /// screen button never shows and then goes.
-// shortcut: macOS will capture with ScreenCaptureKit; true there once the brain's adapter lands.
-pub const CAPTURES_DISPLAYS: bool = cfg!(windows);
+pub const CAPTURES_DISPLAYS: bool = cfg!(any(windows, target_os = "macos"));
 
 /// A started contained worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
@@ -192,6 +222,20 @@ pub use windows::profile_folder;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const fn profile_folder() -> Option<ProfileFolder> {
     None
+}
+
+/// A failed attempt's `refusal` with the folder to name for it. For a data folder the brain
+/// refused, the folder its chain stops at now; a chain that holds on this second look leaves a
+/// plain connection failure. Reads the file system, so never on the UI thread.
+#[cfg(windows)]
+pub(crate) use windows::named_refusal;
+
+/// Only Windows can say which folder a refused chain stops at.
+#[cfg(not(windows))]
+pub(crate) const fn named_refusal(
+    refusal: crate::link::Refusal,
+) -> (crate::link::Refusal, Option<crate::link::RefusedFolder>) {
+    (refusal, None)
 }
 
 /// The admitted profile folder and what admitted it, held until it drops: keep it until the open
@@ -264,8 +308,7 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
     #[cfg(windows)]
     {
         let data_dir = data_dir().ok_or(SessionLockError::DataDirectory)?;
-        // The shell's first write, so the product folder is owner-only from its creation.
-        kumochi_storage::product_folder(&data_dir).map_err(|_| SessionLockError::DataDirectory)?;
+        windows::admit_data_dir(&data_dir)?;
         let session = session_id().map_err(SessionLockError::Session)?;
         let name = kumochi_protocol::constants::SHELL_LOCK;
         let path = if kumochi_protocol::constants::SCOPED_GATE {

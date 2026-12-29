@@ -84,9 +84,10 @@ fn keys(state: RowState) -> GrantRow {
 /// Settings and Check again after a failed one; Allow only while macOS can still ask, else the
 /// path and Open Settings; Not now whenever an attempt is open; System Settings' handoff waits,
 /// dashed, with Ask macOS instead only while macOS can still ask; and on, with the reopen line
-/// only when the feature lost its hold for want of the grant. Mutations: offer Allow once macOS
+/// only when the feature lost its hold for want of the grant. A row whose use the system refused
+/// while it reads on says so, with the path and Open Settings. Mutations: offer Allow once macOS
 /// won't ask; drop Not now while checking; offer Ask macOS instead without a prompt; say Allowed
-/// when a reopen is needed.
+/// when a reopen is needed; say Allowed after a refusal.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -195,6 +196,23 @@ fn each_row_state_draws_its_line_and_buttons() {
             "{state:?} reopen {reopen}"
         );
     }
+
+    let screen = Grant::Screen;
+    let mut grants = Grants::new(&[screen]);
+    let [Effect::Read(_, id)] = grants.refresh(SETTINGS)[..] else {
+        panic!("one read");
+    };
+    let on = Some(seen(Access::On, Offer::Prompt));
+    assert_eq!(grants.read(screen, id, on, Page::Current), []);
+    assert_eq!(grants.refused(screen), []);
+    let refused = GrantRow {
+        grant: screen,
+        state: grants.row(screen).expect("the screen's row"),
+        reopen: false,
+    };
+    let buttons = [(Button::OpenSettings, false)];
+    let sentence = Some(Text::GrantScreenRefused);
+    assert_eq!(face(&refused), draws(sentence, true, false, &buttons));
 }
 
 /// What the machine saw of a row that reads off decides its line, and every such line comes with
@@ -329,7 +347,7 @@ fn microphone_shows_its_own_switch_in_settings_and_welcome() {
         let words = texts(&items);
         assert!(words.iter().any(|text| text == "Microphone"));
         assert!(words.iter().any(|text| text.ends_with("› Microphone.")));
-        assert!(words.iter().any(|text| text.contains("default microphone")));
+        assert!(words.iter().any(|text| text.contains("your microphone")));
     }
     let display = shown(&[mic], (0, None)).grants;
     assert_eq!(
@@ -405,6 +423,97 @@ fn welcome_voice_rereads_the_microphone_on_a_grant_change_and_return_not_every_f
     window(&mut core, Shown::Visible);
     core.commit();
     assert_eq!(READS.get(), 3);
+}
+
+/// A start with a saved microphone has a Voice row on show read its list again, though the hold came
+/// from another app, and never one that isn't on show. Mutations: wait for focus; ask from another
+/// section or a hidden window.
+#[test]
+fn a_start_rereads_the_microphone_only_while_settings_shows_voice() {
+    use crate::platform::settings_view::{self, PreferencePress, Settings, VoicePress};
+    use kumochi_shell_core::presence::navigation::Section;
+
+    thread_local! {
+        static READS: Cell<u32> = const { Cell::new(0) };
+        static SECTION: Cell<Section> = const { Cell::new(Section::Voice) };
+    }
+    struct Page;
+    impl Component for Page {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let settings = Settings {
+                screen: signal(FIRST.take().unwrap()),
+                ..Settings::new(crate::platform::shortcut_section)
+            };
+            let screens = SCREENS.take().unwrap();
+            nsh_core::element::spawn(async move {
+                while let Ok(next) = screens.recv().await {
+                    settings.screen.set(next);
+                }
+            });
+            let window = nsh_core::element::desktop::current_window();
+            let visible = nsh_core::element::computed(move || {
+                window.state().is_some_and(|state| state.visible)
+            });
+            settings_view::content(
+                settings,
+                || SECTION.get(),
+                signal(None),
+                (px(160.0), settings_view::section_refs()),
+                |_| {},
+                |_, press| {
+                    if let PreferencePress::Voice(VoicePress::RefreshMicrophone) = press {
+                        READS.set(READS.get() + 1);
+                    }
+                },
+                |_, _| {},
+                (move || visible.get(), |_| {}),
+            )
+        }
+    }
+    let mic = GrantRow {
+        grant: Grant::Microphone,
+        state: states().on,
+        reopen: false,
+    };
+    let screen = |opens| {
+        let mut screen = on_view(shown(&[mic], (0, None)), Some(4));
+        let mut voice = settings_view::VoiceDisplay::installed([1, 1]);
+        voice.microphone.opens = opens;
+        screen.voice = Some(Arc::new(voice));
+        screen
+    };
+    for (section, visible, entry, reread) in [
+        (Section::Voice, true, 1, 1),
+        (Section::Voice, false, 1, 0),
+        (Section::Privacy, true, 0, 0),
+    ] {
+        READS.set(0);
+        SECTION.set(section);
+        let (post, screens) = async_channel::bounded(1);
+        FIRST.set(Some(screen(0)));
+        SCREENS.set(Some(screens));
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(560.0), Points(900.0)));
+        window(&mut core, Shown::Visible);
+        core.mount_root(&Root::new::<Page>(|| ()));
+        core.commit();
+        assert_eq!(READS.get(), entry);
+        let mut away = WindowState::default();
+        away.visible = visible;
+        away.focused = false;
+        core.set_environment(Environment {
+            window_state: Some(away),
+            ..Environment::default()
+        });
+        core.commit();
+        screen_to(&mut core, &post, screen(1));
+        assert_eq!(READS.get(), entry + reread, "{section:?} {visible}");
+        window(&mut core, Shown::Visible);
+        core.commit();
+        assert_eq!(READS.get(), 2 * entry + reread, "once on return");
+    }
 }
 
 /// Screen Recording's row shows in Settings and in Welcome with its own words, and a screen reader

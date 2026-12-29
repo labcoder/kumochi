@@ -264,6 +264,37 @@ async fn only_marks_replay_offers_an_offline_screen_hold() {
     }
 }
 
+/// A screen hold released once Delete everything is fenced starts no capture, so the worker is
+/// asked for nothing. Mutation: start the release's capture whatever the erase.
+#[tokio::test]
+async fn a_hold_released_under_delete_everything_asks_the_worker_nothing() {
+    let scratch = Scratch::new("screen-hold-erase");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (out, _output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let recognized = recognized(KEY.gesture);
+    assert!(brain.hold_control(&recognized, &mut link).unwrap());
+    prepared(&mut brain);
+    assert!(
+        brain.coordinator.fence_erase(crate::coordinator::EraseKey {
+            epoch: brain.epoch,
+            request: 1,
+            models: crate::erase::Models::Keep,
+        }),
+        "a hold that waits for its release doesn't hold the erase back"
+    );
+    let released = release(KEY.gesture, 100, 200, 0);
+    brain.hold_control(&released, &mut link).unwrap();
+    let capturing = (brain.holds.pending.as_ref())
+        .is_some_and(|hold| matches!(hold.screen, ScreenPart::Capturing { .. }));
+    brain.holds.lost();
+    brain.close().await;
+    assert!(!capturing, "a capture started under the fence");
+}
+
 #[tokio::test]
 async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release() {
     let scratch = Scratch::new("screen-hold-release");
@@ -704,6 +735,49 @@ async fn abort_or_empty_speech_after_held_settles_the_frozen_publication_once() 
         assert_eq!(capture_terminals(&mut output), []);
         assert!(brain.coordinator.current_screen().is_none());
         crate::screen::release_next(&mut rig, KEY).await;
+        brain.close().await;
+    }
+}
+
+/// A capture the system didn't permit says so with its own end, so the shell hears it though the
+/// hold caught no words and no run follows to say why. Any other refusal stays unnamed, and the
+/// hold that then caught nothing ends with no second answer. Mutations: call every refusal
+/// unavailable; call every refusal not permitted; answer the lease again when the hold ends.
+#[tokio::test]
+async fn a_capture_the_system_didnt_permit_says_so_though_the_hold_caught_nothing() {
+    for (refusal, reason) in [
+        (Refusal::NotPermitted, CaptureFailure::NotPermitted),
+        (Refusal::DisplayChanged, CaptureFailure::Unavailable),
+    ] {
+        let scratch = Scratch::new("screen-hold-not-permitted");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain.hold_control(&visible_release(2), &mut link).unwrap();
+        let _ = rig.next().await;
+        let closed = Outcome::Closed(Closed::Refused(refusal));
+        brain.hold_event(answer(None, closed), &mut link).unwrap();
+        let told = ControlToShell::CaptureFailed {
+            capture_for: CaptureFor::Gesture(KEY.gesture),
+            reason,
+        };
+        assert_eq!(capture_terminals(&mut output), [told], "{refusal:?}");
+        let empty = Event::Decoded(KEY, SttResult::Text(String::new()));
+        brain.hold_event(empty, &mut link).unwrap();
+        let status = HoldStatus::Empty;
+        let gesture = KEY.gesture;
+        assert_eq!(
+            controls(&mut output),
+            [ControlToShell::VoiceHoldStatus { gesture, status }],
+            "{refusal:?}"
+        );
         brain.close().await;
     }
 }

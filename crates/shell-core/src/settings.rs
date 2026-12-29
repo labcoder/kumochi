@@ -6,7 +6,8 @@ use std::fmt;
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
     MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, ModelSlug, NameError, OnboardingStep,
-    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UserError, UserName, VoiceView,
+    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UpdateView, UserError, UserName,
+    VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -21,7 +22,7 @@ mod options;
 mod saves;
 mod voice;
 mod voice_section;
-pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
+pub use local::{Download, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
 pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
@@ -177,6 +178,8 @@ enum Slot {
     LocalServer,
     /// A check of that server or a read of its list, which saves nothing.
     LocalRead,
+    /// The update switch, or a pressed check for a newer version.
+    Update,
 }
 
 impl Slot {
@@ -200,7 +203,8 @@ impl Slot {
             | (Self::Onboarding, Self::Onboarding)
             | (Self::OnboardingStep, Self::OnboardingStep)
             | (Self::Help, Self::Help)
-            | (Self::LocalServer, Self::LocalServer) => true,
+            | (Self::LocalServer, Self::LocalServer)
+            | (Self::Update, Self::Update) => true,
             _ => false,
         }
     }
@@ -226,7 +230,8 @@ impl Slot {
             | Self::OnboardingStep
             | Self::Help
             | Self::LocalServer
-            | Self::LocalRead => None,
+            | Self::LocalRead
+            | Self::Update => None,
         }
     }
 }
@@ -268,6 +273,8 @@ pub struct Settings {
     pub native_taskbar_notice: Option<Text>,
     view: Option<SettingsView>,
     view_generation: Option<u64>,
+    /// Where this copy stands with updates; none unless its brain says it updates itself.
+    update: Option<UpdateView>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
     /// Why the last save of the microphone, the frame rate cap and each appearance setting was
@@ -290,7 +297,7 @@ pub struct Settings {
     talk_back_send_error: Option<Text>,
     spoken_language_send_error: Option<Text>,
     show_screen_send_error: Option<Text>,
-    talk_back_deferred: bool,
+    talk_back_default: voice::TalkBackDefault,
     appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
@@ -299,6 +306,7 @@ pub struct Settings {
     /// The newest default model sent and not yet answered.
     model_queued: Option<ModelChoice>,
     local: local::Local,
+    next_download: u64,
 }
 
 impl fmt::Debug for Settings {
@@ -404,8 +412,15 @@ impl Settings {
                 self.clear_primary_notice();
             }
         }
-        self.talk_back_deferred =
-            view.talk_back && (self.talk_back_deferred || update == Update::SpokenRepliesDefaulted);
+        if !view.talk_back {
+            self.talk_back_default = voice::TalkBackDefault::None;
+        } else if update == Update::SpokenRepliesDefaulted {
+            self.talk_back_default = if self.voice_setup_in_progress() {
+                voice::TalkBackDefault::Installing
+            } else {
+                voice::TalkBackDefault::Deferred
+            };
+        }
         if let Some(pair) = self.view_generation {
             match (update, self.pending.front()) {
                 (
@@ -499,6 +514,15 @@ impl Settings {
 
     pub fn view(&self) -> Option<&SettingsView> {
         self.view.as_ref()
+    }
+
+    /// Where this copy stands with updates, when it updates itself.
+    pub fn update(&self) -> Option<&UpdateView> {
+        self.update.as_ref()
+    }
+
+    pub fn set_update(&mut self, view: UpdateView) {
+        self.update = Some(view);
     }
 
     /// The link generation that supplied the current settings view.
@@ -764,13 +788,13 @@ impl Settings {
         self.help.saving
     }
 
+    pub fn help_error(&self) -> Option<&Error> {
+        self.help.error.as_ref()
+    }
+
     /// Saving and error lines under the help box, as [`Self::field_status`] for a name.
     pub fn help_status(&self, strings: &Strings) -> (Option<String>, Option<String>) {
-        let error = self
-            .help
-            .error
-            .as_ref()
-            .map(|error| error.field_text(strings));
+        let error = self.help_error().map(|error| error.field_text(strings));
         (
             self.help.saving.then(|| strings.get(Text::SettingsSaving)),
             error,
@@ -867,7 +891,8 @@ impl Settings {
                 | Slot::OnboardingStep
                 | Slot::Help
                 | Slot::LocalServer
-                | Slot::LocalRead => None,
+                | Slot::LocalRead
+                | Slot::Update => None,
             });
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
@@ -1238,6 +1263,7 @@ impl Settings {
         }
         self.view = None;
         self.view_generation = None;
+        self.update = None;
         self.taskbar_refusal = None;
         self.shortcut.disconnected();
         self.voice = None;
@@ -1247,7 +1273,7 @@ impl Settings {
         self.talk_back_send_error = None;
         self.spoken_language_send_error = None;
         self.show_screen_send_error = None;
-        self.talk_back_deferred = false;
+        self.talk_back_default = voice::TalkBackDefault::None;
         self.appearance_send_failed = None;
         self.refusals.clear();
         self.pending.clear();

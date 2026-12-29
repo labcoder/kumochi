@@ -25,7 +25,7 @@ mod calendar;
 #[path = "../capture.rs"]
 pub(crate) mod capture;
 #[cfg(windows)]
-use calendar::local_date;
+use calendar::{local_date, local_time};
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
@@ -33,10 +33,17 @@ pub(crate) mod clipboard;
 #[cfg(not(windows))]
 const UNSUPPORTED: u8 = 69;
 
+/// The civil date and time of day here at `utc`.
+#[cfg(not(windows))]
+fn local_time(utc: time::UtcDateTime) -> Option<time::PrimitiveDateTime> {
+    let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
+    let local = utc.checked_to_offset(offset)?;
+    Some(time::PrimitiveDateTime::new(local.date(), local.time()))
+}
+
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
-    let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
-    Some(utc.checked_to_offset(offset)?.date())
+    local_time(utc).map(time::PrimitiveDateTime::date)
 }
 
 #[path = "../attach_view.rs"]
@@ -240,9 +247,23 @@ pub(crate) trait Host {
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
     fn watch_normal_windows(_windows: impl Fn() -> NormalWindows + Clone + 'static) {}
 
+    /// Shows `sentence` in the system's own box with OK and Cancel and waits for the answer, off
+    /// the engine thread: whether OK was chosen. Only Windows' install can leave a mixed pair.
+    fn repair(_sentence: &str) -> bool {
+        false
+    }
+
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
+
+    /// Restart to update, once the quit has released, off the engine thread: a shell that
+    /// installs a newer version itself does so now that its brain has gone, calling `began`
+    /// first, and says whether the app opens again. Elsewhere the brain's last act starts the
+    /// shell that installs.
+    fn install_now(_began: impl FnOnce()) -> bool {
+        false
+    }
 
     /// Hands off an erase after the backend releases its process resources.
     fn restart() {
@@ -448,7 +469,7 @@ pub(crate) trait Dock {
     fn tray_menu(
         ticket: Ticket,
         at: Self::TrayAnchor,
-        escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
+        shows: shell::tray::MenuShows,
         root: Owner,
         natives: &Sender<NativeEvent>,
     );
@@ -549,6 +570,8 @@ pub(crate) trait Scheme {
 /// What the system lends a person beyond the windows: a screen reader's announcements, the
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    const GROW_AFTER_ADMISSION: bool = false;
+
     const MICROPHONES: bool = false;
 
     /// The blocked microphone's button, named for the settings it opens.
@@ -586,8 +609,8 @@ pub(crate) enum GrantReport {
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
-    /// The system answered a permission prompt.
-    Answered(AttemptId, Access),
+    /// The system answered the microphone prompt.
+    MicrophoneAnswered(AttemptId, Access),
     /// Where System Settings' window is now, or that the helper has nowhere to show.
     Anchor(AttemptId, Option<Area>),
     /// System Settings' window is gone, told once.
@@ -617,7 +640,7 @@ pub(crate) trait Grants {
     fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
 
     /// Carries out one press the pump admitted, reading the system afresh first, and tells
-    /// `Asked`. A prompt also tells `Answered`, possibly straight away.
+    /// `Asked`. The microphone prompt also tells `MicrophoneAnswered`, possibly straight away.
     fn ask(
         _tell: impl Fn(GrantReport) + Clone + Send + Sync + 'static,
         _id: AttemptId,
@@ -709,7 +732,7 @@ pub(crate) trait Login {
 
 /// The state a Run value `run` gives, with `approved`, the first byte of Startup apps' record of
 /// it: odd once the user turned it off there. A value that isn't `command`, this executable's
-/// quoted path, opens another copy, so it isn't this one's entry.
+/// quoted path in any letter case, opens another copy, so it isn't this one's entry.
 // shortcut: Startup apps' record isn't documented; Task Manager marks a disabled entry with an odd
 // first byte, as Windows 10 and 11 do; read it through an API once Windows offers one.
 #[cfg_attr(
@@ -719,7 +742,7 @@ pub(crate) trait Login {
 pub(crate) fn login_state(run: Option<&str>, command: &str, approved: Option<u8>) -> LoginState {
     match (run, approved) {
         (Some(_), Some(flag)) if flag & 1 == 1 => LoginState::OffInStartupApps,
-        (Some(value), _) if value == command => LoginState::On,
+        (Some(value), _) if value.to_lowercase() == command.to_lowercase() => LoginState::On,
         _ => LoginState::Off,
     }
 }
@@ -949,6 +972,12 @@ mod login_tests {
             ("no value", None, None, LoginState::Off),
             ("a stale disabled record", None, Some(3), LoginState::Off),
             ("this executable", Some(command), None, LoginState::On),
+            (
+                "this executable in another letter case",
+                Some(r#""c:\users\ME\AppData\Local\Programs\Kumochi\Kumochi.exe""#),
+                None,
+                LoginState::On,
+            ),
             (
                 "enabled in Startup apps",
                 Some(command),

@@ -10,11 +10,14 @@ mod protected;
 
 pub use super::partial::{Left, PartialFile, PublishRefused};
 pub use admit::{SQLITE_FILES, admit_leaf};
+pub use files::claim_panics;
 pub use files::{
-    Marker, check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len,
-    marker, private_dir, remove_tree, same_entry, save_panic, unmark,
+    Marker, check_marker, file_id, hold_or_create_plain, hold_plain, mark, mark_len, marker,
+    private_dir, remove_tree, same_entry, save_panic, unmark,
 };
-pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
+pub use folders::{
+    AppDataError, Today, account_roaming_app_data, local_app_data, roaming_app_data,
+};
 pub use gate::GateRun;
 pub use models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
@@ -23,9 +26,9 @@ pub use models::{
 };
 
 pub use protected::{
-    Aces, Kind, Security, Trusted, check, check_leaf, existing_product_folder, final_path_matches,
-    hold_chain, known_folder, new_owner_only_dir, open, open_checked, owner_only_dir,
-    product_folder, same_final_path, user_sid,
+    Aces, Kind, Refused, Security, Trusted, check, check_leaf, existing_product_folder,
+    final_path_matches, hold_chain, known_folder, new_owner_only_dir, open, open_checked,
+    owner_only_dir, product_folder, refused_at, same_final_path, user_sid,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use protected::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};

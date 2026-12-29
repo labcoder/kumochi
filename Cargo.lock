@@ -2194,6 +2194,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "x509-parser",
  "xn",
+ "xn-gemm",
  "yasna",
  "zeroize",
  "zip",
@@ -2232,6 +2233,7 @@ dependencies = [
  "bytemuck",
  "kumochi-scene",
  "postcard",
+ "semver",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2301,6 +2303,7 @@ dependencies = [
  "cc",
  "cpal",
  "fluent-bundle",
+ "fluent-syntax",
  "keyring",
  "kumochi-attach-seal",
  "kumochi-audio",
@@ -4347,6 +4350,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "seq-macro"
@@ -6264,9 +6271,11 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "keyring",
+ "kumochi-process",
  "kumochi-protocol",
  "kumochi-storage",
  "proc-macro2",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

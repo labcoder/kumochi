@@ -1,6 +1,7 @@
 use super::*;
 use crate::connections::{Action, ActionKind, Surface};
 use crate::link::LinkEvent;
+use crate::platform::key_sealer::SealError;
 use crate::strings::Text;
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionsView, ControlToShell, Incarnation, KeyRecoveryRead, KeyView,
@@ -174,6 +175,104 @@ fn neither_switch_nor_pair_admission_alone_authorizes_a_take() {
     assert!(row.controls.is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn the_checked_control_server_protects_only_the_body_before_begin() {
+    use crate::platform::test_pair;
+    use kumochi_protocol::frame::HEADER_LEN;
+    use kumochi_protocol::key_submission::BODY_LEN;
+
+    let (_server, client) = test_pair(&format!(
+        r"\\.\pipe\{}-key-sealer-{}",
+        kumochi_protocol::constants::OBJECT_PREFIX,
+        std::process::id()
+    ))
+    .unwrap();
+    let mut client = std::sync::Arc::new(client);
+    assert!(KeySealer::admitted(&client).is_none());
+    assert_eq!(
+        std::sync::Arc::get_mut(&mut client)
+            .unwrap()
+            .key_server_image()
+            .unwrap(),
+        std::env::current_exe().unwrap()
+    );
+    let mut row = Row::new();
+    row.session = Session::detached_with_sealer(1, Incarnation(7), KeySealer::admitted(&client));
+    row.begin();
+    let Phase::Preparing(mut frame) = row.model.entry.check.unwrap().phase else {
+        panic!("expected a protected draft");
+    };
+    let (header, body) = frame.0.split_at_mut(HEADER_LEN);
+    assert_eq!(header, u32::try_from(BODY_LEN).unwrap().to_le_bytes());
+    let binding = Binding::new(row.session.issue_session(), 1, Some(4)).unwrap();
+    assert!(binding.check(body).is_err());
+    let Some(KeySealer::Windows(proof)) = row.session.key_sealer() else {
+        panic!("expected same-logon protection");
+    };
+    proof.open(body).unwrap();
+    assert!(binding.check(body).unwrap().expose().as_bytes() == DUMMY);
+}
+
+#[test]
+fn a_pair_without_protection_never_takes_a_draft() {
+    let mut row = Row::new();
+    row.model.entry.admitted = None;
+    let unprotected = Session::detached_with_sealer(1, Incarnation(7), None);
+    row.event(&LinkEvent::Connected(unprotected.clone()));
+    assert!(!row.model.key_entry().available);
+    assert!(row.lend().is_none());
+    row.event(&LinkEvent::Connected(row.session.clone()));
+    assert!(row.model.key_entry().available);
+    row.session = unprotected;
+    assert!(row.lend().is_none());
+    assert!(row.controls.is_empty());
+}
+
+#[test]
+fn a_failed_seal_ends_the_pair_without_sending_begin() {
+    let mut row = Row::new();
+    let refusal = KeySealer::Detached(Err(SealError));
+    row.session = Session::detached_with_sealer(1, Incarnation(7), Some(refusal));
+    let (ticket, frame) = row.take();
+    row.model.key_returned(&ticket, frame, row.now);
+    assert!(!row.session.open());
+    assert!(!ticket.live());
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
+    row.reconnect();
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
+    assert!(row.controls.is_empty());
+}
+
+#[test]
+fn a_failed_begin_or_a_link_lost_before_ready_reports_once_for_this_visit() {
+    for refused in [true, false] {
+        let mut row = Row::new();
+        let ticket = if refused {
+            let (ticket, draft) = row.take();
+            row.controls.close();
+            row.model.key_returned(&ticket, draft, row.now);
+            ticket
+        } else {
+            row.begin()
+        };
+        row.reconnect();
+        assert!(!ticket.live() && row.controls.is_empty());
+        assert_eq!(
+            row.model.key_entry().outcome,
+            Some((1, Outcome::Unverified))
+        );
+        row.model.close();
+        assert_eq!(row.model.key_entry().outcome, None);
+    }
+}
+
 #[test]
 fn take_loss_and_local_refusals_retire_without_a_begin() {
     for (result, reason) in [
@@ -187,6 +286,8 @@ fn take_loss_and_local_refusals_retire_without_a_begin() {
         let mut row = Row::new();
         let (ticket, _discard) = row.take();
         row.model.key_returned(&ticket, result, row.now);
+        assert_eq!(row.model.key_entry().outcome, Some((1, reason)));
+        row.reconnect();
         assert_eq!(row.model.key_entry().outcome, Some((1, reason)));
         assert!(!ticket.live() && row.controls.is_empty());
     }
@@ -325,6 +426,68 @@ fn a_busy_worker_is_temporary_but_an_unsupported_pair_cannot_retry() {
         assert_eq!(row.lend().is_none(), outcome == Outcome::PairUnsupported);
         assert_eq!(row.model.saved_key(), SavedKey::At(4));
     }
+}
+
+#[test]
+fn disconnect_or_delete_everything_supersedes_the_interrupted_panel_notice() {
+    for disconnect in [true, false] {
+        let mut row = Row::new();
+        let ticket = row.checking();
+        row.model.interrupt_key(&ticket);
+        if disconnect {
+            assert!(row.disconnect(&row.action(ActionKind::Disconnect)));
+        } else {
+            row.model.retire_key();
+        }
+        row.model.open(Surface::Settings, |_| false);
+        assert_eq!(row.model.key_entry().outcome, None);
+    }
+}
+
+#[test]
+fn closing_or_escaping_after_commit_keeps_the_save_receipt() {
+    for close in [true, false] {
+        let mut row = Row::new();
+        let ticket = row.commit();
+        if close {
+            row.model.close();
+        } else {
+            row.model.cancel_key(&ticket);
+        }
+        row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+        assert!(matches!(row.sent(), Op::ReconcileAnthropicKey { .. }));
+        assert!(row.controls.is_empty());
+    }
+}
+
+#[test]
+fn a_restart_mid_commit_retries_the_local_read_once_when_checking_settles() {
+    let mut row = Row::new();
+    row.commit();
+    row.model.set_session(None);
+    row.session = Session::detached(2, Incarnation(9));
+    row.model.set_session(Some(2));
+    row.model.admit_key_entry_for_test();
+    row.key_view(KeyView::Checking, None);
+    let Op::ReconcileAnthropicKey { request } = row.sent() else {
+        panic!("initial read")
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request,
+        read: None,
+    });
+    row.key_view(KeyView::Checking, Some(5));
+    assert!(row.controls.is_empty());
+    row.snapshot(Some(5));
+    let Op::ReconcileAnthropicKey { request } = row.sent() else {
+        panic!("local retry")
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request,
+        read: None,
+    });
+    row.snapshot(Some(5));
+    assert!(row.controls.is_empty());
 }
 
 #[test]
@@ -587,6 +750,60 @@ fn begin_and_recovery_share_one_rising_request_sequence_on_the_same_connection()
         1 < read && read < next,
         "Begin 1, Reconcile {read}, Begin {next}"
     );
+}
+
+#[test]
+fn a_new_entry_clears_a_disconnect_that_could_not_be_sent() {
+    let mut row = Row::new();
+    let remove = row.action(ActionKind::Disconnect);
+    assert!(!row.model.disconnect_confirmed(&remove, |_| false));
+    assert_eq!(row.model.key_entry().failure, Some(PasteFailure::Offline));
+    assert!(row.lend().is_some());
+    assert_eq!(row.model.key_entry().failure, None);
+}
+
+#[test]
+fn checking_clears_a_disconnect_that_could_not_be_sent() {
+    let mut row = Row::new();
+    let remove = row.action(ActionKind::Disconnect);
+    assert!(!row.model.disconnect_confirmed(&remove, |_| false));
+    assert_eq!(row.model.key_entry().failure, Some(PasteFailure::Offline));
+    let check = row.action(ActionKind::Check);
+    assert!(
+        row.model
+            .check(&check, |m| row.link.send_control(&row.session, m))
+    );
+    assert_eq!(row.sent(), Op::CheckAnthropicKey);
+    assert_eq!(row.model.key_entry().failure, None);
+    row.snapshot(Some(4));
+    assert_eq!(row.model.key_entry().failure, None);
+}
+
+#[test]
+fn checking_a_saved_key_asks_for_the_catalog_not_a_local_save_receipt() {
+    for view in [
+        KeyView::Unconfirmed,
+        KeyView::Rejected(KeyRejection::Refused),
+    ] {
+        let mut row = Row::new();
+        row.key_view(view, Some(4));
+        let failed = row.action(ActionKind::Check);
+        assert!(!row.model.check(&failed, |_| false));
+        assert_eq!(
+            row.model.key_entry().failure,
+            Some(crate::key_paste::PasteFailure::Offline)
+        );
+        let action = row.action(ActionKind::Check);
+        assert!(
+            row.model
+                .check(&action, |m| row.link.send_control(&row.session, m))
+        );
+        assert_eq!(row.sent(), Op::CheckAnthropicKey);
+        assert_eq!(row.model.key_entry().failure, None);
+        assert!(row.lend().is_none());
+        row.snapshot(Some(4));
+        assert!(row.lend().is_some());
+    }
 }
 
 #[test]

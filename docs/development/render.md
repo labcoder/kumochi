@@ -1699,11 +1699,11 @@ flowchart LR
 
 - **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
   eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
-  painter retains the acknowledged trail separately. Native key-up sets the frozen clock and the
-  deadline, up to two measured refresh intervals from that edge (34 ms before a refresh is known,
-  from 8 to 68 ms with the interval clamped). Presence is covered only after that freeze's
-  matching receipt, not a queued moving frame. Subsequent paints keep the same clock and
-  samples until capture seals or terminates. A cut, hide, host loss or refusal to draw the hold
+  painter retains the acknowledged trail separately. The frozen clock records when the key handler
+  heard key-up. The receipt is due within two measured refresh intervals of that instant (34 ms
+  before a refresh is known, 8 to 68 ms with the interval clamped). Presence is covered only
+  after that freeze's matching receipt, not a queued moving frame. Paints keep the same clock
+  and samples until capture seals or terminates. A cut, hide, host loss or refusal to draw the hold
   invalidates the frozen release.
 - **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
   clock only after the swap chain accepts the frame. This is not a compositor display timestamp:

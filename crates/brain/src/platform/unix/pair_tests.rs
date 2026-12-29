@@ -546,6 +546,45 @@ async fn a_greeting_read_dropped_part_way_refuses_the_pair() {
 }
 
 #[tokio::test]
+async fn submission_needs_both_greetings_and_refusal_retires_the_opener() {
+    for drop_pair in [false, true] {
+        let (mut pair, mut shell) = bound().await;
+        assert!(pair.key_opener().is_none());
+        shell
+            .send(Pipe::Control, &ControlToBrain::Hello(hello()))
+            .await;
+        pair.control_greeting(by()).await.unwrap();
+        assert!(pair.key_opener().is_none());
+        shell.send(Pipe::Data, &DataToBrain::Hello(hello())).await;
+        pair.data_greeting(by()).await.unwrap();
+        let opener = pair.key_opener();
+        assert_eq!(
+            opener.is_some(),
+            cfg!(target_os = "macos")
+                && matches!(
+                    ProductIdentity::ACTIVE,
+                    ProductIdentity::DEV | ProductIdentity::RELEASE
+                )
+        );
+        let mut body = [1; kumochi_protocol::key_submission::BODY_LEN];
+        if let Some(ref opener) = opener {
+            opener.open(&mut body).unwrap();
+            assert!(body.iter().all(|byte| *byte == 1));
+        }
+        if drop_pair {
+            drop(pair);
+        } else {
+            pair.pair.send_replace(true);
+            assert!(pair.key_opener().is_none());
+        }
+        if let Some(opener) = opener {
+            assert!(opener.open(&mut body).is_err());
+            assert!(body.iter().all(|byte| *byte == 0));
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_legs_are_handed_over_only_after_both_greetings() {
     let (mut pair, _shell) = bound().await;
     assert_eq!(pair.legs().map(|_| ()), Err(PairError::Order));

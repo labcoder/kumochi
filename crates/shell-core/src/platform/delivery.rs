@@ -42,11 +42,13 @@ pub use super::unsupported::detached_layout;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyLayout(pub(super) usize);
 
-/// When the native callback that carried an event began, for gesture timing.
+/// The gesture's time and the native callback that carried it.
 #[derive(Clone, Copy)]
 pub struct EventTime {
-    /// When the native callback began.
+    /// When the event occurred, for tap and hold timing.
     pub instant: Instant,
+    /// When the native callback began, on the same clock as cursor reads.
+    pub heard_at: Instant,
     /// The talk chord's keys still held, as the release of one of them saw them.
     pub held: TalkHeld,
     /// The default chord's sided keys at a native deadline. None on other events, when
@@ -81,6 +83,7 @@ impl EventTime {
     pub fn new(instant: Instant) -> Self {
         Self {
             instant,
+            heard_at: instant,
             held: TalkHeld::default(),
             default_down: None,
             repeated_modifier: false,
@@ -91,6 +94,13 @@ impl EventTime {
             read_chord: None,
             layout: None,
         }
+    }
+
+    /// Date the gesture from its queued event, never later than the callback.
+    #[must_use]
+    pub fn with_occurrence(mut self, occurred: Instant) -> Self {
+        self.instant = occurred.min(self.heard_at);
+        self
     }
 
     /// Whether the layout the event was read in is still current, as the platform judges it.

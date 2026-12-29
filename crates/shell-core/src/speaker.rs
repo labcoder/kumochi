@@ -22,6 +22,13 @@ pub(crate) const DRAIN: Duration = Duration::from_millis(500);
 pub(crate) const STALL: Duration = Duration::from_millis(200);
 pub(crate) const SPEECH_GRACE: Duration = Duration::from_millis(500);
 
+/// Why some of a reply's audio couldn't play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackFailure {
+    Unavailable,
+    Interrupted,
+}
+
 /// The `u64` words of [`Frontier::unspoken`]: one bit per segment of a run.
 pub const SEGMENT_WORDS: usize = 4;
 const _: () = assert!(

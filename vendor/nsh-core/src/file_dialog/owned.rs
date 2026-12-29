@@ -10,7 +10,7 @@ use crate::{EventPayload, NodeId};
 /// One engine's opt-in route back to its root, never the surface's current engine.
 pub type PickBackend = Arc<dyn Fn(EventPayload) + Send + Sync>;
 
-type Reply = Result<Option<PathBuf>, String>;
+type Reply = Result<Option<Vec<PathBuf>>, String>;
 type Close = Box<dyn FnOnce() + Send>;
 
 enum Phase {
@@ -24,7 +24,7 @@ struct State {
     phase: Phase,
     revoked: bool,
     wake: Option<(PickBackend, u32)>,
-    reply: Option<Result<Option<PathBuf>, &'static str>>,
+    reply: Option<Result<Option<Vec<PathBuf>>, &'static str>>,
 }
 
 /// Revokes the choice, independently of whether the presentation has retired.
@@ -181,11 +181,10 @@ impl PartialEq for PickTicket {
 impl Eq for PickTicket {}
 
 impl PickTicket {
-    /// Whatever `dialog` asks for, one file: a choice holds one path.
+    /// Whatever `dialog` asks for, files alone.
     pub(crate) fn new(owner: NodeId, dialog: OpenDialog, control: PickControl) -> Self {
         let dialog = OpenDialog {
             kind: OpenDialogKind::Files,
-            multiple: false,
             ..dialog
         };
         Self(Arc::new(Queued {
@@ -200,7 +199,7 @@ impl PickTicket {
         self.0.owner
     }
 
-    /// The dialog to show: its title and file types.
+    /// The dialog to show: its title, its file types and whether it takes several.
     pub fn dialog(&self) -> &OpenDialog {
         &self.0.dialog
     }
@@ -241,7 +240,9 @@ impl RunningPick {
     /// Call only after native cleanup. Dismissal is `Ok(None)`, not a failed conversion.
     pub fn finish(mut self, result: Reply) {
         let result = match result {
-            Ok(Some(path)) if !path.is_absolute() => Err("invalid file selection"),
+            Ok(Some(paths)) if paths.is_empty() || !paths.iter().all(|p| p.is_absolute()) => {
+                Err("invalid file selection")
+            }
             other => other.map_err(|_| "file selection failed"),
         };
         let control = self.0.take().expect("one completion right");

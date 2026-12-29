@@ -95,10 +95,12 @@ impl Brain {
         }
         let held = self.voice_op(Installer::hold_fetches, None);
         debug_assert!(held.is_ok(), "applying without a shell can't fail");
-        vec![
+        let mut effects = vec![
             Effect::RetirePreviews { thread: None },
             Effect::Store(StoreOp::EraseAdmits { key }),
-        ]
+        ];
+        effects.extend(self.fence_updates().map(Effect::Control));
+        effects
     }
 
     /// An erase that wasn't recorded lets its fence go: turns, asks and network work start again.
@@ -159,12 +161,12 @@ impl Brain {
                 ?error,
                 "the erase may be recorded; this brain stops serving"
             );
-            self.erase.ending = Some(deadline);
-            return answer(key.request, EraseState::Restarting);
+        } else {
+            tracing::info!("the erase is recorded; this brain exits");
+            self.account.retire_after_erase();
+            self.claude.stop();
         }
-        tracing::info!("the erase is recorded; this brain exits");
-        self.account.retire_after_erase();
-        self.claude.stop();
+        self.late_speech.stop();
         self.erase.ending = Some(deadline);
         answer(key.request, EraseState::Restarting)
     }

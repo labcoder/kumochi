@@ -112,7 +112,7 @@ const NEVER: f64 = 1.0e10;
 
 /// A Mac key code is a physical position and no layout synthesizes a chord key, as Windows'
 /// right-Alt layouts do with a left Ctrl, so an event's layout is always current. A hold's end can
-/// then be continuous, which matters only once the Mac holds the screen; today it doesn't.
+/// then be continuous, which a hold needs to send a screenshot.
 pub(crate) const fn layout_current(_: Option<crate::platform::delivery::KeyLayout>) -> bool {
     true
 }
@@ -270,7 +270,8 @@ impl Scope {
         let age = seen
             .stamp
             .and_then(|stamp| mac_focused::age(stamp, seen.now));
-        let mut time = EventTime::new(age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+        let occurred = age.and_then(|age| at.checked_sub(age)).unwrap_or(at);
+        let mut time = EventTime::new(at).with_occurrence(occurred);
         time.queued_press = seen.stamp;
         self.wants = (self.tell)(event, time);
     }
@@ -332,6 +333,20 @@ impl MacKeys {
     pub fn secure_deadline_for_test(&self, at: Instant) -> Option<Instant> {
         self.tap
             .dispatch(Raw::Deadline, None, at, || true, || unreachable!());
+        self.tap.deadline.get()
+    }
+
+    /// One keyboard event as the tap hands it over: `keycode`'s modifier change leaving `flags`,
+    /// or with no keycode the deadline, whose fresh read gives `flags`. Returns the next deadline.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hear_for_test(&self, keycode: Option<u16>, flags: u64, at: Instant) -> Option<Instant> {
+        let raw = keycode.map_or(Raw::Deadline, |keycode| Raw::FlagsChanged {
+            keycode,
+            flags: Flags(flags),
+            posted: false,
+        });
+        let stamp = keycode.map(|_| 2);
+        (self.tap).dispatch(raw, stamp, at, || false, || Flags(flags));
         self.tap.deadline.get()
     }
 

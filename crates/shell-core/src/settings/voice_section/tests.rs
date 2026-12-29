@@ -547,7 +547,7 @@ fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unkno
     );
     assert_eq!(
         crate::strings::Strings::english().get(Text::VoiceMicrophoneUnasked),
-        "Kumochi hasn’t asked for microphone access yet."
+        "Kumochi hasn’t asked for microphone access yet. You can allow it in Settings → Privacy."
     );
 }
 
@@ -673,6 +673,12 @@ fn the_graphics_cards_voice_says_why_it_isnt_speaking() {
         ),
         (
             failed(ErrorKey::VoiceDownload, false),
+            Text::VoiceNotInstalled,
+            Some(VoiceAction::Retry),
+            false,
+        ),
+        (
+            failed(ErrorKey::VoiceRuntimeMissing, false),
             Text::VoiceNotInstalled,
             Some(VoiceAction::Retry),
             false,
@@ -874,7 +880,8 @@ fn a_language_is_saved_once_and_says_when_its_voice_is_missing() {
     );
 }
 
-/// Play and the restart note follow the voice that speaks the chosen language.
+/// Play and the restart note follow the voice that speaks the chosen language, which is the English
+/// one while the brain doesn't offer the chosen one's.
 #[test]
 fn a_sample_plays_only_while_the_chosen_languages_voice_is_ready() {
     let host = VoiceHost {
@@ -885,26 +892,33 @@ fn a_sample_plays_only_while_the_chosen_languages_voice_is_ready() {
         (
             SpokenLanguage::English,
             PartState::Ready,
-            PartState::NotInstalled,
+            Some(PartState::NotInstalled),
             true,
         ),
         (
             SpokenLanguage::English,
             PartState::NotInstalled,
-            PartState::Ready,
+            Some(PartState::Ready),
             false,
         ),
         (
             SpokenLanguage::Spanish,
             PartState::Ready,
-            PartState::NotInstalled,
+            Some(PartState::NotInstalled),
             false,
         ),
         (
             SpokenLanguage::Spanish,
             PartState::NotInstalled,
-            PartState::Ready,
+            Some(PartState::Ready),
             true,
+        ),
+        (SpokenLanguage::Spanish, PartState::Ready, None, true),
+        (
+            SpokenLanguage::Spanish,
+            PartState::NotInstalled,
+            None,
+            false,
         ),
     ] {
         let mut state = connected();
@@ -912,12 +926,15 @@ fn a_sample_plays_only_while_the_chosen_languages_voice_is_ready() {
         view.spoken_language = language;
         view.talk_back = true;
         state.set_view(view, Update::SpokenRepliesDefaulted);
-        receive_languages(&mut state, english, Some(others));
+        receive_languages(&mut state, english, others);
         let section = state.voice_section(host);
-        assert_eq!(section.can_play, plays, "{language:?} {english:?}");
+        assert_eq!(
+            section.can_play, plays,
+            "{language:?} {english:?} {others:?}"
+        );
         assert_eq!(
             section.speak_restart_needed, plays,
-            "{language:?} {english:?}"
+            "{language:?} {english:?} {others:?}"
         );
     }
 }

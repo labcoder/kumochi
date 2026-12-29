@@ -270,6 +270,20 @@ impl AdmittedLock {
         self.directories.open_edition_lock(name)
     }
 
+    /// Tries to exclude the edition's picture readers and children until last close.
+    /// # Errors
+    /// Another holder, an unsafe or nonempty file, or a failed open or inspection.
+    pub fn exclude_pictures(&self, product: &str) -> Result<File, AcquisitionError> {
+        self.directories.pictures(product, File::try_lock)
+    }
+
+    /// Checks the exclusive lock again before removing an erase marker.
+    /// # Errors
+    /// A changed chain or lock, or failed inspection.
+    pub fn check_pictures(&self, product: &str, held: &File) -> Result<(), AcquisitionError> {
+        self.directories.check_pictures(product, held)
+    }
+
     /// A close-on-exec duplicate of the held product folder's descriptor, once the chain passes
     /// its check: the narrow loan a held store binds its files to.
     ///
@@ -447,6 +461,37 @@ pub fn admit_support(support: &Path) -> Result<Support, AcquisitionError> {
     Ok(Support(directories))
 }
 
+/// Appends one blank line to each matching private panic record. Returns whether any flushed.
+///
+/// # Errors
+/// Refuses an unavailable or unsafe directory chain. Skips individual files it can't claim.
+pub fn claim_panics(
+    product: &Path,
+    valid: impl Fn(crate::PanicFile, &str) -> bool,
+) -> Result<bool, AcquisitionError> {
+    use crate::PanicFile;
+
+    let support = admit_support(product.parent().ok_or(Untrusted::Unsafe)?)?;
+    let name = product
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(Untrusted::Unsafe)?;
+    let ProductFolder::Held(Product { mut held }) = support.product_folder(name)? else {
+        return Ok(false);
+    };
+    let logs = open_at(held.last()?.as_raw_fd(), c"logs", DIRECTORY_FLAGS, 0)?;
+    held.push_private(logs, c"logs".to_owned())?;
+    let open = |role: PanicFile| -> Result<File, AcquisitionError> {
+        let name = basename(role.name())?;
+        let file = held.open_private(held.private_start + 1, &name, libc::O_RDWR, false)?;
+        file.try_lock().map_err(|_| Untrusted::Io)?;
+        let identity = protected::inspect_object(&file, held.user, ObjectKind::Regular)?;
+        named(held.last()?, &name, &identity)?;
+        Ok(file)
+    };
+    Ok(crate::platform::mark_panics(open, valid))
+}
+
 impl Support {
     /// The held chain, anchor last.
     pub(super) fn into_held(self) -> Directories {
@@ -458,6 +503,13 @@ impl Support {
     /// As [`AdmittedLock::open_edition_lock`].
     pub fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
         self.0.open_edition_lock(name)
+    }
+
+    /// A shared, read-only picture lock. Pass only this file to a child, never the folder.
+    /// # Errors
+    /// An erase holds the lock, the file is unsafe or nonempty, or admission failed.
+    pub fn share_pictures(&self, product: &str) -> Result<File, AcquisitionError> {
+        self.0.pictures(product, File::try_lock_shared)
     }
 
     /// Looks up the folder `product` in this anchor without creating it. Only `ENOENT` from opening
@@ -762,6 +814,31 @@ impl Directories {
     fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
         let support = self.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
         self.open_lock_at(support, name)
+    }
+
+    fn pictures(
+        &self,
+        product: &str,
+        take: fn(&File) -> Result<(), TryLockError>,
+    ) -> Result<File, AcquisitionError> {
+        let support = self.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
+        let name = basename(&format!("{product}.pictures.lock"))?;
+        let file = self.open_private(support, &name, libc::O_RDONLY, true)?;
+        take(&file).map_err(|error| AcquisitionError::Open(io::Error::from(error).kind()))?;
+        self.check_pictures(product, &file)?;
+        Ok(file)
+    }
+
+    fn check_pictures(&self, product: &str, file: &File) -> Result<(), AcquisitionError> {
+        self.check()?;
+        let support = self.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
+        let name = basename(&format!("{product}.pictures.lock"))?;
+        let held = protected::inspect_object(file, self.user, ObjectKind::Regular)?;
+        if held.st_size != 0 {
+            return Err(Untrusted::Unsafe.into());
+        }
+        named(&self.held[support].file, &name, &held)?;
+        Ok(())
     }
 
     fn open_lock_at(&self, parent: usize, name: &str) -> Result<File, AcquisitionError> {

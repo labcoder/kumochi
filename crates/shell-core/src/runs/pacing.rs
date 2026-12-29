@@ -40,6 +40,8 @@ pub struct Pacing {
     busy_from: Option<Instant>,
     /// Hidden text by arrival: each delta's end and when it arrived.
     hidden: VecDeque<(usize, Instant)>,
+    /// The voice can't be placed in the text any more: its speech stopped, or a hint was wrong.
+    lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,7 +88,7 @@ impl Pacing {
 
     /// `ReplySegment`: a hint, checked to ascend and to stay within the text received.
     pub fn segment(&mut self, segment: SegmentId, text_end: u32, now: Instant) {
-        if self.state != State::Paced {
+        if self.state == State::Start || self.lost {
             self.open();
             return;
         }
@@ -99,17 +101,19 @@ impl Pacing {
                 .last()
                 .is_some_and(|range| range.end >= end)
         {
-            self.open();
+            self.stopped();
             return;
         }
         self.last = Some((segment, end));
         self.ends.push((segment, end));
-        self.waiting.push_back((segment, end, now));
-        self.reach();
+        if self.state == State::Paced {
+            self.waiting.push_back((segment, end, now));
+            self.reach();
+        }
     }
 
     pub(super) fn unsegmented(&mut self, range: Range<u32>, kept: &str) {
-        if self.state == State::Open {
+        if self.lost {
             return;
         }
         let (Ok(start), Ok(end)) = (usize::try_from(range.start), usize::try_from(range.end))
@@ -117,7 +121,7 @@ impl Pacing {
             self.open();
             return;
         };
-        if self.state != State::Paced
+        if self.state == State::Start
             || start >= end
             || end != self.received
             || self.last.is_some_and(|(_, end)| end > start)
@@ -173,14 +177,33 @@ impl Pacing {
         }
     }
 
-    /// `RunEnd`, or `ReplySpeech { spoken: false }`: no more text, or no more segments.
+    /// `RunEnd`: no more text.
     pub fn ended(&mut self) {
         self.open();
     }
 
-    /// Any stop of this run's speech. Sticky, whenever it arrives.
+    /// Any stop of this run's speech, or `ReplySpeech { spoken: false }`: what plays from here on may
+    /// not be all of its sentence. Sticky, whenever it arrives.
     pub fn stopped(&mut self) {
+        self.lost = true;
         self.open();
+    }
+
+    /// Where the sentence of `segment` stands in the delivered reply, also once a late voice opened
+    /// the run. None once speech stopped, or if the segment has no text range.
+    #[must_use]
+    pub fn sentence(&self, segment: SegmentId) -> Option<Range<usize>> {
+        if self.lost {
+            return None;
+        }
+        let at = (self.ends)
+            .binary_search_by_key(&segment, |&(id, _)| id)
+            .ok()?;
+        let end = self.ends[at].1;
+        let before = at.checked_sub(1).map_or(0, |before| self.ends[before].1);
+        // Drawing lines written in before it aren't said.
+        let silent = (self.unsegmented.iter().rev()).find(|range| range.end <= end);
+        Some(silent.map_or(before, |range| range.end.max(before))..end)
     }
 
     /// Bytes of the delivered reply that may show.
@@ -289,7 +312,6 @@ impl Pacing {
         self.state = State::Open;
         self.waiting = VecDeque::new();
         self.hidden = VecDeque::new();
-        self.unsegmented = Vec::new();
     }
 }
 

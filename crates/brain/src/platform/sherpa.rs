@@ -1,6 +1,5 @@
-//! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
-//! this ABI on its resident signed pair and can reuse it across recognizers.
+//! Parakeet and Supertonic through sherpa-onnx's C API, linked into the Windows brain or
+//! resolved from the Mac helper's resident signed pair.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
@@ -10,8 +9,9 @@ mod abi;
 #[cfg(test)]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod arm64_fixture;
-#[cfg(windows)]
-mod staging;
+#[cfg(all(windows, feature = "windows-speech"))]
+mod linked;
+#[cfg(any(not(windows), feature = "windows-speech", test))]
 mod telemetry;
 mod voice;
 // Two attributes, so clippy still sees the module as test code.
@@ -26,30 +26,26 @@ use std::path::Path;
 use std::ptr::NonNull;
 
 use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
+use kumochi_protocol::voice::ModelFile;
 
 use self::abi::{
     GeneratedAudio, GenerationConfig, RawRecognizer, RawStream, RawTts, RecognizerConfig,
     RecognizerResult, TtsConfig,
 };
-use super::Untrusted;
+#[cfg(any(not(windows), test))]
 use super::library::{Library, RawExport};
+use super::{ModelFiles, Unpinned, Untrusted};
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) use super::speech_fixture::Models;
 pub(crate) use super::speech_wire::NativeError;
 #[cfg(not(speech_leaf_fixture))]
 pub(crate) type Models = Path;
-#[cfg(windows)]
-pub(crate) use staging::staging_root;
-#[cfg(windows)]
+#[cfg(all(has_speech_worker, not(speech_leaf_fixture)))]
 pub(crate) use voice::Voice;
 
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
-const VERSION: &[u8] = b"2.0.1";
-/// The v2.0.1 release's short commit, as its `SherpaOnnxGetGitSha1` reports it (read on the
-/// reference machine).
-const GIT_SHA1: &[u8] = b"af2d8d81";
 const MODEL_FILES: [&str; 4] = [
     "encoder.int8.onnx",
     "decoder.int8.onnx",
@@ -77,7 +73,6 @@ type Generate = unsafe extern "C-unwind" fn(
     *mut c_void,
 ) -> *const GeneratedAudio;
 type DestroyAudio = unsafe extern "C-unwind" fn(*const GeneratedAudio);
-type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
 
 /// The closed table of the C functions Kumochi calls. Its pointers never leave `Sherpa`.
 struct Fns {
@@ -93,14 +88,21 @@ struct Fns {
     destroy_tts: DestroyTts,
     generate: Generate,
     destroy_audio: DestroyAudio,
-    version: StaticStr,
-    git_sha1: StaticStr,
 }
 
+#[cfg(any(not(windows), test))]
 impl Fns {
     fn resolve(sherpa: &Library) -> Result<Self, NativeError> {
+        type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
+
         let export = |name: &CStr| sherpa.export(name).ok_or(NativeError::Symbol);
-        Ok(Self {
+        let version = export(c"SherpaOnnxGetVersionStr")?;
+        let git_sha1 = export(c"SherpaOnnxGetGitSha1")?;
+        // SAFETY: c-api.h: `const char *SherpaOnnxGetVersionStr()`.
+        let version = unsafe { mem::transmute::<RawExport, StaticStr>(version) };
+        // SAFETY: c-api.h: `const char *SherpaOnnxGetGitSha1()`.
+        let git_sha1 = unsafe { mem::transmute::<RawExport, StaticStr>(git_sha1) };
+        let fns = Self {
             create_recognizer: {
                 let raw = export(c"SherpaOnnxCreateOfflineRecognizer")?;
                 // SAFETY: c-api.h: `const SherpaOnnxOfflineRecognizer *
@@ -174,37 +176,39 @@ impl Fns {
                 // const SherpaOnnxGeneratedAudio *)`.
                 unsafe { mem::transmute::<RawExport, DestroyAudio>(raw) }
             },
-            version: {
-                let raw = export(c"SherpaOnnxGetVersionStr")?;
-                // SAFETY: c-api.h: `const char *SherpaOnnxGetVersionStr()`.
-                unsafe { mem::transmute::<RawExport, StaticStr>(raw) }
-            },
-            git_sha1: {
-                let raw = export(c"SherpaOnnxGetGitSha1")?;
-                // SAFETY: c-api.h: `const char *SherpaOnnxGetGitSha1()`.
-                unsafe { mem::transmute::<RawExport, StaticStr>(raw) }
-            },
-        })
-    }
-
-    fn check_release(&self) -> Result<(), NativeError> {
-        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
-        let version = unsafe { (self.version)() };
-        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
-        let git_sha1 = unsafe { (self.git_sha1)() };
-        if version.is_null() || git_sha1.is_null() {
-            return Err(NativeError::Abi);
-        }
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let version = unsafe { CStr::from_ptr(version) };
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        release(version, git_sha1)
+        };
+        check_release(version, git_sha1)?;
+        Ok(fns)
     }
 }
 
+#[cfg(any(not(windows), feature = "windows-speech", test))]
+fn check_release(
+    version: unsafe extern "C-unwind" fn() -> *const c_char,
+    git_sha1: unsafe extern "C-unwind" fn() -> *const c_char,
+) -> Result<(), NativeError> {
+    // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
+    let version = unsafe { version() };
+    // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
+    let git_sha1 = unsafe { git_sha1() };
+    if version.is_null() || git_sha1.is_null() {
+        return Err(NativeError::Abi);
+    }
+    // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+    let version = unsafe { CStr::from_ptr(version) };
+    // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+    let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
+    release(version, git_sha1)
+}
+
+#[cfg(any(not(windows), feature = "windows-speech", test))]
 fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
-    if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+    let expected = if cfg!(windows) {
+        c"96255a1b"
+    } else {
+        c"af2d8d81"
+    };
+    if version != c"2.0.1" || git_sha1 != expected {
         return Err(NativeError::Abi);
     }
     Ok(())
@@ -214,8 +218,10 @@ fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
 pub(crate) struct Sherpa {
     fns: Fns,
     // Fields drop in order: sherpa-onnx before the ONNX Runtime it imports.
-    _sherpa_dll: Option<Library>,
-    _ort_dll: Option<Library>,
+    #[cfg(target_os = "macos")]
+    _sherpa_library: Library,
+    #[cfg(target_os = "macos")]
+    _ort_library: Library,
     _not_send: PhantomData<*const ()>,
     #[cfg(all(test, windows))]
     _release: Option<tests::Release>,
@@ -224,50 +230,40 @@ pub(crate) struct Sherpa {
 }
 
 impl Sherpa {
-    #[cfg(speech_leaf_fixture)]
+    #[cfg(all(windows, not(feature = "windows-speech")))]
+    pub(crate) fn linked() -> Result<Self, NativeError> {
+        Err(NativeError::Missing)
+    }
+
+    #[cfg(target_os = "macos")]
     pub(in crate::platform) fn resident(
         ort: Library,
         sherpa: impl FnOnce() -> Result<Library, NativeError>,
     ) -> Result<Self, NativeError> {
         telemetry::disable(&ort)?;
-        Self::new(sherpa()?, ort)
-    }
-
-    /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
-    /// and resolves the exports Kumochi calls.
-    fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
-        let fns = match Fns::resolve(&sherpa) {
-            Ok(fns) => fns,
-            Err(error) => {
-                // sherpa-onnx imports ONNX Runtime, so it's freed first.
-                drop(sherpa);
-                drop(ort);
-                return Err(error);
-            }
-        };
-        let loaded = Self {
-            fns,
-            _sherpa_dll: Some(sherpa),
-            _ort_dll: Some(ort),
+        let sherpa = sherpa()?;
+        Ok(Self {
+            fns: Fns::resolve(&sherpa)?,
+            _sherpa_library: sherpa,
+            _ort_library: ort,
             _not_send: PhantomData,
-            #[cfg(all(test, windows))]
-            _release: None,
-            #[cfg(all(test, windows))]
-            fake: None,
-        };
-        loaded.fns.check_release()?;
-        Ok(loaded)
+        })
     }
 
-    /// Creates Parakeet's recognizer from the model files in `models`.
+    /// Creates Parakeet's recognizer from the model files in `models`, each checked against its
+    /// pin on every load.
     pub(crate) fn recognizer(&self, models: &Models) -> Result<Recognizer<'_>, NativeError> {
         #[cfg(speech_leaf_fixture)]
         let (models, held) = models.open(&MODEL_FILES)?;
         #[cfg(not(speech_leaf_fixture))]
-        let held = super::ModelFiles::open(models, &MODEL_FILES).map_err(|error| match error {
-            Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
-            error => untrusted(error),
-        })?;
+        let held = {
+            let mut files = kumochi_protocol::voice::VoicePart::SpeechInput.files();
+            let pins: [_; 4] =
+                std::array::from_fn(|_| files.next().expect("the part lists four files"));
+            #[cfg(all(test, windows))]
+            let pins = tests::fixture_pins(self, pins);
+            pinned(models, &MODEL_FILES, &pins)?
+        };
         let [encoder, decoder, joiner, tokens] = MODEL_FILES.map(|name| c_path(&models.join(name)));
         let (encoder, decoder, joiner, tokens) = (encoder?, decoder?, joiner?, tokens?);
         // SAFETY: the struct holds only integers, floats and raw pointers, for which all-zero is
@@ -301,8 +297,6 @@ impl Sherpa {
     fn with_fns(fns: Fns, fake: std::sync::Arc<std::sync::Mutex<tests::Fake>>) -> Self {
         Self {
             fns,
-            _sherpa_dll: None,
-            _ort_dll: None,
             _not_send: PhantomData,
             _release: None,
             fake: Some(fake),
@@ -311,8 +305,6 @@ impl Sherpa {
 }
 
 /// Paths reach sherpa-onnx as UTF-8.
-// shortcut: a non-UTF-8 models path is refused, and non-ASCII paths are untested; test them
-// before speech input ships to a user whose profile folder isn't ASCII.
 pub(crate) fn c_path(path: &Path) -> Result<CString, NativeError> {
     let path = path.to_str().ok_or(NativeError::Input)?;
     CString::new(path).map_err(|_| NativeError::Input)
@@ -325,7 +317,7 @@ pub(crate) struct Recognizer<'s> {
     _models: super::ModelFiles,
 }
 
-// SAFETY: sherpa af2d8d81/ORT 33ca9628 CPU NeMo greedy uses per-call streams and concurrent Run;
+// SAFETY: sherpa 2.0.1/ORT 1.28.2 CPU NeMo greedy uses per-call streams and concurrent Run;
 // only the fixed Parakeet constructor without hotwords, ITN or homophone rules is supported.
 // the owner joins every borrow before destruction. Recheck pins, model, provider and normalizers.
 unsafe impl Sync for Recognizer<'_> {}
@@ -430,6 +422,16 @@ impl Drop for ResultGuard<'_> {
     }
 }
 
+/// [`ModelFiles::pinned`], with its refusals in the speech worker's words.
+fn pinned(models: &Path, names: &[&str], pins: &[&ModelFile]) -> Result<ModelFiles, NativeError> {
+    ModelFiles::pinned(models, names, pins).map_err(|error| match error {
+        Unpinned::Path(Untrusted::Reparse | Untrusted::Unsafe) => NativeError::ModelPath,
+        Unpinned::Path(error) => untrusted(error),
+        Unpinned::Changed => NativeError::Pin,
+        Unpinned::Io => NativeError::Load,
+    })
+}
+
 fn untrusted(error: Untrusted) -> NativeError {
     match error {
         Untrusted::Missing => NativeError::Missing,
@@ -450,12 +452,18 @@ fn a_library_without_the_c_api_lacks_its_exports() {
 
 #[test]
 fn both_sherpa_release_identifiers_are_required() {
-    assert_eq!(release(c"2.0.1", c"af2d8d81"), Ok(()));
-    assert_eq!(release(c"2.0.0", c"af2d8d81"), Err(NativeError::Abi));
-    assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
+    let (source, archive) = (c"96255a1b", c"af2d8d81");
+    let (expected, other) = if cfg!(windows) {
+        (source, archive)
+    } else {
+        (archive, source)
+    };
+    assert_eq!(release(c"2.0.1", expected), Ok(()));
+    assert_eq!(release(c"2.0.0", expected), Err(NativeError::Abi));
+    assert_eq!(release(c"2.0.1", other), Err(NativeError::Abi));
 }
 
-#[cfg(speech_leaf_fixture)]
+#[cfg(target_os = "macos")]
 #[test]
 fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
     let scratch = crate::scratch::dir("speech-partial");
@@ -472,4 +480,42 @@ fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
     };
     assert!(partial().is_err());
     assert!(Library::preloaded(&first).unwrap());
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn only_files_that_match_their_pins_are_held_and_a_refused_one_is_kept() {
+    let scratch = crate::test_support::Scratch::trusted("speech-pinned");
+    std::fs::create_dir_all(scratch.dir()).expect("the part folder");
+    // The Mac admits only private model folders and files sealed read-only.
+    #[cfg(unix)]
+    let seal = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .expect("its mode");
+    };
+    #[cfg(unix)]
+    seal(scratch.dir(), 0o700);
+    let pin = ModelFile {
+        part: kumochi_protocol::voice::VoicePart::SpeechInput,
+        name: "tokens.txt",
+        url: "",
+        bytes: 7,
+        sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+    };
+    let path = scratch.dir().join(pin.name);
+    let put = |bytes: &[u8]| {
+        std::fs::remove_file(&path).ok();
+        std::fs::write(&path, bytes).expect("a model file");
+        #[cfg(unix)]
+        seal(&path, 0o400);
+    };
+    let load = |pins: &[&ModelFile]| pinned(scratch.dir(), &[pin.name], pins).map(drop);
+    for changed in [&b"fixturE"[..], b"fixture."] {
+        put(changed);
+        assert_eq!(load(&[&pin]), Err(NativeError::Pin));
+        assert_eq!(std::fs::read(&path).expect("still there"), changed);
+    }
+    put(b"fixture");
+    assert_eq!(load(&[&pin]), Ok(()));
+    assert_eq!(load(&[]), Err(NativeError::Pin));
 }

@@ -16,7 +16,7 @@ use std::process::Command;
 use kumochi_brain::{MCP_BRIDGE, PARENT_BOUND, SCREEN_WORKER, SPEECH_WORKER, VOICE_WORKER};
 use kumochi_protocol::constants::{
     CATALOG_PROVENANCE_ARG, DRAW_CHECK_ARG, IMAGE_CHECK_ARG, IMAGE_DIAGNOSTIC_ARG, MARKS_CHECK_ARG,
-    VOICE_FETCH_CHECK_ARG,
+    UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW, VOICE_FETCH_CHECK_ARG,
 };
 
 const DIRECT_LOGGING_CHILD: &str = "KUMOCHI_TEST_DIRECT_LOGGING_CHILD";
@@ -126,6 +126,7 @@ fn wait_for_fixture(
 
 #[test]
 fn native_executable_modes_refuse_without_touching_app_data() {
+    use kumochi_brain::platform::{SpeechMode, speech_mode};
     use kumochi_protocol::constants::ProductIdentity;
 
     // Only a macOS Dev or Release build is admitted, and it gets as far as its missing descriptors
@@ -138,8 +139,9 @@ fn native_executable_modes_refuse_without_touching_app_data() {
             69
         };
     let dir = scratch::dir("unsupported-entry");
-    let speech = if cfg!(speech_leaf_fixture) { bare } else { 69 };
-    let extra = if cfg!(speech_leaf_fixture) { 64 } else { 69 };
+    let leaf = cfg!(speech_leaf_fixture) || speech_mode() != SpeechMode::Off;
+    let speech = if leaf { bare } else { 69 };
+    let extra = if leaf { 64 } else { 69 };
     for (args, code) in [
         (&[][..], 69),
         (&[MCP_BRIDGE, "0123456789abcdef0123456789abcdef"], 69),
@@ -186,6 +188,10 @@ fn native_executable_modes_refuse_without_touching_app_data() {
         (&[DRAW_CHECK_ARG], 69),
         (&[CATALOG_PROVENANCE_ARG], 69),
         (&[VOICE_FETCH_CHECK_ARG], 69),
+        // The install's one-shot serves no shell, so it runs where no brain runs detached too:
+        // the Mac's shell asks it. A copy without an update source installs nothing.
+        (&[UPDATE_INSTALL_ARG], 0),
+        (&[UPDATE_INSTALL_ARG, UPDATE_INSTALL_NOW], 0),
         (&[PARENT_BOUND], bare),
         (&[PARENT_BOUND, ""], 64),
         (&[PARENT_BOUND, SCREEN_WORKER], 64),
@@ -253,7 +259,7 @@ use kumochi_brain::platform::speech_fixture::Check;
 
 #[cfg(speech_leaf_fixture)]
 #[test]
-#[ignore = "requires authorization, a pinned signed nested Dev helper and fresh private APFS scratch; use the matching speech-leaf-fixture or speech-leaf-libraries command with the hash check in docs/development/mac-dev-bundle.md (Dormant speech leaf check)"]
+#[ignore = "requires authorization, a pinned signed nested Dev helper and fresh private APFS scratch; use the matching speech-leaf-fixture or speech-leaf-libraries command with the hash check in docs/development/mac-dev-bundle.md (Speech libraries and the speech leaf check)"]
 fn speech_fixture_signed_nested_brain_round_trip() {
     println!("{}", signed_round_trip(Check::Unload));
 }

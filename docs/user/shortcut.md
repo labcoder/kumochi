@@ -1,52 +1,22 @@
-# The shortcut
+# The shortcut and the dock
 
-On Windows, the default shortcut is **left Ctrl + left Alt**. On a Mac it's **left Control + left
-Command**, because Control + Option is VoiceOver's modifier: holding it would also start
-VoiceOver commands. You can [choose your own](#your-own-shortcut). Kumochi listens from any app
-without taking those keys from it.
+On Windows, the shortcut is **left Ctrl + left Alt**. On a Mac it's **left Control + left
+Command**, because Control + Option is VoiceOver's modifier: holding it would also start VoiceOver
+commands. You can [choose your own](#your-own-shortcut). Kumochi listens from any app without taking
+those keys from it.
 
-If you choose Control + Option on a Mac while VoiceOver is running, the Shortcut section says the
-two clash and points you to **Restore default**. Kumochi never changes your shortcut by itself.
+## What it does
 
-On a Mac, Kumochi listens only once you allow it: turn Kumochi on in **System
-Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
-its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
-Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** or **Open Settings**.
-In the installed Mac app, both open Input Monitoring in System Settings. If Kumochi isn't in
-the list, drag the **Drag Kumochi** tile into it or use **+** to add the app. Then turn on the
-switch. If macOS can still show its own prompt, the Shortcut row offers **Ask macOS instead**.
-If Kumochi couldn't check the grant, the row offers **Open Settings** and **Check again**, which
-only rereads it.
-**Show System Settings** brings the pane forward again.
-**Not now** ends Kumochi's attempt but can't retract a macOS prompt already shown. Input Monitoring lets an app see the keys you press. Kumochi
-uses only when the shortcut's keys go down and up, and whether another key was pressed
-with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
-Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome
-(below). You can also type by choosing **Open
-Kumochi** from the menu bar item.
+- **Press and hold** the keys to talk, and release to send: [holding to talk](voice.md#holding-to-talk).
+- **Double tap** them, two short presses with their releases less than 300 ms apart. The panel
+  opens by the dock, on Chat, and takes focus. Input goes to Kumo unless you open
+  [a task](tasks.md). [Esc](#esc) hides it, and the app you were using gets focus back. Whatever you
+  typed is kept for next time.
 
-- **Press and hold** the shortcut's keys. After about 300 ms, Kumochi prepares speech input. Wait
-  for **Listening** and the dock's accent line before speaking, then release any of them to send.
-  Speech is transcribed locally and sent once to the model and connection chosen for your
-  [input target](tasks.md), like an ordinary chat message. A hold can include a screenshot
-  when supported and enabled in [Privacy](settings.md).
-  [Speech input](voice.md) must already be installed; the shortcut never downloads a model.
-  You also need an [account](accounts.md) or a [model on your own computer](local-chat.md) that is
-  ready to answer; without one, Kumochi says
-  **No account is ready to answer. Open Settings → Connections to check or connect one.**
-  If Kumochi only notices the hold as you release it, nothing was recorded and it says
-  **Speech input failed. Try again.** Once the reply starts, Esc no longer cancels speech input.
-- **Double tap** them, two short presses with their releases less than 300 ms apart. The
-  panel opens by the dock, on Chat, and takes focus. [Esc](escape.md) hides it after stopping
-  work and clearing any drawing. Whatever you typed is kept for next time, and the app you
-  were using gets focus back. Input goes to Kumo unless you open [a task](tasks.md).
-
-Pressing any other key while holding the shortcut cancels it, and that key still reaches your
-app. AltGr, used for characters like @ or € on many keyboard layouts, never triggers the shortcut.
-The keys are sided: right Ctrl doesn't stand in for left Ctrl. On a Mac, the shortcut doesn't start
-while a password field or Secure Keyboard Entry is on.
-
-Locking the screen, Ctrl+Alt+Del, sleep and unplugging the keyboard cancel a press in progress.
+Pressing any other key while holding the shortcut cancels it, and that key still reaches your app.
+AltGr, used for characters like @ or € on many keyboard layouts, never triggers the shortcut. The
+keys are sided: right Ctrl doesn't stand in for left Ctrl. Locking the screen, Ctrl+Alt+Del, sleep
+and unplugging the keyboard cancel a press in progress.
 
 ## Your own shortcut
 
@@ -75,3 +45,73 @@ default and the section says so.
 - **On a Mac, F-keys may need fn.** If your keyboard's top row controls brightness and volume, hold
   fn with the F-key, or turn on **Use F1, F2, etc. keys as standard function keys** in System
   Settings → Keyboard.
+
+## On a Mac
+
+If you choose Control + Option on a Mac while VoiceOver is running, the Shortcut section says the
+two clash and points you to **Restore default**. Kumochi never changes your shortcut by itself.
+
+On a Mac, Kumochi listens only once you allow it: turn Kumochi on in **System
+Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
+its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
+Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** or **Open Settings**.
+In the installed Mac app, both open Input Monitoring in System Settings. If Kumochi isn't in
+the list, drag the **Drag Kumochi** tile into it or use **+** to add the app. Then turn on the
+switch. If macOS can still show its own prompt, the Shortcut row offers **Ask macOS instead**.
+If Kumochi couldn't check the grant, the row offers **Open Settings** and **Check again**, which
+only rereads it.
+**Show System Settings** brings the pane forward again.
+**Not now** ends Kumochi's attempt but can't retract a macOS prompt already shown. Input Monitoring lets an app see the keys you press. Kumochi
+uses only when the shortcut's keys go down and up, and whether another key was pressed
+with them; it keeps nothing you type and sends none of it anywhere. Any key you press in another app also
+ends a screenshot Kumochi hasn't taken yet. To stop it listening, turn
+Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome
+(below). You can also type by choosing **Open
+Kumochi** from the menu bar item.
+
+The shortcut doesn't start while a password field or Secure Keyboard Entry is on.
+
+## The dock
+
+The dock is a short line at the edge of your screen, at the top center until you move it. Point at
+it to see the peek: a card with Kumo, how to reach him, the state of voice and your default model.
+Click the card, or the strip between it and the line, to type in Chat. Clicking the line itself does
+nothing; a touch or pen tap on it shows the peek.
+
+- **The menu.** Right-click Kumochi's icon near the clock (on a Mac, click the menu bar icon) for
+  **Open Kumochi**, **Open as window**, **Settings**, **Dock position** and **Quit Kumochi**.
+  **Stop**, **Clear** and **Retry** are there when they apply.
+- **From the keyboard** on Windows, press Windows+B, use the arrow keys to reach Kumochi (open the
+  hidden-icons menu first if needed), then press Shift+F10 or the Menu key.
+- **Moving it.** Drag the line, or pick one of nine positions from **Dock position** or
+  **Settings → General → Bar position**. Esc cancels a drag.
+- **The panel** under the dock has three tabs: **Chat**, [**Tasks**](tasks.md) and
+  [**Settings**](settings.md). Switching to another window hides it and keeps your draft.
+- **Out of the way.** The line hides while another app is full screen on the main display, and while
+  the window from **Open as window** is open.
+- **Quitting.** Closing the panel or the window leaves Kumochi running. **Quit Kumochi** closes it,
+  asking first if a task is working.
+
+## Esc
+
+Esc does one thing at a time, in this order:
+
+1. Cancels a hold or stops the answer. After you let go, your words and any
+   [screenshot](screen.md#when-you-hold-to-talk) may already have reached the model, even if no
+   answer shows yet. What you've received stays. If the answer is already written and Kumo is only
+   reading it aloud, just the voice stops.
+2. Clears the drawing. The answer's text stays.
+3. Closes the panel, or Welcome until you next start Kumochi.
+
+- [Marks on your screen](screen.md#marks-on-your-screen) go at the first press, along with stopping
+  their answer if it's still running.
+- A drawing you opened again with **Show drawing** is taken down by itself, without stopping an
+  answer or closing the panel.
+- From another app, Kumochi takes Esc only while you're holding or waiting for an answer to what
+  you said, while a reply is spoken, or while a drawing is on screen. During a spoken reply, that
+  press stops the reply and leaves marks up.
+- If the system won't give Kumochi the key, point at the dock: its card shows **Stop** or **Clear**,
+  and so does the tray menu.
+- In a name or **How Kumo should help** in Settings, the first Esc puts the saved text back. To
+  leave a task's **Rename**, choose **Cancel**. Shift+Esc does nothing in Kumochi's text fields.
+- Esc doesn't close [an answer shown in the peek](voice.md#when-the-answer-isnt-read-aloud).

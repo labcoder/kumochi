@@ -87,6 +87,9 @@ enum NoScreen {
     OtherModel,
     /// A typed turn whose thread or sign-in couldn't be read.
     NotRead,
+    /// A typed turn whose read or picture came, or a hold whose release came, while Delete
+    /// everything was fenced.
+    Erasing,
     /// A typed turn while a hold's capture may hold the worker's one frame.
     Busy,
     /// A typed turn whose capture or seal didn't end in a picture in time.
@@ -95,6 +98,8 @@ enum NoScreen {
     DisplayChanged,
     /// A typed turn whose display is mirrored.
     Mirrored,
+    /// A typed turn whose capture the system didn't permit.
+    NotPermitted,
 }
 
 impl NoScreen {
@@ -103,6 +108,7 @@ impl NoScreen {
         match self {
             Self::DisplayChanged => Some(ErrorKey::ScreenDisplayChanged),
             Self::Mirrored => Some(ErrorKey::ScreenMirrored),
+            Self::NotPermitted => Some(ErrorKey::ScreenNotPermitted),
             _ => None,
         }
     }
@@ -518,6 +524,21 @@ pub(super) async fn next(holds: &mut Holds) -> Event {
 
 impl Brain {
     pub(crate) fn connected_shell(&mut self, peer: ShellProcess) {
+        self.connected_shell_with(peer, ShellProcess::key_opener);
+    }
+
+    pub(crate) fn connected_shell_with(
+        &mut self,
+        peer: ShellProcess,
+        admit: impl FnOnce(&ShellProcess) -> Option<super::key_intercept::KeyOpener>,
+    ) {
+        self.key_opener = if self.account.connections.replacement.local_recovery()
+            && !kumochi_protocol::constants::SCOPED_GATE
+        {
+            admit(&peer)
+        } else {
+            None
+        };
         self.holds.connected(peer);
     }
 

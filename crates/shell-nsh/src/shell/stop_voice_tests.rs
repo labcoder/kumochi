@@ -783,6 +783,7 @@ fn a_stop_still_shown_from_an_old_pair_ends_no_hold_of_the_new_one() {
             };
             let recognized = HoldKey::Recognized {
                 gesture: G2,
+                released_at: Arc::default(),
                 generation: voice.shell.link.microphone_gate().arm(G2),
                 qpc: 2,
                 checked: None,
@@ -1362,6 +1363,7 @@ fn overlapping(
         .expect("G1 joined");
     let recognized = HoldKey::Recognized {
         gesture: G2,
+        released_at: Arc::default(),
         generation: Ok(generation),
         qpc: 4,
         checked: None,

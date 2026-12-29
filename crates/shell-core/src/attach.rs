@@ -25,10 +25,10 @@ pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 
 /// How long a picked file has to be read and sealed.
 // shortcut: a guess, not a measured time; measure a slow disk and the largest admitted input on the
-// reference machine before activation.
+// reference machine before tuning it.
 const SEAL_TIME: Duration = Duration::from_secs(15);
 
-/// Reads and seals the file the user picked, in a worker of the installed brain. Blocking, so never
+/// Reads and seals the file the user picked, in the installed picture worker. Blocking, so never
 /// on the UI thread.
 ///
 /// # Errors
@@ -36,7 +36,7 @@ const SEAL_TIME: Duration = Duration::from_secs(15);
 pub fn seal_picked(path: &Path, ask: &SealAsk) -> Result<Attachment, SealError> {
     let deadline = Instant::now() + SEAL_TIME;
     let exe = std::env::current_exe()
-        .and_then(|exe| crate::platform::brain_path(&exe))
+        .and_then(|exe| crate::platform::picture_path(&exe))
         .map_err(|_| SealError::Unavailable)?;
     seal_file(SealWorker::new(&exe), path, ask.fit, deadline, &ask.cancel)
 }
@@ -52,7 +52,7 @@ pub fn sealed_for_tests() -> Attachment {
 
 /// `jpeg` as a worker's 1×1 reply gives it, whatever its bytes are.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn sealed_of(jpeg: &[u8]) -> Attachment {
+pub fn sealed_of(jpeg: &[u8]) -> Attachment {
     let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
     reply.extend(u32::try_from(jpeg.len()).expect("a length").to_le_bytes());
     reply.extend_from_slice(jpeg);

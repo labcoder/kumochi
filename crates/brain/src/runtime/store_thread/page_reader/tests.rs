@@ -507,6 +507,7 @@ fn build(thread: u64, attempt: u64, choice: Option<ModelChoice>) -> StoreOp {
         picture_models: Vec::new(),
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     })
 }
 
@@ -566,6 +567,7 @@ fn a_saved_route_reaches_the_build_and_the_jobs_read() {
                 kind,
                 origin: Origin::Task(ThreadId(12)),
                 snapshot: snapshot.clone(),
+                picture_models: Vec::new(),
                 compact_at: 1,
             })));
             let Input::JobBuilt(JobBuilt {

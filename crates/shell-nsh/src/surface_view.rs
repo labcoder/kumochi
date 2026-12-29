@@ -1,11 +1,13 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
+use kumochi_protocol::message::{OllamaModel, ThreadId};
 use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
@@ -15,15 +17,16 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
+use kumochi_shell_core::settings::{LocalPress, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_paths_for, provide_context,
     px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, PickControl};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
@@ -34,14 +37,35 @@ use crate::platform::shell::chat::attach::FilePicked;
 use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
-use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::platform::shell::{NativeEvent, PeekCopy, SettingsPress, chat, connections};
+use crate::platform::{Os, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
+use crate::ui::glyph;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
 
 /// What the file window offers. The worker decides by the bytes, whatever the name says.
 const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the native pick's retirement bit"
+)]
+fn file_picker_reply(retired: bool, reply: Result<Option<Vec<PathBuf>>, String>) -> FilePicked {
+    match reply {
+        _ if !retired => {
+            tracing::warn!("image picker did not retire; screenshots disabled until restart");
+            FilePicked::Lost
+        }
+        Ok(Some(paths)) => FilePicked::Files(paths),
+        Ok(None) => FilePicked::Cancelled,
+        Err(_) => {
+            tracing::warn!("the image file window didn't open");
+            FilePicked::Failed
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -150,35 +174,46 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// Opens the system's file window for one image, over the host whose picture button asked, and
-    /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
-    /// revoked, and answered as cancelled, if that window goes first.
-    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+    /// Opens the system's file window for as many images as there is `room` for, over the host whose
+    /// picture button asked, and answers for `id`. With no such host it answers as one that couldn't
+    /// open. The pick is revoked, and answered as cancelled, if that window goes first.
+    pub(super) fn pick_image(
+        self,
+        id: AttachId,
+        room: usize,
+        natives: Sender<NativeEvent>,
+    ) -> Option<PickControl> {
         let words = catalog();
         let picked = self.presses.with(|p| p.over.take()).map(|window| {
             let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+            let several = room > 1;
+            let title = if several {
+                Text::AttachWindowTitleSeveral
+            } else {
+                Text::AttachWindowTitle
+            };
             let dialog = OpenDialog::files()
-                .title(words.get(Text::AttachWindowTitle))
+                .multiple(several)
+                .title(words.get(title))
                 .filter(images);
-            pick_path_for(&window, dialog)
+            pick_paths_for(&window, dialog)
         });
+        let cancel = picked.as_ref().map(nsh_core::element::OwnedPaths::control);
         drop(spawn(async move {
             let answer = match picked {
                 None => FilePicked::Failed,
-                Some(picked) => match picked.await {
-                    Ok(Some(path)) => FilePicked::File(path),
-                    Ok(None) => FilePicked::Cancelled,
-                    Err(error) => {
-                        tracing::warn!(error, "the image file window didn't open");
-                        FilePicked::Failed
-                    }
-                },
+                Some(picked) => {
+                    let control = picked.control();
+                    let reply = picked.await;
+                    file_picker_reply(control.retired(), reply)
+                }
             };
             natives
                 .send(NativeEvent::ImagePicked(id, answer))
                 .await
                 .ok();
         }));
+        cancel
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.
@@ -374,10 +409,14 @@ impl ChatMount {
         }
     }
 
-    /// The box's asks for the visit this host shows, as `editing` routes them.
+    /// The box's asks for the visit this host shows, as `editing` routes them. A press with the
+    /// screen ticked reads `counter`, then `pointed`, here on the engine's thread, before it
+    /// queues for the pump ([`BoxInput::aimed`]).
     fn composing(
         mount: Option<&Self>,
         editors: Editors,
+        counter: Option<fn() -> i64>,
+        pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
     ) -> impl Fn(compose::Input) + Clone + 'static {
         fn boxed(input: &compose::Input) -> Option<&BoxInput> {
             match input {
@@ -395,6 +434,9 @@ impl ChatMount {
                 {
                     presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
+            }
+            compose::Input::Box(input) => {
+                route(compose::Input::Box(input.aimed(counter, pointed)));
             }
             input => route(input),
         }
@@ -683,16 +725,104 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+fn crash_offer(
+    header: Header,
+    state: ViewState,
+    field: ElementRef,
+    settings: Option<Settings>,
+    mount: Option<&ChatMount>,
+) -> nsh_core::element::If {
+    use crate::platform::erase::Page;
+    use crate::ui::{button::action, text::muted};
+    use kumochi_shell_core::{link::LinkState, runs::EraseStatus};
+
+    let shown = signal(false);
+    if let Some(settings) = settings
+        && let Some(claim) = settings.reports
+        && let Some(mount) = mount
+    {
+        let (chat, visit, caught_up) = (mount.conversation, mount.visit, mount.caught_up);
+        let eligible = computed(move || {
+            if !header.admitted.get()
+                || header.navigation.get().tab() != Tab::Chat
+                || !caught_up.get()
+                || state.refusal.with(Option::is_some)
+                || chat.covered()
+                || !chat.ready_for_report()
+                || state.composer.with(|c| {
+                    !c.online
+                        || c.held.is_some()
+                        || c.asking.is_some()
+                        || c.given_back.is_some()
+                        || c.reply_notice.is_some()
+                })
+            {
+                return None;
+            }
+            let id = visit.with(|v| v.as_ref().map(chat::Visit::id))?;
+            settings.screen.with(|s| {
+                (s.page == Page::Hidden
+                    && s.link == LinkState::Connected
+                    && s.retry.is_none()
+                    && s.status == EraseStatus::Available)
+                    .then_some((id, s.appearance_generation?))
+            })
+        });
+        effect(move || {
+            shown.set(false);
+            if let Some((_, connection)) = eligible.get()
+                && settings.checked_panics.replace(Some(connection)) != Some(connection)
+            {
+                claim(shown);
+            }
+        });
+    }
+    when(
+        move || shown.get(),
+        move || {
+            let words = catalog();
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .px(typing_view::header_side)
+                .py(px(4.0))
+                .accessibility_live_region(|| nsh_core::LiveRegion::Polite)
+                .child(muted(words.with_app(Text::StoppedUnexpectedly)))
+                .child(action(
+                    words.get(Text::ReportProblem),
+                    Kind::Link,
+                    || false,
+                    move || {
+                        if shown.get_untracked() {
+                            shown.set(false);
+                            header.navigate(Some(field), state, |n| {
+                                n.settings(Some(SettingsTarget::Row(Row::ReportProblem)))
+                            });
+                        }
+                    },
+                ))
+                .child(action(
+                    words.get(Text::DismissNotice),
+                    Kind::Quiet,
+                    || false,
+                    move || {
+                        shown.set(false);
+                        field.focus();
+                    },
+                ))
+        },
+    )
+}
+
 /// Which of the two hosts shows the tabs.
 #[derive(Clone, Copy)]
 pub(crate) enum HostKind {
     Panel,
     Window,
 }
-
-/// A window with an arrow out of it.
-const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
-    M12 3 H17 V8 M17 3 L9.5 10.5";
 
 fn host_controls(
     host: HostKind,
@@ -747,7 +877,7 @@ fn host_controls(
             view()
                 .style_when(shows(EndShows::BothIcons), |s| s.ms(px(ICON_GAP)))
                 .child(
-                    compact_icon(name.clone(), AS_WINDOW, Kind::Quiet, off)
+                    compact_icon(name.clone(), glyph::AS_WINDOW, Kind::Quiet, off)
                         .on_press(move || pressed()),
                 )
         },
@@ -815,21 +945,30 @@ impl Mount {
         let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
         let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
         let named = catalog();
+        let peek = nsh_core::element::global::<PeekCopy>();
         let word = move || {
-            let word = mood
-                .map(|m| m.get())
-                .filter(|&m| m != Mood::Ready)
-                .map(Mood::word)?;
+            let mood = mood?.get();
+            if mood == Mood::Ready {
+                return None;
+            }
+            if mood == Mood::Failed && peek.with(|copy| copy.status == Text::HoldEmpty) {
+                return Some((
+                    named.get(Text::KumoNoSpeech),
+                    Some(named.get(Text::HoldEmpty).into()),
+                ));
+            }
+            let word = mood.word();
             let task = cards.with(|c| match &c.open {
                 Opened::Task { title, .. } if task_open() && !title.is_empty() => {
                     Some(title.clone())
                 }
                 _ => None,
             });
-            Some(task.map_or_else(
+            let status = task.map_or_else(
                 || named.get(word),
                 |task| named.state_with_task(word, &task),
-            ))
+            );
+            Some((status, None))
         };
         let host = if window.is_some() {
             HostKind::Window
@@ -843,10 +982,12 @@ impl Mount {
                 .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
-        let compose = ChatMount::composing(mount, state.editors());
+        let compose =
+            ChatMount::composing(mount, state.editors(), Os::RELEASE_COUNTER, Os::pointed);
         let boxed = state.box_state(admitted, editor);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);
+        let offer = crash_offer(header, state, field, settings, mount);
         effect(move || {
             if visit.is_some_and(|visit| visit.with(Option::is_some)) {
                 let slot = boxed.composer.with_untracked(|c| c.slot);
@@ -933,6 +1074,41 @@ impl Mount {
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
+            let start = signal(None::<(u64, OllamaModel)>);
+            let saving = stored(false);
+            effect(move || {
+                let Some((generation, model)) = start.get() else {
+                    return;
+                };
+                let ready = settings.screen.with(|s| {
+                    let local = s.local.as_ref()?;
+                    if local.status == Some(LocalStatus::Text(Text::SettingsSaving)) {
+                        saving.replace(true);
+                    }
+                    if s.appearance_generation != Some(generation)
+                        || !accepts()
+                        || navigation.get().section() != Section::Models
+                        || saving.get()
+                            && matches!(
+                                local.status,
+                                Some(
+                                    LocalStatus::Error(_)
+                                        | LocalStatus::Text(Text::LocalGone | Text::LocalRemote)
+                                )
+                            )
+                        || local.download.is_none_or(|d| d.model != model)
+                    {
+                        return None;
+                    }
+                    Some(local.chat_ready == Some(model))
+                });
+                if ready != Some(false) {
+                    start.set(None);
+                    if ready == Some(true) {
+                        stays.run(|| choose(Tab::Chat, Intent::Activated));
+                    }
+                }
+            });
             body(move || inactive(Tab::Settings))
                 .p(px(16.0))
                 .child(settings_view::content(
@@ -950,6 +1126,16 @@ impl Mount {
                     },
                     move |generation, press| {
                         if accepts() {
+                            if let settings_view::PreferencePress::Local(local) = &press {
+                                match local {
+                                    LocalPress::UseForChat(model) => {
+                                        saving.replace(false);
+                                        start.set(Some((generation, *model)));
+                                    }
+                                    LocalPress::Shown | LocalPress::Discover => (),
+                                    _ => start.set(None),
+                                }
+                            }
                             save(preference(generation, press));
                         }
                     },
@@ -1019,6 +1205,7 @@ impl Mount {
                                             wide,
                                             (
                                                 [
+                                                    offer,
                                                     when(task_open, move || {
                                                         tasks_view::task_header(
                                                             tasks,

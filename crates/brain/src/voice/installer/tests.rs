@@ -191,6 +191,22 @@ fn an_unsupported_platform_never_restarts_downloads() {
 }
 
 #[test]
+fn a_load_that_finds_a_changed_file_says_corrupt_and_keeps_the_part_installed() {
+    for part in [SpeechInput, SpokenReplies] {
+        let mut installer = both_loading();
+        let ask = u64::try_from(super::index(part)).unwrap() + 1;
+        for event in [LoadEvent::Corrupt, LoadEvent::Loaded] {
+            assert_eq!(installer.reported(part, report(ask, event)), []);
+            assert_eq!(
+                installer.parts[super::index(part)].state(),
+                failed(ErrorKey::VoiceCorrupt),
+                "{part:?} after {event:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
     for part in [SpeechInput, SpokenReplies] {
         let mut installer = fresh();
@@ -982,6 +998,22 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
 }
 
 #[test]
+fn the_graphics_card_voice_can_retry_after_a_missing_runtime_without_loading() {
+    let mut installer = fresh();
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(installer.install(gpu), [fetch(gpu, 5)]);
+    assert_eq!(
+        installer.fetched(gpu, 5, Err(DownloadError::RuntimeMissing)),
+        []
+    );
+    assert_eq!(
+        installer.view().gpu.unwrap().state,
+        failed_absent(ErrorKey::VoiceRuntimeMissing)
+    );
+    assert_eq!(installer.install(gpu), [fetch(gpu, 6)]);
+}
+
+#[test]
 fn a_failed_fetch_shows_its_key_and_loads_nothing() {
     for (error, key) in [
         (DownloadError::NoSpace { needed: 1 }, ErrorKey::VoiceNoSpace),
@@ -1153,17 +1185,26 @@ fn a_cancelled_load_goes_back_and_its_late_success_is_dropped() {
         }]
     );
     assert_eq!(installer.view().speech_input, PartState::NotInstalled);
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 7)]);
+    assert_eq!(installer.install(SpeechInput), []);
     assert_eq!(
         installer.reported(SpeechInput, report(5, LoadEvent::Loaded)),
         [],
         "a stale success sends nothing, not even an unload"
+    );
+    assert_eq!(
+        installer.reported(SpeechInput, report(5, LoadEvent::Discarded)),
+        [fetch(SpeechInput, 7)]
     );
     assert_eq!(installer.view().speech_input, PartState::Verifying);
     installer.fetched(SpeechInput, 7, Ok(()));
     installer.reported(SpeechInput, report(7, LoadEvent::Loaded));
     installer.activated(SpeechInput, 7, Ok(()));
     assert!(installer.ready(SpeechInput));
+}
+
+#[test]
+fn a_speech_input_reinstall_waits_for_the_cancelled_workers_exit() {
+    reinstall_waits_for_the_workers_exit(SpeechInput);
 }
 
 #[test]

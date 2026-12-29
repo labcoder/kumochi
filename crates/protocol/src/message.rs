@@ -22,6 +22,7 @@ mod error;
 mod github;
 mod issues;
 mod local;
+mod ollama;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -29,6 +30,7 @@ mod settings;
 mod shortcut;
 mod threads;
 mod tuning;
+mod update;
 mod voice;
 mod work;
 pub use account::{
@@ -61,6 +63,7 @@ pub use local::{
     LocalModelList, LocalModelRow, LocalServer, LocalServerState, LocalServerView, LoopbackAddress,
     LoopbackError,
 };
+pub use ollama::{OllamaCatalog, OllamaFile, OllamaModel, OllamaReply, OllamaRequest, PullState};
 pub use pages::{
     DeliveryProof, EventId, FallbackReason, HistoryFailure, HistoryFailureCause,
     MAX_LAST_LINE_BYTES, PageEvent, PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge,
@@ -88,6 +91,7 @@ pub use threads::{
     ThreadTitle, admit_effort, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
+pub use update::{UpdateCheck, UpdateDownload, UpdateView};
 pub use voice::{
     CardVoice, Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS,
     MAX_MIC_SAMPLES, MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN,
@@ -208,6 +212,8 @@ pub enum CaptureFailure {
     Cancelled,
     /// The capture worker or platform failed.
     Unavailable,
+    /// The system didn't permit the capture. Appended.
+    NotPermitted,
 }
 
 /// The input that admitted a run, present on its first state only.
@@ -795,6 +801,11 @@ pub enum ControlToBrain {
         /// The run.
         run: RunId,
     },
+    /// A download at Ollama's usual address. Appended.
+    Ollama(OllamaRequest),
+    /// The person chose Restart to update, and [`Self::Quitting`] follows: once the brain has
+    /// quit, its last act starts a fresh shell that installs before anything else. Appended.
+    RestartToUpdate,
 }
 
 /// The requested change to the local Settings audition.
@@ -1204,6 +1215,11 @@ pub enum ControlToShell {
         /// The run, still live when this was sent.
         run: RunId,
     },
+    /// What the local Ollama lists, or progress of one download. Appended.
+    Ollama(OllamaReply),
+    /// Where this copy stands with updates, on connect and on every change. Only a copy that
+    /// updates itself sends it. Appended.
+    Update(UpdateView),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1764,7 +1780,7 @@ pub enum DataToShell {
     ReplySegment {
         /// The run whose reply is being shown.
         run: RunId,
-        /// The plain text segment announced next.
+        /// The speech segment announced next.
         segment: SegmentId,
         /// Exclusive end in bytes of the reply text already sent.
         text_end: u32,

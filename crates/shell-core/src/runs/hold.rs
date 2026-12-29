@@ -99,6 +99,19 @@ impl<'a> ScreenTarget<'a> {
     }
 }
 
+impl ScreenLine {
+    /// The line's words, with "too large" and "changed" as a hold that shows the screen at
+    /// release says them.
+    const fn text(self) -> Text {
+        match self {
+            Self::TurnedOff => Text::ScreenNotIncludedTurnedOff,
+            Self::NotIncluded(ScreenClass::TooLarge) => Text::ScreenNotIncludedPictureTooLarge,
+            Self::NotIncluded(ScreenClass::Changed) => Text::ShowScreenChanged,
+            Self::NotIncluded(class) => Text::screen_not_included(class),
+        }
+    }
+}
+
 impl ScreenNotice<'_> {
     /// What a hold's line says when this notice refuses its release; none while it is `On`,
     /// and none where this system can't capture.
@@ -246,14 +259,14 @@ impl Runs {
     /// The current hold's line, with "too large" and "changed" in the words of a hold that shows
     /// the screen at release.
     pub fn hold_screen_text(&self) -> Option<Text> {
-        Some(match self.hold?.screen? {
-            ScreenLine::TurnedOff => Text::ScreenNotIncludedTurnedOff,
-            ScreenLine::NotIncluded(ScreenClass::TooLarge) => {
-                Text::ScreenNotIncludedPictureTooLarge
-            }
-            ScreenLine::NotIncluded(ScreenClass::Changed) => Text::ShowScreenChanged,
-            ScreenLine::NotIncluded(class) => Text::screen_not_included(class),
-        })
+        Some(self.hold?.screen?.text())
+    }
+
+    /// Why the screen was left out of the hold that `run` answers, and that hold: the line
+    /// outlives the hold, which ends as its answer starts.
+    pub fn answer_screen_reason(&self, run: RunId) -> Option<(GestureId, Text)> {
+        let (_, hold, line) = self.answered_line.filter(|(answer, ..)| *answer == run)?;
+        Some((hold, line.text()))
     }
 
     /// [`Self::hold_screen_text`] and the hold it's of.
@@ -533,6 +546,15 @@ impl Runs {
         self.hold_cancel
     }
 
+    /// `hold` ended as `run`, which answers it and keeps its line about the screen if that came
+    /// at its release or later, or said the setting was turned off under it. A line that stood
+    /// from the hold's start, as a voice hold's "model can't see" does, could be read by now.
+    fn hold_answered(&mut self, run: RunId, hold: Hold) -> HoldState {
+        let late = |line: &ScreenLine| hold.at_release || *line == ScreenLine::TurnedOff;
+        self.answered_line = (hold.screen.filter(late)).map(|line| (run, hold.gesture, line));
+        HoldState::Ended(hold.gesture)
+    }
+
     pub(super) fn apply_hold_state(
         &mut self,
         run: RunId,
@@ -548,7 +570,7 @@ impl Runs {
         );
         if self.hold.is_some_and(|hold| hold.run == Some(run)) {
             return if ends {
-                self.hold.take().map(|hold| HoldState::Ended(hold.gesture))
+                self.hold.take().map(|hold| self.hold_answered(run, hold))
             } else {
                 None
             };
@@ -582,8 +604,7 @@ impl Runs {
                 self.stopped_by = Some((working.run, self.addressed(thread)));
             }
             if ends {
-                self.hold = None;
-                return Some(HoldState::Ended(gesture));
+                return self.hold.take().map(|hold| self.hold_answered(run, hold));
             }
             if let Some(hold) = &mut self.hold {
                 hold.run = Some(run);

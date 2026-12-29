@@ -49,8 +49,16 @@ pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
     Err(Unclaimed)
 }
 
-/// Whether this system's screen worker runs as a leaf of its brain's helpers' job.
-pub(crate) const SCREEN_LEAF: bool = cfg!(target_os = "macos");
+/// Whether the screen and speech workers run as leaves of their brain's helpers' job.
+pub(crate) const PARENT_BOUND_LEAVES: bool = cfg!(target_os = "macos");
+
+pub(crate) fn speech_entry_mode() -> super::SpeechMode {
+    if cfg!(speech_leaf_fixture) {
+        super::SpeechMode::Leaf
+    } else {
+        kumochi_brain::platform::speech_mode()
+    }
+}
 
 /// No leaf runs here.
 #[cfg(not(target_os = "macos"))]
@@ -58,14 +66,29 @@ pub(crate) fn screen_leaf() -> u8 {
     super::UNAVAILABLE
 }
 
-/// Runs the screen worker as a leaf: takes descriptor 3, the admission socket its brain passed,
-/// once and before anything else in the process can own it, and serves only after admission.
+#[cfg(not(target_os = "macos"))]
+pub(crate) use screen_leaf as speech_leaf;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn screen_leaf() -> u8 {
+    leaf(kumochi_brain::platform::serve_screen_leaf)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn speech_leaf() -> u8 {
+    if speech_entry_mode() == super::SpeechMode::Off {
+        return super::UNAVAILABLE;
+    }
+    leaf(kumochi_brain::platform::serve_speech_leaf)
+}
+
+/// Takes descriptor 3, the admission socket, before anything else in the process can own it.
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "takes only the inherited admission descriptor")]
-pub(crate) fn screen_leaf() -> u8 {
+fn leaf(serve: fn(std::os::fd::OwnedFd) -> Result<(), kumochi_protocol::frame::FrameError>) -> u8 {
     use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
 
-    use kumochi_brain::platform::{admits_parent_bound, serve_screen_leaf};
+    use kumochi_brain::platform::admits_parent_bound;
     use kumochi_protocol::constants::ProductIdentity;
 
     const ADMISSION: RawFd = 3;
@@ -79,35 +102,7 @@ pub(crate) fn screen_leaf() -> u8 {
     // SAFETY: 3 is open, and main calls this once, before anything in the process makes an
     // owner for 3, so this handle is its only owner.
     let socket = unsafe { OwnedFd::from_raw_fd(ADMISSION) };
-    if serve_screen_leaf(socket).is_ok() {
-        0
-    } else {
-        super::INCOMPLETE
-    }
-}
-
-#[cfg(speech_leaf_fixture)]
-#[expect(
-    unsafe_code,
-    reason = "takes only the inherited speech control descriptor"
-)]
-pub(crate) fn speech_leaf() -> u8 {
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-
-    use kumochi_brain::platform::{admits_parent_bound, speech_fixture};
-    use kumochi_protocol::constants::ProductIdentity;
-
-    if !admits_parent_bound(ProductIdentity::ACTIVE) {
-        return super::UNAVAILABLE;
-    }
-    let fd = speech_fixture::CONTROL_FD;
-    // SAFETY: F_GETFD only reads the descriptor's flags.
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
-        return super::REFUSED;
-    }
-    // SAFETY: main calls this once, before any other descriptor owner can open or take fd 3.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-    if speech_fixture::serve_leaf(socket).is_ok() {
+    if serve(socket).is_ok() {
         0
     } else {
         super::INCOMPLETE

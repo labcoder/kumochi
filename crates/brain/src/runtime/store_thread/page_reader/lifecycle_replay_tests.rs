@@ -70,6 +70,7 @@ fn build(control: Control) -> BuildContext {
         picture_models: Vec::new(),
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     }
 }
 
@@ -110,7 +111,7 @@ fn lifecycle_background_compaction_remains_text_only_with_an_inactive_handler() 
     store
         .end_run(ThreadId(1), RunId(2), &[], RunEnd::Done)
         .unwrap();
-    for run in 3..=11 {
+    for run in 3..=10 {
         store
             .begin_turn(ThreadId(1), None, RunId(run), "later")
             .unwrap();
@@ -129,6 +130,7 @@ fn lifecycle_background_compaction_remains_text_only_with_an_inactive_handler() 
         kind: JobKind::Compact,
         origin: Origin::Kumo,
         snapshot: Some(snapshot()),
+        picture_models: Vec::new(),
         compact_at: 0,
     };
     let built = super::context::read_job(Some(&side), read, ContextTuning::default(), || {
@@ -219,6 +221,7 @@ fn lifecycle_expired_barrier_answers_remain_budget_errors() {
         kind: JobKind::Compact,
         origin: Origin::Kumo,
         snapshot: Some(snapshot()),
+        picture_models: Vec::new(),
         compact_at: 0,
     };
     let job = super::context::read_job(None, job, ContextTuning::default(), || {

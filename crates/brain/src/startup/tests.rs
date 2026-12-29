@@ -790,3 +790,64 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
     assert_eq!(attempted(&runs), [erase::Models::Keep]);
     assert!(!lifecycle.published);
 }
+
+/// Setup's script reads these numbers: Kumochi open, or done with a bit for each thing left. Done is
+/// more than any normal start can end with, and what isn't known has no code of its own.
+#[test]
+fn an_uninstall_ends_with_the_code_its_script_reads() {
+    use crate::erase::uninstall::{Left, Stopped};
+
+    assert_eq!(uninstall_code(Err(Stopped::Open)), Some(3));
+    assert_eq!(uninstall_code(Err(Stopped::Unknown)), None);
+    let mut left = Left::default();
+    assert_eq!(uninstall_code(Ok(left)), Some(1024));
+    left.remaining.add(Category::Connections);
+    left.remaining.add(Category::Other);
+    left.others = 2;
+    assert_eq!(uninstall_code(Ok(left)), Some(1024 + 2 + 64 + 128));
+    left.owed = true;
+    assert_eq!(uninstall_code(Ok(left)), Some(1024 + 2 + 64 + 128 + 256));
+}
+
+/// Without this account's own settings folder nothing may delete the rest, and removing the
+/// connections doesn't need it. A local folder that isn't the account's is refused for both.
+#[test]
+fn an_uninstall_refuses_folders_that_are_not_the_accounts() {
+    let local = Path::new(r"C:\Users\me\AppData\Local\Kumochi");
+    let roaming = || Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\Kumochi"));
+    let admitted = |scope, claude: &str, settings| {
+        uninstall_profile(local, scope, claude.into(), settings).is_some()
+    };
+    let own = r"C:\Users\me\AppData\Local\Kumochi";
+    assert!(admitted(Scope::Everything, own, roaming()));
+    assert!(!admitted(Scope::Everything, own, None));
+    assert!(admitted(Scope::Connections, own, None));
+    for scope in [Scope::Connections, Scope::Everything] {
+        assert!(!admitted(scope, r"D:\Elsewhere\Kumochi", roaming()));
+    }
+}
+
+/// The start gate names a refused folder chain apart from markers it can't trust, so the shell
+/// can say which folder to fix (OSC-2124: both ended the brain with exit 1 and no cause).
+/// Mutations: answer `EraseOwed` for a refused chain; answer `FolderUntrusted` for the markers.
+#[test]
+fn the_start_gate_names_a_refused_chain_apart_from_untrusted_markers() {
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("gate-refusal");
+    let parent = scratch.dir().join("parent");
+    let local = parent.join("local");
+    std::fs::create_dir_all(&local).expect("a profile folder");
+    for models in [Models::Keep, Models::Remove] {
+        erase::mark(&local, models).expect("a marker for each choice");
+    }
+    assert!(erase::owed(&local).is_err(), "both choices are marked");
+    assert!(matches!(gate_refusal(&local), BrainError::EraseOwed));
+
+    platform::set_dacl(&parent, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
+    });
+    let refused = gate_refusal(&local);
+    platform::set_dacl(&parent, |user| format!("D:P(A;OICI;FA;;;{user})"));
+    assert!(matches!(refused, BrainError::FolderUntrusted));
+}

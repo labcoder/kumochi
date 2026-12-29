@@ -6,7 +6,7 @@ use crate::context::build::{Turn, build};
 use crate::context::compact::{compaction, rewrite};
 use crate::context::local::build_local;
 use crate::context::window::Limits;
-use crate::context::{BOUND, BuildError, Built, PictureRecipient, Route, Supplied};
+use crate::context::{BuildError, Built, PictureRecipient, Route, Supplied, build_bound};
 use crate::coordinator::{
     BuildContext, CompactBuilt, CompactContext, ContextBuilt, JobAsk, JobBuilt, JobKind, ReadJob,
     Unbuilt,
@@ -15,8 +15,26 @@ use crate::recall::control::READ_TIME;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
 use crate::store::{Generation, Side, StoreError};
-use kumochi_protocol::message::{ConnectionKind, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, ModelSlug, ThreadId};
 use std::time::Instant;
+
+fn recipient(
+    snapshot: &crate::context::RunSnapshot,
+    pictures: &[(Route, Vec<ModelSlug>)],
+) -> Option<PictureRecipient> {
+    let choice = snapshot.choice.as_ref()?;
+    let route = Route {
+        kind: choice.connection,
+        tag: snapshot.connection,
+    };
+    pictures
+        .iter()
+        .any(|(found, models)| *found == route && models.contains(&choice.model))
+        .then(|| PictureRecipient {
+            route,
+            model: choice.model.clone(),
+        })
+}
 
 fn is_local(snapshot: &crate::context::RunSnapshot) -> bool {
     snapshot
@@ -209,6 +227,7 @@ pub(super) fn read(
         picture_models,
         key_results,
         refused_draws,
+        pictures,
         ..
     } = job;
     let Some(mut snapshot) = snapshot else {
@@ -235,27 +254,14 @@ pub(super) fn read(
                             .execution(snapshot.choice.take())?;
                         snapshot.connection = arrived.replay(snapshot.choice.as_ref());
                     }
-                    let picture = snapshot.choice.as_ref().and_then(|choice| {
-                        let route = Route {
-                            kind: choice.connection,
-                            tag: snapshot.connection,
-                        };
-                        picture_models
-                            .iter()
-                            .any(|(found, models)| {
-                                *found == route && models.contains(&choice.model)
-                            })
-                            .then(|| PictureRecipient {
-                                route,
-                                model: choice.model.clone(),
-                            })
-                    });
+                    let picture = recipient(&snapshot, &picture_models);
                     if is_local(&snapshot) {
                         let Some(limits) = arrived.limits() else {
                             return Ok(Err(BuildError::Unsized));
                         };
                         let limits = Limits {
                             refused_draws,
+                            pictures,
                             ..limits
                         };
                         return scope
@@ -292,7 +298,13 @@ pub(super) fn read(
                         items: Vec::new(),
                         drawings,
                     };
-                    Ok(build(read, &snapshot, turn, supplied, BOUND))
+                    Ok(build(
+                        read,
+                        &snapshot,
+                        turn,
+                        supplied,
+                        build_bound(pictures),
+                    ))
                 })
                 .map_err(StoreError::from)?
         })
@@ -404,6 +416,7 @@ pub(super) fn read_job(
         key,
         kind,
         snapshot,
+        picture_models,
         compact_at,
         ..
     } = job;
@@ -442,14 +455,20 @@ pub(super) fn read_job(
                             },
                             covers: None,
                         })),
-                        JobKind::Compact => compaction(&read, &snapshot, key.thread, compact_at)
-                            .map(|found| {
-                                found.map(|found| JobAsk {
-                                    generation: found.generation,
-                                    built: found.built,
-                                    covers: Some(found.covers),
-                                })
-                            }),
+                        JobKind::Compact => compaction(
+                            &read,
+                            &snapshot,
+                            key.thread,
+                            compact_at,
+                            recipient(&snapshot, &picture_models).as_ref(),
+                        )
+                        .map(|found| {
+                            found.map(|found| JobAsk {
+                                generation: found.generation,
+                                built: found.built,
+                                covers: Some(found.covers),
+                            })
+                        }),
                     };
                     read.end()?;
                     Ok(ask)

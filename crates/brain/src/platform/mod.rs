@@ -2,8 +2,12 @@
 
 pub mod credential;
 pub(crate) mod host_machine;
+#[cfg(all(target_os = "macos", not(speech_leaf_fixture)))]
+pub use macos::serve_speech_leaf;
 #[cfg(speech_leaf_fixture)]
 pub use macos::speech_fixture;
+#[cfg(speech_leaf_fixture)]
+pub use macos::speech_fixture::serve_leaf as serve_speech_leaf;
 
 /// A greeting read by its own authenticated pair. Only Unix has such a pair.
 #[cfg(not(unix))]
@@ -200,6 +204,14 @@ impl InstanceLock {
     pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         match *self {}
     }
+
+    pub(crate) fn exclude_pictures(&self) -> Result<std::fs::File, Untrusted> {
+        match *self {}
+    }
+
+    pub(crate) fn check_pictures(&self, _: &std::fs::File) -> Result<(), Untrusted> {
+        match *self {}
+    }
 }
 
 /// A log's blocking start, owned, so it runs off the dispatcher. It returns the started logger,
@@ -323,13 +335,25 @@ pub(crate) fn free_card_memory() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) use windows::free_card_memory;
 
+/// Turns off the packed copies of Phonon's weights that xn-gemm keeps, up to 256 MiB. It never
+/// clears them, and unloading the voice gives back at most 38 MiB, so they'd stay until quit.
+/// shortcut: Windows keeps them only because it hasn't been measured there; once it has and they
+/// can go, drop this condition.
+#[cfg(target_os = "macos")]
+pub(crate) fn skip_packed_weights() {
+    xn_gemm::packed_cache::set_budget_mb(0);
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn skip_packed_weights() {}
+
 pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
 mod erase_files;
+pub(crate) mod key_opener;
 #[cfg_attr(
-    not(any(windows, test, speech_leaf_fixture)),
+    not(any(windows, test, target_os = "macos")),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
@@ -358,7 +382,8 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use erase_files::{EraseFiles, Removal};
-pub(crate) use model_files::ModelFiles;
+pub(crate) use library::check_pin;
+pub(crate) use model_files::{ModelFiles, Unpinned};
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -392,7 +417,7 @@ pub(crate) enum SettingsWrite {
 }
 
 #[cfg(all(test, unix))]
-pub(crate) use std::os::unix::fs::symlink as test_symlink_file;
+pub(crate) use std::os::unix::fs::{symlink as test_symlink_dir, symlink as test_symlink_file};
 #[cfg(all(test, windows))]
 pub(crate) use std::os::windows::fs::{
     symlink_dir as test_symlink_dir, symlink_file as test_symlink_file,
@@ -419,6 +444,42 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+/// The name a downloaded newer version is kept under: Setup on Windows, the zipped app elsewhere.
+pub(crate) const UPDATE_FILE: &str = if cfg!(windows) {
+    kumochi_protocol::constants::UPDATE_SETUP
+} else {
+    kumochi_protocol::constants::UPDATE_ARCHIVE
+};
+/// Whether this copy can update itself where it is. Only the Mac's app can be somewhere it can't.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn can_install() -> bool {
+    true
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::update::can_install;
+/// What installs the newer version an open, checked file holds, taken as the one-shot's first
+/// act: Windows starts Setup from it, and the Mac's brain notes here which app it replaces.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn installer()
+-> impl FnOnce(&std::path::Path, &std::fs::File, std::fs::File) -> std::io::Result<()> {
+    run_installer
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::update::installer;
+/// Opens `path`, made if it's missing, for this process and whatever inherits the handle: no one
+/// else can open it on Windows or lock it elsewhere until the last of them has ended.
+pub(crate) fn open_alone(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let file = options.open(path)?;
+    file.try_lock()?;
+    Ok(file)
+}
+/// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
+#[cfg(not(windows))]
+pub(crate) use config_dir as account_config_dir;
 #[cfg(unix)]
 pub use unix::fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(all(unix, not(any(windows, target_os = "macos"))))]
@@ -430,6 +491,8 @@ pub(crate) use unix::fs::{
 };
 #[cfg(unix)]
 pub use unix::product_folder;
+#[cfg(windows)]
+pub(crate) use windows::account_config_dir;
 #[cfg(windows)]
 pub(crate) use windows::{
     confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
@@ -528,23 +591,27 @@ pub(crate) use process::KillRefused;
 pub use process::group_parent_fixture;
 #[cfg(not(windows))]
 pub use process::quiet_failures;
+#[cfg(not(target_os = "macos"))]
+pub use process::run_installer;
 #[cfg(windows)]
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use protected::private_dir;
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
     hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
-    resume_model_write, unmark, validate_model_path,
+    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry,
+    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
 };
-pub use runtime_admission::{Mode, admits_parent_bound, supports};
+pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use unix::process::helpers_tests::{pids as worker_pids, speaking_workers};
 #[cfg(windows)]
 use windows::launch_containment;
 
@@ -572,6 +639,8 @@ pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };
+#[cfg(all(windows, test))]
+pub(crate) use trust_roots::OFFLINE_ROOT;
 #[cfg(test)]
 pub(crate) use trust_roots::client_tls_from_roots;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -611,7 +680,7 @@ pub(crate) use kumochi_process::spawn_lock_until;
 
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
 #[cfg_attr(
-    not(windows),
+    not(any(windows, all(target_os = "macos", not(speech_leaf_fixture)))),
     expect(dead_code, reason = "the Mac speech worker activates it (G4)")
 )]
 pub(crate) mod sherpa;
@@ -656,17 +725,19 @@ pub use windows::{
     PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
     detached_command, exit_code, free_space, has_exited, links_unsupported, model_free_space,
     process_image, product_folder, quiet_failures, replace_file, server_image, session_id,
-    session_lock_path, trust_roots,
+    session_lock_path,
 };
 #[cfg(all(test, windows))]
 pub(crate) use windows::{SpawnEdge, observe_next_spawn};
 #[cfg(windows)]
 pub(crate) use windows::{profile_dir, user_folders};
 
-/// Whether this platform captures a display for a hold. No platform but Windows does yet.
-// shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.
+/// Whether this platform captures a display for a hold: Windows does, and the Mac through
+/// `ScreenCaptureKit`.
 #[cfg(not(windows))]
-pub(crate) const DISPLAY_CAPTURE: bool = false;
+pub(crate) const DISPLAY_CAPTURE: bool = cfg!(target_os = "macos");
+
+const MAC_SPEECH: SpeechMode = SpeechMode::Leaf;
 
 /// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
@@ -716,13 +787,15 @@ pub(crate) fn display_at(
     None
 }
 
-/// The user's own folders, which only Claude Code's sign-in gets, so the browser it opens uses the
-/// user's real profile.
+/// The folders only Claude Code's sign-in gets, so the browser it opens uses the user's real
+/// profile and doesn't start in a folder of Kumochi's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserFolders {
     pub(crate) profile: std::path::PathBuf,
     pub(crate) appdata: std::path::PathBuf,
     pub(crate) local_appdata: std::path::PathBuf,
+    /// The working folder: the system's, where no one leaves project settings to be read.
+    pub(crate) work: std::path::PathBuf,
 }
 
 /// Without a native resolver, no folder is guessed from the environment.

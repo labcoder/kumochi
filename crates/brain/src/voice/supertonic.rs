@@ -19,46 +19,36 @@ pub(crate) mod tests;
 /// The rate `tts.json`, whose hash is pinned, sets for every Speak.
 const RATE: u32 = 44_100;
 
-pub(crate) type Supertonic = Owner<SpeechWorker>;
-pub(crate) type Resident = super::resident::Resident<SpeechWorker>;
+pub(crate) type Supertonic = Owner<SpeechHandle>;
+pub(crate) type Resident = super::resident::Resident<SpeechHandle>;
 
-/// A speech worker, with the folder its native libraries are staged from.
-pub(crate) struct SpeechWorker {
-    speech: SpeechHandle,
-    natives: PathBuf,
-}
-
-impl Worker for SpeechWorker {
+impl Worker for SpeechHandle {
     const NAME: &'static str = "supertonic";
 
     fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure> {
-        let natives = exe.parent().map_or_else(PathBuf::new, PathBuf::from);
-        Ok(Self {
-            speech: SpeechSupervisor::start_owned(exe, jobs, limit)?,
-            natives,
-        })
+        SpeechSupervisor::start_owned(exe, jobs, limit)
     }
 
     async fn load(&self, dir: PathBuf) -> Result<(u32, Generation), LoadEvent> {
-        self.speech
-            .load_voice(self.natives.clone(), dir)
+        self.load_voice(dir)
             .await
             .map(|loaded| (RATE, loaded))
             .map_err(|error| {
                 tracing::warn!(?error, "Supertonic load refused");
                 match error {
                     SpeechError::Native(NativeError::ModelPath) => LoadEvent::ModelPath,
+                    SpeechError::Native(NativeError::Pin) => LoadEvent::Corrupt,
                     _ => LoadEvent::Failed,
                 }
             })
     }
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
-        self.speech.ended()
+        self.ended()
     }
 
     fn ending(&self) -> Ending {
-        self.speech.ending()
+        self.ending()
     }
 }
 
@@ -75,7 +65,7 @@ impl Resident {
             if !self.takes_speaks(&admission) {
                 return Err(SpeechError::WorkerLost);
             }
-            self.voice.speech.speak(text, language)
+            self.voice.speak(text, language)
         };
         match spoken.await {
             Ok((rate, pcm)) if rate == self.rate => Ok(pcm),

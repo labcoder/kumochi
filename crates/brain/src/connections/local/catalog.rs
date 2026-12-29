@@ -29,7 +29,9 @@ use crate::connections::chat::request::Thinking;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
 use crate::connections::model::fence::{Fence, Fenced};
-use crate::connections::model::wire::Body;
+use crate::connections::model::wire::{Body, Head};
+
+pub(crate) mod pull;
 
 /// From the start of the check to the list's last byte [guess].
 pub(crate) const CATALOG_DEADLINE: Duration = Duration::from_secs(5);
@@ -179,10 +181,48 @@ pub(crate) async fn offers(
     budget: &Budget,
     deadline: Duration,
 ) -> Result<Vec<Offered>, Failure> {
-    let by = Instant::now() + deadline;
-    let listing: Listing = asked(endpoint, fence, budget, by, Ask::Get("/v1/models")).await?;
-    let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+    with_tags(endpoint, fence, budget, Instant::now() + deadline)
+        .await
+        .map(|(offers, _)| offers)
+}
+
+async fn with_tags(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+) -> Result<(Vec<Offered>, Option<Tags>), Failure> {
+    #[derive(Deserialize)]
+    struct Empty {
+        object: String,
+        data: (),
+    }
+    let parse = |bytes: &[u8]| {
+        serde_json::from_slice::<Listing>(bytes)
+            .ok()
+            .map(Some)
+            .or_else(|| {
+                let Empty { object, data: () } = json_object(bytes)?;
+                (object == "list").then_some(None)
+            })
+    };
+    let listing = answer(endpoint, fence, budget, by, Ask::Get("/v1/models"), parse).await?;
+    let tags = answer(
+        endpoint,
+        fence,
+        budget,
+        by,
+        Ask::Get("/api/tags"),
+        json_object::<Tags>,
+    )
+    .await;
     let tags = known(tags)?;
+    let Some(listing) = listing else {
+        return match tags {
+            Some(tags) if tags.models.is_empty() => Ok((Vec::new(), Some(tags))),
+            _ => Err(Failure::Protocol),
+        };
+    };
     let away: Option<HashSet<&str>> = tags.as_ref().map(|tags| {
         let away = tags.models.iter().filter(|tag| tag.remote());
         away.map(|tag| tag.model.as_str()).collect()
@@ -198,7 +238,7 @@ pub(crate) async fn offers(
             remote,
         })
     });
-    Ok(entries.collect())
+    Ok((entries.collect(), tags))
 }
 
 /// The name a run asks the server at `endpoint` for `model` by, the context size it runs it with, and
@@ -346,6 +386,7 @@ struct Tags {
 #[derive(Deserialize)]
 struct Tag {
     model: String,
+    digest: Option<Box<RawValue>>,
     remote_host: Option<String>,
     remote_model: Option<String>,
 }
@@ -427,8 +468,13 @@ impl Ask {
             Self::Get(path) => ("GET", path, None),
             Self::Post(path, json) => ("POST", path, Some(json)),
         };
+        let accept = if path == "/api/pull" {
+            "application/x-ndjson"
+        } else {
+            "application/json"
+        };
         let head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: {accept}\r\n\
              Accept-Encoding: identity\r\nConnection: close\r\n",
             endpoint.authority()
         );
@@ -440,6 +486,14 @@ impl Ask {
         });
         [head, rest].concat().into_bytes()
     }
+}
+
+/// Serde also reads a struct from a positional array, which isn't an Ollama API response.
+fn json_object<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The server's answer to `ask`, read as `T` before `by` and while `fence` stays open.
@@ -483,14 +537,13 @@ async fn answer<T>(
     ended.unwrap_or(Err(Failure::Retired))
 }
 
-async fn read(
+async fn open(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     by: Instant,
     ask: Ask,
-) -> Result<Vec<u8>, Failure> {
+) -> Result<(ModelConn<Fenced<tokio::net::TcpStream>>, Head), Failure> {
     let request = ask.bytes(endpoint);
-    let idle = ModelTuning::default().idle;
     let connect_by = (Instant::now() + CONNECT_DEADLINE).min(by);
     let mut opening = pin!(endpoint.connect());
     let connect = poll_fn(|cx| {
@@ -519,6 +572,17 @@ async fn read(
         }
         Ok(Upload::Refused(head)) => head,
     };
+    Ok((conn, head))
+}
+
+async fn read(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    by: Instant,
+    ask: Ask,
+) -> Result<Vec<u8>, Failure> {
+    let (mut conn, head) = open(endpoint, fence, by, ask).await?;
+    let idle = ModelTuning::default().idle;
     if head.status != 200 {
         return Err(refused(head.status));
     }

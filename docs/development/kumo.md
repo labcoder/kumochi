@@ -623,21 +623,25 @@ flowchart LR
   measured while wgpu took DXC there. Under the FXC pin ([shell-nsh.md](shell-nsh.md)) a peek
   mounted on a cold device took 331 to 392 ms from the cloud's mount to its first shaded frame
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
-  December 2026), so the chord's head start no longer covers it all. A
-  peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  Kumo's shader view stays empty until it has a shaded frame while the 150 ms reveal
-  runs; the card and word don't wait. If neither a frame nor a refusal arrives within
-  500 ms (`FIRST_FRAME_WITHIN`, about 100 ms beyond the slowest cold launch above),
-  the dock chooses the plain body for the rest of that mount. A late frame cannot swap it
-  back. Fixed shader art keeps its existing 500 ms underlay.
-  Once no view has held or taken the device
-  across two of the surface's 60-second checks, it is released, so the next peek opens it again.
+  December 2026), so the chord's head start no longer covers it all. A pointer opening has no
+  head start at all. Once no view has held or taken the Windows device across two of the
+  surface's 60-second checks, it is released, so the next peek opens it again.
+- **The first peek frame.** Plain Kumo mounts with the live shader, sharing its `Place` and
+  mood lift. Ready means submitted, not visible: the shaded picture can trail the card.
+  Keep him plain through travel and two display callbacks at the final peek or Chat position.
+  Once both that wait and Ready have passed, fade in the shading over 120 ms. A request for
+  Chat can leave the peek still while the controls mount. Keep an active fade going until
+  the card actually moves. If it moves mid-fade, return him to plain and restart the wait.
+  Reduced motion takes full shading at rest.
+  Keep the plain body beneath it for at least two callbacks after Ready. A pull never waits.
+  Refusal leaves him plain. Direct Chat and fixed faces keep their 500 ms wait for plain art.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
   ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
-  shader waiting without mounting a temporary plain body, a refused or timed-out pipeline turning
-  it plain, the body seated while panel copy is visible even after interruption, and visible travel
+  plain body present from the first layout, a late frame shading it without moving it,
+  a refusal keeping it plain, the body seated while panel copy is
+  visible even after interruption, and visible travel
   to the header or pill,
   the chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once the panel settles or the
@@ -695,9 +699,7 @@ Known limits:
   memory (it measures 61) and a settled Quiet step to zero. It counts the frame, the view's
   packing and tasks, and the commit on the thread that steps the core. What the platform does
   with a commit, including the renderer's copy of the uniforms, is outside this count.
-  So are the steps before the cloud's first shaded frame (331 to 392 ms on a cold device under
-  FXC), and past the 500 ms bound the
-  plain Kumo's restyling on every moving step; that cost is not measured.
+  So are opening steps, including the handoff from plain to shaded.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 

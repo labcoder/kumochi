@@ -75,6 +75,9 @@ pub(crate) enum LinkError {
     ConnectExpired,
     #[error("the brain is from another build")]
     BuildMismatch,
+    #[cfg(not(target_os = "macos"))]
+    #[error("the brain beside the shell is from another build")]
+    MixedPair,
     #[cfg(target_os = "macos")]
     #[error("can't read the instance item")]
     Item(#[source] kumochi_storage::ItemError),
@@ -123,6 +126,8 @@ impl LinkError {
             Self::Tuning => ("tuning", None),
             Self::ConnectExpired => ("connect_expired", None),
             Self::BuildMismatch => ("build_mismatch", None),
+            #[cfg(not(target_os = "macos"))]
+            Self::MixedPair => ("mixed_pair", None),
             #[cfg(target_os = "macos")]
             Self::Item(kumochi_storage::ItemError::Failed(code)) => ("item", Some(*code)),
             #[cfg(target_os = "macos")]
@@ -167,13 +172,16 @@ impl LinkError {
             Self::StoreRetired => Refusal::StoreRetired,
             Self::EraseOwed => Refusal::EraseOwed,
             Self::ConnectExpired => Refusal::Expired,
+            #[cfg(not(target_os = "macos"))]
+            Self::MixedPair => Refusal::MixedPair,
             _ => Refusal::Connect,
         }
     }
 
     /// The refusal a brain we started names by its exit code, on every launch route. Each route's
-    /// brain exits with only its own codes: the detached one a busy profile or a full store, the
-    /// parent-bound one a busy profile, an untrusted folder, a retired store or an owed erase.
+    /// brain exits with only its own codes: the detached one a busy profile, a full store or an
+    /// untrusted folder, the parent-bound one a busy profile, an untrusted folder, a retired store
+    /// or an owed erase.
     fn exited(code: i32) -> Option<Self> {
         use kumochi_protocol::constants::{
             BRAIN_EXIT_BUSY, BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED,
@@ -482,6 +490,8 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ScreenOfferAnswered(_)
             | ControlToShell::LocalServer(_)
             | ControlToShell::LocalModels { .. }
+            | ControlToShell::Ollama(_)
+            | ControlToShell::Update(_)
             | ControlToShell::MovedToLocal { .. }
             | ControlToShell::LocalSlow { .. }
             | ControlToShell::FixtureEngineActive

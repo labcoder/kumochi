@@ -69,7 +69,7 @@ pub(crate) struct OwnedFolders {
     pub(crate) appdata: PathBuf,
     pub(crate) local_appdata: PathBuf,
     pub(crate) tmp: PathBuf,
-    /// Every entry point's working folder.
+    /// Every entry point's working folder but a sign-in's.
     pub(crate) work: PathBuf,
 }
 
@@ -114,13 +114,16 @@ impl fmt::Debug for LaunchData {
 
 /// The documented switches every entry point gets, with their values. Kumochi's server is the only
 /// one Claude Code may offer, so a claude.ai sign-in's connectors are never fetched.
-const SWITCHES: [(&str, &str); 10] = [
+const SWITCHES: [(&str, &str); 11] = [
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_TELEMETRY", "1"),
     ("DISABLE_ERROR_REPORTING", "1"),
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1"),
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    // Claude Code reads CLAUDE.md from every folder above its working one, and above Kumochi's
+    // is the person's own user folder: nothing there is Kumochi's to follow.
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
     // Above `MAX_LAUNCH`, which bounds every wait a call has, so no call times out while its
     // launch lives, and no idle check: a call waiting on the store sends no progress.
@@ -187,9 +190,19 @@ pub(crate) fn launch_data(
         }
     };
     // The browser sign-in opens inherits these, so it must find the user's real profile there.
-    let (profile, appdata, local_appdata) = match *entry {
-        EntryPoint::Login { user } => (&user.profile, &user.appdata, &user.local_appdata),
-        _ => (&folders.profile, &folders.appdata, &folders.local_appdata),
+    let (profile, appdata, local_appdata, temp) = match *entry {
+        EntryPoint::Login { user } => (
+            &user.profile,
+            &user.appdata,
+            &user.local_appdata,
+            &user.local_appdata.join("Temp"),
+        ),
+        _ => (
+            &folders.profile,
+            &folders.appdata,
+            &folders.local_appdata,
+            &folders.tmp,
+        ),
     };
     let anthropic = folders.appdata.join(ANTHROPIC_DIR);
     let owned = [
@@ -199,8 +212,8 @@ pub(crate) fn launch_data(
         ("HOME", &folders.profile),
         ("APPDATA", appdata),
         ("LOCALAPPDATA", local_appdata),
-        ("TEMP", &folders.tmp),
-        ("TMP", &folders.tmp),
+        ("TEMP", temp),
+        ("TMP", temp),
         ("CLAUDE_CODE_TMPDIR", &folders.tmp),
     ];
     let env = owned

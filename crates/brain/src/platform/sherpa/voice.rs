@@ -8,11 +8,10 @@ use std::ptr::{self, NonNull};
 use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::VoicePart;
 
-use super::super::library::{PinError, check_pin};
+use super::super::ModelFiles;
 use super::super::speech_wire::{check_speech, check_text};
-use super::super::{ModelFiles, Untrusted};
 use super::abi::{GeneratedAudio, GenerationConfig, RawTts, TtsConfig};
-use super::{NativeError, Sherpa, c_path, untrusted};
+use super::{NativeError, Sherpa, c_path, pinned};
 
 /// Threads for each of Supertonic's four sessions [guess].
 const THREADS: i32 = 4;
@@ -35,18 +34,9 @@ impl Sherpa {
         let mut files = VoicePart::SpokenRepliesMultilingual.files();
         let pins = std::array::from_fn(|_| files.next().expect("the part lists seven files"));
         #[cfg(all(test, windows))]
-        let pins = super::tests::voice_pins(self, pins);
+        let pins = super::tests::fixture_pins(self, pins);
         let names = pins.map(|pin| pin.name);
-        let mut held = ModelFiles::open(models, &names).map_err(|error| match error {
-            Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
-            error => untrusted(error),
-        })?;
-        for (file, pin) in held.files.iter_mut().zip(pins) {
-            check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
-                PinError::Mismatch => NativeError::Pin,
-                PinError::Io => NativeError::Load,
-            })?;
-        }
+        let held = pinned(models, &names, &pins)?;
         let [duration, encoder, estimator, vocoder, json, indexer, style] =
             names.map(|name| c_path(&models.join(name)));
         let (duration, encoder, estimator, vocoder) = (duration?, encoder?, estimator?, vocoder?);

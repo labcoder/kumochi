@@ -28,7 +28,7 @@ after their build stops; background jobs keep their separate job-keyed collector
 | Instructions | `prompts/instructions.md` and the role file for the run's origin (`kumo.md` or `task.md`). The assistant's name and the user's name come from the run's snapshot, taken once when the run starts, so a rename applies from the next run. Each name comes with a line saying it is the current one, so a different name in earlier turns or a summary is out of date. An unset user name leaves its lines out. Names are filled in one pass, so a name is never read as a placeholder. The person's own help instructions, when saved, join as their own framed and closed block, so every engine that sends this request carries them; title and summary jobs use other prompts and don't ([settings](settings.md#help-instructions)). |
 | Tools | Kumo: `draw`, `draft_issue`, `search_history`, `read_history`, `list_tasks`; a task: `draw`, `draft_issue`, `search_history`, `read_history`. |
 | Summary | The newest summary (PR 17), as `Summary of events 1–212:` and its text. Events it covers aren't sent raw. |
-| Raw runs | Up to the newest 8 runs, the current one included, oldest dropped first while over the bound. A run is kept or dropped whole, so a tool call never travels without its result. A failed run whose turn a later run repeated isn't read at all ([store](store.md#repeats)). |
+| Raw runs | The newest `raw_runs_count` runs (default eight, current included) plus older runs up to the [history budget](#compaction), newest first, all under the request bound. Stop at the first run that doesn't fit, so a tool call never travels without its result. A failed run whose turn a later run repeated isn't read at all ([store](store.md#repeats)). |
 | Deletion notes | Kumo's thread only: up to the newest 32 notes [guess] past the summary, each one developer message, `Note: a task was deleted at 2026-11-06 01:23.` A note sits after the last run that began before it, never inside a run, and is dropped with that run. A summary covers the notes up to its last event. A note names no task, so a deleted title never comes back in a request. |
 | Current turn | The user's text, plus their local time to the minute when the run started (its `started_ms` through SQLite's `localtime`, so the system's time zone on every platform), the same in every round of the run. It's never dropped. |
 
@@ -50,6 +50,8 @@ draw public only if its records identify an overlay and its run received no prot
 An overlay drawn using a picture, an ambiguous or scrubbed draw, and a legacy draw without
 provenance are all protected. Image capability doesn't relax the
 existing sign-in check for replay or the exact-recipient check for a live drawing digest.
+The `drawing.ScreenChanged` result keeps its screenshot guidance through later rounds of
+the same turn. Older turns replay the error without that guidance: their pictures are gone.
 An Anthropic key round
 stores only its calls, each a `tool_use` item of its id,
 name and input, so its text replays as written, beside them. Its writer requires exactly one
@@ -281,8 +283,10 @@ sequenceDiagram
   deleted.
 - **Held deletes.** A delete whose thread an unsettled lease carries waits in `deleting` with no
   writer op. It goes out once, in the order accepted, when no lease carries it.
-- **Deadline.** A lease that hasn't settled within `send_lease_s` (default 15 s) after its grant
-  fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of its sources; its run fails
+- **Deadline.** A lease that hasn't settled within `send_lease_s` (default 15 s) after its grant,
+  and `SEND_IMAGE` (9 s) more for each picture its own request carries after the first, in every
+  round, fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of
+  its sources; its run fails
   as `failed(engine)`; and nothing is granted again until the brain restarts. A late settlement
   settles only the picture its lease carried, and every fence stays. A delete is never released
   because time ran out.
@@ -311,11 +315,12 @@ A job is one model request outside any run, in a one-job slot the coordinator ow
 (`coordinator/job.rs`; the pure parts are in `jobs.rs` and `context/compact.rs`). A task's run
 starts a title job, and when that writes its title or its read finds nothing to do, a compaction
 job for the same thread (see [Compaction](#compaction)); Kumo's run starts compaction only.
+Claude Code and local runs start neither job.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Reading: a run ends Done while its route can answer
+    Idle --> Reading: an eligible run ends Done while its route can answer
     Reading --> Sending: the read finds work and no delete reached what it read
     Sending --> Writing: the round completes with a title or summary
     Writing --> Idle: TitleSet or SummaryStored for this job
@@ -339,9 +344,7 @@ stateDiagram-v2
   another, because the thread's choice changed since the run, ends the job unsent. Before any
   `ChatGPT` lookup or refresh, `sending` requires the exact current Sending job and its matching
   ready sign-in. The final send grant still independently checks that route.
-  The runtime starts its request through `Brain::owned_engine`, as it does a round's, so a Claude
-  Code job is one `Claude::question` on the row's alias with no tools
-  ([claude-code](claude-code.md#a-question)).
+  The runtime starts its request through `Brain::owned_engine`, as it does a round's.
 - **Read.** `StoreOp::ReadJob` runs on the page reader after every op sent before it, in one read
   transaction: the task's first user message, its deletion generation and its model choice. Like a
   build, the job keeps the threads a delete pending at its start, or accepted since, reached, so a
@@ -366,10 +369,8 @@ stateDiagram-v2
 - **Sign-out.** The runtime reports `SignedIn { generation }` and `SignedOut { generation }` when
   the account starts or stops being able to send, the generation being the catalog's epoch, before
   anything else that account input does. Sign-out cancels a `ChatGPT` job, so nothing is written
-  and no `ChatGPT` request starts until an account signs in again. A Claude Code job instead ends
-  when Claude Code becomes unavailable or draws another sign-in, as a run bound to it does;
-  `ChatGPT`'s sign-in and sign-out leave it. A grant and a write each need the job's own
-  account generation, and an older generation's `SignedOut` changes nothing.
+  and no `ChatGPT` request starts until an account signs in again. A grant and a write each
+  need the job's own account generation, and an older generation's `SignedOut` changes nothing.
 - **Logs** carry the job's key and kind and whether it produced anything, never the title,
   summary, ask or prompt.
 
@@ -381,15 +382,17 @@ uses the thread's newest summary in place of every event through `last_event`. T
 `read_history` and search still reach every one, and a summary is never the only copy.
 
 - **After a run.** When a title job ends on its own (and at once for Kumo's runs, which have no
-  title job), a compaction job for the same thread takes the slot, under every fence above. Its
-  read sums the byte length of the text and bodies of every ended run no summary covers, ÷ 4 as
-  estimated tokens [guess: the catalog has no context sizes yet]. Under
-  `compact_at_token_count` (default 24k) it stops with no request. Debug builds take
-  `KUMOCHI_COMPACT_AT` to lower it for the live check. Measuring the whole uncovered backlog,
-  not just the current raw window, means runs that leave the raw window are summarized even
-  while the newest stay small.
-- **What it summarizes.** The uncovered runs older than the configured raw window (default eight)
-  are eligible. The job stops reading at the next run boundary after its raw UTF-8 text exceeds
+  title job), a compaction job for the same thread takes the slot, under every fence above.
+  It measures the history window: after the newest seven ended runs by
+  default, allow `compact_at_token_count` × 4 bytes (96,000 by default, a token estimate).
+  The job doesn't count the next request's separate 512 KiB limit, which can cut history sooner.
+  Both paths count rendered items including escaping, overhead, eligible native replay,
+  recall and deletion notes. The job uses the run's route and picture capability for sizing
+  only. Debug builds can override the job threshold with `KUMOCHI_COMPACT_AT`.
+- **What it summarizes.** On overflow, batch the oldest uncovered runs, keeping the newest
+  `raw_runs_count - 1` ended runs (default seven) out of the batch. This leaves space for more
+  exchanges without rewriting a summary every turn. Only user and assistant text and deletion
+  notes go into the summary. The job stops reading at the next run boundary after its raw UTF-8 text exceeds
   `summary_input_bytes` (default 96 KiB). The builder then uses that same budget for its input
   estimate: JSON-escaped strings plus fixed body and item allowances, including the instructions,
   previous summary, closing message and rendered whole runs. It doesn't measure the provider's
@@ -397,6 +400,11 @@ uses the thread's newest summary in place of every event through `last_event`. T
   alone doesn't fit, the job sends nothing and coverage doesn't move (`shortcut:` it stalls
   until a continuation scheme exists). A new summary covers from the previous summary's first
   event through the last whole run it carried.
+- **If turns are missing.** A foreground build that omits unsummarized turns, including a
+  store read stopped at its byte limit, sets `left_out`. On admission, chat says so once
+  until the model changes. An answer that cancelled its own thread's summary skips the notice;
+  a later answer can still show it if the gap remains. A saved summary replacing its own range
+  doesn't count. Claude Code uses the same history window but starts no background job.
 - **Answer.** At most 16 KiB of text, taken only when the round completes, trimmed and cut to
   `MAX_SUMMARY` = 8 KiB [guess] on a character boundary. Empty output fails the job.
 - **Write.** `StoreSummary { owner: SendKey::Job(key), generation, covers, … }` inserts only while
@@ -429,8 +437,9 @@ second one:
 ## The bound
 
 A request is held to 512 KiB [guess], counted as its JSON body would be: every string escaped,
-plus a fixed allowance for each item's and the body's own fields. 13a checks the serialised body
-again. The current run, the summary, the instructions and the tools must fit. If they don't, the
+plus a fixed allowance for each item's and the body's own fields. A cloud build for a turn with
+several images fills 1 KiB less (`build_bound`), which leaves room for their labels and line, added
+once the request is built. 13a checks the serialised body again. The current run, the summary, the instructions and the tools must fit. If they don't, the
 build ends with `BuildError::TooLarge`. When the current run fits without the summary, the run
 rewrites the summary inline once ([Compaction](#compaction)); otherwise, or when that doesn't
 help, the run ends as `failed(budget)` rather than send (shortcut: the shell shows the generic
@@ -442,8 +451,12 @@ after the newest user message, only when the request's model is on the `ChatGPT`
 any other route refuses with `ImageRefused::Route`, so no adapter ever has an image to drop, and
 a request with no user message refuses with `NoTurn`. An image isn't charged against the
 512 KiB bound: its whole input item (`Jpeg::item_len`: the wrapper and the base64 data URL) and
-the comma before it are charged against the whole body's 4 MiB ceiling [guess], so a turn with an
-image keeps exactly the text room it had. A `Jpeg` holds only bytes that start with a JPEG's SOI
+the comma before it are charged against the whole body's ceiling, the transport's 16 MiB, so a turn
+with images keeps exactly the text room it had. A turn's attached images (`Screen::Images`, up to
+`MAX_IMAGES`) go in their order, each after an `InputItem::ImageLabel` ("Image 2:") when there are
+several, since `llama.cpp` before August 2026 dropped the second of two same-sized images with nothing
+between them. A compile-time check on each route shows that the most and largest images fit beside the
+fullest text. ChatGPT's own limit isn't documented; `cargo xtask live image` asks it. A `Jpeg` holds only bytes that start with a JPEG's SOI
 marker, zeroes them when its last copy drops, and shows only its length in `Debug`. Its data
 URL is built in one zeroing string of exactly its length. Whether a model takes images is the catalog's own fact (accounts.md, "Model
 catalog").
@@ -524,9 +537,12 @@ the turn's. Known limits:
 - **Every round resends the image.** Each tool round is a new stateless request, so the image's
   input tokens are charged again every round against the plan's usage, bounded by the round cap,
   and the body is uploaded again. At the 2 MiB image cap that's about 2.8 MB a round under the
-  10 s send deadline [arithmetic, not measured].
-- **The developer line isn't counted in the 512 KiB bound.** A request built within about 60 bytes
-  of it is refused at send, which fails the run rather than sending more.
+  10 s send deadline, and 14 MB for five under about 45 s [arithmetic, not measured]. The deadline
+  comes from the body's size (`ModelTuning::send_time`): 10 s covers the fullest text and one largest
+  image, and what's over that adds 9 s for each largest image's worth. Stop ends an upload at any
+  point.
+- **The line about a screen or one image isn't counted in the 512 KiB bound.** A request built within
+  its few hundred bytes of the bound is refused at send, which fails the run rather than sending more.
 - **A held run has no Retry.** The shell retries a failed run by resending its text as a new
   typed turn, which the brain can't tell from a fresh one, so it offers Retry only for typed runs.
   A Retry for a held run would have to name the run it retries and fail with `ScreenUnavailable`
@@ -559,7 +575,7 @@ round on the account.
 message of its own whose content is one `input_image` with a `data:image/jpeg;base64,` URL and
 `detail: "high"`. The image item is built by hand, with the URL moved in rather than copied, and
 the input list is moved into the body. The serialised body less its image items is checked
-against the 512 KiB bound again, and the whole body against the 4 MiB ceiling, both counted
+against the 512 KiB bound again, and the whole body against the 16 MiB ceiling, both counted
 without building a copy; a stored native item that isn't JSON builds nothing. `ResponsesBody`
 sizes the body first and serialises it into one zeroing buffer of that size. The engine then
 zeroes each image URL in the JSON value and drops it before anything is sent. A text-only body
@@ -816,19 +832,52 @@ along, for the shell to call `fitting` with. Settings › Models shows them
   model has run on a smaller one.
 - **The unified sizes** are guesses. No tier has run on a Mac.
 - **A server's model is one of the three by its exact name** (`LocalTier::named`), in any case: the
-  measured file's, its Hugging Face name, or a tag Ollama lists the same quantization under
-  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. The file
-  itself isn't compared. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
+  measured file's, its Hugging Face name, an explicit tag below or a short name
+  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. A tier
+  doesn't check the file. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
 - **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
   some. With several cards the largest counts, never their sum. Memory that can't be read offers
   Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
   memory as `hw.memsize`. An Intel Mac's isn't read.
 
+### Downloads through Ollama
+
+`catalog::pull` only talks to `127.0.0.1:11434`. It needs both lists described below, the exact
+`Ollama is running` greeting at `/` and a release at `/api/version`. These identify an API, not
+a program. With an empty library [0.40.13](https://github.com/ollama/ollama/blob/v0.40.13/openai/openai.go#L509)
+can return `{"object":"list","data":null}`. Accept that for discovery only with an empty
+`/api/tags` list. The minimum for downloads, 0.40.13, is the higher of the two published `requires`
+values, not a tested minimum. The [pull API](https://docs.ollama.com/api/pull) takes a name, not
+a manifest digest. Only these two names can be requested:
+
+| Tag | Requires | Config and layers (bytes) | Manifest SHA-256 |
+|---|---|---:|---|
+| `lfm3-vl:2b-q4_K_M` | 0.40.13 | 1,478,634,721 | `00ca45bf65a5c626104a906ec9b5f4cd2f576387dbcdefdb150e88d0b3bd7b2e` |
+| `gemma4:12b-it-q4_K_M` | 0.30.9 | 8,021,618,941 | `6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b` |
+
+The sizes and digests come from registry metadata. A changed or unknown digest says untried;
+it never prevents a local pick. The ordinary remote check and `:local` rule still apply.
+On a press, the brain checks fit, identity and absence again before `POST /api/pull` with
+`stream: true`. It never contacts the registry itself. Each NDJSON line has the catalog byte
+bound. Unlike a Chat response, the progress stream has no total byte cap: Ollama reports on a
+timer, even during a slow transfer. For each layer count only increases in `completed`; the
+denominator is the catalog size.
+Coalesce updates, require final `success` and clean HTTP completion, then ask for the list again.
+Tests use a synthetic stream, not a recording.
+
+Closing Settings leaves the job in the brain. Cancel, loss of the connection, shutdown, an idle
+read or the whole-job deadline ends the request. The idle limit stops applying when Ollama
+begins verifying the file, which can take minutes without progress. Ollama owns partial files and
+other clients may share a transfer. Retry starts the same checks again. Error wording is best
+effort; neither server errors nor paths are sent to the shell.
+
 ### Which local models draw
 
 A local model is offered drawing only once it has passed the drawing test, because one that hasn't can
 leave out what it was asked for, or change a picture nobody asked it to. `DRAWS` in
-`crates/protocol/src/local_tier.rs` lists the ones that passed. Today that's `gemma4:12b` alone.
+`crates/protocol/src/local_tier.rs` lists `gemma4:12b` and `gemma4:12b-it-q4_K_M`. The explicit
+tag's whole manifest matches the scored Windows GGUF below. The short name is kept for existing
+setups; on Apple silicon it can instead select an untested MLX file (`c7597fc90b86…`).
 
 - **The name is matched exactly**, letter case included, against the id the server lists. Another tag
   or file of the same model isn't on the list, even one the table above counts as the same tier.
@@ -1016,6 +1065,10 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
   the request would carry.
 - A turn that had a screen, or a reason for none, keeps 192 bytes free (`SCREEN_LINE`) for the line
   that says why no picture is there, which is added once the request is filled.
+- Each picture a run carries keeps 768 tokens (`PICTURE_TOKENS`, what Ollama takes one to use [guess]) out
+  of the request. One picture only pushes out older turns: a message that doesn't fit beside it is built as if
+  it had none, so the longest can still overflow the server's context. Two or more must fit, and take the
+  drawing tool once it's over half of what they leave.
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
@@ -1231,7 +1284,8 @@ sequenceDiagram
   `/api/tags` for the address in Settings, saved or not, both within one 5 s deadline
   (`catalog::offers`). It saves nothing and leaves the saved server and its check alone. It's refused
   as `LocalOff` while `LOCAL_CHAT` is off. A newer request closes the one before it, and only the last
-  is answered, in `ControlToShell::LocalModels`, to the connection that asked.
+  is answered to the connection that asked. At Ollama's default address the same deadline includes
+  the extra identity checks above. A match gets `OllamaReply::List`, otherwise `ControlToShell::LocalModels`.
   - Each row has the server's exact id, the name to show for it, whether the list says it reads text
     alone, whether it runs on Ollama's servers, and which suggested model it is
     ([The local tiers](#the-local-tiers)). An id or a name prints only its length.
@@ -1240,8 +1294,8 @@ sequenceDiagram
     that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
     no model. This is what was true when it was read, and each run still asks again.
   - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
-    some are left out, `more` says so and the saved model comes first, then the suggested ones from the
-    strongest down.
+    some are left out, `more` says so and the saved model comes first, then the two download names
+    at Ollama's default address, then the suggested ones from the strongest down.
 - **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
   nothing. The coordinator, once it has accepted that build, has the runtime ask
   (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past

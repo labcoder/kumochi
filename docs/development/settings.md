@@ -6,6 +6,8 @@ touches an install).
 The shell shows them and asks for changes; it never reads the file.
 
 The optional `[voice] microphone` is the profile's last confirmed capture-endpoint ID.
+Each start opens it while it is connected
+([microphone.md](microphone.md#which-microphone-a-start-opens)).
 An absent key follows the system default; removing the override leaves other Voice
 preferences intact. Endpoint inventory, permission state and playback are not saved.
 
@@ -92,6 +94,9 @@ instructions: the key is removed, and requests carry nothing. `SetHelpInstructio
 tag 23, and its optional text follows `warn_on_working_quit` in `SettingsView`. An older brain
 ends the connection on the unknown tag rather than misreading it, and the matched-build
 handshake already refuses a mixed pair.
+
+NativeShell checks `Settings::help_error` to distinguish invalid or unsent instructions from a
+brain refusal. Only an unsent draft is retried when current settings arrive.
 
 The brain reads it with the names when a run starts, and `context::build` appends it to the
 instructions of every conversation request, as the person's own block, framed under the app's
@@ -223,12 +228,16 @@ Hiding or removing the exact active reply's thread ends its control side, but th
 waits for the reply's data end and any speaking quiet receipt before allowing a change.
 When successful Spoken Replies setup supplies the default (On for an unset preference),
 a queued pair opened Off gets the tagged `SpokenRepliesDefaulted` snapshot instead of an
-ordinary Settings change. On that snapshot, which arrives as the user's Install finishes,
-the shell saves On again through the link switch the **Speak answers aloud** row uses,
-skipping only the row's already-on check. An idle pair takes it, and its answer reconnects
+ordinary Settings change. The shell waits until no voice setup is pending, verifying,
+downloading or loading. An Install answer precedes the first voice report, so only a voice
+report can end that wait. Failure and cancellation count as finished too. Until then the
+Voice tab gives no restart advice. Off or a disconnect clears the deferred default.
+On a link that can reconnect, the shell then offers On once through the link switch the
+**Speak answers aloud** checkbox uses, skipping its already-on check. An idle pair takes it, and its answer reconnects
 the pair in the saved mode, so the next reply speaks without a restart. A busy pair refuses it
 without an error and nothing retries: it speaks no new replies until its next ordinary
-connection, while the setting shows what was saved and the Voice section asks for a restart. An
+connection, while the setting shows what was saved and the Voice tab asks for a restart.
+A capped link skips the offer and keeps that advice rather than replacing its budget. An
 accepted save closes turn and hold admission until its answer, as any Talk-back save does.
 That snapshot doesn't answer any queued preference write. An explicit Off still saves normally
 and clears the difference without re-registering.
@@ -375,6 +384,8 @@ sending SignOut. Leaving SignedIn or disconnecting closes the confirmation.
 | `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
+| `auto_update` | boolean | `true`; anything else there, or a file that can't be read, counts as `false` ([updates](updates.md#the-check)) |
+| `[update] serial`, `checked`, `newer` | written by the brain: the highest serial of an update answer this profile accepted, when one was last read in Unix seconds, and the version the last answer offered this computer, if any | absent |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
@@ -598,9 +609,12 @@ host can use OS reachability; it never probes a remote endpoint for this section
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
 present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
-Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+Windows x64 with `kumochi-brain/windows-speech`, and on an arm64 Mac with macOS 14 or later in a
+debug Dev build or Release's bundle, with the signed speech libraries. Windows builds without the engine also mark speech
+input unavailable instead of offering to install it. The language saves `SetSpokenLanguage`.
+While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
-language.
+language, or the English one while the saved language's voice isn't offered.
 
 **Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
 enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
@@ -608,7 +622,8 @@ only beside the voice of the saved language, so Install and Retry need that one 
 the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
 graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
-Kumo's voice names it.
+Kumo's voice names it. If setup reports `VoiceRuntimeMissing`, this row offers Microsoft's
+Visual C++ guide and **Retry setup**. Other voice rows have no such prerequisite check.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -617,13 +632,15 @@ handles it with `ms-settings:privacy-microphone`, the Mac with System Settings' 
 (`privacy::open_microphone` in shell-core), each after reading access afresh. Both hosts fill the
 row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting access read and the
 device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
-and a list that fails is unknown, never absent. A permission never asked for (the Mac's
-undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet; only
+and a list that fails is unknown, never absent. On both systems the row leaves out a device whose
+ID saving would refuse or change, and one it can't read; if that leaves none, it's unknown. A permission never asked for (the Mac's
+undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet and that
+Settings → Privacy allows it; only
 a failed check says access couldn't be checked. On the Mac, a permission macOS can't read (before
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
-Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
+Welcome's Check microphone needs a listed microphone, a system whose capture runs
+(`MicOwner::CAPTURES`) and, on the Mac, access already allowed. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
@@ -638,15 +655,26 @@ NativeShell's `settings_view/local.rs` draws `Settings::local_section()` and sen
 ```mermaid
 stateDiagram-v2
     [*] --> Address: none saved
-    Address --> Looking: Find, a loopback address
+    Address --> Looking: first visit or Find
     Looking --> Address: nothing answered, with the reason
     Looking --> Picking: the list arrived
-    Picking --> Saved: Pick
+    Picking --> Downloading: Download on a confirmed Ollama
+    Downloading --> Looking: Finished
+    Downloading --> Picking: Cancel or failure
+    Picking --> Saved: Pick or Use for Chat
     Saved --> Saved: Pick, Pictures, Check
     Saved --> Address: Remove
 ```
 
-- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **Finding saves nothing.** On the first visible visit with no server or edit, `Discover` fills
+  in Ollama's address and sends `ListLocalModels` once. No scan or poll. `Find` still accepts any
+  loopback address. Only `Pick` and **Use for Chat** choose a server.
+- **One download at a time.** The section offers only [missing files that fit](engines.md#downloads-through-ollama).
+  On older Ollama versions the update note is about downloads; listed models keep their usual Chat status.
+  While a job runs, the address and model can't change. Closing the page doesn't cancel it.
+  A fresh list after success makes the model selectable. With no Chat choice or other catalog,
+  **Use for Chat** saves that exact model with screenshots off. The ordinary implied default applies.
+  After that default is ready, a later server check doesn't bring back the first-use button.
 - **A list counts only for the address it was read at.** One that arrives after the user typed another
   address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
   it sends that list, and from then on never sends an older one. So a list that arrives while a
@@ -751,7 +779,8 @@ needs `filing_requests_count >= listing_requests_count + 4` and `listing_s <= fi
 `[tuning.model]` rides on `ModelClient` (`with_tuning`), so the ChatGPT engine and each Anthropic
 Messages post use it; image and marks checks and API-key checks keep the built-in waits.
 `send_s` can only shorten the existing upload timeout so it stays below the coordinator's
-shortest send-grant deadline. A group with `content_idle_s` below `idle_s` takes its defaults.
+shortest send-grant deadline. `send_image_s` can only shorten what a further image's worth of body adds,
+since the coordinator adds the built-in 9 s for each. A group with `content_idle_s` below `idle_s` takes its defaults.
 `[tuning.runs]` supplies the coordinator and Claude Code lane: the round and call counts only
 lower the compile-time ceilings `MAX_ROUNDS` and
 `MAX_CALLS` (the engine's attempt budget is sized from `MAX_ROUNDS`), and `wall_clock_s` and
@@ -774,6 +803,8 @@ history reads and older reference excerpts; recall replay still checks saved sel
 the fixed record and request limits. `summary_input_bytes` limits the background compaction
 input estimate (JSON-escaped strings plus fixed overhead), not inline rewriting or exact
 provider request bytes. See [tuning](../user/tuning.md) for the examples the docs test checks.
+
+`[tuning.update]` is read when the brain starts and times the [update check](updates.md#the-check).
 
 `[tuning.hold]` supplies the same startup and drain values to the brain and shell-core.
 Missing, mistyped and negative entries use the key's default; nonnegative out-of-range

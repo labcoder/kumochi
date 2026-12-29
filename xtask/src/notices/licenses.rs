@@ -115,11 +115,33 @@ impl Policy {
                     || matches!(
                         (name, req.to_string().as_str()),
                         ("parakeet", "CC-BY-4.0")
-                            | ("voice-native-runtime", "MPL-2.0")
-                            | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
+                            | (
+                                "voice-native-runtime",
+                                "LicenseRef-utf8proc-Unicode-1991-2007"
+                                    | "LicenseRef-MurmurHash3-Public-Domain"
+                                    | "LicenseRef-RE2-Lucent"
+                                    | "CC-BY-3.0"
+                                    | "HPND"
+                                    | "Unlicense"
+                                    | "CC-BY-SA-3.0"
+                                    | "CC-BY-SA-4.0"
+                            )
+                            | (
+                                "voice-native-runtime" | "voice-native-runtime-mac",
+                                "MPL-2.0"
+                            )
+                            | (
+                                "voice-native-runtime"
+                                    | "voice-native-runtime-mac"
+                                    | "llama-cpp-vulkan",
+                                "BSL-1.0"
+                            )
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
                             | ("supertonic", "LicenseRef-BigScience-Open-RAIL-M")
-                            | ("llama-cpp-vulkan", "Apache-2.0 WITH LLVM-exception")
+                            | (
+                                "voice-native-runtime" | "llama-cpp-vulkan",
+                                "Apache-2.0 WITH LLVM-exception"
+                            )
                             | ("nsis", "bzip2-1.0.6")
                     )
             }),
@@ -555,11 +577,12 @@ mod tests {
             assert!(choose("other", expression).is_err(), "{expression:?}");
         }
         assert!(policy.asset("parakeet", "CC-BY-4.0").is_ok());
-        assert!(
-            policy
-                .asset("voice-native-runtime", "MIT AND BSL-1.0 AND MPL-2.0")
-                .is_ok()
-        );
+        for runtime in ["voice-native-runtime", "voice-native-runtime-mac"] {
+            assert!(
+                policy.asset(runtime, "MIT AND BSL-1.0 AND MPL-2.0").is_ok(),
+                "{runtime}"
+            );
+        }
         for (name, expression) in [
             ("parakeet", "BSL-1.0"),
             ("unapproved-model", "CC-BY-4.0"),

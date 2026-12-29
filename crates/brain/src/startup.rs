@@ -6,7 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, SHELL_UPDATE_NOW, STORE_FILE,
+    UNINSTALL_DONE, UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -18,7 +19,7 @@ use crate::connections::authority::{Authority, BoundOpen};
 use crate::connections::model::budget::{Budget, HostedBudgets};
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
-use crate::erase;
+use crate::erase::{self, uninstall::Scope};
 use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
@@ -115,7 +116,7 @@ pub(super) async fn run_admitted(
             };
             Some(complete)
         }
-        Err(_) => return Err(BrainError::EraseOwed),
+        Err(_) => return Err(gate_refusal(profile.data_dir())),
     };
     if !start_logging() {
         return Err(BrainError::Logging);
@@ -133,6 +134,8 @@ pub(super) async fn run_admitted(
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
     let erased = brain.erase_ended();
+    // Restart to update counts only when its Quit came, and never beside an erase.
+    let update = brain.restarts_to_update() && matches!(ended, Ok(Some(_))) && erased.is_none();
     let settlement = Box::pin(lifecycle.settle(&ended, Job::shut_down, credential::delete)).await;
     if SCOPED_GATE {
         scoped_exit(ended, settlement, erased)?;
@@ -140,10 +143,21 @@ pub(super) async fn run_admitted(
     }
     detached_exit(ended, settlement)?;
     let shell = lifecycle.pipes.served().cloned();
+    let args: &[&str] = if update { &[SHELL_UPDATE_NOW] } else { &[] };
     Ok(
-        (erased.is_some() && Box::pin(lifecycle.restarts(settlement, shell)).await)
-            .then_some(Restart(identity.shell_image)),
+        ((erased.is_some() || update) && Box::pin(lifecycle.restarts(settlement, shell)).await)
+            .then_some(Restart(identity.shell_image, args)),
     )
+}
+
+/// Why the start gate couldn't read the markers in `local`. A folder chain that refuses is named
+/// apart, because the shell can say which folder it is; any other failure is the markers' own.
+fn gate_refusal(local: &Path) -> BrainError {
+    // The gate's own walk doesn't say which part refused, so the chain is asked once more.
+    match platform::hold_chain(local) {
+        Ok(_) | Err(platform::Untrusted::Missing) => BrainError::EraseOwed,
+        Err(_) => BrainError::FolderUntrusted,
+    }
 }
 
 /// What each lifecycle stage was seen to do after serving.
@@ -344,8 +358,8 @@ impl Lifecycle {
         })
     }
 
-    /// The restart barrier after an erase that may be recorded (design v4, amendment 3): the shell
-    /// that asked for it has ended, every stage settled and the capability went, then the pipes
+    /// The restart barrier after an erase that may be recorded (design v4, amendment 3), and after
+    /// Restart to update's Quit: the shell that asked for it has ended, every stage settled and the capability went, then the pipes
     /// and the profile lock let go. True only when all of it is shown, so a fresh shell can start;
     /// otherwise nothing starts, and the next launch runs the erase.
     async fn restarts(
@@ -549,7 +563,7 @@ enum Checkpoint {
 }
 
 /// Each erase attempt maintenance runs, off the runtime, with Try again's models choice.
-fn attempts(
+pub(crate) fn attempts(
     profile: &Arc<SessionLock>,
     erase_profile: impl Fn(
         &Arc<SessionLock>,
@@ -567,11 +581,14 @@ fn attempts(
         let erase_profile = erase_profile.clone();
         let finalization = Arc::clone(&finalization);
         tokio::task::spawn_blocking(move || {
-            if lock.custody().is_some_and(|custody| !custody.intact()) {
+            let Ok(lock) = lock.for_erase() else {
                 let mut remaining = Remaining::default();
                 remaining.add(Category::Other);
+                if models == erase::Models::Remove {
+                    remaining.add(Category::Models);
+                }
                 return EraseState::Incomplete { remaining };
-            }
+            };
             let mut finalization = finalization
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -622,6 +639,121 @@ fn erase_profile(
             Err(remaining)
         }
     }
+}
+
+/// Uninstalls the profile at its own place: the exit code for how that ended, or none when what the
+/// profile holds isn't known.
+pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
+    use erase::uninstall::{Stopped, run};
+
+    if SCOPED_GATE {
+        return None;
+    }
+    // Every folder is settled before the lock's file is made in one of them.
+    let store = store::default_path().ok()?;
+    let profile = uninstall_profile(
+        store.parent()?,
+        scope,
+        native_workers::claude_base()?,
+        platform::account_config_dir(),
+    )?;
+    let ran = super::profile_lock(&store.with_file_name(SESSION_LOCK))
+        .map_err(|error| match error {
+            BrainError::ProfileBusy => Stopped::Open,
+            _ => Stopped::Unknown,
+        })
+        .and_then(|lock| {
+            run(
+                &lock,
+                &profile,
+                scope,
+                || {
+                    let store = platform::credential::admitted_store()?;
+                    Ok((store, platform::credential::admitted_stage()))
+                },
+                CREDENTIAL_SERVICE,
+                || erase::forget_containers(platform::Container::delete),
+            )
+        });
+    uninstall_code(ran)
+}
+
+/// Starts the installer for the newer version the profile holds, as the shell's first act at a
+/// start or after Restart to update: true once it runs, and the shell then ends so both
+/// programs can be replaced. Nothing is installed in a copy that doesn't update itself, or
+/// while a brain has the profile.
+pub(crate) fn install_update(asked: kumochi_protocol::update::Install) -> bool {
+    if SCOPED_GATE || crate::update::Source::compiled().is_none() {
+        return false;
+    }
+    // First, before anything is decided: the Mac's brain notes which app it would replace.
+    let run = platform::installer();
+    // The profile's lock is custody's where a brain serves only its parent, as on the Mac, and
+    // the lock file beside the store elsewhere. The Mac's brain installs by itself, so its log
+    // opens too, for the step a refused install stopped at: not while an erase is owed, when
+    // nothing is installed and nothing may be written into what is to be deleted.
+    let (profile, _log) =
+        if platform::admits_parent_bound(kumochi_protocol::constants::ProductIdentity::ACTIVE) {
+            let Ok(custody) = custody::SessionCustody::bootstrap(StartMode::Normal) else {
+                return false;
+            };
+            let free = |lock: &&platform::InstanceLock| matches!(erase::owed_held(lock), Ok(None));
+            let log = custody.lock().filter(free);
+            let log = log.map(|lock| platform::brain_log(lock, None));
+            let log = log.and_then(Result::ok).and_then(|start| start().ok());
+            (custody.lend(), log)
+        } else {
+            let lock = store::default_path().map(|store| store.with_file_name(SESSION_LOCK));
+            (
+                lock.ok().and_then(|lock| super::profile_lock(&lock).ok()),
+                None,
+            )
+        };
+    let Some(profile) = profile else {
+        return false;
+    };
+    // Only `[update]` and the switch are read, so the thread the settings view names is none.
+    let config = Config::load(platform::config_dir(), ThreadId(0));
+    crate::update::install(&config, &profile, asked, run)
+}
+
+/// The folders an uninstall of `local` may touch. Only deleting the rest needs the settings folder,
+/// so only that is refused without this account's own.
+fn uninstall_profile(
+    local: &Path,
+    scope: Scope,
+    claude: PathBuf,
+    settings: Option<PathBuf>,
+) -> Option<erase::Profile> {
+    let settings = match scope {
+        Scope::Connections => erase::Settings::Local,
+        Scope::Everything => erase::Settings::of(settings?, local),
+    };
+    let profile = erase::Profile { settings, claude };
+    profile.fits(local).then_some(profile)
+}
+
+fn uninstall_code(ran: Result<erase::uninstall::Left, erase::uninstall::Stopped>) -> Option<i32> {
+    use erase::uninstall::Stopped;
+
+    let left = match ran {
+        Ok(left) => left,
+        Err(Stopped::Open) => return Some(UNINSTALL_OPEN),
+        Err(Stopped::Unknown) => return None,
+    };
+    let mut code = UNINSTALL_DONE;
+    for (nth, category) in Category::ALL.into_iter().enumerate() {
+        if left.remaining.contains(category) {
+            code |= 1 << nth;
+        }
+    }
+    if left.others > 0 {
+        code |= UNINSTALL_OTHERS;
+    }
+    if left.owed {
+        code |= UNINSTALL_OWED;
+    }
+    Some(code)
 }
 
 /// The folders an erase of `local` empties besides it, the one check a live request and a

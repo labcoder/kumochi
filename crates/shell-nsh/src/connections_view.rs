@@ -303,9 +303,10 @@ fn actions(
             let label = move || catalog().get(shown.with(Action::label));
             let off = move || kind == ActionKind::Check && !checks.get();
             let name = move || {
-                let name = format!("{}, {}", catalog().get(provider.title()), label());
+                let strings = catalog();
+                let name = strings.row_action(&strings.get(provider.title()), &label());
                 if off() {
-                    catalog().with_model(Text::LocalUnavailable, &name)
+                    strings.with_model(Text::LocalUnavailable, &name)
                 } else {
                     name
                 }

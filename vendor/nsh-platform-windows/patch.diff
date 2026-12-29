@@ -15446,15 +15446,27 @@ index 5303d08..5b56ae3 100644
                      };
                      min = (min.0.min(x), min.1.min(y));
 diff --git a/src/window.rs b/src/window.rs
-index 92c5669..cf7a414 100644
+index 92c5669..1b52bb3 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs; which window is active (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs; which window is active; wake-only UI dispatch (docs/development/shell-nsh.md).
  //! The Win32 side of a surface: its window, the window procedure, wake-ups
  //! from other threads and the frame ticker.
  //!
-@@ -48,9 +49,9 @@ use windows::{
+@@ -19,9 +20,10 @@
+ 
+ use std::{
+     cell::{Cell, RefCell},
++    collections::{HashMap, VecDeque},
+     rc::{Rc, Weak},
+     sync::{
+-        Arc,
++        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+         atomic::{AtomicBool, Ordering},
+     },
+ };
+@@ -48,9 +50,9 @@ use windows::{
              HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
              Input::{
                  KeyboardAndMouse::{
@@ -15467,7 +15479,17 @@ index 92c5669..cf7a414 100644
                  },
                  Pointer::{GetPointerInfo, POINTER_INFO},
              },
-@@ -108,6 +109,9 @@ pub(crate) const WM_NSH_SYSKEYDOWN: u32 = WM_APP + 13;
+@@ -71,7 +73,8 @@ use crate::{
+ pub(crate) const WM_NSH_WAKE: u32 = WM_APP + 1;
+ /// A frame of the ticker ([`Surface::tick`]).
+ pub(crate) const WM_NSH_TICK: u32 = WM_APP + 2;
+-/// A closure from another thread ([`UiThread::invoke`]); `lparam` owns it.
++/// A closure from another thread waits in [`CALLS`] ([`UiThread::invoke`]).
++/// The message carries no payload.
+ const WM_NSH_CALL: u32 = WM_APP + 3;
+ /// A context menu to show ([`crate::chrome::show_popup`]).
+ pub(crate) const WM_NSH_MENU: u32 = WM_APP + 4;
+@@ -108,6 +111,9 @@ pub(crate) const WM_NSH_SYSKEYDOWN: u32 = WM_APP + 13;
  const WM_NSH_ROOT_PRESS: u32 = WM_APP + 14;
  /// The worker published this surface's shader device. No payload crosses the window.
  pub(crate) const WM_NSH_SHADER_READY: u32 = WM_APP + 15;
@@ -15477,7 +15499,7 @@ index 92c5669..cf7a414 100644
  
  /// How often the ticker asks for the compositor again while nothing
  /// composes ([`Ticker`]): frames resume within this once it does.
-@@ -182,6 +186,17 @@ pub(crate) fn instance() -> HINSTANCE {
+@@ -182,6 +188,17 @@ pub(crate) fn instance() -> HINSTANCE {
          .unwrap_or_default()
  }
  
@@ -15495,7 +15517,7 @@ index 92c5669..cf7a414 100644
  fn register_classes() {
      thread_local! {
          static DONE: Cell<bool> = const { Cell::new(false) };
-@@ -216,13 +231,12 @@ fn register_classes() {
+@@ -216,13 +233,12 @@ fn register_classes() {
          // sees the key down before the caller's `TranslateMessage` (a
          // thread hook needs no DLL), and the private message it leaves
          // carries the key to the window procedure untranslated.
@@ -15513,7 +15535,17 @@ index 92c5669..cf7a414 100644
          }
          if let Ok(hwnd) = CreateWindowExW(
              WINDOW_EX_STYLE(0),
-@@ -778,6 +792,21 @@ pub(crate) fn foreground() -> HWND {
+@@ -238,6 +254,9 @@ fn register_classes() {
+             Some(hinstance),
+             None,
+         ) {
++            // Closures left by an ended thread whose window had this handle.
++            let stale = calls().remove(&(hwnd.0 as isize));
++            drop(stale);
+             DISPATCHER.with(|d| d.set(hwnd.0 as isize));
+         }
+     }
+@@ -778,6 +797,21 @@ pub(crate) fn foreground() -> HWND {
          .unwrap_or_default()
  }
  
@@ -15535,7 +15567,7 @@ index 92c5669..cf7a414 100644
  /// Brings top-level `hwnd` to the foreground (a press in it, its
  /// `focus()`); in a background app it only becomes the window that would
  /// have the keyboard: the surface's fields act as in a focused window (as
-@@ -792,13 +821,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
+@@ -792,13 +826,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
      if old == Some(hwnd) {
          return;
      }
@@ -15552,7 +15584,77 @@ index 92c5669..cf7a414 100644
          match app_window_root(h) {
              Some(id) => crate::app_window::state_changed(&surface, id),
              None => crate::window_state::report_main(&surface),
-@@ -1134,9 +1163,10 @@ pub(crate) fn run_loop() -> i32 {
+@@ -1041,23 +1075,44 @@ impl UiThread {
+         if self.0 == 0 {
+             return;
+         }
+-        let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
+-        let raw = Box::into_raw(boxed);
+-        // SAFETY: the dispatcher takes ownership of `raw` when it gets the
+-        // message; if posting fails it is freed here.
+-        unsafe {
+-            if PostMessageW(
++        let mut calls = calls();
++        let queue = calls.entry(self.0).or_default();
++        queue.push_back(Box::new(f));
++        // Posting under the lock makes the last closure this one if the post fails.
++        // SAFETY: a plain post; it does not invoke the window procedure.
++        let result = unsafe {
++            PostMessageW(
+                 Some(HWND(self.0 as *mut _)),
+                 WM_NSH_CALL,
+                 WPARAM(0),
+-                LPARAM(raw as isize),
++                LPARAM(0),
+             )
+-            .is_err()
+-            {
+-                drop(Box::from_raw(raw));
+-            }
+-        }
++        };
++        let failed = if result.is_err() {
++            queue.pop_back()
++        } else {
++            None
++        };
++        drop(calls);
++        drop(failed);
++    }
++}
++
++type Call = Box<dyn FnOnce() + Send>;
++
++static CALLS: LazyLock<Mutex<HashMap<isize, VecDeque<Call>>>> = LazyLock::new(Default::default);
++
++fn calls() -> MutexGuard<'static, HashMap<isize, VecDeque<Call>>> {
++    CALLS.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++fn take_call(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Call> {
++    if wparam.0 != 0 || lparam.0 != 0 {
++        return None;
+     }
++    calls()
++        .get_mut(&(hwnd.0 as isize))
++        .and_then(VecDeque::pop_front)
+ }
+ 
+ unsafe extern "system" fn dispatch_proc(
+@@ -1067,9 +1122,9 @@ unsafe extern "system" fn dispatch_proc(
+     lparam: LPARAM,
+ ) -> LRESULT {
+     if msg == WM_NSH_CALL {
+-        // SAFETY: `UiThread::invoke` posted a leaked box of this type.
+-        let f = unsafe { Box::from_raw(lparam.0 as *mut Box<dyn FnOnce() + Send>) };
+-        f();
++        if let Some(call) = take_call(hwnd, wparam, lparam) {
++            call();
++        }
+         return LRESULT(0);
+     }
+     // SAFETY: default handling.
+@@ -1134,9 +1189,10 @@ pub(crate) fn run_loop() -> i32 {
      // SAFETY: the standard message loop.
      unsafe {
          while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -15564,7 +15666,7 @@ index 92c5669..cf7a414 100644
              let _ = TranslateMessage(&msg);
              DispatchMessageW(&msg);
          }
-@@ -1300,15 +1330,17 @@ unsafe extern "system" fn root_proc(
+@@ -1300,15 +1356,17 @@ unsafe extern "system" fn root_proc(
  }
  
  /// The thread's `WH_GETMESSAGE` hook: sees each message just before the
@@ -15585,7 +15687,7 @@ index 92c5669..cf7a414 100644
      }
      // SAFETY: the next hook, with the values this one got.
      unsafe { CallNextHookEx(None, code, wparam, lparam) }
-@@ -1350,6 +1382,20 @@ unsafe extern "system" fn window_proc(
+@@ -1350,6 +1408,20 @@ unsafe extern "system" fn window_proc(
          }
      }
      let surface = data.surface.upgrade();
@@ -15606,7 +15708,7 @@ index 92c5669..cf7a414 100644
      // A window of the app's own hides or goes: in a background app the
      // main window gets the keyboard if this one would have had it.
      if data.window.is_some()
-@@ -1466,6 +1512,51 @@ fn handle(
+@@ -1466,6 +1538,51 @@ fn handle(
      if surface.testing() && users_pointer(msg) {
          return None;
      }
@@ -15658,7 +15760,7 @@ index 92c5669..cf7a414 100644
      // A captured key down, as the thread's hook left it: its characters
      // were never made. Report it and run the key logic as for any other
      // key down; with no characters to swallow, nothing of the queue is
-@@ -1473,12 +1564,10 @@ fn handle(
+@@ -1473,12 +1590,10 @@ fn handle(
      if matches!(msg, WM_NSH_KEYDOWN | WM_NSH_SYSKEYDOWN) {
          // A window of the app's own handles its input in its own root, as
          // the key arm below does.
@@ -15673,7 +15775,7 @@ index 92c5669..cf7a414 100644
              return Some(LRESULT(0));
          }
          // The capture rule went away between the hook and this dispatch (a
-@@ -1553,9 +1642,9 @@ fn handle(
+@@ -1553,9 +1668,9 @@ fn handle(
      let _root = match data.window {
          Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
              Some(result) => return result,
@@ -15685,7 +15787,7 @@ index 92c5669..cf7a414 100644
      };
      let scale = match data.window {
          Some(_) => dpi(hwnd) as f32 / 96.0,
-@@ -1584,12 +1673,7 @@ fn handle(
+@@ -1584,12 +1699,7 @@ fn handle(
      match msg {
          WM_NSH_WAKE => surface.drain(),
          WM_NSH_TICK => surface.tick(),
@@ -15699,7 +15801,7 @@ index 92c5669..cf7a414 100644
          crate::tray::WM_NSH_TRAY => {
              crate::tray::message(surface, hwnd, wparam, lparam);
              return Some(LRESULT(0));
-@@ -1825,7 +1909,8 @@ fn handle(
+@@ -1825,7 +1935,8 @@ fn handle(
          }
          WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
              let event = key_event(msg, wparam, lparam);
@@ -15709,7 +15811,7 @@ index 92c5669..cf7a414 100644
              if msg == WM_SYSKEYDOWN {
                  data.sys_char.set(handled);
              }
-@@ -1836,17 +1921,28 @@ fn handle(
+@@ -1836,17 +1947,28 @@ fn handle(
          }
          WM_SYSCHAR if data.sys_char.replace(false) => return Some(LRESULT(0)),
          WM_CHAR => {
@@ -15744,17 +15846,63 @@ index 92c5669..cf7a414 100644
              return Some(LRESULT(0));
          }
          WM_IME_SETCONTEXT
-@@ -3009,6 +3105,9 @@ pub(crate) fn keep<T: 'static>(value: T) {
+@@ -3009,6 +3131,55 @@ pub(crate) fn keep<T: 'static>(value: T) {
  #[cfg(test)]
  mod tests {
      use super::*;
 +    use crate::text_input::sensitive::tests::pump::{
 +        char_queued, drain_messages, next_message, post_key, pump_for, translate_and_dispatch,
 +    };
++
++    #[test]
++    fn dispatcher_posts_only_wakes_and_runs_waiting_work_once_in_order() {
++        use std::sync::Mutex;
++
++        let ui = UiThread::current();
++        let hwnd = HWND(ui.0 as *mut _);
++        assert!(!hwnd.is_invalid());
++        let seen = Arc::new(Mutex::new(Vec::new()));
++        let worker = Arc::clone(&seen);
++        std::thread::spawn(move || {
++            let first = Arc::clone(&worker);
++            ui.invoke(move || {
++                first.lock().unwrap().push(1);
++                ui.invoke(move || first.lock().unwrap().push(3));
++            });
++            ui.invoke(move || worker.lock().unwrap().push(2));
++        })
++        .join()
++        .unwrap();
++        assert!(seen.lock().unwrap().is_empty());
++        assert!(take_call(hwnd, WPARAM(1), LPARAM(0)).is_none());
++        assert!(take_call(hwnd, WPARAM(0), LPARAM(1)).is_none());
++
++        let next = || {
++            let mut msg = MSG::default();
++            // SAFETY: reads only this test thread's message-only dispatcher's wakes.
++            unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_NSH_CALL, WM_NSH_CALL, PM_REMOVE) }
++                .as_bool()
++                .then_some(msg)
++        };
++        let mut only_wakes = true;
++        for expected in 1..=3 {
++            let msg = next().expect("a wake posted by invoke");
++            only_wakes &= msg.wParam.0 == 0 && msg.lParam.0 == 0;
++            // SAFETY: this unchanged message was posted by invoke to this test's dispatcher.
++            unsafe { DispatchMessageW(&msg) };
++            assert_eq!(*seen.lock().unwrap(), (1..=expected).collect::<Vec<_>>());
++        }
++        assert!(next().is_none());
++        assert!(take_call(hwnd, WPARAM(0), LPARAM(0)).is_none());
++        assert!(
++            only_wakes,
++            "the dispatcher must not put work in a wake message"
++        );
++    }
  
      fn apply(surface: &Rc<Surface>, items: &[nsh_core::MountItem]) {
          for item in items {
-@@ -3151,166 +3250,6 @@ mod tests {
+@@ -3151,166 +3322,6 @@ mod tests {
          }
      }
  
@@ -15967,7 +16115,7 @@ index f51d4f2..597029e 100644
          || state.style.blend_mode != BlendMode::Normal
          || has_backdrop_filter(&state)
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b6821..998276d 100644
+index 59b6821..081fd91 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
@@ -16011,7 +16159,7 @@ index 59b6821..998276d 100644
          },
      },
      core::{HRESULT, HSTRING, PCWSTR, w},
-@@ -41,8 +43,104 @@ use windows::{
+@@ -41,8 +43,114 @@ use windows::{
  
  use crate::surface::Surface;
  
@@ -16040,7 +16188,7 @@ index 59b6821..998276d 100644
 +            let Some(running) = ticket.start(&backend, || {}) else {
 +                return;
 +            };
-+            let picked = with_com(|| pick_path(&owner, &ticket));
++            let picked = with_com(|| pick_owned_paths(&owner, &ticket));
 +            if let Err(code) = &picked {
 +                log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
 +            }
@@ -16076,18 +16224,24 @@ index 59b6821..998276d 100644
 +    }
 +}
 +
-+/// The file picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
++/// The files picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
 +/// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
 +/// the system's recent files (Modified for Kumochi).
-+fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option<PathBuf>> {
++fn pick_owned_paths(
++    owner: &Owner,
++    ticket: &PickTicket,
++) -> windows::core::Result<Option<Vec<PathBuf>>> {
 +    let request = ticket.dialog();
 +    // SAFETY: COM calls on a dialog this thread owns until it returns.
 +    unsafe {
 +        let dialog: IFileOpenDialog =
 +            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-+        dialog.SetOptions(
-+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
-+        )?;
++        let mut options =
++            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
++        if request.multiple {
++            options |= FOS_ALLOWMULTISELECT;
++        }
++        dialog.SetOptions(options)?;
 +        configure(
 +            &dialog,
 +            request.title.as_deref(),
@@ -16101,10 +16255,14 @@ index 59b6821..998276d 100644
 +        if !show(&dialog, owner)? {
 +            return Ok(None);
 +        }
-+        // A name that isn't text is a failed choice, not a cancelled one.
-+        item_path(&dialog.GetResult()?)?
-+            .map(Some)
-+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
++        let items = dialog.GetResults()?;
++        let mut paths = Vec::new();
++        for i in 0..items.GetCount()? {
++            // A name that isn't text is a failed choice, not a cancelled one or one file fewer.
++            let path = item_path(&items.GetItemAt(i)?)?;
++            paths.push(path.ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?);
++        }
++        Ok(Some(paths))
 +    }
 +}
 +
@@ -16116,7 +16274,7 @@ index 59b6821..998276d 100644
      let mut control = None;
      surface.control(|c| control = Some(c.clone()));
      let Some(control) = control else { return };
-@@ -53,25 +151,44 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+@@ -53,25 +161,44 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
      let spawned = std::thread::Builder::new()
          .name("nsh-paths".into())
          .spawn(move || {
@@ -16172,7 +16330,7 @@ index 59b6821..998276d 100644
  }
  
  fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
-@@ -83,8 +200,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -83,8 +210,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
          FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
          FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
          FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
@@ -16183,7 +16341,7 @@ index 59b6821..998276d 100644
              return EventPayload::file_failed(id, "not supported");
          }
      };
-@@ -95,7 +212,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -95,7 +222,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
                  request,
                  FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
              ) {
@@ -16192,7 +16350,7 @@ index 59b6821..998276d 100644
              }
              EventPayload::file_failed(id, e.message())
          }
-@@ -200,9 +317,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
+@@ -200,9 +327,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
          .name("nsh-picker".into())
          .spawn(move || {
              let paths = with_com(|| pick_paths(HWND(owner as *mut _), &request.dialog()))
@@ -16204,7 +16362,7 @@ index 59b6821..998276d 100644
                      Vec::new()
                  });
              let files = read_picked_files(&paths, &request);
-@@ -334,3 +450,74 @@ fn trash(path: &Path) -> windows::core::Result<()> {
+@@ -334,3 +460,74 @@ fn trash(path: &Path) -> windows::core::Result<()> {
      }
      Ok(())
  }

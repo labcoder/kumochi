@@ -239,6 +239,7 @@ impl Connections {
     /// starts the automatic listing of the saved account's repositories.
     pub fn open(&mut self, surface: Surface, send: impl FnOnce(ControlToBrain) -> bool) {
         self.open = true;
+        self.resume_key_notice();
         if surface == Surface::Settings && !self.github_shown {
             self.github_shown = true;
             self.github.open_accounts_visit(self.session);
@@ -248,7 +249,7 @@ impl Connections {
 
     /// End the last host's visit and retire controls from the closed view.
     pub fn close(&mut self) {
-        self.retire_key();
+        self.retire_entry_check();
         self.open = false;
         self.origins = Default::default();
         self.github_hidden();
@@ -270,6 +271,9 @@ impl Connections {
         mut send: impl FnMut(ControlToBrain) -> bool,
     ) -> Option<KeyWriteJob> {
         match event {
+            LinkEvent::Connected(session) if self.session == Some(session.generation()) => {
+                self.admit_key_entry(session);
+            }
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
                     .receive(self.session, *generation, view.clone());
@@ -307,10 +311,11 @@ impl Connections {
                     self.invalidate(Provider::ClaudePlan);
                 }
                 self.seen(Provider::ClaudePlan, *generation, &mut send);
+                let previous = self.key.view();
                 if self.key.receive(view.anthropic, view.anthropic_revision) {
                     self.invalidate(Provider::ClaudeKey);
                 }
-                self.entry_snapshot(view.anthropic_revision, send);
+                self.entry_snapshot(view.anthropic_revision, previous, send);
             }
             LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
                 if let ControlToShell::AnthropicKeyCheck { request, outcome } = *reply {
@@ -485,7 +490,7 @@ impl Connections {
                 self.claude.pending().is_none()
                     && matches!(self.claude.view, Some(ClaudeCodeView::Ready { .. }))
             }
-            ConnectionKind::AnthropicKey => self.key.settled(),
+            ConnectionKind::AnthropicKey => !self.entry_saving() && self.key.settled(),
             ConnectionKind::LocalChat => true,
         }
     }
@@ -676,8 +681,19 @@ impl Connections {
                 };
                 if let Intent::RemoveKey(confirmation) = intent {
                     self.key.remove(confirmation, record);
-                } else if matches!(intent, Intent::RetryKeyRemoval) || self.entry_retry() {
+                } else if matches!(intent, Intent::RetryKeyRemoval)
+                    || self.entry.enabled && self.key.check_available()
+                {
                     self.key.check(record);
+                } else if self.entry.enabled {
+                    if let SavedKey::At(revision) = self.saved_key()
+                        && record(ConnectionOp::CheckAnthropicKey)
+                    {
+                        self.key.clear_offline();
+                        self.key.receive(KeyView::Checking, Some(revision));
+                    } else {
+                        self.entry.check_offline = true;
+                    }
                 } else {
                     self.key.check_connection(record);
                 }

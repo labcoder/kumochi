@@ -1,0 +1,36 @@
+name: Windows CPU speech kit
+description: Build from the reviewed sources or recheck the exact kit, including a native link.
+inputs:
+  fresh:
+    description: Build without reading or writing the shared kit cache
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: msvc
+      shell: cmd
+      run: |
+        call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+        if not defined VCToolsVersion exit /b 1
+        >>"%GITHUB_OUTPUT%" echo version=%VCToolsVersion%
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: inputs.fresh != 'true'
+      id: kit
+      with:
+        path: target/voice-engine/kit
+        key: speech-x64-v1-${{ steps.msvc.outputs.version }}-${{ hashFiles('xtask/src/voice_engine.rs', 'xtask/src/voice_engine/**', 'xtask/src/file_digest.rs', 'xtask/src/windows_imports.rs', '.github/actions/voice-engine/action.yml') }}
+    - name: Build or verify the speech libraries
+      shell: cmd
+      env:
+        HIT: ${{ steps.kit.outputs.cache-hit }}
+      run: |
+        if not "%HIT%"=="true" if exist "target\voice-engine\kit" exit /b 1
+        call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+        set "TASK=build"
+        if "%HIT%"=="true" set "TASK=verify"
+        cargo run --locked -p xtask -- voice-engine %TASK%
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: inputs.fresh != 'true' && github.ref == 'refs/heads/main' && steps.kit.outputs.cache-primary-key != '' && steps.kit.outputs.cache-hit != 'true'
+      with:
+        path: target/voice-engine/kit
+        key: ${{ steps.kit.outputs.cache-primary-key }}

@@ -38,7 +38,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use self::wire::Frame;
-#[cfg(any(windows, test, speech_leaf_fixture))]
+#[cfg(any(test, has_speech_worker))]
 pub(crate) use self::wire::write_message;
 pub(crate) use self::wire::{Assembly, Reassembly, Zeroed, read_request, write_sized};
 use crate::platform::{Container, Helper, Job};

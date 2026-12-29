@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::message::MicPcm;
-use kumochi_protocol::message::{GestureId, ShellTuning};
+use kumochi_protocol::message::{GestureId, MicrophoneId, ShellTuning};
 use zeroize::Zeroize;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -508,7 +508,10 @@ impl Generation {
             transition(&self.gate, self.gesture, RETIRED);
             return Err(error);
         }
-        Ok(Reserved(Some(self.clone())))
+        Ok(Reserved {
+            generation: Some(self.clone()),
+            microphone: None,
+        })
     }
 
     fn advance(&self, from: u64, to: u64) -> Result<(), MicError> {
@@ -665,11 +668,33 @@ impl Generation {
 /// A generation's claimed single start. Dropped unstarted, it retires the generation, since no
 /// worker ever ran.
 #[derive(Debug)]
-pub struct Reserved(Option<Generation>);
+pub struct Reserved {
+    generation: Option<Generation>,
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", test, feature = "test-support")),
+        expect(dead_code, reason = "only native capture opens a saved microphone")
+    )]
+    microphone: Option<MicrophoneId>,
+}
+
+impl Reserved {
+    /// Opens the `saved` microphone while it is connected; with none, or away from it, the start
+    /// opens the system default.
+    #[must_use]
+    pub fn on(mut self, saved: Option<MicrophoneId>) -> Self {
+        self.microphone = saved;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn microphone_for_tests(&self) -> Option<&MicrophoneId> {
+        self.microphone.as_ref()
+    }
+}
 
 impl Drop for Reserved {
     fn drop(&mut self) {
-        if let Some(generation) = self.0.take() {
+        if let Some(generation) = self.generation.take() {
             generation.cancel();
             transition(&generation.gate, generation.gesture, RETIRED);
         }
@@ -774,18 +799,24 @@ impl MicOwner {
         mut reserved: Reserved,
         session: Arc<AtomicBool>,
     ) -> Result<Self, MicError> {
-        let generation = reserved.0.take().ok_or(MicError::Stale)?;
+        let generation = reserved.generation.take().ok_or(MicError::Stale)?;
         if cfg!(any(test, feature = "test-support")) {
             return Self::spawn(generation, session, |_, _, _, _| {
                 Ok(Finalization::Discarded(MicError::Unavailable))
             });
         }
-        #[cfg(target_os = "macos")]
-        return Self::spawn(generation, session, super::macos::microphone::capture);
-        #[cfg(windows)]
-        Self::spawn(generation, session, |token, session, running, output| {
-            super::windows::microphone::capture(token, session, running, output)
-        })
+        let saved = reserved.microphone.take();
+        Self::spawn(
+            generation,
+            session,
+            move |token, session, running, output| {
+                #[cfg(target_os = "macos")]
+                use super::macos::microphone::capture;
+                #[cfg(windows)]
+                use super::windows::microphone::capture;
+                capture(saved.as_ref(), token, session, running, output)
+            },
+        )
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -822,7 +853,7 @@ impl MicOwner {
         + Send
         + 'static,
     ) -> Result<Self, MicError> {
-        let generation = reserved.0.take().ok_or(MicError::Stale)?;
+        let generation = reserved.generation.take().ok_or(MicError::Stale)?;
         Self::spawn(generation, session, capture)
     }
 
@@ -844,7 +875,7 @@ impl MicOwner {
         + 'static,
     ) -> Result<Self, MicError> {
         let mut reserved = generation.reserve()?;
-        let generation = reserved.0.take().ok_or(MicError::Stale)?;
+        let generation = reserved.generation.take().ok_or(MicError::Stale)?;
         Self::spawn(generation, session, capture)
     }
 

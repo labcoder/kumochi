@@ -318,6 +318,10 @@ pub(crate) fn shell_connection(
 pub(crate) struct ShellOwner(OwnedHandle);
 
 impl ShellOwner {
+    pub(crate) fn same_logon(&self) -> Option<kumochi_process::SameLogon> {
+        kumochi_process::SameLogon::admit(self.0.as_handle())
+    }
+
     #[expect(
         clippy::unused_self,
         reason = "the shell owner's contract: only a parent watch has a gate"

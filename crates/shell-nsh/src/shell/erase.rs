@@ -12,7 +12,7 @@ use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Shell};
-use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::erase::{Page, Press, Screen, inert};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::ui::theme::draws;
 
@@ -97,10 +97,7 @@ impl Shell {
     /// While an erase is asked or owed, nothing else of the profile answers: no typing panel,
     /// shortcut, hold or dock move.
     pub(super) fn inert(&self) -> bool {
-        matches!(
-            self.erase_status(),
-            EraseStatus::Requesting | EraseStatus::Maintenance(_)
-        )
+        inert(self.erase_status())
     }
 
     /// The link failed while the maintenance page shows: the page offers its Retry, and the shell
@@ -252,10 +249,11 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         // A refusal is the status the row reads next, never a log line.
-        let _refused = chat
+        if chat
             .runs_mut()
-            .confirm_erase(models, connections.key_paste(), send);
-        if self.inert() {
+            .confirm_erase(models, connections.key_paste(), send)
+            .is_ok()
+        {
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         self.issue_opening();
@@ -280,6 +278,7 @@ impl Shell {
             && self.screen.page == Page::Hidden
             && self.panel().is_none()
             && self.popout().is_none()
+            && inert(self.screen.status) == inert(status)
         {
             return;
         }
@@ -314,6 +313,7 @@ impl Shell {
             && old.local.as_deref() == local.as_ref()
             && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
+            && old.update.as_deref() == self.prefs.update()
         {
             return;
         }
@@ -338,9 +338,10 @@ impl Shell {
             privacy: std::sync::Arc::new(privacy),
             grants: std::sync::Arc::new(grants),
             about: self.about,
+            update: self.prefs.update().cloned().map(std::sync::Arc::new),
         };
         self.screen = screen.clone();
-        self.owed.push(Owed::Next(Next::Screen(screen)));
+        self.owed.push(Owed::Next(Next::Screen(Box::new(screen))));
     }
 
     fn general_display(&self) -> GeneralDisplay {
@@ -355,9 +356,10 @@ impl Shell {
     fn privacy_display(&self) -> PrivacyDisplay {
         let runs = self.chat.runs();
         PrivacyDisplay {
-            screen_hold_wired: self.screen_hold_wired(),
+            screen_hold_wired: self.screen_hold_wired() && self.voice_models.speech_input,
             screen_recipient: self
                 .current_offer()
+                .filter(|_| self.screen_hold_shows())
                 .and_then(|_| Some(runs.screen_holds()?.for_hold().ok()?.model.clone())),
             folder_failed: self.folder_failed,
             ..PrivacyDisplay::new(&self.prefs, &runs, self.clear_said)

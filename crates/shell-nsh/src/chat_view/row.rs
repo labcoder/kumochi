@@ -25,7 +25,7 @@ use nsh_core::element::{
     ParentElement, SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, computed,
     effect, element_ref, if_focus_unclaimed, px, relative, signal, text, view, when,
 };
-use nsh_core::geometry::{Bounds, Length, Points, bounds, point, size};
+use nsh_core::geometry::{Bounds, Length, Points};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
@@ -884,19 +884,18 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    let (note, glyph): (Text, fn() -> Painter) = match screen {
-        Some(HeldScreen::Attached | HeldScreen::Screen) => (Text::ChatScreenSent, monitor),
-        Some(HeldScreen::Image) => (Text::ImageHistory, || {
-            glyph::picture(theme().muted_foreground)
-        }),
-        Some(HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent) | None => {
-            return match screen.and_then(Text::held_screen) {
-                Some(why) => beside(copy).child(sentence(strings.get(why))),
-                None => copy,
-            };
-        }
+    // History can't know a picture left, only that it may have: the note says no more.
+    let Some(note) = screen.and_then(|screen| strings.pictured(screen)) else {
+        return match screen.and_then(Text::held_screen) {
+            Some(why) => beside(copy).child(sentence(strings.get(why))),
+            None => copy,
+        };
     };
-    beside(copy).child(picture_mark(strings.with_app(note), glyph, current))
+    let glyph: fn() -> Painter = match screen {
+        Some(HeldScreen::Image) => || glyph::picture(theme().muted_foreground),
+        _ => || glyph::screen(theme().muted_foreground),
+    };
+    beside(copy).child(picture_mark(note, glyph, current))
 }
 
 /// Copy's row, for what became of the message's picture.
@@ -907,23 +906,6 @@ fn beside(copy: View) -> View {
         .items_center()
         .gap(px(4.0))
         .child(copy)
-}
-
-/// A screenshot's mark: a monitor on its stand.
-fn monitor() -> Painter {
-    glyph::pen(theme().muted_foreground)
-        .begin_path()
-        .round_rect(
-            bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
-            px(1.5),
-        )
-        .stroke()
-        .begin_path()
-        .move_to(7.0, 9.5)
-        .line_to(7.0, 12.0)
-        .move_to(4.5, 12.0)
-        .line_to(9.5, 12.0)
-        .stroke()
 }
 
 /// The mark under a message whose picture may have left the machine. It always shows; its note is
@@ -982,7 +964,7 @@ fn message_text(
     words.into_element()
 }
 
-fn caret() -> View {
+pub(super) fn caret() -> View {
     view()
         .accessibility_elements_hidden(true)
         .w(px(2.0))

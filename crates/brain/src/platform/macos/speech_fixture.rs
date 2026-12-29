@@ -14,7 +14,7 @@ use kumochi_storage::{Seal, Untrusted, keep_sealed, open_sealed};
 use rustix::fs::{Mode, OFlags, openat};
 use tokio::sync::oneshot;
 
-use super::leaf::{admit, channel};
+use super::leaf::admit;
 use super::speech_package::Package;
 use crate::ParentBoundError::{self, Incomplete, Refused, Unsupported};
 use crate::platform::library::{PinError, check_pin};
@@ -32,8 +32,6 @@ pub const CHECK_ARG: &str = "--speech-leaf-check";
 /// Additional argument for the signed Parakeet round trip.
 pub const DECODE_ARG: &str = "--decode";
 const LOCK: &str = "speech-fixture.lock";
-/// The admission socket the executable owns. The helpers lock stays on fd 4.
-pub const CONTROL_FD: i32 = channel::ADMISSION_FD;
 /// The empty control cannot stand in for a successful package check.
 pub const RECEIPT: &str = if cfg!(feature = "speech-leaf-libraries") {
     "Loaded; Unloaded; reaped; start-to-admitted-us="
@@ -214,7 +212,7 @@ pub fn check(scratch: &Path, exchange: Check) -> Result<Duration, ParentBoundErr
 async fn round_trip(speech: &SpeechHandle) -> Result<(), SpeechError> {
     static SILENCE: [i16; 16_000] = [0; 16_000];
     for _ in 0..2 {
-        let generation = speech.load(PathBuf::new(), PathBuf::new()).await?;
+        let generation = speech.load(PathBuf::new()).await?;
         if generation != Generation(0) {
             return Err(SpeechError::WorkerLost);
         }
@@ -386,8 +384,9 @@ mod tests {
         let play = async {
             for _ in 0..2 {
                 let (load, answer) = requests.recv().await.unwrap();
-                assert!(matches!(load, SpeechRequest::Load { natives, models } if
-                    natives.as_os_str().is_empty() && models.as_os_str().is_empty()));
+                assert!(
+                    matches!(load, SpeechRequest::Load { models } if models.as_os_str().is_empty())
+                );
                 answer
                     .send(Ok((SpeechReply::Loaded, Generation(0))))
                     .unwrap();

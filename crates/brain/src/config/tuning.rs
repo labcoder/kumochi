@@ -11,6 +11,7 @@ use kumochi_protocol::message::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, Sh
 use toml::{Table, Value};
 
 use crate::connections::{anthropic::messages, model, oauth};
+use crate::context::{BOUND, MAX_IMAGE_BASE64};
 use crate::coordinator;
 use crate::engines::claude_code::supervisor::MAX_LAUNCH;
 
@@ -35,7 +36,7 @@ const fn limit(key: &'static str, default: u64, min: u64, max: u64) -> Limit {
 
 /// Every group by its name under `[tuning]`, for the docs check.
 #[cfg(test)]
-pub(crate) const GROUPS: [(&str, &[Limit]); 8] = [
+pub(crate) const GROUPS: [(&str, &[Limit]); 9] = [
     ("github", &GITHUB),
     ("model", &MODEL),
     ("runs", &RUNS),
@@ -44,6 +45,7 @@ pub(crate) const GROUPS: [(&str, &[Limit]); 8] = [
     ("drawing", &DRAWING),
     ("context", &CONTEXT),
     ("hold", &HOLD),
+    ("update", &UPDATE),
 ];
 
 /// `[tuning.github]`. These bound requests to the user's account, so every build keeps them in
@@ -57,18 +59,25 @@ pub(crate) const GITHUB: [Limit; 4] = [
 
 /// `[tuning.model]`: waits on a model service's reply, defaulting to the built-in constants. The
 /// pool only shortens, because a longer one would reuse connections the service may have closed.
-pub(crate) const MODEL: [Limit; 7] = [
+pub(crate) const MODEL: [Limit; 9] = [
     limit(
         "send_s",
         model::SEND_DEADLINE.as_secs(),
         3,
         model::SEND_DEADLINE.as_secs(),
     ),
+    limit(
+        "send_image_s",
+        model::SEND_IMAGE.as_secs(),
+        3,
+        model::SEND_IMAGE.as_secs(),
+    ),
     limit("idle_s", model::IDLE.as_secs(), 15, 240),
     limit("error_body_s", model::ERROR_BODY_DEADLINE.as_secs(), 3, 40),
     limit("drain_ms", 1000, 250, 4000),
     limit("pool_idle_s", model::conn::POOL_IDLE.as_secs(), 10, 50),
     limit("backpressure_s", messages::BACKPRESSURE.as_secs(), 15, 240),
+    limit("ollama_download_s", 14_400, 600, 86_400),
     limit(
         "content_idle_s",
         messages::CONTENT_IDLE.as_secs(),
@@ -153,6 +162,50 @@ const HOLD: [Limit; 2] = [
     ),
 ];
 
+/// `[tuning.update]`. A copy asks one host about itself, so the waits only lengthen and the
+/// time an answer may take only shortens. The largest download is the person's to set.
+const UPDATE: [Limit; 4] = [
+    limit("first_check_s", 300, 300, 3600),
+    limit("check_every_s", 86_400, 86_400, 604_800),
+    limit("answer_s", 30, 5, 30),
+    limit("download_mb", 200, 1, 1024),
+];
+
+/// When a copy that updates itself asks for a newer version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateTuning {
+    /// From the brain's start to its first check, at the earliest.
+    pub(crate) first_check: Duration,
+    /// From one check to the next.
+    pub(crate) check_every: Duration,
+    /// One whole check, from connecting to the answer's last byte.
+    pub(crate) answer: Duration,
+    /// The largest file a newer version may be, in bytes.
+    pub(crate) download: u64,
+}
+
+impl Default for UpdateTuning {
+    fn default() -> Self {
+        Self::from_values(defaults(&UPDATE))
+    }
+}
+
+impl UpdateTuning {
+    /// `[tuning.update]` from the settings table, or the defaults.
+    pub(crate) fn from_table(table: &Table) -> Self {
+        Self::from_values(read(table, "update", &UPDATE, |_| true))
+    }
+
+    fn from_values([first_check_s, check_every_s, answer_s, download_mb]: [u64; 4]) -> Self {
+        Self {
+            first_check: Duration::from_secs(first_check_s),
+            check_every: Duration::from_secs(check_every_s),
+            answer: Duration::from_secs(answer_s),
+            download: download_mb * 1024 * 1024,
+        }
+    }
+}
+
 pub(super) fn shell_tuning(table: &Table) -> ShellTuning {
     let [start, drain] = read(table, "hold", &HOLD, |_| true);
     ShellTuning::from_ms(start, drain).expect("the hold table uses the protocol bounds")
@@ -206,8 +259,10 @@ impl GitHubTuning {
 /// How long a model request may wait at each step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ModelTuning {
-    /// Connecting and uploading one request.
+    /// Connecting and uploading one request with at most one image.
     pub(crate) send: Duration,
+    /// Uploading each further largest image.
+    pub(crate) send_image: Duration,
     /// Each read of the reply.
     pub(crate) idle: Duration,
     /// Reading a refusal's body.
@@ -219,6 +274,7 @@ pub(crate) struct ModelTuning {
     pub(crate) backpressure: Duration,
     /// Anthropic: a reply with no new content, though bytes keep arriving.
     pub(crate) content_idle: Duration,
+    pub(crate) ollama_download: Duration,
 }
 
 impl Default for ModelTuning {
@@ -228,35 +284,47 @@ impl Default for ModelTuning {
 }
 
 impl ModelTuning {
+    /// What connecting and uploading a request of `bytes` may take: [`Self::send`] for the fullest
+    /// text and one largest image, and [`Self::send_image`] in proportion for what's over that.
+    pub(crate) fn send_time(&self, bytes: usize) -> Duration {
+        let over = bytes.saturating_sub(BOUND + MAX_IMAGE_BASE64);
+        let share = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.send + self.send_image * share(over) / share(MAX_IMAGE_BASE64)
+    }
+
     /// `[tuning.model]` from the settings table, or the defaults.
     pub(crate) fn from_table(table: &Table) -> Self {
         Self::from_values(read(
             table,
             "model",
             &MODEL,
-            |[_, idle_s, .., content_idle_s]| content_idle_s >= idle_s,
+            |[_, _, idle_s, .., content_idle_s]| content_idle_s >= idle_s,
         ))
     }
 
     fn from_values(
         [
             send_s,
+            send_image_s,
             idle_s,
             error_body_s,
             drain_ms,
             pool_idle_s,
             backpressure_s,
+            ollama_download_s,
             content_idle_s,
-        ]: [u64; 7],
+        ]: [u64; 9],
     ) -> Self {
         Self {
             send: Duration::from_secs(send_s),
+            send_image: Duration::from_secs(send_image_s),
             idle: Duration::from_secs(idle_s),
             error_body: Duration::from_secs(error_body_s),
             drain: Duration::from_millis(drain_ms),
             pool_idle: Duration::from_secs(pool_idle_s),
             backpressure: Duration::from_secs(backpressure_s),
             content_idle: Duration::from_secs(content_idle_s),
+            ollama_download: Duration::from_secs(ollama_download_s),
         }
     }
 }

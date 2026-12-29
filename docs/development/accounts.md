@@ -7,16 +7,20 @@ that can retry a previously authorized removal.
 
 ## Anthropic API key
 
-NativeShell shows the Anthropic API key row in Settings → Connections and Welcome. On macOS,
-use the [signed first-light key check](mac-dev-bundle.md#first-light-anthropic-api-key-check)
-to add or replace a key.
-At the explicit Paste press, the UI thread samples the clipboard sequence number
+NativeShell uses one masked field in Welcome and in Settings → Connections, in the panel or
+window. Enter or Submit checks the draft with Anthropic before saving it. Typing and Paste
+only edit the draft. The eye shows only that draft; a saved key is never read into the field.
+See the [signed Mac check](mac-dev-bundle.md#anthropic-api-key-check).
+
+### Clipboard and legacy staging
+
+No row starts the staged paste any more. At its explicit Paste click, the UI thread samples the clipboard sequence number
 as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
-trim. A macOS reader exists, and `KeyClipboardRead` takes it only in a `key-paste-acceptance`
-build until the signed paste checks admit the row. Those checks also settle whether reading a
+trim. The macOS reader serves `KeyClipboardRead::capture_for_entry` independently of
+`key-paste-acceptance`, which gates the old staging route. Signed checks settle whether reading a
 lazily provided item off the main thread is safe and whether macOS still treats the click as a
 user paste; Apple
 documents neither. Off the UI thread it opens the general pasteboard only while
@@ -74,47 +78,23 @@ snapshot can't unlock the row. An unreadable vault leaves both actions locked
 and allows another Check. The catalog's result shows separately and doesn't
 block either action once the local read succeeds. Disconnect retires the
 request but keeps the unknown outcome so the user can Check after reconnecting.
+The brain gives a local Check 30 seconds from admission, including its wait in the
+credential queue. Expiry ends the wait, not the native call. A late answer can't
+unlock the row, start a catalog check or replace a retry's result. This is not a
+deadline on a save or removal.
 Whenever Paste is available, the row warns that it can replace a saved key.
 A fresh shell can receive a cached Missing view while a prior adoption is
 still in flight, so Missing does not suppress the warning.
-The key never crosses the pipe or enters a file, log, command line or environment variable.
+The staged key never crosses the pipe or enters a file, log, command line or environment variable.
 Only keys connected inside Kumochi are used; live checks must read the same Kumochi-owned
 credential, never another app's key.
 
-In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, offered only while
-`platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
-profile, features and identity, and a table test covers it: every Windows build admits Paste,
-release included, since its reader is bounded and its stage writer uses Credential Manager. On the Mac only a Dev debug build with `first-light` and
-`key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
-paste checks (OSC-1131) pass; no other system does. The
-Mac reader and writer also refuse at runtime unless the gate holds. Even where admitted, the row offers Paste only once the live
-link has told what the vault holds, never while that read is out or the link is down, and after
-a save whose end went unheard only that link's Check reading the vault unlocks it again. Welcome
-shows the same row and notes as Settings, so the replace note always comes with Paste. If the build
-doesn't admit Paste, both tell the user to use a build with key paste enabled instead of telling
-them to copy a key. They still disclose startup checks and show why a saved key was rejected,
-without directing the user to Paste. A press owes the app a `ReadKey` and a wake at the deadline.
-The app captures `KeyClipboardRead` as it handles that effect, runs the read in the blocking pool
-and sends the result back as `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs
-the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
-settles at the deadline, and every carrier of the key prints only its name. A read, write or
-brain reply retires the key row's actions only when it advances or ends the pending operation,
-including a refusal or expiry. A late or duplicate result can't invalidate a newer Paste.
-The legacy `Connections::enter_key` helper accepts text only under the row's current
-Paste action. `KeyPaste::entered` opens its own
-attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
-one-use plan, with the 30-second deadline counted from the submit. The text arrives as
-`Secret<Zeroizing<String>>`, and `PastedAnthropicKey` keeps it in that `Secret` until the stage
-write consumes it. The [dormant inline field](shell-nsh.md) never calls this helper. Its
-Submit and Enter consume one draft into the key region of a wiped frame and fail closed
-until verify-before-save is integrated. It shares the rejection reasons, not the instructions
-to paste again. `clippy.toml` disallows
-NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
-item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
-saved line, and the paste disclosure and replace warning when applicable.
-On Windows the app samples the clipboard sequence when it handles the press's `ReadKey`, on the
-UI thread; a change between the press and that is read
-as the newer text, which is validated as a key like any paste.
+The [NativeShell field](shell-nsh.md#connections) never calls `Connections::enter_key`
+or stages a write. Only a native paste command captures the clipboard sequence or change
+count. A worker reads one bounded line for that editor and selection. A later clipboard
+change cancels the read. `clippy.toml` disallows NativeShell's unbounded `clipboard_text`.
+
+### Saved keys and verification
 
 The key-chat transport gives each verified authority a nonzero random tag.
 Without the transport, a readable saved key reports Unconfirmed; startup, Check
@@ -210,8 +190,8 @@ no live provider call is part of the tests.
 
 ### Authority paste staging
 
-`vault::replacement` is a dormant, separate save boundary, not a change to the running paste
-flow below. Its preflight matches a clean absence (never a locally quarantined credential) or
+`vault::replacement` is the verified save boundary. Its preflight matches a clean absence
+(never a locally quarantined credential) or
 an exact active revision without reading or writing credential bytes. It binds the actual head
 to the held session and requires custody even on v5, without changing older rows or erase
 eligibility. Only a provider-checked key can enter the private write/read-back path. The
@@ -219,8 +199,8 @@ authority rechecks that custody at Pending insertion and in the activation trans
 Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
 never permission to delete. A later owned open handles any cleanup still owed.
 
-The runtime path is wired but dormant. `Replacement` holds a `KeyEntryMode` read once from
-`VERIFIED_KEY_ENTRY` (false), kept as a value so tests run both modes. Under `Legacy` no pair binds
+`Replacement` holds a `KeyEntryMode` read once from `VERIFIED_KEY_ENTRY` (true),
+kept as a value so tests run both modes. Under `Legacy` no pair binds
 the slot, recovery checks take the legacy local path, and Begin answers `Failed(Unavailable)`.
 Under `Verified`, a pair binds the slot only when its admission minted a key opener; without one
 Begin answers `PairUnsupported`, the one standing refusal. Only under `Verified` does the account
@@ -229,8 +209,8 @@ before key entry. Each request hears at most one terminal outcome; a Commit for 
 checked attempt is refused without a reply. An accepted Commit and every settled save or read publish
 through the same step as the legacy paths: the coordinator hears the refused key and the route,
 then the connected shell gets its Connections frame and models. A save that settles after its pair
-left still publishes to the next pair; only its receipt is dropped. No production admission mints
-an opener yet. A bound pair binds the negotiated
+left still publishes to the next pair; only its receipt is dropped. With the switch off,
+neither process admits an inline key. A bound pair binds the negotiated
 `IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
 metadata only. A matching FIFO preflight installs the exact base and private body binding before
 `ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
@@ -268,19 +248,25 @@ publication, not the earlier receipt. A failed save never reopens a retired rout
 saved isn't known (an unknown save, an interrupted read, no revision), Begin answers
 `Failed(Unknown)` until a matching local read on the current link settles it. A save with a
 definite result needs no read of its own, even after its link is gone. The local read
-never checks with the provider or grants a route. Same-link supersession leaves a single failure
+has the same 30-second bound and never checks with the provider or grants a route.
+If there's no usable route, an inconclusive read or failed save reports `Unavailable`
+for [local fallback](runs.md#falling-back). A read confirming no saved key reports
+`SignedOut`. Neither case reopens a retired route.
+Same-link supersession leaves a single failure
 notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
 and resets request numbering, not the local-only recovery policy of the replacement slot.
 
-The shell's dormant `Connections` owner has one attempt across hosts. It lends a wiping
+The shell's `Connections` owner has one attempt across hosts. It lends a wiping
 frame to one editor visit and rejects a different attempt's frame even with a current ticket.
 Returning a valid draft starts Begin. Only its Ready can hand off the frame; only its Checked
 can queue Commit. Changing the saved target, leaving the visit or cancelling retires work
-before Commit. Blur does not. Confirming Erase retires the draft before sending Erase, even
+before Commit. Field blur alone does not. Switching apps hides the panel and ends its visit;
+the next visit reports a cancelled check. Confirming Erase retires the draft before sending Erase, even
 if the brain then refuses it. After Commit is queued, closing the row can't undo the save.
 Paste (including typed entry), Check, Disconnect and removal retry wait for the save to
 settle or reach its deadline.
 Disconnect still targets exactly the revision shown. A changed revision needs new consent.
+Starting a new entry or queuing a Check clears an earlier unsent Disconnect notice.
 The model forgets a commit receipt as soon as its revision has been seen, even when a later
 snapshot already shows a different key or no key. Only snapshots establish Ready.
 
@@ -288,8 +274,34 @@ If Begin reports an earlier save is uncertain, the draft is immediately `Unverif
 After Commit, a lost or ambiguous answer stays `Failed(Unknown)` during recovery. Both
 cases ask for a local read, never a second save. Only a revision newer than the target
 clears the uncertain Commit; an older or unchanged revision or no key gives `Unverified`.
-A failed read leaves Check again available; reconnect also tries once, never on a timer.
+A busy save can outlive a link. A read refused while it is busy or a failed vault read
+doesn't mean the key is missing. The save stays unconfirmed and Check again asks for
+another local read. Reconnect tries once. If a save is still unresolved when Checking
+settles, the shell asks again for a local read, never on a timer. A definite write refusal
+keeps the old revision but doesn't restore the old verified route.
 Neither the switch nor a pair without explicit admission can enable entry on its own.
+
+On Windows, verified entry requires both processes to prove the same user SID and the
+same full logon ID on the already checked peer handles. A missing proof disables that
+direction; the shell won't take a draft without its proof, and a brain without one refuses
+Begin. The shell protects the body in place with `CryptProtectMemory` for the same logon.
+The brain opens it with `CryptUnprotectMemory`. Neither runs on an impersonating thread.
+Failure wipes the buffer and ends the pair, never falling back to plaintext.
+
+This keeps the key out of plaintext pipe traffic. It does **not** exclude another program
+in the same Windows logon and does not authenticate the bytes. Peer checks still matter;
+the brain checks the session, request, target and format before using an opened key.
+
+On macOS both processes require a [signed Dev or Release identity](mac-dev-bundle.md).
+Only the live control leg after `BindAck` qualifies. The brain checks the bound pair
+after both greetings; a process handle, clipboard permission or a saved-key check
+doesn't admit a submission. Private-store and role checks still precede provider work.
+The existing [encrypted records](ipc.md#private-submission-layout) protect the
+frame. This is limited to the two local signed processes, with hardened runtime,
+core dumps disabled and fresh session keys. It doesn't enable remote pairing, grant
+Keychain access or allow a staged fallback.
+
+### Legacy one-use plans
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase
@@ -478,20 +490,30 @@ sequenceDiagram
 
 `connections::http_client::build()` is the account client's only production constructor.
 It gets its TLS config from `platform::native_client_tls`, the factory shared with the direct
-model connectors and voice downloader. On Windows the factory still loads the current user's
-public ROOT store through `platform::trust_roots`, including machine-supplied roots. The loader
-keeps only time-valid roots allowed for server authentication or all uses.
-An unrestricted-use result requires a successful EKU call, zero identifiers and immediately
-captured `CRYPT_E_NOT_FOUND`; unreadable usage isn't treated as unrestricted. Enumeration owns
-one context at a time and transfers that ownership back to the next Win32 enumeration call.
-Early returns free the held context and close the store. Nothing is installed or fetched.
+model connectors, voice and update downloads, update checks and HTTPS previews. On Windows
+and macOS rustls checks the leaf name and handshake signatures, and the system decides trust
+at each full handshake. Neither uses a fallback bundle or accepts an unverified chain.
+
+On Windows, `platform/windows/tls.rs` gives `CertGetCertificateChain` the peer's certificates
+in a temporary memory store, not as trust anchors. The current user's chain engine applies
+machine and user trust, dates, server authentication and explicit distrust (including
+Disallowed). The SSL server policy must also pass for the requested host. Unlike a snapshot
+of ROOT, this lets Windows obtain a missing trusted root on the first connection.
+
+Windows may retrieve trust lists and roots from Microsoft or a configured distribution point,
+and missing issuers from addresses in the chain. A root request can name its thumbprint, not
+necessarily the site. System policy, caching and proxy settings govern those lookups, not
+the app's direct HTTP settings. If policy or a network failure prevents building a trusted
+chain, the connection fails. Unlike the Mac, Windows checks revocation for the leaf and
+intermediates using only cached status and stapled responses. A known revocation refuses;
+unknown status alone doesn't. This avoids introducing a wait or failure for a blocked
+status server on a platform that previously didn't check revocation.
 
 On Linux, `rustls-native-certs` reads the system bundle and certificate directories. A set
 `SSL_CERT_FILE` or nonempty `SSL_CERT_DIR` overrides the default locations; unreadable entries
-are left out and counted. Windows and Linux validate with rustls and ring against the resulting
+are left out and counted. Linux validates with rustls and ring against the resulting
 DER roots without fetching certificates. Empty or entirely unparsable roots fail as
-`TrustStoreUnavailable`, without a fallback bundle or permissive verifier. The normal
-Windows test reads bounded public certificates without writing to its store.
+`TrustStoreUnavailable`.
 
 On macOS, each new TLS connection uses SecTrust's SSL server policy with the connection's
 exact hostname. There is no flattened anchor list: the brain delegates trust domains, SSL
@@ -530,23 +552,30 @@ most ten days, unless SecTrust's own sources report the revocation. No trust ove
 exceptions are installed. An OS trust evaluation admitted before refusal or cancellation can
 still make certificate lookups.
 
-The Mac boundary prestarts four bounded handshake workers and a separate I/O reactor. The
-brain and reactor do not poll SecTrust. The caller and workers enforce cancellation and the
-earliest enclosing request deadline, capped at ten seconds for connection setup. An admitted
+Windows and macOS share the handshake executor and connectors in `platform/tls_boundary`.
+Four handshake workers run separately from the brain and the I/O reactor.
+The caller and workers enforce cancellation and the earliest enclosing request deadline.
+The Mac caps connection setup at ten seconds. Windows keeps each caller's connection timeout. An admitted
 job keeps the reactor alive and holds its worker through an in-flight DNS lookup. A stopped
-owner can't admit a lookup or native check, but can't retract one already admitted. Only one
-SecTrust check can run at a time. A competing handshake can wait for the slot on its own
-worker until its original deadline or cancellation. An admitted check keeps the slot until
-it returns; a boundary timeout always refuses, even under soft-fail revocation. If all four
-workers are occupied, new connections refuse without queuing. The deadline and cancellation come
+owner can't admit a lookup or native check, but can't retract one already admitted.
+A late answer never authorizes a connection. Windows gets up to ten seconds of the remaining time for URL
+retrieval, not a hard limit on how long the OS call itself can occupy a worker.
+
+On Windows all four workers may check trust concurrently. A fifth connection waits for a
+worker within its original deadline and can be cancelled. Windows keeps its existing idle
+pool, retry settings and TLS session resumption. A reused connection or resumed session
+doesn't repeat the certificate check. On the Mac only one SecTrust check runs at a time;
+another can wait on its worker until its deadline or cancellation. With all four workers
+busy a new Mac connection fails immediately. Mac reqwest clients disable idle pooling and
+retries, and Mac TLS disables resumption.
+
+The deadline and cancellation come
 from the brain's connect control (`platform/tls_control.rs`), shared by every platform: each
 connect path runs under a task-local scope that keeps the earliest enclosing deadline, the
 download's cancel and up to three connect cuts. `connect_with_cut` refuses a repeated or fourth
 cut with `Interrupted` before the connect runs. `connect_owned_scope` instead marks the control
-invalid and still runs its work; only `Control::current` then refuses it, and only the Mac
-boundary calls that, so on Windows and Linux rustls connects under the control unread. Mac
-reqwest clients disable
-the idle pool and retries. Offline fixtures use synthetic certificates with in-memory or
+invalid and still runs its work; `Control::current` then refuses it on Windows and macOS.
+Offline fixtures use synthetic certificates with in-memory or
 loopback transport and never change the user or system trust settings.
 
 The client enforces HTTPS, refuses redirects, disables proxy discovery, and exposes neither
@@ -557,17 +586,9 @@ only `127.0.0.1:0`, generate CA and leaf keys in memory, and never install a cer
 
 **Local policies:** 15 s connect, 60 s read and 120 s total request limits; discovery and JWKS
 requests have a 10 s limit. All success and error bodies are capped at 1 MiB, and a request-id
-header is retained only as at most 256 graphic ASCII bytes. The Windows root loader keeps at most
-1,024 roots, caps each DER certificate and EKU buffer at 16 KiB, and counts skipped and unreadable entries separately.
-Proxied networks cannot sign in until a user-set proxy setting exists. Each exchange builds its
-own client on a blocking thread (`spawn_blocking`), so Windows and Linux can reload their root
-stores without blocking the brain. On Windows, a root the OS hasn't installed yet fails as
-`UnknownIssuer`; the Windows verifier never invokes an online OS chain builder.
-ROOT entries present in Windows' Disallowed store or carrying a due disallowed-time property
-are excluded. A Disallowed store that doesn't exist (`ERROR_FILE_NOT_FOUND`) counts as empty;
-any other failure to open it fails closed. Distrusted server-supplied intermediates, root not-before/usage policies and revocation
-checking remain outside this offline verifier. Client construction logs only root counts
-and the loader's typed OS error, never certificate data; counts are unavailable on loader failure.
+header is retained only as at most 256 graphic ASCII bytes. Networks requiring an HTTP proxy
+for provider traffic cannot sign in until a user-set proxy setting exists. Each exchange builds
+its own client on a blocking thread (`spawn_blocking`). Certificate data never enters the log.
 
 ### Stateless code exchange
 

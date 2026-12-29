@@ -195,13 +195,7 @@ impl SttHandle {
             waiting: Some(waiting),
             stopped: Some(stopped),
         };
-        let owner = Self::spawn_adapter(
-            runtime,
-            speech,
-            PathBuf::from("natives"),
-            reports,
-            Some(gate),
-        )?;
+        let owner = Self::spawn_adapter(runtime, speech, reports, Some(gate))?;
         let control = Control {
             admitted: Some(admission),
             ready: Some(readiness),
