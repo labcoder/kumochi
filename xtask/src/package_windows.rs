@@ -531,6 +531,14 @@ mod tests {
             at(r#"!insertmacro ReplaceFile "${UNINSTALL_EXE}""#),
         ];
         assert!(order.is_sorted(), "{order:?}");
+        // One rename puts every file in its place, the shell an update puts back too, and it is
+        // the one that tries again: a second, bare rename would give up at the first refusal.
+        assert_eq!(setup.matches("MoveFileExW").count(), 1);
+        let put_back = at(r#"Push "${SHELL_EXE}""#);
+        assert_eq!(
+            lines[put_back + 1..=put_back + 2],
+            ["Call PutInPlace", "StrCmp $0 0 0 failed"]
+        );
         for acts in ["Exec", "Delete ", "RMDir", "WriteReg", "WriteINI"] {
             assert!(!LOOK.contains(acts), "look.nsh uses {acts}");
         }

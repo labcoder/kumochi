@@ -632,10 +632,36 @@ jobs:
           # doesn't load.
           Add-Content "$installed\kumochi.exe" 'an older kumochi.exe' -NoNewline
           $shell = (Get-FileHash "$installed\kumochi.exe").Hash
-          Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite') -eq 2) "an update stops when a new kumochid.exe can't be put in place"
-          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -eq $shell) 'and puts the shell it kept back beside the brain that stayed'
+          # A program that just answered a check, or that a virus scanner reads, can be renamed but not
+          # replaced until it is let go. `Busy` holds the new shell like that while Setup works, from
+          # before it is put in place until `$until` has run. The staged name is gone once the new shell
+          # is in place, and there again when Setup has copied the kept one to put it back.
+          $staged = "$installed\Kumochi.update\kumochi.exe"
+          function Busy($until) {
+            $new = $null
+            while (-not $new -and -not $setup.HasExited) {
+              try { $new = [IO.File]::Open($staged, 'Open', 'Read', 'ReadWrite, Delete') } catch {}
+            }
+            while ((Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
+            while (-not (Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
+            # A hold that came too late has the kept shell, which Setup staged again under the same
+            # name and which is longer by the bytes added above; one that saw Setup end saw no put-back.
+            $met = $new -and $new.Length -eq (Get-Item "$package\kumochi.exe").Length -and -not $setup.HasExited
+            & $until
+            Assert $met 'something held the new kumochi.exe in its place while Setup put the kept one back'
+            if ($new) { $new.Dispose() }
+          }
+          $moment = { Busy { Start-Sleep -Milliseconds 500 } }
+          Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite' $moment) -eq 2) "an update stops when a new kumochid.exe can't be put in place"
+          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -eq $shell) 'and puts the shell it kept back beside the brain that stayed, once a new shell that was busy for a moment is let go'
           Assert ((Get-Content "$installed\LICENSE.txt" -TotalCount 1) -ne 'an older LICENSE.txt') 'by then the files before it are the new ones'
           Assert (Test-Path "$installed\Kumochi.previous\kumochid.exe") 'and the pair it began to replace is kept'
+          # The staged brain this check held is still there, and held again it would stop the next Setup
+          # before it replaced anything.
+          Remove-Item "$installed\Kumochi.update" -Recurse
+          $whole = { Busy { $setup.WaitForExit() } }
+          Assert ((Update $true $installed 'kumochid.exe' 'ReadWrite' $whole) -eq 3) "an update that can't put the kept shell back says so with its own exit code"
+          Assert ((Get-FileHash "$installed\kumochi.exe").Hash -ne $shell) 'and leaves the new shell in place'
           # The update below is the repair: every file the new one, and nothing staged left.
           # Older bytes in the pair's place show which pair is kept.
           # One of the kept pair's names is a link to a file that isn't Setup's.

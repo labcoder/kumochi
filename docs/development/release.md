@@ -287,6 +287,11 @@ replace into `Kumochi.previous`, puts the kept shell back if step 4 stops partwa
 After an update that went through it first runs the new `kumochid.exe --install-update`, which
 installs nothing and counts the file as installed ([updates.md](updates.md#the-install)).
 
+Every rename into place, the put-back included, is tried for 3 s before Setup gives up on it. A
+program that ran a moment ago, as both new programs do for `--check`, and one a virus scanner
+reads can be renamed but not replaced until they are let go. Setup exits with 2 when it stops,
+and with 3 when an update stopped partway and it couldn't put the kept shell back either.
+
 If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
 its record and folder away; the record stays while something holds a staged file, so the next Setup can
 finish. If step 4 stops

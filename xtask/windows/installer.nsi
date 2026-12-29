@@ -122,9 +122,34 @@ Var Waits
 
 ; Puts a staged file in its place, over the old one.
 !macro ReplaceFile name
-  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${STAGED}\${name}", w "$INSTDIR\${name}", i 9) i .r0'
+  Push "${name}"
+  Call PutInPlace
   StrCmp $0 0 halfway
 !macroend
+
+; How often a file is tried before Setup gives up on putting it in place, a tenth of a second
+; apart: 3 s [guess].
+!define PLACE_TRIES 30
+
+; Renames the staged file whose name is on the stack over the installed one, and leaves 0 in $0
+; when it couldn't. A program that ran a moment ago, as both do for an update's check, and one a
+; virus scanner reads can be renamed but not replaced until they are let go. So one refusal
+; isn't the end: the same rename is tried again until it works or its tries are used up.
+Function PutInPlace
+  Exch $1
+  Push $2
+  StrCpy $2 ${PLACE_TRIES}
+  again:
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${STAGED}\$1", w "$INSTDIR\$1", i 9) i .r0'
+    StrCmp $0 0 0 placed
+    IntOp $2 $2 - 1
+    IntCmp $2 0 placed placed
+    Sleep 100
+    Goto again
+  placed:
+  Pop $2
+  Pop $1
+FunctionEnd
 
 ; Copies an installed program aside while it is still in place, so its place is never empty. The
 ; name an earlier update kept goes first, as itself, and the copy is made only where no name is:
@@ -514,8 +539,15 @@ Section
     ; middle leaves no half program.
     StrCmp $Update 1 0 failed
     System::Call 'kernel32::CopyFileW(w "$INSTDIR\${PREVIOUS}\${SHELL_EXE}", w "$INSTDIR\${STAGED}\${SHELL_EXE}", i 0) i .r0'
-    StrCmp $0 0 failed
-    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${STAGED}\${SHELL_EXE}", w "$INSTDIR\${SHELL_EXE}", i 9)'
+    StrCmp $0 0 mixed
+    Push "${SHELL_EXE}"
+    Call PutInPlace
+    StrCmp $0 0 0 failed
+  mixed:
+    ; The new shell stayed beside the old brain, which Kumochi finds at its next start. Setup's
+    ; exit code says so, the one thing a silent Setup leaves.
+    SetErrorLevel 3
+    Abort
   failed:
     SetErrorLevel 2
     Abort
