@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -122,7 +122,7 @@ use windows::{
                 ENM_ENDCOMPOSITION, ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_IMEALWAYSSENDNOTIFY,
                 IMF_SPELLCHECKING, IMF_TKBPREDICTION, PARAFORMAT2, PFA_CENTER, PFA_JUSTIFY,
                 PFA_LEFT, PFA_RIGHT, PFM_ALIGNMENT, PFM_LINESPACING, PFM_RTLPARA, SCF_ALL,
-                SCF_DEFAULT, SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE,
+                SCF_DEFAULT, SCF_SELECTION, SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE,
                 TM_MULTILEVELUNDO, TM_RICHTEXT, TO_ADVANCEDTYPOGRAPHY, TXTBIT_AUTOWORDSEL,
                 TXTBIT_CHARFORMATCHANGE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE,
                 TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE, TXTBIT_HIDESELECTION,
@@ -1111,7 +1111,9 @@ impl InputState {
         let twips = 1440.0 / dpi;
         let config = self.config.borrow();
         let style = &config.style;
-        let color = self.anim_color.get().unwrap_or(style.color);
+        let color = colorref(self.anim_color.get().unwrap_or(style.color));
+        let color_changed = self.applied_format.get().is_some()
+            && e.props().char_format.Base.crTextColor != color;
         let bits = self.bits();
         let limit = self.limit_of(e);
         let target_lcid = locale_to_lcid(config.locale);
@@ -1172,7 +1174,7 @@ impl InputState {
                 } else {
                     Default::default()
                 };
-                cf.Base.crTextColor = colorref(color);
+                cf.Base.crTextColor = color;
                 cf.sSpacing = key.spacing;
                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                 cf.Base.bCharSet = ANSI_CHARSET;
@@ -1202,9 +1204,7 @@ impl InputState {
                 p.bits = bits;
                 p.max_length = limit;
                 p.scroll = scroll_flags(&config);
-                p.highlight = config
-                    .selection_color
-                    .map(|c| (colorref(c), colorref(color)));
+                p.highlight = config.selection_color.map(|c| (colorref(c), color));
             },
             TXTBIT_CHARFORMATCHANGE
                 | TXTBIT_PARAFORMATCHANGE
@@ -1249,6 +1249,19 @@ impl InputState {
             apply_lcid_to(e, target_lcid.unwrap_or(0));
             self.applied_lcid.set(target_lcid);
             self.pending_inserted.set(None);
+        }
+        if color_changed && !composing && e.is_empty() {
+            let mut cf = CHARFORMAT2W::default();
+            cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+            cf.Base.dwMask = CFM_COLOR;
+            cf.Base.crTextColor = color;
+            e.without_undo(|| {
+                e.send(
+                    EM_SETCHARFORMAT,
+                    SCF_SELECTION as usize | SCF_NOKBUPDATE,
+                    &cf as *const _ as isize,
+                );
+            });
         }
         let (options, _) = e.send(EM_GETLANGOPTIONS, 0, 0);
         let flags = IMF_SPELLCHECKING | IMF_TKBPREDICTION;
@@ -4091,6 +4104,29 @@ mod tests {
             &mut cf as *mut _ as isize,
         );
         cf
+    }
+
+    #[test]
+    fn a_draft_emptied_before_a_window_switch_types_in_the_new_color() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "abc");
+        for _ in 0..3 {
+            send_key(&input, VK_BACK.0, Modifiers::default());
+            process(&surface, &view, &input);
+        }
+        assert_eq!(input.text(), "");
+        window_focus(&surface, false);
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.color = Color(0x1b1a_2bff);
+        cfg.selection_color = Some(Color(0x8174_edff));
+        config(&surface, &view, &cfg);
+        window_focus(&surface, true);
+        char_input(&surface, "m");
+        assert_eq!(input.text(), "m");
+        input.send(EM_SETSEL, 0, 1);
+        let ink = selected_format(&input).Base.crTextColor;
+        assert_eq!(ink, colorref(cfg.style.color));
+        destroyed(&surface);
     }
 
     #[test]

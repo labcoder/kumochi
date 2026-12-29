@@ -5909,6 +5909,11 @@ the whole native write and restores the prior draft and selection on failure. Lo
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
+On Windows, deleting the last text marked with a language can leave its colour at RichEdit's
+insertion point. Changing the host's default colour then misses the next letter. When the text
+colour changes in an empty field, the Windows patch sets just that colour on the collapsed
+selection too, without adding an undo step or changing the keyboard layout.
+
 On Windows, changing text size need not change display scale. RichEdit keeps explicit formats
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
