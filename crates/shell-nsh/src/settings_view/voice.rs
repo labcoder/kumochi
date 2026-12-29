@@ -443,24 +443,6 @@ fn preview(
             !can_play
         }
     };
-    let play = action_button(
-        move || {
-            local(if status().0.active {
-                Text::VoiceStopPreview
-            } else {
-                Text::VoicePlay
-            })
-        },
-        Kind::Secondary,
-        disabled,
-    )
-    .on_press(move || {
-        press(if status().0.active {
-            VoicePress::StopSample
-        } else {
-            VoicePress::PlaySample
-        });
-    });
     let named = computed(move || {
         let on_card = |v: &VoiceDisplay| v.graphics_card.as_ref()?.state;
         if screen.with(|s| on_card(s.voice.as_ref()?)) == Some(PartState::Ready) {
@@ -472,6 +454,29 @@ fn preview(
             _ => Text::VoiceJuniper,
         }
     });
+    let verb = move || {
+        local(if status().0.active {
+            Text::VoiceStopPreview
+        } else {
+            Text::VoicePlay
+        })
+    };
+    let play = action_button(verb, Kind::Secondary, disabled)
+        .accessibility_label(move || {
+            let target = if status().0.active {
+                Text::VoiceKumo
+            } else {
+                named.get()
+            };
+            Some(catalog().row_action(&local(target), &verb()).into())
+        })
+        .on_press(move || {
+            press(if status().0.active {
+                VoicePress::StopSample
+            } else {
+                VoicePress::PlaySample
+            });
+        });
     // shortcut: each language has one voice, so the dropdown offers only that one until more ship.
     let voice = dynamic(move || {
         dropdown(
@@ -730,7 +735,7 @@ fn runtime_guide(message: &str) -> impl IntoElement {
 }
 
 /// A voice model's row: one line with what it does, its status and its size, which carries the
-/// model's name for screen readers. Its buttons name the model they act on as their hint.
+/// model's name for screen readers. Each model action includes that name in its accessible label.
 fn model(
     label: Text,
     does: Text,
@@ -789,31 +794,26 @@ fn model(
     let buttons = dynamic(move || {
         let press = press.clone();
         let [setup, remove] = intents.get();
-        action_strip().children(
-            setup
-                .map(|intent| {
-                    (
-                        intent,
-                        action_button(local(button_label(intent)), Kind::Secondary, || false),
-                    )
-                })
-                .into_iter()
-                .chain(remove.map(|intent| {
-                    (
-                        intent,
-                        growing(
-                            compact(local(button_label(intent)), Kind::Secondary, || false),
-                            ButtonSize::Compact,
-                        ),
-                    )
-                }))
-                .map(move |(intent, button)| {
-                    let press = press.clone();
-                    button
-                        .accessibility_hint(Some(local(name).into()))
-                        .on_press(move || press(VoicePress::Model(intent)))
-                }),
-        )
+        action_strip().children(setup.into_iter().chain(remove).map(move |intent| {
+            let words = local(button_label(intent));
+            let label = if intent.action == VoiceAction::Cancel {
+                local(Text::VoiceCancelAccessible)
+            } else {
+                catalog().row_action(&local(name), &words)
+            };
+            let button = if intent.action == VoiceAction::Remove {
+                growing(
+                    compact(words, Kind::Secondary, || false),
+                    ButtonSize::Compact,
+                )
+            } else {
+                action_button(words, Kind::Secondary, || false)
+            };
+            let press = press.clone();
+            button
+                .accessibility_label(label)
+                .on_press(move || press(VoicePress::Model(intent)))
+        }))
     });
     row(local(label), notes, |_| buttons).style_when(
         move || intents.with(|intents| intents.iter().all(Option::is_some)) || font_scale() > 1.0,
@@ -821,7 +821,7 @@ fn model(
     )
 }
 
-/// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.
+/// Install and Remove draw only the verb, so the model's line fits beside them.
 fn button_label(intent: VoiceIntent) -> Text {
     match intent.action {
         VoiceAction::Install => Text::VoiceInstall,
@@ -1406,6 +1406,13 @@ mod tests {
 
     fn mounted_voice(
         props: PageProps,
+        size: (f32, f32, bool),
+    ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        mounted_page(&Root::new::<Page>(move || props.clone()), size)
+    }
+
+    fn mounted_page(
+        page: &Root,
         (width, font_scale, rtl): (f32, f32, bool),
     ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         let window = Size::new(Points(width), Points(656.0));
@@ -1418,7 +1425,7 @@ mod tests {
             rtl,
             ..Default::default()
         });
-        core.mount_root(&Root::new::<Page>(move || props.clone()));
+        core.mount_root(page);
         let mut items = core.commit().expect("the Voice rows mounted").items;
         core.run_component_tasks();
         items.extend(core.commit().map_or_default(|batch| batch.items));
@@ -1824,14 +1831,48 @@ mod tests {
     }
 
     #[test]
-    fn a_model_row_says_what_it_does_its_status_and_size_and_names_the_model_to_screen_readers() {
-        let (_, items) = mounted_voice(
-            PageProps {
-                welcome: false,
-                selected_mic: None,
-            },
-            (584.0, 1.0, false),
-        );
+    fn voice_actions_name_their_targets_without_changing_the_drawn_words() {
+        struct Voices<const PLAYING: bool>;
+
+        impl<const PLAYING: bool> Component for Voices<PLAYING> {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mut voice = VoiceDisplay::with_every_voice();
+                let languages = voice.languages.as_mut().unwrap();
+                if PLAYING {
+                    languages.model.state = Some(PartState::Ready);
+                    languages.model.setup = None;
+                    voice.hearing_you.state = Some(PartState::Downloading { done: 1, total: 2 });
+                    voice.hearing_you.setup = Some(VoiceIntent::for_tests(
+                        VoicePart::SpeechInput,
+                        VoiceAction::Cancel,
+                    ));
+                    voice.hearing_you.remove = None;
+                    voice.sample.active = true;
+                } else {
+                    languages.choice.choice = Some(SpokenLanguage::English);
+                }
+                let gpu = voice.graphics_card.as_mut().unwrap();
+                gpu.state = Some(PartState::Failed {
+                    key: ErrorKey::VoiceStorage,
+                    installed: true,
+                });
+                gpu.setup = Some(VoiceIntent::for_tests(
+                    VoicePart::SpokenRepliesGpu,
+                    VoiceAction::Retry,
+                ));
+                let screen = signal(Screen {
+                    voice: Some(Arc::new(voice)),
+                    ..Screen::default()
+                });
+                content(screen, |_| {}, Mode::Settings)
+            }
+        }
+
+        let mount = |page: &Root| mounted_page(page, (584.0, 1.0, false)).1;
+        let items = mount(&Root::of::<Voices<false>>());
         let description = |words: &str| {
             let id = text_id(&items, words);
             items.iter().rev().find_map(|item| match item {
@@ -1860,29 +1901,35 @@ mod tests {
             assert_eq!(shown, [local(label).as_str(), line], "{line}");
             assert_eq!(description(line).as_deref(), Some(name));
         }
-        let removes: Vec<_> = items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.accessibility.role == AccessibilityRole::Button
-                        && texts_under(&items, *id) == [local(Text::VoiceRemove)] =>
-                {
-                    props.accessibility.hint.as_deref()
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            removes,
-            ["Parakeet TDT 0.6B v3 · int8", "Phonon 31M (Q8) · Juniper"],
-            "each Remove names the model it removes"
-        );
+        let assert_button = |items: &[MountItem], name: &str, drawn: &str| {
+            let (id, accessibility) = control(items, name);
+            assert_eq!(accessibility.role, AccessibilityRole::Button, "{name}");
+            assert_eq!(texts_under(items, id), [drawn], "{name}");
+        };
+        for (name, drawn) in [
+            ("Parakeet TDT 0.6B v3 · int8, Remove", "Remove"),
+            ("Phonon 31M (Q8) · Juniper, Remove", "Remove"),
+            ("Supertonic 3 (int8), Install", "Install"),
+            ("LFM3-Audio 2B (Q4_K_M), Retry setup", "Retry setup"),
+            ("LFM3-Audio 2B (Q4_K_M), Remove", "Remove"),
+            ("Juniper, Play", "Play"),
+        ] {
+            assert_button(&items, name, drawn);
+        }
         assert!(
             items.iter().all(|item| !matches!(
                 item,
                 MountItem::Text { text, .. } if text.text.contains("Parakeet") || text.text.contains("Phonon")
             )),
             "the model names are not shown"
+        );
+
+        let items = mount(&Root::of::<Voices<true>>());
+        assert_button(&items, "Kumo’s voice, Stop", "Stop");
+        assert_button(
+            &items,
+            &local(Text::VoiceCancelAccessible),
+            "Cancel voice setup",
         );
     }
 

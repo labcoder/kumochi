@@ -828,7 +828,7 @@ voice-hearing-you = Hearing you
 voice-talking-back = Talking back
 voice-remove-model = Remove model
 # A model row's install and remove buttons in NativeShell Settings.
-# The row's model name is their accessibility hint.
+# Their accessible names combine the verb and the model through row-action.
 voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
