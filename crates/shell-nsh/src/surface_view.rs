@@ -73,7 +73,6 @@ pub(super) struct ViewState {
     /// The newest admitted host's stamp: only it reaches the pump's visit.
     writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
-    pub(super) copy: Signal<PeekCopy>,
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
@@ -96,7 +95,6 @@ impl ViewState {
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
-            copy: signal(PeekCopy::default()),
             composer: signal(Composer::default()),
             refusal: signal(None),
             tasks: TasksState::new(Editors::new()),
@@ -947,12 +945,13 @@ impl Mount {
         let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
         let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
         let named = catalog();
+        let peek = nsh_core::element::global::<PeekCopy>();
         let word = move || {
             let mood = mood?.get();
             if mood == Mood::Ready {
                 return None;
             }
-            if mood == Mood::Failed && state.copy.with(|copy| copy.status == Text::HoldEmpty) {
+            if mood == Mood::Failed && peek.with(|copy| copy.status == Text::HoldEmpty) {
                 return Some(named.get(Text::HoldEmpty));
             }
             let word = mood.word();

@@ -171,18 +171,10 @@ impl Component for Peek {
         let copy = signal(PEEK_COPY.take().unwrap_or_else(|| PeekCopy {
             status: Mood::Failed.word(),
             first: "Test failure".into(),
-            reply: None,
-            state: None,
-            state_end: None,
-            hint: None,
             second: "Retry".into(),
-            notice: false,
-            speaking: false,
-            dot: false,
-            model: String::new(),
             action: Some(Action::Retry(7)),
             destructive: true,
-            closing: false,
+            ..PeekCopy::default()
         }));
         if preset.is_none() {
             spawn(async move {

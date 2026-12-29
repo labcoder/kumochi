@@ -159,7 +159,7 @@ fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
         (Text::HoldFailed, "Something failed"),
     ] {
         slot_turn(&mut core, &actions, move |popout| {
-            popout.view.copy.set(PeekCopy::refused_for_tests(failure));
+            nsh_core::element::global::<PeekCopy>().set(PeekCopy::refused_for_tests(failure));
             popout.mood.set(Mood::Failed);
         });
         let batch = core.commit().unwrap();
