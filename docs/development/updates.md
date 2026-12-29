@@ -452,7 +452,9 @@ refusal writes nothing.
 
 **An answer for Kumochi** needs more, because every installed copy acts on it:
 
-- `<version>` is the version of the checkout the task runs from, prerelease part included.
+- `<version>` matches the checkout, prerelease part included, for `--first` and
+  for any offer with files. With `--after` and no files it must instead match the
+  authenticated published answer, even if the checkout already has a newer version.
 - `<serial>` is one above the serial of `--after <published-answer>`, the answer copies fetch
   now, which a key of Kumochi must have signed. With `--first` it is 1. A serial that went
   out can't be taken back, so the task never accepts another one.

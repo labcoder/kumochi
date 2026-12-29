@@ -762,7 +762,7 @@ jobs:
     needs: request
     if: inputs.action == 'Withdraw' && github.triggering_actor == github.repository_owner
     environment: release-signing
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -801,22 +801,23 @@ jobs:
             echo '::error::Expected only update.answer on the updates branch.'; exit 1;
           }
           git show "$previous:update.answer" > "$RUNNER_TEMP/previous"
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install
+          cargo build --locked -p xtask
+          target/debug/xtask update-answer check "$RUNNER_TEMP/previous" 0.0.0
+          version=$(tail -n +2 "$RUNNER_TEMP/previous" | jq -r .version)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || {
-            echo '::error::Expected x.y.z or x.y.z-beta.n in Cargo.toml.'; exit 1;
+            echo '::error::Expected a stable or beta version in the published answer.'; exit 1;
           }
-          prior=$(tail -n +2 "$RUNNER_TEMP/previous" | jq -r --arg version "$version" '
-            select(.version == $version and (.files|keys) == ["macos-aarch64","windows-x86_64"]) |
+          prior=$(tail -n +2 "$RUNNER_TEMP/previous" | jq -r '
+            select((.files|keys) == ["macos-aarch64","windows-x86_64"]) |
             .serial | select(type == "number")')
           [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || {
-            echo '::error::Withdraw needs an active offer for the version on main and an available next serial.'; exit 1;
+            echo '::error::Withdraw needs an active offer and an available next serial.'; exit 1;
           }
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "SERIAL=$((prior + 1))" >> "$GITHUB_ENV"
-          rustup toolchain install
-          cargo build --locked -p xtask
       - name: Sign the same version without files
         env:
           KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
@@ -831,8 +832,8 @@ jobs:
           target/debug/xtask update-answer check "$file" "$VERSION"
           tail -n +2 "$file" | jq -e --arg version "$VERSION" --arg serial "$SERIAL" '
             .files == {} and .version == $version and (.serial|tostring) == $serial'
-          echo "answer=$(base64 -i "$file" | tr -d '\n')" >> "$GITHUB_OUTPUT"
-          echo "digest=$(shasum -a 256 "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "answer=$(base64 -w 0 "$file")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Withdraw the offer for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
 
   withdraw:

@@ -129,10 +129,11 @@ commit and checks the branch still points there. Branch caches can lag.
   ID. This skips the workflow comparison and never overwrites a newer answer.
   Do not rebuild, edit the release, move the tag or push an older answer.
 
-**Withdraw a bad update:** choose **Withdraw** on main without notes or a draft ID,
-while its version is still the one on offer. Approve signing, check the version
-and next serial in the summary, then approve publication. The job builds only the
-signing tool. It passes a signed answer with the same version and **no files** to
+**Withdraw a bad update:** choose **Withdraw** on main without notes or a draft ID.
+Approve signing, check the version and next serial in the summary, then approve
+publication. Linux builds only the signing tool. It authenticates the current
+offer on `updates`, even if main already names the next version. It passes a
+signed answer with the offered version and **no files** to
 the publisher as a job output, not an artifact. Only `updates` advances. This stops
 new offers; it does not downgrade installed copies, remove downloads or change a tag.
 **Ship the fix** as a higher version through the normal release process.
