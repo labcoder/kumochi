@@ -4,10 +4,11 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, Phase, RunId, RunOrigin, SegmentId, ThreadId,
+    ControlToBrain, DataToShell, ErrorKey, Phase, RunId, RunOrigin, SegmentId, ThreadId,
 };
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent, Primary};
 use kumochi_shell_core::speaker::{Frontier, SEGMENT_WORDS};
@@ -18,7 +19,7 @@ use super::super::hold::tests::{
     ANSWER, G1, answer, answer_on, leave_for_task, placed_ready, released, released_on, tell,
 };
 use super::super::{
-    Announcement, KeyEffect, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent,
+    Announcement, DockGeometry, KeyEffect, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent,
 };
 
 type Heard = async_channel::Receiver<ControlToBrain>;
@@ -406,6 +407,92 @@ fn a_reply_stays_off_the_peek_when_chat_showed_during_its_hold() {
         shell.apply_hold([Step::TurnBegan], now);
         assert!(shell.hold.covered, "from its start, before the next event");
     }
+}
+
+/// Why a hold's screen was left out stays under the answer to that hold for as long as the peek
+/// shows it, since an answer can start the moment the reason lands. A screen reader hears it once,
+/// though the answer began before the peek had said it. A newer hold takes it with the card.
+/// Mutations: let the line go with the hold; keep it for the next hold; never say it; say it twice.
+#[test]
+fn a_hold_s_screen_reason_stays_under_its_answer() {
+    const WHY: &str = "Screen not included: you turned screen sharing off";
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    let mut open = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 2560, 1440],
+        1.0,
+        Some(Visibility::Open),
+    )
+    .expect("the display fits the dock");
+    open.peek_opening = std::num::NonZeroU64::new(1);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    assert_eq!(at(&mut shell, now).said().len(), 1, "the opening's status");
+    shell.chat.runs_mut().hold_screen_turned_off();
+    answer(&mut shell, Phase::Answering);
+    let began = at(&mut shell, now);
+    assert_eq!(began.lines().map(|(_, second, _)| second), Some(WHY));
+    assert_eq!(began.said().join("/").matches(WHY).count(), 1, "said once");
+    text(&mut shell, "Yes, at six.");
+    let (now, wrote, _) = written(&mut shell, now);
+    assert_eq!(wrote.lines(), Some(("Yes, at six.", WHY, Some(false))));
+    assert!(
+        wrote.copy.as_ref().is_some_and(|copy| copy.notice),
+        "two lines"
+    );
+    assert!(!wrote.said().join("/").contains(WHY), "not again");
+    shell.apply_hold([Step::TurnBegan], now);
+    let next = at(&mut shell, now);
+    assert!(next.lines().is_some_and(|(_, second, _)| second != WHY));
+}
+
+/// What the second line says once `then` has happened to the answer to a hold whose screen was
+/// left out, the reason having shown under that answer first.
+fn under_a_kept_reason(then: fn(&mut Shell)) -> String {
+    const WHY: &str = "Screen not included: you turned screen sharing off";
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    shell.chat.runs_mut().hold_screen_turned_off();
+    answer(&mut shell, Phase::Answering);
+    let began = at(&mut shell, now);
+    assert_eq!(began.lines().map(|(_, second, _)| second), Some(WHY));
+    then(&mut shell);
+    let after = at(&mut shell, Instant::now());
+    let (_, second, _) = after.lines().expect("the card's lines");
+    second.to_owned()
+}
+
+/// Once its hold is over, why the screen was left out has the last claim on the card: an answer
+/// that broke off says that instead, and one that was stopped or came back empty has nothing
+/// under it. Mutations: keep the reason over the line that the answer broke off; keep it under
+/// an answer that is no longer on the card.
+#[test]
+fn a_kept_screen_reason_gives_way_to_what_went_wrong_with_the_answer() {
+    let seen = [
+        under_a_kept_reason(|shell| {
+            text(shell, "Yes, ");
+            shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }),
+        under_a_kept_reason(|shell| answer(shell, Phase::Interrupted)),
+        under_a_kept_reason(end),
+    ];
+    assert_eq!(seen, ["The answer broke off.", "", ""]);
+}
+
+/// A drawing that failed takes the two lines from the reason kept under an answer, which would
+/// otherwise hide it for the whole reply. Mutation: put the kept reason before a drawing's notice.
+#[test]
+fn a_drawing_s_notice_takes_the_card_from_a_kept_screen_reason() {
+    let second = under_a_kept_reason(|shell| {
+        text(shell, "Yes, ");
+        shell.apply(LinkEvent::DrawingNotice {
+            generation: 1,
+            key: ErrorKey::DrawingNotReturned,
+            thread: ThreadId(1),
+            run: ANSWER,
+        });
+    });
+    assert_eq!(second, "No drawing came back.");
 }
 
 /// A newer hold takes the card, and the older reply neither returns nor is said. Mutation: keep

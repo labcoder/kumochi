@@ -430,6 +430,9 @@ pub struct Runs {
     registrations: VecDeque<RunId>,
     connection: Option<u64>,
     hold: Option<Hold>,
+    /// The run the last hold became and that hold's line about the screen, if it had one: the
+    /// answer goes on saying it after the hold is gone.
+    answered_line: Option<(RunId, GestureId, hold::ScreenLine)>,
     hold_high: u32,
     hold_cancel: Option<GestureId>,
     /// The standing or correlated state usable on this connection.
@@ -1517,6 +1520,7 @@ impl Runs {
         self.hold_cancel = None;
         self.detach_preview();
         self.answered = RunId(0);
+        self.answered_line = None;
         self.registrations.clear();
         self.selected_admission = None;
         self.fence = RunId(0);

@@ -15,6 +15,8 @@ thread_local! {
     static COPY: Cell<Option<Receiver<PeekCopy>>> = const { Cell::new(None) };
     /// How much taller than usual the card is.
     static GROWN: Cell<f32> = const { Cell::new(1.0) };
+    /// How wide the card is: its Small width unless a test says otherwise.
+    static WIDTH: Cell<f32> = const { Cell::new(340.0) };
 }
 
 struct Card;
@@ -65,7 +67,7 @@ struct Mounted {
 
 impl Mounted {
     fn new((scale, reduce_motion): (f32, bool)) -> Self {
-        let extent = Size::new(Points(340.0), Points(92.0));
+        let extent = Size::new(Points(WIDTH.get()), Points(92.0));
         let mut core = Core::new(ApproxTextEngine, extent);
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
         core.set_font_scale(scale);
@@ -238,6 +240,39 @@ fn a_reply_takes_the_lines_the_card_has_room_for() {
         let under = moved.texts.iter().find(|(text, _)| text == MORE);
         assert!(under.is_none_or(|(_, bottom)| *bottom <= 92.0), "{under:?}");
     }
+}
+
+/// Every notice is whole under a written reply, on its two lines inside the card's room, at each
+/// width the card comes in and at each text size the card grows with, with one line of the reply
+/// left over it. Mutations: give the notice one line's room; cut it at one line; let it run off the
+/// card.
+#[test]
+fn a_notice_is_whole_under_a_reply_at_every_width() {
+    for (width, scale) in [340.0, 480.0, 600.0]
+        .into_iter()
+        .flat_map(|width| [1.0, 1.5, 2.25].map(|scale| (width, scale)))
+    {
+        WIDTH.set(width * scale);
+        GROWN.set(scale);
+        for notice in crate::ui::card::tests::NOTICES {
+            let words = crate::words::catalog().with_app(notice);
+            let mut card = Mounted::new((scale, false));
+            let moved = card.show(PeekCopy {
+                second: words.clone(),
+                notice: true,
+                ..reply(&rows(4), (0, true))
+            });
+            let under = moved.texts.iter().find(|(text, _)| *text == words);
+            let bottom = under.map(|(_, bottom)| *bottom);
+            assert!(
+                bottom.is_some_and(|bottom| bottom <= 27.0 + 61.0 * scale),
+                "{words:?} at {width} and {scale}: {bottom:?}"
+            );
+            assert_eq!(moved.eased, [-60.0 * scale], "{width} and {scale}");
+        }
+    }
+    WIDTH.set(340.0);
+    GROWN.set(1.0);
 }
 
 /// While Kumo speaks the reply its state stands under the words, and the way to the rest takes its

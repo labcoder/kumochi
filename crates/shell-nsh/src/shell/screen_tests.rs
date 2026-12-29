@@ -7140,8 +7140,9 @@ fn a_refused_read_wakes_the_pump_at_its_retry() {
 }
 
 /// A live hold says on the peek's second line, over two lines, why its screen isn't in it: from its
-/// start for a model that can't see, and once the brain says so for the rest. It goes when the
-/// answer starts. Mutations: drop the brain's word; keep a reason to one line.
+/// start for a model that can't see, and once the brain says so for the rest. It stays as the
+/// answer starts, which can be at once. Mutations: drop the brain's word; keep a reason to one
+/// line; let it go with the hold.
 #[test]
 fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
     let second = |shell: &mut Shell| {
@@ -7180,11 +7181,11 @@ fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
             outcome: HeldScreen::NotIncluded(class),
         });
         let line = format!("Screen not included: {why}");
-        assert_eq!(second(&mut shell), Some((line, true)), "{class:?}");
+        assert_eq!(second(&mut shell), Some((line.clone(), true)), "{class:?}");
         run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
-        let (after, notice) = second(&mut shell).expect("the line goes");
-        assert!(!after.starts_with("Screen not included"), "{after}");
-        assert!(!notice);
+        shell.native(NativeEvent::Tick, now);
+        let after = second(&mut shell).is_none_or(|after| after == (line, true));
+        assert!(after, "{class:?}: it stays under the answer");
     }
 }
 
@@ -7209,7 +7210,11 @@ fn a_holds_screen_line_temporarily_replaces_the_unsaved_name_notice() {
         line(&mut shell).as_deref(),
         Some("Screen not included: the display changed")
     );
+    // The reason keeps the line while its hold's answer shows, and the notice returns after it.
     run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    assert_ne!(line(&mut shell).as_deref(), Some("Settings not saved"));
+    shell.hold.answered = None;
+    shell.native(NativeEvent::Tick, now);
     assert_eq!(line(&mut shell).as_deref(), Some("Settings not saved"));
     shell.prefs.cancel(Field::Assistant);
     shell.native(NativeEvent::Tick, now);
@@ -7241,6 +7246,42 @@ fn turning_sharing_off_mid_hold_says_so_on_the_peek() {
         let (second, _, _) = peek_second(&mut shell).expect("the line changed");
         let off = "Screen not included: you turned screen sharing off";
         assert_eq!(second, off, "blind={blind}");
+    }
+}
+
+/// Every reason a hold gives for a screen left out takes the notice's two lines: on the row's one
+/// line a long one is cut short. The one with no room even there stays off the peek. Mutation:
+/// leave a reason out of the notices.
+#[test]
+fn every_reason_a_hold_shows_is_a_whole_notice() {
+    for class in [
+        ScreenClass::NotReady,
+        ScreenClass::NothingThere,
+        ScreenClass::CantShare,
+        ScreenClass::Unreadable,
+        ScreenClass::TooLarge,
+        ScreenClass::Changed,
+        ScreenClass::ModelCantSee,
+        ScreenClass::Mirrored,
+        ScreenClass::NotPermitted,
+    ] {
+        let (mut shell, _heard, _, _) = marks_released(Instant::now());
+        esc_held(&mut shell);
+        shell.native(NativeEvent::Tick, Instant::now());
+        shell.owed.clear();
+        shell.apply(LinkEvent::HoldScreen {
+            generation: 1,
+            gesture: G1,
+            outcome: HeldScreen::NotIncluded(class),
+        });
+        let notice = (shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::PeekCopy(copy)) => Some(copy.notice && !copy.second.is_empty()),
+                _ => None,
+            })
+            .next_back();
+        let shown = (class != ScreenClass::Unreadable).then_some(true);
+        assert_eq!(notice, shown, "{class:?}");
     }
 }
 

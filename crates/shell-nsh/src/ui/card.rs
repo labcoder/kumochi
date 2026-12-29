@@ -931,7 +931,7 @@ pub(crate) mod tests {
     }
 
     /// Every notice the peek can show over two lines.
-    const NOTICES: [Text; 12] = [
+    pub(crate) const NOTICES: [Text; 13] = [
         Text::SettingsNotSaved,
         Text::ScreenNotIncludedModel,
         Text::ScreenNotIncludedNotReady,
@@ -939,6 +939,7 @@ pub(crate) mod tests {
         Text::ScreenNotIncludedCantShare,
         Text::ScreenNotIncludedPictureTooLarge,
         Text::ScreenNotIncludedMirrored,
+        Text::ScreenNotIncludedNotPermitted,
         Text::ScreenNotIncludedTurnedOff,
         Text::ShowScreenChanged,
         Text::DrawingReplacementFailed,

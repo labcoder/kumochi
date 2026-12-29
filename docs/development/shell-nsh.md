@@ -1031,6 +1031,22 @@ smaller than it had to be. One reason stays off the peek, though Chat says it: "
 over the window…" (`ScreenNotIncludedUnreadable`) doesn't fit even at the default size, and nothing
 sends it now.
 
+Why a hold's screen was left out outlives the hold. A hold ends as its answer starts, which can
+be at once, so `Runs` keeps the line for the run that answers it (`answer_screen_reason`) and the
+peek goes on showing it for as long as it shows that answer (`Shell::answer_reason`): under the
+reply as it is written, on the same two lines, with one line of the reply over them. A newer hold
+takes it with the card. Only a line that came at the hold's release or later, or that says the
+setting was turned off under the hold, is kept. One that stood from the hold's start, as "the model
+can't take screenshots" does on a voice hold, could be read while the keys were down, so it goes
+with the hold and every answer on such a model keeps both of its lines. Once the hold is over the
+kept line has the last claim on the card: a drawing's notice takes the two lines, "The answer broke
+off" or "Marks skipped" takes the second, and an answer that was stopped, failed or came back empty
+says that with nothing under it. The line is there only while the card has that answer, coming or
+said, on its open pair, and doesn't come back after it. At the default text size every such line is whole there at the Small,
+Medium and Large widths. At larger text the card grows and it still fits; on a work area too
+narrow for the grown card, where one line of the reply and the two lines no longer both fit, the
+reply keeps the card and the reason isn't under it. Chat has it under the message either way.
+
 A failure with nothing under it, as every refused hold has, wraps over the same room, three lines. On a
 work area too narrow for the grown card it shrinks until the whole sentence fits, down to 12 points at
 the least. Known limit: over a button, **Retry** or Esc's **Stop** or **Clear**, the sentence keeps one
@@ -1845,7 +1861,8 @@ localized status, never the task title.
 Why a live hold's screen was left out is announced once for that hold, while the peek shows it and
 only once the keys are up, since the hold's open microphone could take the words down as the
 person's own. It follows the status when the peek opens with it. A repeated event, a changed reason or another opening
-doesn't say it again.
+doesn't say it again. An answer that starts before the peek has said it doesn't take it away: the
+reason is still said once, while the peek shows it under that answer.
 
 A hold's reply that nothing speaks is announced too, whole and once, when it's complete
 (`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came

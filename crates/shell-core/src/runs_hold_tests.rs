@@ -1266,6 +1266,15 @@ fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_
             HeldScreen::NotIncluded(ScreenClass::NothingThere)
         ));
         assert_eq!(runs.hold_screen_text(), Some(text), "{class:?}");
+        // It came after the release, so the run that answers the hold keeps it, and no other.
+        assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
+        assert_eq!(runs.hold_screen_text(), None, "{class:?}");
+        let kept = runs.answer_screen_reason(RunId(1));
+        assert_eq!(kept, Some((GestureId(1), text)), "{class:?}");
+        assert_eq!(runs.answer_screen_reason(RunId(2)), None, "another answer");
+        // Another brain can give the run's number to a new run, which never had this line.
+        runs.met(Incarnation(9));
+        assert_eq!(runs.answer_screen_reason(RunId(1)), None, "{class:?}");
     }
 
     // A picture that was taken leaves no line: history's icon speaks for it.
@@ -1710,7 +1719,8 @@ fn a_gesture_s_cancel_leaves_another_hold_and_its_debt() {
 }
 
 /// A hold on a model that can't be sent images says so from its start, though it's voice only,
-/// while the user's setting is on; every other voice hold has no line. Mutations: leave the line
+/// while the user's setting is on; every other voice hold has no line. It goes with the hold: it
+/// could be read from the start, so the answer doesn't keep it. Mutations: keep it; leave the line
 /// empty; show one for every refusal.
 #[test]
 fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
@@ -1740,6 +1750,11 @@ fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
         assert_eq!(runs.hold_screen_text(), text, "{stored:?}");
         assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
         assert_eq!(runs.hold_screen_text(), None, "it goes with the hold");
+        let kept = runs.answer_screen_reason(RunId(1));
+        assert_eq!(
+            kept, None,
+            "it stood from the start, so it was read: {stored:?}"
+        );
     }
 }
 
@@ -1771,6 +1786,10 @@ fn turning_sharing_off_takes_the_reason_of_a_hold_whose_model_cant_see() {
     let late = HeldScreen::NotIncluded(ScreenClass::ModelCantSee);
     assert!(!runs.hold_screen(GestureId(1), late));
     assert_eq!(runs.hold_screen_text(), turned_off);
+    // Turned off under the hold, it wasn't there from the start: the answer keeps it.
+    assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
+    let kept = runs.answer_screen_reason(RunId(1));
+    assert_eq!(kept, turned_off.map(|text| (GestureId(1), text)));
 
     let now = std::time::Instant::now();
     let mut runs = ready();
