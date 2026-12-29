@@ -21,8 +21,9 @@ Changes apply without a restart. If one can't be saved, the row says **Not saved
 
 **Theme** (**Match system**, **Dusk** or **Day**), **Backdrop** (**Glass** on macOS 26 and later,
 **Blurred** or **Solid**, as your system supports) and **Panel width** (**Small**, **Medium** or
-**Large**). Text follows Windows' text size; on a Mac, use **Zoom** or **Larger Text** in System
-Settings.
+**Large**). Use **Kumo** to choose **Current**, **Relief**, **Solid**, **Cotton** or
+**Cotton with outline**. Text follows Windows' text size; on a Mac, use **Zoom** or **Larger Text**
+in System Settings.
 
 ## Connections, Models, Voice and Shortcut
 

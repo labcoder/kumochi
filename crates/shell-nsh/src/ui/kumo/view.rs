@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{AppearanceSettings, ReplyMood};
+use kumochi_protocol::message::{AppearanceSettings, KumoStyle, ReplyMood};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
@@ -19,9 +19,9 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
     IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
-    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, lifecycle, next_frame, os, px,
-    reduce_motion, shader, shaders_available, signal, spawn, timer, timer_until, untracked, view,
-    when,
+    cleanup, color, computed, dynamic, effect, font_scale, idiom, layout_rtl, lifecycle,
+    next_frame, os, px, reduce_motion, shader, shaders_available, signal, spawn, timer,
+    timer_until, untracked, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::platform::Lifecycle;
@@ -41,7 +41,9 @@ use crate::ui::motion::{
 };
 use crate::ui::theme::Tone;
 
-const SOURCE: &str = include_str!("../kumo.wgsl");
+const SHARED: &str = include_str!("shared.wgsl");
+const CURRENT: &str = include_str!("../kumo.wgsl");
+const CLOUD: &str = include_str!("cloud.wgsl");
 const GREY_WEIGHT: f32 = 0.333;
 const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
 
@@ -80,11 +82,38 @@ pub(super) enum LateFrame {
     Elsewhere,
 }
 
-fn shader_source() -> String {
+fn shader_source(style: KumoStyle) -> String {
     let [r, g, b] = COOL_GREY;
+    let grey = format!(
+        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n"
+    );
+    if style == KumoStyle::Current {
+        return format!("{grey}const WORDS = 19;\n{SHARED}{CURRENT}");
+    }
+    let solid = style != KumoStyle::Relief;
+    let cotton = matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline);
+    let outline = style == KumoStyle::CottonOutline;
     format!(
-        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n{SOURCE}"
+        "{grey}const WORDS = 20;\nconst SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{CLOUD}"
     )
+}
+
+pub(super) type Program = Memo<Option<(KumoStyle, Shader)>>;
+
+fn program(appearance: Signal<AppearanceSettings>) -> Program {
+    let style = computed(move || appearance.with(|saved| saved.kumo_style));
+    computed(move || {
+        let style = style.get();
+        match Shader::compile(&shader_source(style)) {
+            Ok(shader) => Some((style, shader)),
+            Err(_) => {
+                drop(blocking(|| {
+                    tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
+                }));
+                None
+            }
+        }
+    })
 }
 
 /// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
@@ -178,21 +207,7 @@ pub(crate) fn on_peek(
     });
     pulls.watch_away(&told);
     cleanup(move || drop(told));
-    // Compiled once, by the warm-up or the first peek, whichever comes first.
-    let compiled = Rc::new(OnceCell::new());
-    let program = move || {
-        compiled
-            .get_or_init(|| {
-                let program = Shader::compile(&shader_source()).ok();
-                if program.is_none() {
-                    drop(blocking(|| {
-                        tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
-                    }));
-                }
-                program
-            })
-            .clone()
-    };
+    let program = program(appearance);
     // The surface opens its GPU device off the UI thread when a shader mounts and it holds none
     // (it releases one that nothing has used for one to two minutes). The chord's
     // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
@@ -210,14 +225,13 @@ pub(crate) fn on_peek(
             warming.set(false);
         });
     });
-    let warm = program.clone();
     [
         when(
             move || warming.get() && geometry.with(Option::is_some) && shaders_available(),
             move || {
-                warm().map_or_else(
+                program.get().map_or_else(
                     || view().into_element(),
-                    |program| {
+                    |(_, program)| {
                         let point = shader().source(program).absolute();
                         point.w(px(1.0)).h(px(1.0)).into_element()
                     },
@@ -232,7 +246,7 @@ pub(crate) fn on_peek(
                     facts,
                     (place, geometry),
                     preset,
-                    (program(), appearance),
+                    (program, appearance),
                     reveal,
                     copy,
                     publish,
@@ -254,7 +268,7 @@ fn mounted(
     facts: Memo<Told>,
     (place, geometry): (Memo<Option<Place>>, Signal<Option<DockGeometry>>),
     preset: Option<Preset>,
-    (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
+    (program, appearance): (Program, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<Action>),
@@ -262,7 +276,6 @@ fn mounted(
     pulls: KumoPull,
 ) -> [AnyElement; 2] {
     let start = now();
-    let compiles = program.is_some();
     let plain_only = signal(false);
     let underlay = signal(untracked(|| reveal.open()));
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
@@ -286,7 +299,7 @@ fn mounted(
             preset,
             facts.get(),
             reduce_motion() || waiting.get(),
-            compiles && !plain_only.get() && shaders_available() && fits.get(),
+            program.with(Option::is_some) && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
@@ -317,7 +330,7 @@ fn mounted(
     });
     let drawn = computed(move || read().shader);
     let picture = Picture {
-        program: program.clone(),
+        program,
         perch,
         words,
         drawn,
@@ -425,6 +438,11 @@ fn staged(
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     pull: Option<(KumoPull, Signal<Option<Off>>, Reveal)>,
 ) -> (Signal<Words>, Signal<Mood>) {
+    let style = computed(move || appearance.with(|saved| saved.kumo_style));
+    let read = move || Input {
+        style: style.get(),
+        ..read()
+    };
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
         first.told.at(start),
@@ -505,7 +523,7 @@ fn staged(
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
 pub(super) fn cloud(
-    program: Option<Shader>,
+    program: Program,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
     (drawn, plain_only): (Memo<bool>, Signal<bool>),
@@ -522,88 +540,91 @@ pub(super) fn cloud(
         art_ready();
         plain(place, words)
     };
-    when(
-        move || drawn.get(),
-        move || {
-            let Some(program) = program.clone() else {
-                return view().into_element();
-            };
-            // Every word goes as one uniform: each bound uniform is a binding the pin resolves
-            // again when it changes, so one costs fewer allocation requests than eleven.
-            let cloud = shader()
-                .source(program)
-                .size_full()
-                .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
-                .uniform("w", move || {
-                    let placed = place.get().unwrap_or_default();
-                    // A picture of nothing is the same in every pose, so none redraws it.
-                    let pose = if placed.empty() {
-                        super::words(&super::FrameState::IDLE)
+    effect(move || {
+        program.with(|_| ());
+        plain_only.set(false);
+    });
+    dynamic(move || {
+        let Some((style, program)) = program.get().filter(|_| drawn.get()) else {
+            return fallback().into_element();
+        };
+        // Every word goes as one uniform: each bound uniform is a binding the pin resolves
+        // again when it changes, so one costs fewer allocation requests than eleven.
+        let cloud = shader()
+            .source(program)
+            .size_full()
+            .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
+            .uniform("w", move || {
+                let placed = place.get().unwrap_or_default();
+                // A picture of nothing is the same in every pose, so none redraws it.
+                let pose = if placed.empty() {
+                    super::words(&super::FrameState::IDLE)
+                } else {
+                    words.get()
+                };
+                let numbers = pose
+                    .packed(placed.peek_share)
+                    .into_iter()
+                    .chain(placed.packed(pose.drift));
+                let [shared, header] = palettes.get();
+                let palette = mixed(shared, header, placed.header).map(|tone| color(tone).into());
+                let ground = color(theme().background).into();
+                UniformValue::List(
+                    numbers
+                        .map(UniformValue::from)
+                        .chain(palette)
+                        .chain([ground])
+                        .chain(
+                            (style != KumoStyle::Current)
+                                .then(|| UniformValue::from(pose.cloud.packed())),
+                        )
+                        .collect(),
+                )
+            });
+        let shading = match late_frame {
+            LateFrame::Dock(_, reveal) if untracked(|| reveal.open()) => Some(shading(reveal)),
+            _ => None,
+        };
+        let cloud = match shading {
+            Some((opacity, _)) => cloud.opacity(move || opacity.get()),
+            None => cloud,
+        };
+        let ready = signal(false);
+        let underlay = match late_frame {
+            LateFrame::Elsewhere => None,
+            LateFrame::Dock(late, _) | LateFrame::Fixed(late) => Some(when(
+                move || !ready.get(),
+                move || {
+                    cleanup(move || {
+                        late.try_set(false);
+                    });
+                    if shading.is_some() {
+                        late.set(true);
                     } else {
-                        words.get()
-                    };
-                    let numbers = pose
-                        .packed(placed.peek_share)
-                        .into_iter()
-                        .chain(placed.packed(pose.drift));
-                    let [shared, header] = palettes.get();
-                    let palette =
-                        mixed(shared, header, placed.header).map(|tone| color(tone).into());
-                    let ground = color(theme().background).into();
-                    UniformValue::List(
-                        numbers
-                            .map(UniformValue::from)
-                            .chain(palette)
-                            .chain([ground])
-                            .collect(),
-                    )
-                });
-            let shading = match late_frame {
-                LateFrame::Dock(_, reveal) if untracked(|| reveal.open()) => Some(shading(reveal)),
-                _ => None,
-            };
-            let cloud = match shading {
-                Some((opacity, _)) => cloud.opacity(move || opacity.get()),
-                None => cloud,
-            };
-            let ready = signal(false);
-            let underlay = match late_frame {
-                LateFrame::Elsewhere => None,
-                LateFrame::Dock(late, _) | LateFrame::Fixed(late) => Some(when(
-                    move || !ready.get(),
-                    move || {
-                        cleanup(move || {
-                            late.try_set(false);
-                        });
-                        if shading.is_some() {
+                        spawn(async move {
+                            timer(FIRST_FRAME_WITHIN).await;
                             late.set(true);
-                        } else {
-                            spawn(async move {
-                                timer(FIRST_FRAME_WITHIN).await;
-                                late.set(true);
-                            });
-                        }
-                        when(move || late.get(), move || fallback().absolute())
-                    },
-                )),
-            };
-            view()
-                .size_full()
-                .children(underlay)
-                .child(cloud.on_ready(move |(): &()| {
-                    if let LateFrame::Dock(late, reveal) = late_frame
-                        && late.get()
-                    {
-                        finish_handoff(ready, shading, reveal);
-                    } else {
-                        ready.set(true);
+                        });
                     }
-                    art_ready();
-                }))
-                .into_element()
-        },
-    )
-    .otherwise(fallback)
+                    when(move || late.get(), move || fallback().absolute())
+                },
+            )),
+        };
+        view()
+            .size_full()
+            .children(underlay)
+            .child(cloud.on_ready(move |(): &()| {
+                if let LateFrame::Dock(late, reveal) = late_frame
+                    && late.get()
+                {
+                    finish_handoff(ready, shading, reveal);
+                } else {
+                    ready.set(true);
+                }
+                art_ready();
+            }))
+            .into_element()
+    })
 }
 
 fn shading(reveal: Reveal) -> (Signal<f32>, Signal<Option<Instant>>) {
@@ -970,11 +991,10 @@ fn live_art(
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let place = computed(move || Some(place));
-    // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
-    let program = Shader::compile(&shader_source()).ok();
-    let compiles = program.is_some();
+    let program = program(appearance);
     let refused = signal(false);
-    let read = move || input(compiles && !refused.get() && shaders_available());
+    let read =
+        move || input(program.with(Option::is_some) && !refused.get() && shaders_available());
     let (words, _) = staged(read, now(), appearance, voices, None);
     let drawn = computed(move || read().shader);
     cloud(
@@ -1250,7 +1270,8 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets_and_their_types() {
-        let program = Shader::compile(&shader_source()).expect("Kumo's shader compiles");
+        let program =
+            Shader::compile(&shader_source(KumoStyle::Current)).expect("Kumo's shader compiles");
         assert!(
             !program.animated(),
             "it reads no clock, so a still pose draws once"
@@ -1264,10 +1285,25 @@ mod tests {
     }
 
     #[test]
+    fn the_other_drawings_compile_with_one_more_word_and_no_shader_clock() {
+        for style in [
+            KumoStyle::Relief,
+            KumoStyle::Solid,
+            KumoStyle::Cotton,
+            KumoStyle::CottonOutline,
+        ] {
+            let program = Shader::compile(&shader_source(style)).expect("cloud shader compiles");
+            assert!(!program.animated(), "{style:?} must wait for a pose");
+            assert_eq!(program.uniforms().len(), 1);
+            assert_eq!(program.uniforms()[0].ty, UniformType::Vec4Array(20));
+        }
+    }
+
+    #[test]
     fn the_compiler_that_passes_kumo_s_shader_refuses_it_with_one_wrong_type() {
         // The pass above is the validator's the GPU pipeline is built with: the same source
         // with one function returning the wrong type doesn't compile.
-        let source = shader_source();
+        let source = shader_source(KumoStyle::Current);
         let broken = source.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
         assert_ne!(broken, source);
         assert!(Shader::compile(&broken).is_err());

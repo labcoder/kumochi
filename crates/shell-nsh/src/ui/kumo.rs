@@ -6,7 +6,7 @@
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{KumoRate, KumoStyle};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
@@ -22,6 +22,8 @@ use crate::ui::theme::{Backdrop, Look, Size};
 
 mod away;
 pub(crate) use away::Sheet;
+mod cloud;
+use cloud::{Cloud, Turn};
 #[cfg(all(test, windows))]
 mod mounted_tests;
 mod puffs;
@@ -66,6 +68,7 @@ pub(crate) struct Words {
     pub(crate) fx: [f32; 4],
     lid_support: f32,
     drift: f32,
+    cloud: Cloud,
 }
 
 impl Words {
@@ -118,6 +121,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
         lid_support: 0.0,
         drift: 0.0,
+        cloud: Cloud::default(),
     }
 }
 
@@ -524,6 +528,7 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
+    style: KumoStyle,
     smoke: Smoke,
 }
 
@@ -540,6 +545,7 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
+            style: KumoStyle::Current,
             smoke: Smoke::Off,
         }
     }
@@ -559,6 +565,7 @@ pub(crate) struct Shown {
 pub(crate) struct Stage {
     presenter: Presenter,
     drift: Drift,
+    turn: Turn,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -574,6 +581,7 @@ impl Stage {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
             drift: Drift::default(),
+            turn: Turn::default(),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
@@ -602,6 +610,8 @@ impl Stage {
         words.drift = self
             .drift
             .step(now, smoke, shown.state, self.rate, &mut wake);
+        self.turn
+            .step(input.style, motion, now, &mut words, &mut wake);
         Shown {
             state: shown.state,
             words,

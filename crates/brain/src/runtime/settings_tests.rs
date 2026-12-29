@@ -606,7 +606,9 @@ async fn a_user_name_drained_after_a_disconnect_never_reaches_the_tap() {
 
 #[tokio::test]
 async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices() {
-    use kumochi_protocol::message::{AppearanceSettings, Backdrop, DockWidth, KumoRate, Look};
+    use kumochi_protocol::message::{
+        AppearanceSettings, Backdrop, DockWidth, KumoRate, KumoStyle, Look,
+    };
 
     let scratch = Scratch::new("settings-appearance");
     let mut brain = test_support::brain(&scratch, "");
@@ -620,6 +622,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
                 dock_width: DockWidth::Medium,
+                kumo_style: KumoStyle::Current,
             }
         );
         shell.scenes().await;
@@ -633,6 +636,9 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         shell
             .send(&op(SettingsOp::SetDockWidth(DockWidth::Large)))
             .await;
+        shell
+            .send(&op(SettingsOp::SetKumoStyle(KumoStyle::CottonOutline)))
+            .await;
         assert_eq!(
             shell.answer().await.appearance,
             AppearanceSettings {
@@ -640,6 +646,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
                 dock_width: DockWidth::Medium,
+                kumo_style: KumoStyle::Current,
             }
         );
         assert_eq!(
@@ -649,6 +656,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Balanced,
                 dock_width: DockWidth::Medium,
+                kumo_style: KumoStyle::Current,
             }
         );
         assert_eq!(
@@ -658,6 +666,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Uncapped,
                 dock_width: DockWidth::Medium,
+                kumo_style: KumoStyle::Current,
             }
         );
         assert_eq!(
@@ -667,6 +676,17 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Uncapped,
                 dock_width: DockWidth::Large,
+                kumo_style: KumoStyle::Current,
+            }
+        );
+        assert_eq!(
+            shell.answer().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Uncapped,
+                dock_width: DockWidth::Large,
+                kumo_style: KumoStyle::CottonOutline,
             }
         );
         drop(shell);
@@ -684,6 +704,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Uncapped,
                 dock_width: DockWidth::Large,
+                kumo_style: KumoStyle::CottonOutline,
             }
         );
         drop(shell);
@@ -701,6 +722,10 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
     assert_eq!(saved["appearance"]["kumo_rate"].as_str(), Some("uncapped"));
     assert_eq!(saved["appearance"]["dock_width"].as_str(), Some("large"));
+    assert_eq!(
+        saved["appearance"]["kumo_style"].as_str(),
+        Some("cotton_outline")
+    );
 }
 
 #[tokio::test]

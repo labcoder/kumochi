@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{
     AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, DockWidth, ErrorKey,
-    KumoRate, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
+    KumoRate, KumoStyle, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -56,6 +56,8 @@ pub enum AppearanceChange {
     KumoRate(KumoRate),
     /// Set how wide the peek and the docked panel are.
     DockWidth(DockWidth),
+    /// Set how Kumo is drawn.
+    KumoStyle(KumoStyle),
 }
 
 impl AppearanceChange {

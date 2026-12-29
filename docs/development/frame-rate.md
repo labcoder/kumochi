@@ -77,6 +77,10 @@ The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of 
 and About) it admits every display callback while the pose animates, at either rate.
 When only the dock smoke moves, Balanced asks for 24 draws a second and Uncapped
 draws on every display callback.
+Both Cotton styles keep their edge moving at rest. When no other movement needs a frame,
+`Stage` asks for a timer in 1/15 second, or sooner if a blink or change of state is due.
+Reduced motion and the plain drawing don't run that timer. Current, Relief and Solid
+don't ask for it either.
 Where it's small beside other content (`Focus::Ambient`), Balanced keeps it slower by design:
 `kumo_pace` gives the `Pacer` a `Pace::Calm(30)`, which divides the reported refresh by the
 largest whole number, at least two, that still reaches 30 where the display allows, so every

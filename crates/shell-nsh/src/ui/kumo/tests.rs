@@ -182,8 +182,49 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             fx: [0.0; 4],
             lid_support: 0.0,
             drift: 0.0,
+            cloud: super::Cloud::default(),
         }
     );
+}
+
+#[test]
+fn only_fleece_adds_a_rest_deadline_and_never_in_a_still_drawing() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    for style in [
+        KumoStyle::Current,
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+    ] {
+        let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+        let mut input = live(Facts::READY);
+        input.style = style;
+        input.focus = Focus::Ambient;
+        let rest = stage.step(input, now);
+        let later = now + Duration::from_millis(68);
+        let next = stage.step(input, later);
+        if matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline) {
+            assert_eq!(
+                rest.wake,
+                Wake::At(now + Duration::from_secs_f32(1.0 / 15.0))
+            );
+            assert_ne!(rest.words.cloud, next.words.cloud);
+            assert_eq!(rest.words.eyes, next.words.eyes);
+        } else {
+            assert_eq!(rest.wake, Wake::None);
+            assert_eq!(next.words, rest.words);
+        }
+        input.motion = Motion::Reduced;
+        let still = stage.step(input, later);
+        assert_eq!(still.wake, Wake::None);
+        assert_eq!(still, stage.step(input, later + Duration::from_secs(20)));
+        input.motion = Motion::Full;
+        input.shader = false;
+        assert_eq!(still, stage.step(input, later + Duration::from_secs(21)));
+    }
 }
 
 #[test]

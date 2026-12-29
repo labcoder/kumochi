@@ -680,11 +680,21 @@ mood change mid-blink, and a huge, zero, negative and non-finite step.
 ## The shader Kumo
 
 The NativeShell shell ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
-program, `crates/shell-nsh/src/ui/kumo.wgsl`, in NativeShell's shader view. The program is only
+program in NativeShell's shader view. The program is only
 the drawing. It reads no clock, so the view redraws when a uniform changes and never on its own.
 Kumo's state, its word, its pose and when it next moves all come from `Presenter::present`, which
 projects the ten states onto the pose table and frame math the GPUI shell drives through
 `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
+
+Settings → Appearance → Kumo selects the program. `ui/kumo/shared.wgsl` provides its common
+words, distances, colours and light. **Current** (the default) adds `ui/kumo.wgsl`, the original
+19-word drawing. The other four add `ui/kumo/cloud.wgsl` instead. **Relief** turns the face and
+light within the original silhouette. **Solid** also turns the silhouette: a ray meets the
+crown, two shoulders and foot as ellipsoids, and their depths blend the surface normals.
+**Cotton** disturbs that surface with moving fibres. **Cotton with outline** tints the inside
+edge using the same disturbed distance, before laying the eyes over it. They add one word:
+the sines of yaw and pitch, fleece phase and compression. The shader view, the carried view
+and the puff sheet share the dock's selection. A change of drawing doesn't restart the presenter.
 
 The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
 over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
@@ -706,7 +716,7 @@ flowchart LR
     P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
     R["reduced motion,<br/>shaders available"] --> S
     S -->|"Shown: state, Words, Wake"| V["the view"]
-    V -->|"uniforms"| G["kumo.wgsl"]
+    V -->|"uniforms"| G["selected shader"]
     V -->|"the state's word"| T["text"]
     V -->|"Frame: a paced frame<br/>At: one timer<br/>None: nothing"| S
 ```

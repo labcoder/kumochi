@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
-use kumochi_protocol::message::{AppearanceSettings, KumoRate};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate, KumoStyle};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
@@ -39,6 +39,7 @@ thread_local! {
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
+    static STYLES: Cell<Vec<(u64, KumoStyle)>> = const { Cell::new(Vec::new()) };
     /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
     /// peek mounts.
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
@@ -125,6 +126,12 @@ impl Component for Peek {
         }
         let live = signal(Told::only(Facts::READY));
         let appearance = signal(AppearanceSettings::default());
+        for (after, style) in STYLES.take() {
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                appearance.update(|saved| saved.kumo_style = style);
+            });
+        }
         for (after, kumo_rate) in RATES.take() {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
@@ -494,6 +501,50 @@ impl Mounted {
         self.core.run_component_tasks();
         let items = self.core.commit().map_or_default(|batch| batch.items);
         drawn(&mut self.core, items)
+    }
+}
+
+#[test]
+fn a_still_peek_switches_all_five_programs_without_opening_it_again() {
+    let styles = [
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+        KumoStyle::Current,
+    ];
+    STYLES.set(
+        (1..)
+            .zip(styles)
+            .map(|(n, style)| (n * 500, style))
+            .collect(),
+    );
+    let (mut peek, first) = mount("ready:still", &[]);
+    let program = |items: &[MountItem]| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Shader {
+                    layer: Some(layer), ..
+                } => Some((layer.shader.hash(), layer.uniforms.len())),
+                _ => None,
+            })
+            .expect("new drawing")
+    };
+    let initial = program(&first);
+    peek.finish_still(&first);
+    let mut seen = vec![initial.0];
+    for style in styles {
+        let items = peek.step_by(Duration::from_millis(500));
+        let next = program(&items);
+        if style == KumoStyle::Current {
+            assert_eq!(next, initial);
+        } else {
+            assert!(!seen.contains(&next.0), "{style:?}");
+            seen.push(next.0);
+            assert!(next.1 > initial.1);
+        }
     }
 }
 

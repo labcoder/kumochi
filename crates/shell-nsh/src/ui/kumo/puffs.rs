@@ -22,11 +22,10 @@ use nsh_core::element::{
     dark, effect, native, next_frame, point, px, reduce_motion, run_on_main_thread, signal, size,
     spawn, untracked, view, when,
 };
-use nsh_core::shader::Shader;
 use nsh_core::time::now;
 
 use super::away::Picture;
-use super::view::{LateFrame, cloud, hertz};
+use super::view::{LateFrame, Program, cloud, hertz};
 use super::{BODY, NOBODY, Place, Words};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::pull::{KumoPull, Off};
@@ -264,7 +263,7 @@ impl Behind {
         }
         self.shown.placed.set(None);
         let (shown, under) = (self.shown, self.under);
-        let (program, drawn) = (self.picture.program.clone(), self.picture.drawn);
+        let (program, drawn) = (self.picture.program, self.picture.drawn);
         self.window = untracked(|| open_sheet(display, shown, under, program, drawn));
         self.refused = self.window.is_none();
         if !self.refused {
@@ -414,7 +413,7 @@ fn open_sheet(
     display: Display,
     shown: Shown,
     under: Memo<bool>,
-    program: Option<Shader>,
+    program: Program,
     drawn: Memo<bool>,
 ) -> Option<WindowRef> {
     let (rect, scale) = display;
@@ -426,14 +425,14 @@ fn open_sheet(
             .attributes(dock_window_attributes())
             .default_size(size(width, height))
             .default_position(WindowPosition::At(point(x, y)))
-            .content(move || content(shown, under, program.as_ref(), drawn)),
+            .content(move || content(shown, under, program, drawn)),
     )
 }
 
 fn content(
     shown: Shown,
     under: Memo<bool>,
-    program: Option<&Shader>,
+    program: Program,
     drawn: Memo<bool>,
 ) -> impl IntoElement + use<> {
     let own = current_window();
@@ -493,10 +492,9 @@ fn content(
     });
     effect(move || shown.hertz.set(hertz()));
     let puffs = [0, 1, 2].map(|i| {
-        let program = program.cloned();
         when(
             move || mounted.get() > i,
-            move || puff(i, shown, program.clone(), drawn),
+            move || puff(i, shown, program, drawn),
         )
     });
     view()
@@ -514,7 +512,7 @@ fn content(
 }
 
 /// The puff `i`, mounted before there is one to show so that its shader is ready for the first.
-fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> View {
+fn puff(i: usize, shown: Shown, program: Program, drawn: Memo<bool>) -> View {
     let puff = computed(move || shown.puffs.with(|puffs| puffs[i]));
     let place = computed(move || {
         let [width, height] = BOX_POINTS;

@@ -37,6 +37,7 @@ pub struct AppearanceFields {
     pub backdrop: bool,
     pub kumo_rate: bool,
     pub dock_width: bool,
+    pub kumo_style: bool,
 }
 
 impl AppearanceFields {
@@ -47,6 +48,7 @@ impl AppearanceFields {
             AppearanceChange::Backdrop(_) => self.backdrop = true,
             AppearanceChange::KumoRate(_) => self.kumo_rate = true,
             AppearanceChange::DockWidth(_) => self.dock_width = true,
+            AppearanceChange::KumoStyle(_) => self.kumo_style = true,
         }
         self
     }
@@ -958,6 +960,10 @@ impl Settings {
             AppearanceChange::DockWidth(width) => (
                 AppearanceChange::DockWidth(saved.dock_width),
                 SettingsOp::SetDockWidth(width),
+            ),
+            AppearanceChange::KumoStyle(style) => (
+                AppearanceChange::KumoStyle(saved.kumo_style),
+                SettingsOp::SetKumoStyle(style),
             ),
         };
         let latest = self
