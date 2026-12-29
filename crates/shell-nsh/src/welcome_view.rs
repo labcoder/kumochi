@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -7,7 +6,7 @@ use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{SelectEvent, theme};
+use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FluentBuilder, Input,
     Interactive, IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored,
@@ -23,7 +22,6 @@ use crate::platform::shell::GrantPress;
 use crate::platform::shell::connections::Host;
 use crate::ui::button::{Kind, action, compact, growing};
 use crate::ui::control::focus_ring;
-use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
@@ -69,7 +67,6 @@ pub(super) fn welcome(
     settings: Settings,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
-    list_open: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     let screen = settings.screen;
     let pages = screen.with_untracked(|s| s.welcome.pages);
@@ -102,7 +99,7 @@ pub(super) fn welcome(
         heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter() * 2.0
     });
     let content = match step {
-        Welcome::Language => language(&strings, notice, list_open).into_element(),
+        Welcome::Language => language(&strings, notice).into_element(),
         Welcome::Greeting | Welcome::YourName => {
             let editor = NameEditorReveal::new();
             scroller = editor.viewport(scroller, step);
@@ -508,9 +505,7 @@ fn progress_dots(
     )
 }
 
-fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> impl IntoElement {
-    let label = strings.get(Text::OnboardingLanguage);
-    let english = strings.get(Text::OnboardingEnglish);
+fn language(strings: &Strings, notice: Option<Notice>) -> impl IntoElement {
     let lines = notice.map(|notice| {
         view()
             .accessibility_live_region(|| LiveRegion::Polite)
@@ -521,16 +516,9 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> 
     view()
         .gap(px(12.0))
         .children(lines)
-        .child(body(label.clone()))
-        .child(
-            dropdown(label, vec![english], None, || Some(0), || false, |_| {}).on_open_change(
-                move |event: &SelectEvent| {
-                    if let SelectEvent::OpenChange(shown, _) = event {
-                        open.set(*shown);
-                    }
-                },
-            ),
-        )
+        .child(body(strings.get(Text::OnboardingLanguage)))
+        .child(body(strings.get(Text::OnboardingLanguageName)))
+        .child(muted(strings.with_app(Text::OnboardingLanguageHelp)))
 }
 
 const NAME_FIELD_MIN_HEIGHT: f32 = 40.0;

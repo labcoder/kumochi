@@ -1,4 +1,4 @@
-//! The shell's compiled Fluent catalogs. English is the fallback and the only one shipped.
+//! The shell's compiled Fluent catalogs. English is the fallback for every other one.
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
@@ -7,6 +7,7 @@ use kumochi_protocol::message::{
 };
 
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
+const SPANISH: &str = include_str!("../../../locales/es/shell.ftl");
 mod catalog;
 pub use catalog::Catalog;
 mod claude;
@@ -1058,7 +1059,8 @@ texts! {
     // Onboarding
     OnboardingTitle => "onboarding-title",
     OnboardingLanguage => "onboarding-language",
-    OnboardingEnglish => "onboarding-english",
+    OnboardingLanguageName => "onboarding-language-name",
+    OnboardingLanguageHelp => "onboarding-language-help",
     OnboardingBack => "onboarding-back",
     OnboardingGreeting => "onboarding-greeting",
     OnboardingGreetingHelp => "onboarding-greeting-help",
@@ -1733,8 +1735,18 @@ impl Strings {
 
     pub fn frame_rate(&self, fps: f64) -> String {
         let mut args = FluentArgs::new();
-        args.set("fps", (fps * 10.0).round() / 10.0);
+        let fps = ((fps * 10.0).round() / 10.0).to_string();
+        args.set("fps", fps.replace('.', &self.format("decimal-mark", None)));
         self.format("settings-frame-rate-now", Some(&args))
+    }
+
+    /// A calendar day, in the locale's order.
+    pub fn date(&self, year: i32, month: u8, day: u8) -> String {
+        let mut args = FluentArgs::new();
+        args.set("year", year.to_string());
+        args.set("month", month);
+        args.set("day", day);
+        self.format("date-label", Some(&args))
     }
 
     /// The text for an error the brain sent, with its typed arguments.

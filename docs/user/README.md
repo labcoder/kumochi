@@ -22,7 +22,8 @@ To get answers, Kumochi needs a [connection](accounts.md) or a
 
 The first time you start Kumochi, Welcome opens in its own window.
 
-It starts with **Language** (English), then Kumo's greeting and **Your name**. Both
+It starts with **Language**, which says whether Kumochi is in English or
+[Spanish](settings.md#general), then Kumo's greeting and **Your name**. Both
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
 sign in with ChatGPT or Claude Code, add an Anthropic API key, or continue without one; a sign-in you start there keeps
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.

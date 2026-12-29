@@ -788,7 +788,6 @@ impl Component for ShortcutPage {
             },
             |_| {},
             |_, _, _, _| {},
-            Rc::default(),
         )
     }
 }
@@ -2916,6 +2915,11 @@ fn welcome_pages_keep_the_body_and_footer_reachable() {
 }
 
 #[test]
+fn welcome_pages_keep_the_body_and_footer_reachable_in_spanish() {
+    crate::words::in_spanish(welcome_pages_keep_the_body_and_footer_reachable);
+}
+
+#[test]
 fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
     use nsh_core::element::Environment;
     use nsh_core::platform::{Idiom, Os};
@@ -2956,7 +2960,7 @@ fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
                 let body: &[&str] = match step {
                     Welcome::Connect => &["ChatGPT plan, Continue with ChatGPT"],
                     Welcome::Ready => &["Take a short tour"],
-                    Welcome::Language => &["Language"],
+                    Welcome::Language => &[],
                     Welcome::Greeting => &["Assistant's name"],
                     Welcome::YourName => &["Your name"],
                     Welcome::Permissions => &["Input Monitoring, Open Settings"],
@@ -3191,7 +3195,6 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
                 "Kumo’s name",
                 "Your name",
                 "How Kumo should help",
-                "Language",
                 "Bar position",
                 "Kumo’s frame rate",
                 "Max frame rate",
@@ -3859,7 +3862,6 @@ impl Component for ReadyPage {
             |_, _, _, input| {
                 READY_INPUTS.with_borrow_mut(|inputs| inputs.push(format!("{input:?}")));
             },
-            Rc::default(),
         )
     }
 }

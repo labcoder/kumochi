@@ -17,9 +17,15 @@ impl Catalog {
         source: super::ENGLISH,
     };
 
+    /// One neutral Spanish, for every Spanish tag.
+    pub(super) const SPANISH: Self = Self {
+        language: "es",
+        source: super::SPANISH,
+    };
+
     /// The first shipped language in system preference order, given primary language subtags.
     pub fn preferred<'a>(languages: impl IntoIterator<Item = &'a str>) -> Self {
-        Self::select(languages, &[Self::ENGLISH])
+        Self::select(languages, &[Self::ENGLISH, Self::SPANISH])
     }
 
     fn select<'a>(languages: impl IntoIterator<Item = &'a str>, shipped: &[Self]) -> Self {
@@ -32,6 +38,11 @@ impl Catalog {
             })
             .copied()
             .unwrap_or(Self::ENGLISH)
+    }
+
+    /// The primary language subtag of the text it shows.
+    pub fn language(self) -> &'static str {
+        self.language
     }
 
     /// Load this thread's messages, discarding an invalid translation as a unit.
@@ -111,6 +122,10 @@ impl Strings {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use fluent_bundle::FluentArgs;
+
     use super::{Catalog, Strings};
     use crate::strings::Text;
 
@@ -146,7 +161,15 @@ shortcut-unsaved = { $keys } !
         assert_eq!(Catalog::select(["fr", "ES", "en"], &shipped).language, "es");
         assert_eq!(Catalog::select(["en", "es"], &shipped).language, "en");
         assert_eq!(Catalog::select(["fr"], &shipped).language, "en");
-        assert_eq!(Catalog::preferred(["es"]).language, "en");
+        for (tags, expected) in [
+            (&["fr", "es", "en"][..], "es"),
+            (&["en", "es"], "en"),
+            (&["fr", "de"], "en"),
+            (&[], "en"),
+        ] {
+            let chosen = Catalog::preferred(tags.iter().copied());
+            assert_eq!(chosen.language(), expected, "{tags:?}");
+        }
     }
 
     #[test]
@@ -170,6 +193,55 @@ shortcut-unsaved = { $keys } !
         assert_eq!(strings.model_effort("M", Text::EffortHigh), "Q / M");
         let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
         assert_eq!(strings.unsaved_shortcut(chord), "L & K6 !");
+    }
+
+    /// Every Spanish message, without the English fallback, shows each value it is given.
+    #[test]
+    fn spanish_shows_every_value_english_shows() {
+        let strings = Catalog::SPANISH.parse().expect("the Spanish catalog");
+        let english = Strings::english();
+        let names: BTreeSet<_> = super::super::ENGLISH
+            .split('$')
+            .skip(1)
+            .filter_map(|rest| rest.split([' ', '}']).next())
+            .collect();
+        for number in [0, 1, 2, 12] {
+            let mut args = FluentArgs::new();
+            for name in &names {
+                match *name {
+                    "count" | "month" | "number" => args.set(*name, number),
+                    _ => args.set(*name, format!("<{name}>")),
+                }
+            }
+            let shown = |text: &str| -> BTreeSet<String> {
+                text.split('<')
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once('>'))
+                    .map(|(name, _)| name.to_owned())
+                    .collect()
+            };
+            for (id, _) in super::super::ENGLISH
+                .lines()
+                .filter_map(|line| line.split_once(" ="))
+                .filter(|(id, _)| id.starts_with(|c: char| c.is_ascii_lowercase()))
+            {
+                let spanish = strings.render(id, Some(&args));
+                let english = english.render(id, Some(&args)).expect(id);
+                let spanish = spanish.unwrap_or_else(|partial| panic!("{id}: {partial}"));
+                assert_eq!(shown(&spanish), shown(&english), "{id} for {number}");
+            }
+        }
+    }
+
+    #[test]
+    fn dates_and_fractions_follow_the_language() {
+        let spanish = Catalog::SPANISH.load();
+        let english = Strings::english();
+        assert_eq!(english.date(2026, 3, 9), "Mar 9, 2026");
+        assert_eq!(spanish.date(2026, 3, 9), "9 mar 2026");
+        assert_eq!(spanish.date(2026, 12, 31), "31 dic 2026");
+        assert!(spanish.frame_rate(28.8).contains("28,8"));
+        assert!(spanish.frame_rate(72.0).contains(" 72 "));
     }
 
     #[test]

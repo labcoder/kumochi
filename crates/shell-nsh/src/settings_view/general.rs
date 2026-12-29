@@ -30,7 +30,7 @@ use crate::ui::dropdown::dropdown;
 use crate::ui::kumo::view::refresh;
 use crate::ui::setting::{Placement, field_height, row, row_with_placement, saving_notes, title};
 use crate::ui::switch::switch;
-use crate::ui::text::caption;
+use crate::ui::text::{body, caption};
 use crate::ui::theme::{LiveAppearance, text_input};
 use crate::words::catalog;
 
@@ -588,20 +588,14 @@ fn help(
     })
 }
 
-/// English is the only language yet, so the list holds it alone and choosing saves nothing.
+/// The app follows the system's languages, so this only names the one it chose and says how.
 fn language() -> impl IntoElement {
     let strings = catalog();
-    let label = strings.get(Text::OnboardingLanguage);
-    row(label.clone(), view(), move |_| {
-        dropdown(
-            label,
-            vec![strings.get(Text::OnboardingEnglish)],
-            None,
-            || Some(0),
-            || false,
-            |_| {},
-        )
-    })
+    row(
+        strings.get(Text::OnboardingLanguage),
+        caption(strings.with_app(Text::OnboardingLanguageHelp)),
+        move |_| body(strings.get(Text::OnboardingLanguageName)),
+    )
 }
 
 fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {

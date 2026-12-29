@@ -33,7 +33,7 @@ crates/process/    the shared spawn lock, Mac signing information, Windows Job O
 xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi
-locales/en/        every user-facing string (Fluent)
+locales/en/, es/   every user-facing string in English and Spanish (Fluent, and NSIS for Setup)
 THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
 ```
 

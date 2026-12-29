@@ -87,6 +87,22 @@ async fn result(
         .expect("receive task")
 }
 
+#[tokio::test]
+async fn a_spanish_browser_reads_the_reply_in_spanish() {
+    let (attempt, address, _seen) = attempt().await;
+    let state = attempt.state.expose().as_str().to_owned();
+    let task = tokio::spawn(attempt.receive());
+    let request = request(address, &format!("state={state}&error=access_denied"))
+        .replace("\r\n\r\n", "\r\nAccept-Language: es-MX,en;q=0.9\r\n\r\n");
+    let reply = send(address, &request).await;
+    assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "same status");
+    assert!(
+        reply.ends_with("Puedes cerrar esta pestaña y volver a la app."),
+        "the Spanish page"
+    );
+    assert_eq!(result(task).await.unwrap_err(), SignInError::Declined);
+}
+
 async fn event(seen: &mut mpsc::UnboundedReceiver<Event>, expected: Event) {
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), seen.recv())
@@ -675,21 +691,41 @@ async fn new_attempts_have_independent_secrets_and_explicit_consent_only_when_re
 
 #[test]
 fn callback_pages_are_localized_nonreflecting_and_not_cached() {
-    for (page, expected) in [
+    let english = "GET / HTTP/1.1\r\nAccept-Language: en-US,es;q=0.9\r\n\r\n";
+    let spanish = "GET / HTTP/1.1\r\nAccept-Language: es-MX,en;q=0.9\r\n\r\n";
+    for (header, page, expected) in [
         (
+            english,
             callback::Page::Received,
             "Sign-in response received. You can close this tab and return to the app.",
         ),
         (
+            english,
             callback::Page::Rejected,
             "This sign-in response was rejected. Return to the app and try again.",
         ),
         (
+            english,
             callback::Page::Failed,
             "Sign-in failed. Return to the app and start sign-in again.",
         ),
+        (
+            spanish,
+            callback::Page::Received,
+            "Se recibió la respuesta de inicio de sesión. Puedes cerrar esta pestaña y volver a la app.",
+        ),
+        (
+            spanish,
+            callback::Page::Rejected,
+            "Se rechazó esta respuesta de inicio de sesión. Vuelve a la app e inténtalo de nuevo.",
+        ),
+        (
+            spanish,
+            callback::Page::Failed,
+            "El inicio de sesión falló. Vuelve a la app y empieza a iniciar sesión otra vez.",
+        ),
     ] {
-        let response = callback::response(page);
+        let response = callback::response(callback::pages_for(header), page);
         let (header, body) = response.split_once("\r\n\r\n").expect("HTTP response");
         assert_eq!(body, expected);
         assert!(
@@ -704,5 +740,36 @@ fn callback_pages_are_localized_nonreflecting_and_not_cached() {
             header.contains("Referrer-Policy: no-referrer"),
             "no callback referrer"
         );
+    }
+}
+
+#[test]
+fn callback_pages_follow_only_the_browsers_first_language() {
+    let english = callback::response(callback::pages_for(""), callback::Page::Received);
+    let spanish = [
+        "Accept-Language: es",
+        "accept-language:\tES-419 , en",
+        "Accept-Language: es;q=0, en",
+        "Host: x\r\nAccept-Language: es-ES",
+        "Accept-Language: es\r\nAccept-Language: en",
+    ];
+    let other = [
+        "Accept-Language: en, es",
+        "Accept-Language: est",
+        "Accept-Language: es_MX",
+        "Accept-Language: , es",
+        "Accept-Language:",
+        "Accept-Language: *",
+        "X-Accept-Language: es",
+        "Host: x",
+    ];
+    for (lines, is_spanish) in spanish
+        .iter()
+        .map(|line| (line, true))
+        .chain(other.iter().map(|line| (line, false)))
+    {
+        let header = format!("GET / HTTP/1.1\r\n{lines}\r\n\r\n");
+        let shown = callback::response(callback::pages_for(&header), callback::Page::Received);
+        assert_eq!(shown != english, is_spanish, "{lines:?}");
     }
 }

@@ -114,8 +114,7 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
             .ok()
             .and_then(|days| EPOCH_DAY.checked_add(days))
             .and_then(|julian| Date::from_julian_day(julian).ok())
-            .and_then(crate::words::date_label)
-            .unwrap_or_default()
+            .map_or_default(|date| crate::words::date_label(strings, date))
     }
 }
 

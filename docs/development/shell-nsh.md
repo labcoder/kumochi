@@ -520,17 +520,20 @@ compile on every system, though only Windows runs them yet, and their headless t
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
-**App text.** English is the only shipped language. At the first root mount, `words` takes
+**App text.** English and Spanish ship: one neutral `es` for every Spanish tag. At the first root mount, `words` takes
 NativeShell's ordered system UI language subtags. Shell-core picks the first shipped match,
 or English. The choice lasts until the next full start, independent of Voice and chat.
 `words::catalog` builds one immutable `Rc<Strings>` per thread, not per view. The two calendar
-labels (chat days and About's last update check) share `words::date_label`.
+labels (chat days and About's last update check) share `words::date_label`, and `date-label` and
+`decimal-mark` give each language its own form.
 
 `strings/catalog.rs` rejects an invalid Fluent resource as a whole. A missing or broken message
 is formatted again from English with the original arguments and English tray and store names.
 Only the ID is logged. `strings/comparison.rs` tests translations without fallback: match IDs,
 terms, placeables and select branches, allowing reordered words and explicitly unchanged names.
-Until another language ships, synthetic catalogs exercise the comparison and fallback.
+Spanish that reads the same as English fails unless its ID is in `UNCHANGED`. Synthetic catalogs
+exercise the fallback. `words::in_spanish` runs a layout test again in Spanish, whose words are
+longer. A label that doesn't fit wraps, or its Spanish gets shorter.
 
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
@@ -754,8 +757,8 @@ window learns of the binding about one turn of the UI after a field takes the fo
 ends, so an Esc within that turn still saves the text. The help box, which
 saves on leaving it, holds its own draft in shell-core's `Settings` (not a `Field`) with the same
 Esc cancel, refuses text over `MAX_HELP_CHARS` at the field, and shows a live count and the save's
-status. The rest are Language, English
-alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
+status. The rest are Language, a
+line that says which one is in use and how to change it; Bar position, which takes the tray's position path and so moves the dock, and says so when
 the dock didn't get there (`presence::dock::Dock::failed`: the person's newest pick failed or went
 unanswered); Kumo's
 frame rate and, apart from it, Max frame rate, which paces only the drawings and shows the rate
@@ -869,7 +872,7 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
-The pump formats both name fields' notes through the shared English catalog (`words::catalog`).
+The pump formats both name fields' notes through the shared catalog (`words::catalog`).
 Each screen still owns its projected names and notes, and unchanged screens are not posted.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its

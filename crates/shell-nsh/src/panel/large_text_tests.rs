@@ -382,7 +382,7 @@ impl Page {
         SHOWN.set(shown);
         let mut page = Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl);
         if shown == (Section::About, true) {
-            page.press("Licenses and notices");
+            page.press(&catalog().get(Text::AboutLicenses));
         }
         page
     }
@@ -824,6 +824,11 @@ fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
         found.len(),
         found.join("\n")
     );
+}
+
+#[test]
+fn no_settings_section_is_cut_or_overlaps_at_any_text_size_in_spanish() {
+    crate::words::in_spanish(no_settings_section_is_cut_or_overlaps_at_any_text_size);
 }
 
 #[test]

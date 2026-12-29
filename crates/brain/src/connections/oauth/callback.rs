@@ -57,6 +57,9 @@ impl SignIn {
             if tokio::time::Instant::now() >= self.deadline {
                 return Err(SignInError::Expired);
             }
+            let pages = read
+                .as_ref()
+                .map_or_else(|_| &*ENGLISH, |header| pages_for(header));
             let result = read.and_then(|header| {
                 parse(
                     &header,
@@ -73,7 +76,7 @@ impl SignIn {
                 Err(CallbackError::Terminal(_)) => Page::Failed,
                 Err(CallbackError::Rejected) => Page::Rejected,
             };
-            let reply = response(page);
+            let reply = response(pages, page);
             if !matches!(
                 tokio::time::timeout(WRITE_LIMIT, socket.write_all(reply.as_bytes())).await,
                 Ok(Ok(()))
@@ -230,10 +233,35 @@ pub(super) fn retry_accept(kind: ErrorKind) -> bool {
     )
 }
 
-static PAGES: LazyLock<Option<[String; 3]>> = LazyLock::new(render_pages);
+type Pages = Option<[String; 3]>;
 
-pub(super) fn response(page: Page) -> &'static str {
-    let Some(pages) = PAGES.as_ref() else {
+static ENGLISH: LazyLock<Pages> =
+    LazyLock::new(|| render_pages(include_str!("../../../../../locales/en/brain.ftl"), "en"));
+static SPANISH: LazyLock<Pages> = LazyLock::new(|| {
+    render_pages(include_str!("../../../../../locales/es/brain.ftl"), "es")
+        .or_else(|| ENGLISH.clone())
+});
+
+/// The pages in the browser's first language, whatever weight it gives it: Spanish, or English
+/// for every other one and for a header that names none.
+pub(super) fn pages_for(header: &str) -> &'static Pages {
+    let first = header
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
+        .and_then(|(_, value)| value.split([',', ';']).next())
+        .map(|tag| tag.trim_matches([' ', '\t']));
+    let language = first.and_then(|tag| tag.split('-').next());
+    if language.is_some_and(|language| language.eq_ignore_ascii_case("es")) {
+        &SPANISH
+    } else {
+        &ENGLISH
+    }
+}
+
+pub(super) fn response(pages: &'static Pages, page: Page) -> &'static str {
+    let Some(pages) = pages.as_ref() else {
         return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     };
     &pages[match page {
@@ -243,11 +271,9 @@ pub(super) fn response(page: Page) -> &'static str {
     }]
 }
 
-fn render_pages() -> Option<[String; 3]> {
-    let resource =
-        FluentResource::try_new(include_str!("../../../../../locales/en/brain.ftl").to_owned())
-            .ok()?;
-    let language: unic_langid::LanguageIdentifier = "en".parse().ok()?;
+fn render_pages(catalog: &str, language: &str) -> Pages {
+    let resource = FluentResource::try_new(catalog.to_owned()).ok()?;
+    let language: unic_langid::LanguageIdentifier = language.parse().ok()?;
     let mut bundle = FluentBundle::new(vec![language]);
     bundle.add_resource(resource).ok()?;
     let mut pages = [String::new(), String::new(), String::new()];

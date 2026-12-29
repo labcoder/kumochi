@@ -1879,6 +1879,43 @@ fn only_the_shell_is_staged_with_the_app_icon() {
 }
 
 #[test]
+fn the_shell_asks_for_the_microphone_in_each_language_it_has() {
+    let root = crate::scratch::dir("mac-bundle-languages");
+    let exe = root.join("built");
+    std::fs::write(&exe, b"exe").expect("a built binary");
+    let built = [
+        (SHELL_EXE.to_owned(), exe.clone()),
+        (BRAIN_EXE.to_owned(), exe),
+    ];
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
+    let app = root.join("Shell.app");
+    let helper = app.join("Contents/Helpers/Brain.app");
+    stage(&shell, &app, &built, BUILD).expect("the shell staged");
+    stage(&brain, &helper, &built, BUILD).expect("the brain staged");
+    let read =
+        |path: PathBuf| to_json(&std::fs::read(path).expect("staged")).expect("plutil reads it");
+    for (language, usage) in [
+        (
+            "en",
+            "Kumo uses your microphone when you check it or hold to talk.",
+        ),
+        (
+            "es",
+            "Kumo usa tu micrófono cuando lo pruebas o cuando mantienes el atajo para hablar.",
+        ),
+    ] {
+        let file = format!("Contents/Resources/{language}.lproj/InfoPlist.strings");
+        assert_eq!(
+            read(app.join(file)),
+            json!({"NSMicrophoneUsageDescription": usage})
+        );
+    }
+    let info = read(app.join("Contents/Info.plist"));
+    assert_eq!(info["CFBundleDevelopmentRegion"], json!("en"));
+    assert!(!helper.join("Contents/Resources").exists());
+}
+
+#[test]
 fn the_shell_bundle_carries_the_existing_license_and_notices() {
     let root = crate::scratch::dir("mac-bundle-documents");
     let exe = root.join("built");

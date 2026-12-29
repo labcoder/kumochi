@@ -750,9 +750,10 @@ fn appearance_choices<T: Copy + Eq + 'static>(
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                .child(body(label.clone()))
+                .child(body(label.clone()).flex_shrink(1.0))
                 .child(when(saving, move || {
                     view()
                         .accessibility_live_region(|| LiveRegion::Polite)

@@ -8,7 +8,7 @@ The brain decides whether onboarding is owed and remembers which steps were comp
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440 × 620-point Welcome window
 on the first incomplete page: Language, Greeting, Your name, Connect, Permissions (when the host
 has a usable grant row), Voice, Shortcut, then Ready.
-English is the only language choice. Both name fields use the validated settings save.
+Language says which language is in use, [the system's](shell-nsh.md#the-app), and offers no choice. Both name fields use the validated settings save.
 Continue waits for a pending name save and leaves a refused edit on its page. Connect uses
 the Settings rows, with no Disconnect
 authority and no new sign-in flow. Shortcut shares the focused editor and practice control;

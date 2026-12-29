@@ -37,6 +37,9 @@ UninstPage instfiles "" un.ShowUninstall un.ShowUninstalled
 
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 !include "${__FILEDIR__}\..\..\locales\en\installer.nsh"
+; Every Spanish Windows uses this one; any other language gets the first, English.
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\Spanish.nlf"
+!include /CHARSET=UTF8 "${__FILEDIR__}\..\..\locales\es\installer.nsh"
 DirText "$(InstallFolder)"
 UninstallText "$(UninstallPage)"
 !define UNINSTALL_EXE "Uninstall.exe"
@@ -559,6 +562,8 @@ Function un.ShowBox
   StrCpy $CloseText "$(CloseButton)"
   Push "$(UninstallHeading)"
   Call un.ShowPage
+  ; Five lines, in Spanish, down to the folder's label.
+  !insertmacro PlaceControl $Page 1006 28 176 524 80
   !insertmacro PlaceControl $Page 1029 28 260 106 16
   !insertmacro PlaceControl $Page 1000 136 256 416 24
   !insertmacro Colour $Page 1029 000000 ${CREAM}

@@ -299,6 +299,42 @@ mod tests {
         }
     }
 
+    /// makensis stops at a text one language lacks, but not at one left in English or without its
+    /// product name.
+    #[test]
+    fn setup_has_every_text_in_both_languages() {
+        fn texts<'a>(file: &'a str, language: &str) -> Vec<(&'a str, &'a str)> {
+            file.lines()
+                .map(|line| {
+                    let text = line.strip_prefix("LangString ").expect("one text a line");
+                    let (name, text) = text.split_once(language).expect("its language");
+                    let text = text.trim().strip_prefix('"').expect("quoted");
+                    (name.trim(), text.strip_suffix('"').expect("quoted"))
+                })
+                .collect()
+        }
+        let english = include_str!("../../locales/en/installer.nsh");
+        let spanish = include_str!("../../locales/es/installer.nsh");
+        let english = texts(english, "${LANG_ENGLISH}");
+        let spanish = texts(spanish, "${LANG_SPANISH}");
+        assert_eq!(english.len(), spanish.len());
+        for ((name, english), (other, spanish)) in english.into_iter().zip(spanish) {
+            assert_eq!(name, other);
+            assert_ne!(english, spanish, "{name}");
+            for token in [
+                "${PRODUCT_NAME}",
+                "$",
+                "&",
+                "Kumochi",
+                "Claude Code",
+                "2 GB",
+            ] {
+                let count = |text: &str| text.matches(token).count();
+                assert_eq!(count(english), count(spanish), "{token} in {name}");
+            }
+        }
+    }
+
     /// Uninstall removes Open when Windows starts from the key the shell writes it to, once its
     /// files are gone, and only when the entry names this copy's shell.
     #[test]

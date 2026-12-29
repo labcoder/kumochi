@@ -1246,6 +1246,11 @@ fn the_header_keeps_every_control_inside_at_every_text_size() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[test]
+fn the_header_keeps_every_control_inside_at_every_text_size_in_spanish() {
+    crate::words::in_spanish(the_header_keeps_every_control_inside_at_every_text_size);
+}
+
 thread_local! {
     /// The task counts the next [`Counted`] header is sent.
     static COUNTS: std::cell::RefCell<Option<async_channel::Receiver<u32>>> =

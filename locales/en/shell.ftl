@@ -33,6 +33,25 @@ update-unsent = A message you haven't sent won't be kept.
 update-later = Later
 update-restart = Restart
 
+# A calendar day, such as "Dec 29, 2026".
+date-label =
+    { $month ->
+        [1] Jan
+        [2] Feb
+        [3] Mar
+        [4] Apr
+        [5] May
+        [6] Jun
+        [7] Jul
+        [8] Aug
+        [9] Sep
+        [10] Oct
+        [11] Nov
+       *[12] Dec
+    } { $day }, { $year }
+# Between a number's whole part and its fraction.
+decimal-mark = .
+
 # Dock
 
 dock-position = Dock position
@@ -1077,7 +1096,9 @@ erase-others-left = { $count ->
 
 onboarding-title = Welcome to { $app }
 onboarding-language = Language
-onboarding-english = English
+# The language the app shows, by its own name: each catalog names itself.
+onboarding-language-name = English
+onboarding-language-help = { $app } is in English or Spanish, whichever comes first in your system's languages. After you change them, quit and reopen { $app }.
 onboarding-back = Back
 onboarding-greeting = Hi, I’m { $assistant }
 onboarding-greeting-help = You can give me a different name if you like.

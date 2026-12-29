@@ -300,6 +300,9 @@ Setup again on the same folder repairs that. The uninstaller goes first because 
 brain could remove the app and say nothing of the connections. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
 
+**The words.** Setup and uninstall are in Spanish on a Spanish Windows of any region, and in English on
+any other. Their texts are `locales/en/installer.nsh` and `locales/es/installer.nsh`.
+
 **The pages.** `xtask/windows/look.nsh` lays one sky under NSIS's own pages, with Windows' own controls on
 it, so the keyboard and screen readers work as in any dialog. The page that shows the progress turns into the
 last one when the work ends. Four rules keep it whole:

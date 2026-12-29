@@ -625,10 +625,45 @@ fn clear_chat_adds_a_reading_stop_only_when_the_question_overflows() {
     }
 }
 
+/// A panel whose question `asks` was just pressed for, before the turn that opens it.
+fn ask_question(
+    asks: kumochi_shell_core::strings::Text,
+    scale: f32,
+    outer: Size<Points>,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
+    use kumochi_shell_core::strings::Text;
+
+    let strings = catalog();
+    if asks == Text::DeleteThreadTitle {
+        let (mut core, mut items) = mount_question_in::<TaskOpenPanel>(scale, outer);
+        activate_tab(&mut core, tab_node(&items, &strings.get(Text::Threads)));
+        items.extend(turn(&mut core));
+        let delete = question_button(&items, &strings.get(Text::TasksDelete));
+        activate_tab(&mut core, delete);
+        return (core, items);
+    }
+    let (mut core, items) = mount_question_in::<OfferedPrivacy>(scale, outer);
+    let (row, open) = if asks == Text::ClearChatAsk {
+        (Text::ClearChatTitle, Text::ClearChatOpen)
+    } else {
+        (Text::EraseTitle, Text::EraseOpen)
+    };
+    let row = strings.with_names(row, DEFAULT_ASSISTANT_NAME);
+    let row = strings.row_action(&row, &strings.get(open));
+    activate_tab(&mut core, labelled(&items, &row));
+    (core, items)
+}
+
 /// The dock, a pop-out of another size and the short dock hold a question, never the app's own
 /// outer window, which `window()` reads. The platforms size a dialog to the window it is in.
 #[test]
 fn a_question_fits_the_window_it_is_in() {
+    use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
+    use kumochi_shell_core::strings::Text;
+
+    let strings = catalog();
+    let cancel = strings.get(Text::EraseCancel);
     let outer = size(px(584.0), px(689.0));
     let (mut found, mut scrolled) = (Vec::new(), false);
     for scale in [1.0, 2.25] {
@@ -639,33 +674,19 @@ fn a_question_fits_the_window_it_is_in() {
             (403.0, 184.0),
         ] {
             let host = size(px(width), px(height));
-            for (title, answer) in [
-                ("Delete this task?", "Delete"),
-                ("Clear Kumo’s chat?", "Clear chat"),
-                ("Delete everything in this profile?", "Delete everything"),
+            for (asks, answers) in [
+                (Text::DeleteThreadTitle, Text::DeleteThread),
+                (Text::ClearChatAsk, Text::ClearChatConfirm),
+                (Text::EraseConfirmTitle, Text::EraseTitle),
             ] {
+                let named = |text| strings.with_names(text, DEFAULT_ASSISTANT_NAME);
+                let (title, answer) = (&*named(asks), &*strings.get(answers));
                 // shortcut: its two-line title and two rows of buttons need 236 points, more than
                 // the short dock has; let the title scroll too if people meet it there.
-                if scale > 1.0 && height < 200.0 && answer == "Delete everything" {
+                if scale > 1.0 && height < 200.0 && asks == Text::EraseConfirmTitle {
                     continue;
                 }
-                let (mut core, mut items) = if title == "Delete this task?" {
-                    let (mut core, mut items) = mount_question_in::<TaskOpenPanel>(scale, outer);
-                    activate_tab(&mut core, tab_node(&items, "Tasks"));
-                    items.extend(turn(&mut core));
-                    let delete = question_button(&items, "Delete…");
-                    activate_tab(&mut core, delete);
-                    (core, items)
-                } else {
-                    let (mut core, items) = mount_question_in::<OfferedPrivacy>(scale, outer);
-                    let row = if answer == "Clear chat" {
-                        "Clear Kumo’s chat, Clear…"
-                    } else {
-                        "Delete everything, Delete…"
-                    };
-                    activate_tab(&mut core, labelled(&items, row));
-                    (core, items)
-                };
+                let (mut core, mut items) = ask_question(asks, scale, outer);
                 let asked = turn(&mut core);
                 let dialog = asked
                     .iter()
@@ -686,7 +707,7 @@ fn a_question_fits_the_window_it_is_in() {
                 };
                 let heading = items_text(&asked, title);
                 let mut shown = vec![(title, at(heading))];
-                for name in ["Cancel", answer] {
+                for name in [&*cancel, answer] {
                     shown.push((name, at(question_button(&asked, name))));
                 }
                 let scroll = asked
@@ -728,6 +749,11 @@ fn a_question_fits_the_window_it_is_in() {
         found.len(),
         found.join("\n")
     );
+}
+
+#[test]
+fn a_question_fits_the_window_it_is_in_in_spanish() {
+    crate::words::in_spanish(a_question_fits_the_window_it_is_in);
 }
 
 /// The checkbox in Delete everything's text comes before Cancel. The focus there, even for a moment,

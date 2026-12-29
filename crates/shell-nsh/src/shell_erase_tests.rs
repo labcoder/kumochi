@@ -2,7 +2,6 @@
 //! the maintenance window that holds the profile, and the restart that ends the shell once.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -19,8 +18,8 @@ use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, signal};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem,
-    NodeId, Points, PressEvent, ROOT_ID, Size,
+    ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem, NodeId, Points, ROOT_ID,
+    Size,
 };
 
 use super::tests::settings_at;
@@ -177,7 +176,6 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
                     settings,
                     |_| {},
                     |_, _, _, _| {},
-                    Rc::default(),
                 ))
                 .child(settings_view::content(
                     settings,
@@ -3078,119 +3076,6 @@ fn welcome_escape_reaches_the_app_window_with_nothing_focused() {
         ESCAPES.take(),
         Vec::<u64>::new(),
         "Shift+Esc, a consumed Esc and a held key are not Welcome's"
-    );
-}
-
-#[test]
-fn welcome_escape_waits_while_the_language_list_is_open() {
-    let (mut core, items, window) = mounted_welcome(Welcome::Language);
-    let list = items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.label.as_deref() == Some("Language") =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .expect("the language dropdown");
-    let toggle = |core: &mut Core<ApproxTextEngine>| {
-        assert!(
-            core.component_event(
-                list,
-                EventKind::Press,
-                &EventPayload::Press(PressEvent::default())
-            ),
-            "the language dropdown takes the press"
-        );
-    };
-
-    toggle(&mut core);
-    escape_along(&mut core, list, |_| {});
-    assert_eq!(
-        ESCAPES.take(),
-        Vec::<u64>::new(),
-        "a raw Esc while the list reports open is not Welcome's"
-    );
-
-    toggle(&mut core);
-    escape_along(&mut core, list, |_| {});
-    assert_eq!(
-        ESCAPES.take(),
-        [window],
-        "the next Esc closes Welcome once the list is closed"
-    );
-}
-
-#[test]
-fn a_new_welcome_step_clears_the_open_list_veto() {
-    let (mut core, items, window) = mounted_welcome(Welcome::Language);
-    let list = items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.label.as_deref() == Some("Language") =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .expect("the language dropdown");
-    assert!(
-        core.component_event(
-            list,
-            EventKind::Press,
-            &EventPayload::Press(PressEvent::default())
-        ),
-        "the language dropdown takes the press"
-    );
-    escape_along(&mut core, list, |_| {});
-    assert_eq!(
-        ESCAPES.take(),
-        Vec::<u64>::new(),
-        "the open list vetoes the Esc"
-    );
-
-    let text = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Text { id, text, .. } if &*text.text == "Finish later" => Some(*id),
-            _ => None,
-        })
-        .expect("Finish later is mounted");
-    let parent = |child: NodeId| {
-        items.iter().find_map(|item| match item {
-            MountItem::Insert {
-                parent, child: of, ..
-            } if *of == child => Some(*parent),
-            _ => None,
-        })
-    };
-    let finish_later = std::iter::successors(Some(text), |node| parent(*node))
-        .find(|node| {
-            items.iter().any(|item| {
-                matches!(item, MountItem::ViewProps { id, props } if id == node
-                    && props.accessibility.role == AccessibilityRole::Button)
-            })
-        })
-        .expect("Finish later is in a button");
-    assert!(
-        core.component_event(
-            finish_later,
-            EventKind::Press,
-            &EventPayload::Press(PressEvent::default())
-        ),
-        "Finish later takes the press"
-    );
-    core.commit().expect("the next step mounted");
-    escape_along(&mut core, ROOT_ID, |_| {});
-    assert_eq!(
-        ESCAPES.take(),
-        [window],
-        "the step that replaced the open list hears Esc"
     );
 }
 
