@@ -1408,11 +1408,11 @@ mod tests {
         props: PageProps,
         size: (f32, f32, bool),
     ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
-        mounted_page(Root::new::<Page>(move || props.clone()), size)
+        mounted_page(&Root::new::<Page>(move || props.clone()), size)
     }
 
     fn mounted_page(
-        page: Root,
+        page: &Root,
         (width, font_scale, rtl): (f32, f32, bool),
     ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         let window = Size::new(Points(width), Points(656.0));
@@ -1425,7 +1425,7 @@ mod tests {
             rtl,
             ..Default::default()
         });
-        core.mount_root(&page);
+        core.mount_root(page);
         let mut items = core.commit().expect("the Voice rows mounted").items;
         core.run_component_tasks();
         items.extend(core.commit().map_or_default(|batch| batch.items));
@@ -1871,8 +1871,8 @@ mod tests {
             }
         }
 
-        let mount = |page| mounted_page(page, (584.0, 1.0, false)).1;
-        let items = mount(Root::of::<Voices<false>>());
+        let mount = |page: &Root| mounted_page(page, (584.0, 1.0, false)).1;
+        let items = mount(&Root::of::<Voices<false>>());
         let description = |words: &str| {
             let id = text_id(&items, words);
             items.iter().rev().find_map(|item| match item {
@@ -1924,7 +1924,7 @@ mod tests {
             "the model names are not shown"
         );
 
-        let items = mount(Root::of::<Voices<true>>());
+        let items = mount(&Root::of::<Voices<true>>());
         assert_button(&items, "Kumo’s voice, Stop", "Stop");
         assert_button(
             &items,
