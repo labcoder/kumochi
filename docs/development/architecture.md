@@ -546,6 +546,9 @@ builds, packaging and release clippy (`--lib --bins`) select no test targets. A 
 could turn debug assertions back on for one crate alone, so `package-windows` and `mac-bundle` also
 refuse test, bench and example target selectors, read the resolved features of what they build
 first, and refuse when any of those crates' `test-support` is on.
+In an arm64 Mac beta, `kumochi-protocol` also checks at compile time that the
+speech library feature and the running edition's speech admission agree.
+The edition of the task building the bundle is not evidence about the app.
 
 Tests that need files use the shared scratch guard in `tests/support/scratch.rs`. It creates
 a new child of Temp (or of an existing trusted root for fixtures that need one), skips

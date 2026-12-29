@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::voice::NativeFile;
 use kumochi_protocol::voice::mac_arm64::{ORT, RECORD_BYTES, SHERPA, SignedFile, SignedLibraries};
 
-use super::{BRAIN_EXE, command, description, hardened, identifier, pipe};
+use super::{Args, BRAIN_EXE, Mode, command, description, hardened, identifier, pipe};
 
 mod imports;
 #[cfg(test)]
@@ -16,13 +16,7 @@ mod tests;
 const CODESIGN: &str = "/usr/bin/codesign";
 const RECORD: &str = "Contents/Resources/speech-libraries.bin";
 
-pub(super) fn stage(
-    source: &Path,
-    brain: &Path,
-    out: &Path,
-    identity: &str,
-    team: &str,
-) -> Result<PathBuf> {
+pub(super) fn stage(source: &Path, brain: &Path, args: &Args, team: &str) -> Result<PathBuf> {
     let folder = brain.join("Contents/Frameworks");
     fs::create_dir(&folder)?;
     let ort = folder.join(ORT.name);
@@ -35,31 +29,32 @@ pub(super) fn stage(
             CODESIGN,
             &[
                 "--force",
-                "--timestamp=none",
+                args.mode.timestamp(),
                 "--options",
                 "runtime",
                 "--sign",
-                identity,
+                &args.identity,
             ],
             path,
         )?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o500))?;
     }
-    let (pins, hashes) = signed_pair(brain, identity, team)?;
+    let (pins, hashes) = signed_pair(brain, &args.identity, team, args.mode)?;
     fs::create_dir(brain.join("Contents/Resources"))?;
     let record = brain.join(RECORD);
     File::create_new(&record)?.write_all(&pins.encode())?;
     fs::set_permissions(&record, fs::Permissions::from_mode(0o400))?;
-    let constraint = out.join("speech-library-constraint.plist");
+    let constraint = args.out.join("speech-library-constraint.plist");
     write_constraint(&constraint, team, &hashes)?;
     Ok(constraint)
 }
 
-pub(super) fn verify(brain: &Path, identity: &str, team: &str) -> Result<()> {
+pub(super) fn verify(brain: &Path, identity: &str, team: &str, mode: Mode) -> Result<u64> {
     imports::check(brain)?;
-    let (pins, hashes) = signed_pair(brain, identity, team)?;
+    let (pins, hashes) = signed_pair(brain, identity, team, mode)?;
     check_record(&brain.join(RECORD), pins)?;
-    check_constraint(brain, team, &hashes)
+    check_constraint(brain, team, &hashes)?;
+    Ok(pins.ort.bytes.get() + pins.sherpa.bytes.get())
 }
 
 fn check_record(record: &Path, pins: SignedLibraries) -> Result<()> {
@@ -133,7 +128,12 @@ fn check_folder(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibraries, [String; 2])> {
+fn signed_pair(
+    brain: &Path,
+    identity: &str,
+    team: &str,
+    mode: Mode,
+) -> Result<(SignedLibraries, [String; 2])> {
     let folder = brain.join("Contents/Frameworks");
     check_folder(&folder)?;
     let inspect = |name: &str| -> Result<(SignedFile, String)> {
@@ -156,7 +156,11 @@ fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibrar
             command(CODESIGN, &["-d", "--xml", "--entitlements", "-"], &path)?.is_empty(),
             "a speech library has entitlements"
         );
-        let hash = code_hash(&description(&path)?, team)?;
+        let display = description(&path)?;
+        if mode == Mode::Beta {
+            check_timestamp(&display)?;
+        }
+        let hash = code_hash(&display, team)?;
         let pin = SignedFile {
             bytes: meta
                 .len()
@@ -169,6 +173,17 @@ fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibrar
     let (ort, first) = inspect(ORT.name)?;
     let (sherpa, second) = inspect(SHERPA.name)?;
     Ok((SignedLibraries { ort, sherpa }, [first, second]))
+}
+
+fn check_timestamp(display: &[u8]) -> Result<()> {
+    let mut timestamps = std::str::from_utf8(display)?
+        .lines()
+        .filter_map(|line| line.strip_prefix("Timestamp="));
+    ensure!(
+        timestamps.next().is_some_and(|t| !t.trim().is_empty()) && timestamps.next().is_none(),
+        "beta speech library needs a secure timestamp"
+    );
+    Ok(())
 }
 
 fn code_hash(display: &[u8], team: &str) -> Result<String> {
