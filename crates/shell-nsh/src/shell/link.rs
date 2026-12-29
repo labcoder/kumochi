@@ -583,7 +583,8 @@ impl Shell {
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
-            // None of the shipped NativeShell flows asks the brain to move input.
+            // Nothing asks for this yet: no model is offered `focus` or `create_task` (tools.md), and
+            // this shell never sends `AskAbout`.
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
