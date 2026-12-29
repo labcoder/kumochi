@@ -285,7 +285,8 @@ sequenceDiagram
   a link in place of either kept file is removed as itself and never written through, and
   the uninstaller removes the two files and the folder under the same rule. The programs
   are then replaced one at a time, the brain last. If one can't be, Setup puts the shell it
-  kept back, so the pair that opens next is one build.
+  kept back, so the pair that opens next is one build. Each of these renames is tried for
+  3 s, and Setup exits with 3 when the kept shell couldn't be put back ([release.md](release.md)).
   Everything else is Setup's own update ([release.md](release.md)): the Run value, a removed
   shortcut and the profile are left alone.
 - **Setup tries to open Kumochi again however it ended**, with `--after-update`, once the
