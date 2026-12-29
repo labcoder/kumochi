@@ -187,14 +187,24 @@ run: there's no list of versions.
   `LOCALAPPDATA`, `TEMP` and `TMP` (see Connect below). `ANTHROPIC_CONFIG_DIR` is `appdata\Anthropic` in
   Kumochi's folder for every entry point, `auth login` included: a Console sign-in without an
   API key keeps an Anthropic profile there instead of `.credentials.json`, and by default that
-  store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
+  store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Seven documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
   `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
-  `CLAUDE_CODE_SKIP_PROMPT_HISTORY` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
+  `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, and
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
   and `--strict-mcp-config` with Kumochi's `mcp.json` offers only Kumochi's server; whatever
   else applies, the start check refuses an init whose tools aren't exactly the launch's set.
   Every version found is run, so these switches are passed but not verified: an older Claude
   Code may ignore some of them, and the exact-tool-set start check still refuses extra tools.
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS` keeps `CLAUDE.md` files out of a question: Claude Code reads
+  them from its working folder and every folder above it but the drive's root
+  ([How CLAUDE.md files load](https://code.claude.com/docs/en/memory#how-claude-md-files-load)),
+  and above Kumochi's folder is the person's own user folder. `--restricted` is documented to
+  ignore settings files, not these. The variable's documentation gives no first version and the
+  changelog doesn't name it; the 2.1.248 Windows build, the first that takes `--restricted`,
+  carries its name. A version that ignores it reads those files as before. Unknown: from 2.1.277
+  Claude Code reads `AGENTS.md` from the same folders when it finds no `CLAUDE.md` (from 2.1.281
+  with telemetry off, as here), and nothing documented says the variable covers those.
   `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
