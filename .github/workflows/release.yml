@@ -124,6 +124,9 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
+    outputs:
+      hashes: ${{ steps.stage.outputs.hashes }}
+      previous: ${{ steps.stage.outputs.previous }}
     steps:
       - name: Check signing setup before the Mac build
         env:
@@ -220,6 +223,7 @@ jobs:
           trap 'rm -rf -- signing' EXIT
           if [[ -f "$kc" ]]; then security delete-keychain "$kc"; fi
       - name: Stage Mac downloads and sign the answer for the uploaded Setup
+        id: stage
         working-directory: ${{ runner.temp }}/mac/package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,7 +245,10 @@ jobs:
               jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' > ../matches
             if ! jq -e --arg name "$name" 'length <= 1 and all(.[]; .draft and .name == $name)' ../matches >/dev/null; then
               ids=$(jq -r 'map(.id | tostring) | join(", ")' ../matches)
-              fail "Existing release for $tag (ID $ids). Delete the old unpublished draft, then start Signed again."
+              if jq -e 'any(.[]; .draft == false)' ../matches >/dev/null; then
+                fail "$tag is already published (ID $ids). Use a higher version."
+              fi
+              fail "Existing draft for $tag (ID $ids). Delete the old unpublished draft, then start Signed again."
             fi
             if jq -e 'length == 0' ../matches >/dev/null; then
               id=$(jq -n --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$NOTES" '
@@ -293,6 +300,7 @@ jobs:
             GH_TOKEN='' "$task" update-answer check update.answer "$VERSION" \
               windows-x86_64=Kumochi-Setup.exe macos-aarch64=Kumochi-arm64.zip
             files=(Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+            hashes=$(shasum -a 256 "${files[@]}" | jq -Rsc 'split("\n")[:-1]')
           fi
           for file in "${files[@]}"; do
             inspect
@@ -317,7 +325,21 @@ jobs:
               echo "::error::GitHub returned a missing or different digest for $file."; exit 1
             fi
           done
-          if [[ "$RUNNER_OS" == Linux ]]; then echo "draft=$id" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "draft=$id" >> "$GITHUB_OUTPUT"
+          else
+            mkdir ../readback
+            for file in Kumochi-Setup.exe Kumochi-arm64.zip update.answer; do
+              asset=$(jq -r --arg file "$file" '.assets[] | select(.name == $file and .state == "uploaded") | .id' ../candidate)
+              [[ "$asset" =~ ^[1-9][0-9]*$ ]] || fail "Missing or duplicate $file."
+              gh api "$repo/releases/assets/$asset" -H 'Accept: application/octet-stream' > "../readback/$file"
+              cmp "$file" "../readback/$file" || fail "Draft $file differs from the signed build."
+            done
+            GH_TOKEN='' "$task" update-answer check ../readback/update.answer "$VERSION" \
+              windows-x86_64=../readback/Kumochi-Setup.exe macos-aarch64=../readback/Kumochi-arm64.zip
+            echo "previous=${previous:-first}" >> "$GITHUB_OUTPUT"
+            echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+          fi
           echo "Staged files in draft **$id** for $tag at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 
   stage-windows:
@@ -354,3 +376,96 @@ jobs:
           VERSION: ${{ needs.request.outputs.version }}
           NOTES: ${{ inputs.notes }}
         run: *stage
+
+  verify:
+    needs: [request, windows, stage-windows, sign]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      DRAFT: ${{ needs.stage-windows.outputs.draft }}
+      TAG: v${{ needs.request.outputs.version }}
+    steps:
+      - name: Match every staged file to the original builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_HASHES: ${{ needs.sign.outputs.hashes }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          SYMBOLS: ${{ needs.windows.outputs.symbols }}
+          PREVIOUS: ${{ needs.sign.outputs.previous }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          [[ "$DRAFT" =~ ^[1-9][0-9]*$ && "$PREVIOUS" =~ ^(first|[0-9a-f]{40})$ ]] || {
+            echo '::error::Expected a draft ID and the signed update predecessor.'; exit 1;
+          }
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$releases/$DRAFT" > draft.json
+          jq -e --arg tag "$TAG" --arg name "$TAG (run $GITHUB_RUN_ID)" --arg sha "$GITHUB_SHA" --arg notes "$NOTES" '
+            .draft and .target_commitish == $sha and .name == $name and .tag_name == $tag
+            and .body == $notes and .prerelease == ($tag | contains("-"))' draft.json
+          files=(Kumochi-Setup.exe Debug-symbols-only-windows-x64.zip Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+          printf '%s\n' "${files[@]}" | LC_ALL=C sort > names
+          jq -r '.assets[] | select(.name != "SHA256SUMS") | .name' draft.json | LC_ALL=C sort | diff - names
+          printf '%s  %s\n' "$SETUP" "${files[0]}" "$SYMBOLS" "${files[1]}" > expected
+          jq -er '.[]' <<< "$MAC_HASHES" >> expected
+          for file in "${files[@]}"; do
+            id=$(jq -r --arg file "$file" '.assets[] | select(.name == $file and .state == "uploaded") | .id' draft.json)
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Expected one uploaded $file."; exit 1; }
+            gh api "$releases/assets/$id" -H 'Accept: application/octet-stream' > "$file"
+          done
+          sha256sum "${files[@]}" > actual
+          cmp expected actual || { echo '::error::Draft bytes differ from the original builds.'; exit 1; }
+          check_payload() {
+            local hash size
+            hash=$(sha256sum "$2" | cut -d' ' -f1)
+            size=$(wc -c < "$2")
+            tail -n +2 update.answer | jq -e --arg system "$1" --arg hash "$hash" --argjson size "$size" '
+              .files[$system] | .sha256 == $hash and .size == $size' || {
+              echo "::error::The signed answer does not match $2. Rerun signing."; exit 1;
+            }
+          }
+          check_payload windows-x86_64 Kumochi-Setup.exe
+          check_payload macos-aarch64 Kumochi-arm64.zip
+          notes=$(printf %s "$NOTES" | sha256sum | cut -d' ' -f1)
+          echo "# $GITHUB_SHA $DRAFT $TAG $PREVIOUS $notes $GITHUB_RUN_ID" > SHA256SUMS
+          cat actual >> SHA256SUMS
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: SHA256SUMS
+      - name: Add the attested manifest to the unchanged draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="repos/$GITHUB_REPOSITORY/releases/$DRAFT"
+          snapshot() {
+            jq -Sc '[.draft,.name,.body,.target_commitish,.tag_name,.prerelease,
+              ([.assets[] | select(.name != "SHA256SUMS") | [.id,.name,.digest,.state]] | sort)]'
+          }
+          snapshot < draft.json > before
+          gh api "$release" | snapshot | cmp - before
+          old=$(jq -r '.assets[] | select(.name == "SHA256SUMS") | .id' draft.json)
+          if [[ -n "$old" ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" -gt 1 && "$old" =~ ^[1-9][0-9]*$ ]] || {
+              echo '::error::Unexpected existing SHA256SUMS in the draft.'; exit 1;
+            }
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old" --silent
+          fi
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsS --config - -H 'Content-Type: application/octet-stream' --data-binary @SHA256SUMS \
+              "https://uploads.github.com/$release/assets?name=SHA256SUMS" > uploaded.json
+          digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          for attempt in 1 2 3; do
+            gh api "$release" > final.json
+            snapshot < final.json | cmp - before
+            if jq -e --slurpfile upload uploaded.json --arg hash "sha256:$digest" '
+              (.assets | length) == 7 and ($upload[0].digest // $hash) == $hash and
+              any(.assets[]; .name == "SHA256SUMS" and .id == $upload[0].id
+                and .state == "uploaded" and .digest == $hash)' final.json; then break; fi
+            if [[ "$attempt" == 3 ]]; then echo '::error::Missing or different manifest digest.'; exit 1; fi
+            sleep 3
+          done
+          echo "Review draft **$DRAFT** at $GITHUB_SHA before publishing **$TAG**." >> "$GITHUB_STEP_SUMMARY"

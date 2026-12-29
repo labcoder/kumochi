@@ -74,6 +74,18 @@ replaces only its own assets in the still-unpublished draft for this run. A Mac
 retry rebuilds and notarizes again. Watch for another approval request; we haven't
 verified the repeat prompt. Before starting a new run for that version, delete
 the old unpublished draft, never a release.
+If another run's draft blocked staging, delete that draft and choose **Re-run
+failed jobs** on the blocked run to keep its Windows build. If staging failed
+and the one-day Windows files have expired, choose **Re-run all jobs** instead.
+
+The Mac uploader re-downloads the draft's answer, Setup and ZIP, compares the bytes
+and runs `update-answer check` on them. A final Linux job without a checkout reads
+all six files back, matches their hashes to the original job outputs, checks both
+payloads against the answer and attests `SHA256SUMS`. Only that job can issue
+attestations. The first line binds the source SHA, draft ID, tag, previous `updates`
+commit (or `first`), notes hash and run ID. No other assets are accepted. Use the
+draft ID from its summary to review the exact candidate. Check both original
+hosted symbol archives for unexpected personal paths and signing material.
 
 ## Private symbols
 
