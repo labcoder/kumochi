@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 
 use self::drawing::{Drawing, ViewRead};
 pub(crate) use self::drawing::{DrawingIo, Ordered};
-use super::super::DRAIN;
 use super::super::conductor::{Assignment, Binding};
+use super::super::{DRAIN, PlaybackFailure};
 use super::backend::{self, Power, Reply, Request};
 use super::receipts::Receipts;
 use super::timeline::{Anchor, Engine, Observation, Opened, Phase, Tail};
@@ -490,6 +490,7 @@ impl Worker {
         self.engine
             .active_deadline(now)
             .into_iter()
+            .chain(self.engine.recovery_deadline().filter(|&at| at > now))
             .chain(self.drawing.as_ref().and_then(Drawing::deadline))
             .chain(
                 self.physical
@@ -607,13 +608,22 @@ impl Worker {
         if self.retired_route != retired {
             self.update_drawing(now);
         }
-        if let Some(reason) = self.engine.progress.failure
-            && !port.stopping()
-        {
-            self.speech.failed(reason);
-        }
+        self.report_failure(port, now);
         self.finish_narration()?;
         Ok(false)
+    }
+
+    fn report_failure(&self, port: &Port, now: Duration) {
+        if self.engine.progress.virtual_since.is_none() || port.stopping() {
+            return;
+        }
+        if let Some(deadline) = self.engine.recovery_deadline() {
+            if self.virtual_route || self.route_closed || now >= deadline {
+                self.speech.failed(PlaybackFailure::Interrupted);
+            }
+        } else {
+            self.speech.failed(PlaybackFailure::Unavailable);
+        }
     }
 
     fn backend_reply(&mut self, now: Duration) {

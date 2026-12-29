@@ -162,8 +162,11 @@ any route, because it had no audio, was discarded, or its route went away. The t
 segment presented before it consumes its first sample, so any observed part, however small,
 prevents the bit from being set. A later segment's speech never clears an earlier segment's bit.
 The worker also publishes the first playback failure for this run (`Session::playback_failure`)
-when source samples retire without an output or are lost on a device. Intentionally discarded
-steps and Stop don't count. The worker logs the failure kind, including the size in nanoseconds
+when source samples retire without an output. A lost handoff stays unheard but isn't a failure
+notice, even if it was the end of the reply. Virtual playback during recovery counts only if
+the replacement is unavailable or recovery stalls through the retry interval. A successful
+reopen clears that pending gap, not the unheard history. Intentionally discarded steps and
+Stop don't count. The worker logs the failure kind, including the size in nanoseconds
 of a backwards presentation it rejects, never the sound or words.
 
 The worker packs the high-water marks and flags into one atomic, and the four `unspoken` words

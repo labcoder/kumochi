@@ -4,7 +4,6 @@ use std::time::Duration;
 use kumochi_protocol::message::{OutputGeneration, RunId, SegmentId};
 
 use super::{Admission, Credit, Fault, Packet, Queue, RATE};
-use crate::speaker::PlaybackFailure;
 
 const PRIME: u64 = 1_440;
 const REFILL: u64 = 960;
@@ -59,8 +58,8 @@ pub(super) enum Opened {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
     Device,
-    Discarded,
-    Missed(PlaybackFailure),
+    Unheard,
+    Virtual,
 }
 
 #[derive(Default)]
@@ -68,7 +67,7 @@ pub(super) struct Progress {
     pub(super) consumed: u64,
     pub(super) heard: u64,
     pub(super) first_gap: Option<u64>,
-    pub(super) failure: Option<PlaybackFailure>,
+    pub(super) virtual_since: Option<Duration>,
 }
 
 pub(super) struct Engine {
@@ -171,6 +170,9 @@ impl Engine {
         if outcome == Opened::Physical {
             self.last_anchor_at = None;
             self.physical = Some(generation);
+            if self.recovering {
+                self.progress.virtual_since = None;
+            }
             self.recovering = false;
             self.offered = self.progress.consumed;
             self.rebase(now);
@@ -286,7 +288,7 @@ impl Engine {
             && head.end() > self.progress.consumed
         {
             let end = head.end();
-            self.consume(end, Evidence::Discarded, now);
+            self.consume(end, Evidence::Unheard, now);
             self.offered = self.offered.max(end);
         }
     }
@@ -409,17 +411,22 @@ impl Engine {
         self.physical = None;
         self.wait_for_tail(generation);
         if !self.queue.stopped {
-            self.consume(
-                handed.min(self.offered),
-                Evidence::Missed(PlaybackFailure::Interrupted),
-                now,
-            );
+            self.consume(handed.min(self.offered), Evidence::Unheard, now);
             self.offered = self.progress.consumed;
             self.phase = Phase::Buffering(REFILL);
             self.rebase(now);
             self.ready(now);
         }
         true
+    }
+
+    pub(super) fn recovery_deadline(&self) -> Option<Duration> {
+        let since = self.progress.virtual_since?;
+        self.recovering.then_some(if self.pending_open.is_some() {
+            self.retry_at
+        } else {
+            since.saturating_add(RETRY)
+        })
     }
 
     fn wait_for_tail(&mut self, generation: u64) {
@@ -526,12 +533,7 @@ impl Engine {
                     segment.first.max(self.progress.consumed)
                 });
             let through = self.progress.consumed.saturating_add(add).min(limit);
-            let reason = if self.recovering {
-                PlaybackFailure::Interrupted
-            } else {
-                PlaybackFailure::Unavailable
-            };
-            self.consume(through, Evidence::Missed(reason), now);
+            self.consume(through, Evidence::Virtual, now);
         }
         self.skip_discarded(now);
         if self.phase == Phase::Running && self.queue.samples.is_empty() {
@@ -600,8 +602,8 @@ impl Engine {
         if retired == 0 {
             return;
         }
-        if let Evidence::Missed(reason) = evidence {
-            self.progress.failure.get_or_insert(reason);
+        if evidence == Evidence::Virtual {
+            self.progress.virtual_since.get_or_insert(now);
         }
         if evidence != Evidence::Device && self.progress.first_gap.is_none() {
             self.progress.first_gap = Some(self.progress.consumed);
