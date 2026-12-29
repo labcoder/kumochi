@@ -2,6 +2,7 @@
 //! file that a signed update answer named.
 
 mod archive;
+mod diagnostic;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -27,6 +28,7 @@ use crate::platform::{
     resume_model_write,
 };
 use crate::update::Source;
+use diagnostic::{Step, Transfer};
 
 const IDLE: Duration = Duration::from_secs(30);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -598,13 +600,16 @@ impl Downloader {
             }
             // `fetch_file` hashes the bytes already in the `.part` first.
             report.phase(FetchPhase::Verifying);
-            let result = self.fetch_file(model, &mut file, &mut report, cancel).await;
+            let mut transfer = Transfer::default();
+            let result = self
+                .fetch_file(model, &mut file, &mut report, cancel, &mut transfer)
+                .await;
             if let Err(error) = result {
                 if matches!(error, DownloadError::Size | DownloadError::Hash) {
                     let partial = dir.join(format!("{}.part", model.name));
                     discard_model_partial(file, parent, &partial).map_err(|_| DownloadError::Io)?;
                 }
-                tracing::warn!(?error, "voice download stopped");
+                transfer.warn(error);
                 return Err(error);
             }
             publish_model(file, parent, &path)
@@ -637,17 +642,46 @@ impl Downloader {
         Ok(())
     }
 
+    async fn request(
+        &self,
+        url: Url,
+        cancel: &watch::Receiver<bool>,
+        transfer: &mut Transfer,
+    ) -> Result<reqwest::Response, DownloadError> {
+        let mut request = self.client.get(url).header(ACCEPT_ENCODING, "identity");
+        if transfer.bytes != 0 {
+            request = request.header(RANGE, format!("bytes={}-", transfer.bytes));
+        }
+        transfer.status = None;
+        let by = Instant::now() + IDLE;
+        let response = bounded(
+            platform::connect_scope(by, Some(cancel), request.send()),
+            cancel,
+            by,
+        )
+        .await?
+        .map_err(|error| {
+            transfer.step = Step::request(&error);
+            transport_error(&error)
+        })?;
+        transfer.status = Some(response.status().as_u16());
+        transfer.step = Step::Http;
+        Ok(response)
+    }
+
     async fn fetch_file(
         &self,
         model: Wanted<'_>,
         file: &mut PartialFile,
         report: &mut Reporter<'_>,
         cancel: &watch::Receiver<bool>,
+        transfer: &mut Transfer,
     ) -> Result<(), DownloadError> {
         if file.len().map_err(|_| DownloadError::Io)? > model.bytes {
             file.set_len(0).map_err(|_| DownloadError::Io)?;
         }
-        let (mut hash, mut offset) = hash_file(file, cancel).await?;
+        let (mut hash, offset) = hash_file(file, cancel).await?;
+        transfer.bytes = offset;
         if offset == model.bytes {
             if !hash_matches(hash, model.sha256) {
                 return Err(DownloadError::Hash);
@@ -668,28 +702,17 @@ impl Downloader {
                 return Err(DownloadError::Refused);
             }
             report.phase(FetchPhase::Downloading);
-            let mut request = self.client.get(url).header(ACCEPT_ENCODING, "identity");
-            if offset != 0 {
-                request = request.header(RANGE, format!("bytes={offset}-"));
-            }
-            let by = Instant::now() + IDLE;
-            let mut response = bounded(
-                platform::connect_scope(by, Some(cancel), request.send()),
-                cancel,
-                by,
-            )
-            .await?
-            .map_err(|error| transport_error(&error))?;
+            let mut response = self.request(url, cancel, transfer).await?;
             let status = response.status().as_u16();
             if status == 416
-                || (status == 206 && !valid_range(response.headers(), offset, model.bytes))
+                || (status == 206 && !valid_range(response.headers(), transfer.bytes, model.bytes))
             {
                 if restarted {
                     return Err(DownloadError::Refused);
                 }
                 file.set_len(0).map_err(|_| DownloadError::Io)?;
                 file.rewind().map_err(|_| DownloadError::Io)?;
-                offset = 0;
+                transfer.bytes = 0;
                 hash = Sha256::new();
                 restarted = true;
                 continue;
@@ -697,7 +720,7 @@ impl Downloader {
             if status == 429 || (500..600).contains(&status) {
                 return Err(DownloadError::Transport);
             }
-            if status != 200 && (status != 206 || offset == 0) {
+            if status != 200 && (status != 206 || transfer.bytes == 0) {
                 return Err(DownloadError::Refused);
             }
             if status == 200 {
@@ -706,9 +729,10 @@ impl Downloader {
                 }
                 file.set_len(0).map_err(|_| DownloadError::Io)?;
                 file.rewind().map_err(|_| DownloadError::Io)?;
-                offset = 0;
+                transfer.bytes = 0;
                 hash = Sha256::new();
             }
+            transfer.step = Step::Body;
             let mut deadline = Instant::now() + IDLE;
             loop {
                 let chunk = bounded(response.chunk(), cancel, deadline)
@@ -722,15 +746,15 @@ impl Downloader {
                 }
                 deadline = Instant::now() + IDLE;
                 let count = u64::try_from(chunk.len()).map_err(|_| DownloadError::Size)?;
-                if count > model.bytes - offset {
+                if count > model.bytes - transfer.bytes {
                     return Err(DownloadError::Size);
                 }
                 file.write_all(&chunk).map_err(|_| DownloadError::Io)?;
                 hash.update(&chunk);
-                offset += count;
-                report.update(base_done + offset);
+                transfer.bytes += count;
+                report.update(base_done + transfer.bytes);
             }
-            if offset != model.bytes {
+            if transfer.bytes != model.bytes {
                 return Err(DownloadError::Transport);
             }
             if !hash_matches(hash, model.sha256) {

@@ -9,6 +9,10 @@ use std::sync::Arc;
 use rustls::pki_types::CertificateDer;
 use tokio_rustls::TlsConnector;
 
+#[derive(Debug, thiserror::Error)]
+#[error("name lookup failed")]
+pub(crate) struct LookupError(#[source] pub(crate) io::Error);
+
 #[cfg(all(windows, test))]
 tokio::task_local! {
     pub(crate) static OFFLINE_ROOT: Arc<std::sync::OnceLock<Vec<u8>>>;
