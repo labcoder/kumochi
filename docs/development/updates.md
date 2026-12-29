@@ -463,9 +463,9 @@ refusal writes nothing.
   for neither, so a system that was forgotten isn't signed without a word.
 
 **Taking a version back** is an answer made from `main` with that version's own number, the
-next serial, today's model list and no file. No copy is offered anything then, and a copy
-that had downloaded the version removes the download. It stops the version from spreading;
-copies already on it stay there until a higher version is out.
+next serial, the published answer's model list and no file. A copy that reads
+the withdrawal removes its cached download. Until then it can still install the
+download on restart. Copies already on that version stay there until a higher version is out.
 
 **The secret key** is the Ed25519 seed as 64 lowercase hex digits, in `KUMOCHI_UPDATE_KEY` or,
 when that isn't set, on the first line of piped input. It is never an argument, which other

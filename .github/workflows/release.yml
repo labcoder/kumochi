@@ -483,11 +483,10 @@ jobs:
           echo "Review draft **$DRAFT** at $GITHUB_SHA before publishing **$TAG**." >> "$GITHUB_STEP_SUMMARY"
 
   candidate:
-    needs: [request, stage-windows, verify, stop-offer]
+    needs: [request, stage-windows, verify]
     if: >-
       ${{ !cancelled() && github.triggering_actor == github.repository_owner && needs.request.result == 'success' &&
           (inputs.action == 'Release' ||
-           (inputs.action == 'Withdraw' && needs.stop-offer.result == 'success') ||
            (inputs.action == 'Signed + release' && needs.verify.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -499,7 +498,6 @@ jobs:
     steps:
       - &workflows
         name: Check the candidate and compare its workflows with current main
-        if: inputs.action != 'Withdraw'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -538,7 +536,7 @@ jobs:
         run: |
           listing="$RUNNER_TEMP/releases.json"
           gh api --paginate "$REPO/releases?per_page=100" | jq -s 'add' > "$listing"
-          if [[ -n "$DRAFT" ]] && jq -e .draft "$RUNNER_TEMP/candidate.json" &&
+          if jq -e .draft "$RUNNER_TEMP/candidate.json" &&
               ! jq -e --arg id "$DRAFT" 'any(.[]; .draft and (.id | tostring) == $id)' "$listing"; then
             echo "::error::Draft $DRAFT is missing from the release listing. Check draft access."; exit 1
           fi
@@ -555,9 +553,7 @@ jobs:
   publish:
     name: Publish after confirming release immutability
     needs: [candidate, stage-windows]
-    if: >-
-      ${{ !cancelled() && inputs.action != 'Withdraw' && needs.candidate.result == 'success' &&
-          github.triggering_actor == github.repository_owner }}
+    if: ${{ !cancelled() && needs.candidate.result == 'success' && github.triggering_actor == github.repository_owner }}
     environment: release-publishing
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -716,6 +712,7 @@ jobs:
       - &advance
         name: Advance only updates, without forcing or replacing a newer answer
         env:
+          ACTION: ${{ inputs.action }}
           GH_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
           OWNER_ID: ${{ github.repository_owner_id }}
@@ -734,7 +731,8 @@ jobs:
             commit=$(jq -n --arg tree "$tree" --arg parent "$head" --arg tag "$TAG" \
               --arg owner "$OWNER" --arg email "$OWNER_ID+$OWNER@users.noreply.github.com" '
               {name:$owner,email:$email} as $identity |
-              {tree:$tree,message:("Publish update for " + $tag),parents:([$parent] - [""]),
+              (if env.ACTION == "Withdraw" then "Withdraw" else "Publish" end) as $verb |
+              {tree:$tree,message:($verb + " update for " + $tag),parents:([$parent] - [""]),
                 author:$identity,committer:$identity}' |
               gh api "$REPO/git/commits" --input - --jq .sha)
             [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid new update commit.'; exit 1; }
@@ -804,16 +802,19 @@ jobs:
           rustup toolchain install
           cargo build --locked -p xtask
           target/debug/xtask update-answer check "$RUNNER_TEMP/previous" 0.0.0
-          version=$(tail -n +2 "$RUNNER_TEMP/previous" | jq -r .version)
+          offer="$RUNNER_TEMP/offer.json"
+          tail -n +2 "$RUNNER_TEMP/previous" > "$offer"
+          version=$(jq -r .version "$offer")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || {
             echo '::error::Expected a stable or beta version in the published answer.'; exit 1;
           }
-          prior=$(tail -n +2 "$RUNNER_TEMP/previous" | jq -r '
+          prior=$(jq -r '
             select((.files|keys) == ["macos-aarch64","windows-x86_64"]) |
-            .serial | select(type == "number")')
+            .serial | select(type == "number")' "$offer")
           [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || {
             echo '::error::Withdraw needs an active offer and an available next serial.'; exit 1;
           }
+          jq -r '.claude_models[]' "$offer" > "$RUNNER_TEMP/models"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -824,23 +825,21 @@ jobs:
         run: |
           target/debug/xtask update-answer make "$RUNNER_TEMP/update.answer" "$VERSION" "$SERIAL" \
             "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" \
-            --after "$RUNNER_TEMP/previous" --models .github/release-models.txt
+            --after "$RUNNER_TEMP/previous" --models "$RUNNER_TEMP/models"
       - name: Verify the signed withdrawal
         id: checked
         run: |
           file="$RUNNER_TEMP/update.answer"
           target/debug/xtask update-answer check "$file" "$VERSION"
-          tail -n +2 "$file" | jq -e --arg version "$VERSION" --arg serial "$SERIAL" '
-            .files == {} and .version == $version and (.serial|tostring) == $serial'
+          tail -n +2 "$file" | jq -e --arg version "$VERSION" --arg serial "$SERIAL" --slurpfile offer "$RUNNER_TEMP/offer.json" '
+            .files == {} and .version == $version and (.serial|tostring) == $serial and .claude_models == $offer[0].claude_models'
           echo "answer=$(base64 -w 0 "$file")" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Withdraw the offer for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
 
   withdraw:
-    needs: [stop-offer, candidate]
-    if: >-
-      ${{ !cancelled() && inputs.action == 'Withdraw' && needs.stop-offer.result == 'success' &&
-          needs.candidate.result == 'success' && github.triggering_actor == github.repository_owner }}
+    needs: stop-offer
+    if: github.triggering_actor == github.repository_owner
     environment: release-publishing
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -866,6 +865,5 @@ jobs:
           printf %s "$ANSWER" | base64 -d > update.answer
           echo "$DIGEST  update.answer" | sha256sum -c -
           tail -n +2 update.answer | jq -e --arg tag "$TAG" '.files == {} and .version == $tag[1:]'
-      - *conflicts
       - *advance
       - *confirm

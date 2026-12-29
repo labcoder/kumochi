@@ -129,14 +129,17 @@ commit and checks the branch still points there. Branch caches can lag.
   ID. This skips the workflow comparison and never overwrites a newer answer.
   Do not rebuild, edit the release, move the tag or push an older answer.
 
-**Withdraw a bad update:** choose **Withdraw** on main without notes or a draft ID.
-Approve signing, check the version and next serial in the summary, then approve
-publication. Linux builds only the signing tool. It authenticates the current
-offer on `updates`, even if main already names the next version. It passes a
-signed answer with the offered version and **no files** to
-the publisher as a job output, not an artifact. Only `updates` advances. This stops
-new offers; it does not downgrade installed copies, remove downloads or change a tag.
-**Ship the fix** as a higher version through the normal release process.
+**Withdraw a bad update:** cancel any Release run in progress first or Withdraw
+waits behind it. Choose **Withdraw** on main without notes or a draft ID. Approve
+signing, check the offered version and next serial, then approve publication.
+Only `updates` advances: same version and model list, **no files**. If the branch
+moved but verification failed, **Re-run failed jobs** on that run. A new Withdraw
+will find no active offer. Sign any staged draft again before releasing it.
+
+**Tell people:** keep Kumochi open, choose **Check for updates** and wait until
+the bad offer is gone before restarting. Until a copy reads the withdrawal, it
+can still install a cached download on restart. Installed copies don't downgrade.
+Ship the fix at a higher version.
 
 ## Private symbols
 
