@@ -489,6 +489,10 @@ g3log (Unlicense), Pillow (HPND) and Stack Overflow and cppreference credits (CC
 3.0 and 4.0). Attribution doesn't settle the scope of share-alike. These asset decisions,
 Eigen's MPL-2.0, BSL-1.0 and Apache-2.0 WITH LLVM-exception for named native assets, and
 `nsis` for Setup's bzip2 compressor do not broaden crate policy.
+The MIT-0, Unlicense and SHA-256 public-domain entries apply only to the pinned
+llama.cpp b12774 Windows Vulkan archive. When a native binary pin changes, compare
+the new archive and pinned build sources against the shipped notices, including
+code compiled into the binaries rather than delivered as a separate file.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM.

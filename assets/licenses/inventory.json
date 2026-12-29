@@ -121,7 +121,7 @@
   },
   {
     "name": "llama-cpp-vulkan",
-    "license": "MIT AND Apache-2.0 WITH LLVM-exception",
+    "license": "MIT AND Apache-2.0 WITH LLVM-exception AND MIT-0 AND Unlicense AND LicenseRef-Igor-Pavlov-SHA256-Public-Domain",
     "source": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip",
     "files": [
       "native:mtmd.dll:c03b6d1fc850d9a345cb4e554aaac2dc1b4cdc05ac1f819e07dac473a93aa70e",
