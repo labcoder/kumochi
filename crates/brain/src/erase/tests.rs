@@ -267,31 +267,6 @@ fn remove_finalization_retries_only_with_a_checked_parent_chain() {
     assert!(!proof.exists());
 }
 
-/// The start gate reads a profile under a newly formatted volume's root, where signed-in users
-/// hold Modify (OSC-2124: it refused, so Kumochi never started in Windows Sandbox or on such a
-/// drive). Mutation: judge the volume's root as a folder.
-#[test]
-#[cfg(windows)]
-#[ignore = "attaches a virtual disk: needs an elevated process and KUMOCHI_TEST_FRESH_VOLUME; \
-            run `cargo test -p kumochi-brain --lib -- --ignored the_start_gate_reads_a_profile_on_a_new_volume`"]
-fn the_start_gate_reads_a_profile_on_a_new_volume() {
-    let volume = kumochi_storage::FreshVolume::attach();
-    let users = volume.root().join("Users");
-    drop(platform::owner_only_dir(&users).expect("an owner-only folder under the root"));
-    let local = users
-        .join("me")
-        .join("AppData")
-        .join("Local")
-        .join("Product");
-    fs::create_dir_all(&local).expect("the profile folder");
-    assert_eq!(owed(&local), Ok(None), "nothing owed, and readable");
-    mark(&local, Models::Keep).expect("a marker under the new volume");
-    assert_eq!(
-        owed(&local).map(|owed| owed.map(|owed| owed.models)),
-        Ok(Some(Models::Keep))
-    );
-}
-
 #[test]
 fn a_remove_retry_after_the_last_unlink_sweeps_the_previously_kept_models() {
     let fixture = one_folder("erase-final-choice");

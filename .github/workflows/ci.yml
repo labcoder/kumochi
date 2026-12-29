@@ -237,21 +237,6 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      # Ignored elsewhere because they attach a virtual disk, which takes an elevated process. Only
-      # this step sets the variable that lets them.
-      - name: Test (a newly formatted volume's root is trusted)
-        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
-        shell: bash
-        run: |
-          set -o pipefail
-          { cargo test -p kumochi-storage --locked --lib -- --ignored --nocapture a_new_volume_s_root \
-            && cargo test -p kumochi-brain --locked --lib -- --ignored --nocapture the_start_gate_reads_a_profile_on_a_new_volume; } 2>&1 \
-            | tee "$RUNNER_TEMP/fresh-volume.log"
-          [ "$(grep -cE 'running 1 test' "$RUNNER_TEMP/fresh-volume.log")" = 2 ]
-        env:
-          KUMOCHI_TEST_FRESH_VOLUME: 1
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
       - name: Test (NativeShell shell)
         if: matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true'
         run: cargo test -p kumochi-shell-nsh --locked

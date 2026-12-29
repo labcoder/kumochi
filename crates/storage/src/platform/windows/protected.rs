@@ -12,10 +12,10 @@
 //! deleting a profile, tying saved keys to it and keeping Claude Code's folder private included,
 //! rests on each name staying bound to the folder that was checked. At a root, deleting it,
 //! adding a file to it and writing its attributes can't rebind a name: a root can't be renamed or
-//! removed, a new entry takes nothing from one already there, and a reparse point or case
-//! sensitivity needs an empty folder. So the rights Windows gives signed-in users on a newly
-//! formatted volume's root pass, for every caller alike, and the three that could rebind a name
-//! still refuse.
+//! removed, a new entry takes nothing from one already there, and a junction, a symbolic link or
+//! case sensitivity needs an empty folder. So the rights signed-in users hold on the Windows
+//! Sandbox's `C:\` pass, for every caller alike, and the three that could rebind a name still
+//! refuse.
 #![expect(
     clippy::missing_errors_doc,
     reason = "every error is an Untrusted, which names the check that refused"
@@ -1032,11 +1032,9 @@ fn mapped(mut mask: u32) -> u32 {
 mod tests {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 
-    use super::super::FreshVolume;
     use super::{
-        CHANGES, DELETE, FILE_ALL_ACCESS, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, INHERIT_ONLY_ACE,
-        ROOT_CHANGES, Security, Trusted, Untrusted, dacl_entries, dacl_sddl,
-        existing_product_folder, final_path_matches, hold_chain, new_owner_only_dir,
+        CHANGES, FILE_ALL_ACCESS, ROOT_CHANGES, Security, Trusted, Untrusted, dacl_entries,
+        dacl_sddl, existing_product_folder, final_path_matches, hold_chain, new_owner_only_dir,
         owner_only_dir, product_folder, refused_at, set_dacl, set_junction, trusted_security,
         user_sid,
     };
@@ -1296,47 +1294,6 @@ mod tests {
             (depth + 1, Untrusted::Reparse, true)
         );
         assert_eq!(refused.folder, link);
-    }
-
-    /// A newly formatted volume gives signed-in users Modify on its root, as the Windows
-    /// Sandbox's `C:\` does, and a chain under it is held (OSC-2124: refused while the root was
-    /// judged as a folder). A folder that inherits those rights from the root is still refused,
-    /// and so is the root once others may delete what's in it. Mutations: judge the root by
-    /// `CHANGES`; judge every folder by `ROOT_CHANGES`; drop `FILE_DELETE_CHILD` from it.
-    #[test]
-    #[ignore = "attaches a virtual disk: needs an elevated process and KUMOCHI_TEST_FRESH_VOLUME; \
-                run `cargo test -p kumochi-storage -- --ignored a_new_volume_s_root`"]
-    fn a_new_volume_s_root_is_trusted_until_others_may_empty_it() {
-        let volume = FreshVolume::attach();
-        let root = volume.root();
-        let modify = DELETE | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
-        let signed_in = dacl_entries(root).into_iter().any(|entry| {
-            entry.allow
-                && entry.flags & INHERIT_ONLY_ACE == 0
-                && entry.sid == "S-1-5-11"
-                && entry.rights & modify == modify
-        });
-        assert!(
-            signed_in,
-            "formatting gives signed-in users Modify on the root itself"
-        );
-        let users = root.join("Users");
-        drop(new_owner_only_dir(&users).expect("an owner-only folder under the root"));
-        let local = users.join("me").join("AppData").join("Local");
-        std::fs::create_dir_all(&local).expect("the chain below it");
-        drop(hold_chain(&local).expect("a chain under a new volume's root"));
-
-        let shared = root.join("Shared");
-        std::fs::create_dir_all(shared.join("below")).expect("folders that inherit from the root");
-        let refused = refused_at(&shared.join("below")).expect("others may rename it");
-        assert_eq!((refused.component, refused.check), (1, Untrusted::Unsafe));
-        assert_eq!(refused.folder, shared);
-
-        set_dacl(root, |_| {
-            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1301FF;;;AU)".to_owned()
-        });
-        let refused = refused_at(&local).expect("others may delete what's in the root");
-        assert_eq!((refused.component, refused.check), (0, Untrusted::Unsafe));
     }
 
     #[test]

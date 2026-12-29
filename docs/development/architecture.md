@@ -92,18 +92,18 @@ result does not. The brain's session lock uses the same local data root. It is t
 writer lock: the brain takes it before it opens the store and holds it for its whole run.
 
 A folder on the chain is also refused when anyone but this user, SYSTEM, Administrators or
-`TrustedInstaller` may rename or delete it, add to it, delete what's in it, write its attributes
-or change its permissions or owner. A volume's root answers to a shorter list: only deleting
-what's in it, changing its permissions and taking its ownership refuse. Every caller's promise
-rests on each name staying bound to the folder that was checked, and at a root the other rights
-can't rebind one: a root can't be renamed or removed, a new entry takes nothing from one already
-there, and a reparse point or case sensitivity needs an empty folder. A Windows Sandbox's `C:\`
-gives signed-in users Modify on its root, and CI checks that formatting a volume does the
-same, so those roots pass for every caller alike. A root others fully control still
-refuses, and so does a folder below the root that inherits its rights: that one can be renamed.
-The root's owner, label, reparse point and final path are checked like any other folder's.
-When the start gate's chain refuses, the detached brain exits 78 and the shell names the folder
-it stops at ([processes.md](processes.md), "Folder refused").
+`TrustedInstaller` may rename or delete it, add files to it, delete what's in it, write its
+attributes or change its permissions or owner. A volume's root answers to a shorter list: only
+deleting what's in it, changing its permissions and taking its ownership refuse. Every caller's
+promise rests on each name staying bound to the folder that was checked, and at a root the other
+rights can't rebind one: a root can't be renamed or removed, a new entry takes nothing from one
+already there, and a junction, a symbolic link or case sensitivity needs an empty folder. Windows
+Sandbox's `C:\` gives signed-in users Modify on its root, so such a root passes for every caller
+alike. A root others fully control still refuses, and so does a folder below the root that
+inherits its rights: that one can be renamed. The root's owner, label, reparse point and final
+path are checked like any other folder's. When the start gate's chain refuses, the detached
+brain exits 78 and the shell names the folder it stops at ([processes.md](processes.md), "Folder
+refused").
 
 The ordinary shell asks its instance-lock owner to acquire the lock. Windows holds one lock
 per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing data folder.

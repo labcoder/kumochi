@@ -853,6 +853,8 @@ Dev NativeShell build links, so only it starts a child.
   link and otherwise as one whose permissions need checking. The shell's log gets the folder's
   place in the chain and the check that refused, never its path, which names the person's
   account. If the chain holds on that second look, the attempt is a plain `Connect` failure.
+  A scoped Gate build, which only tests run, ends without 78: its own admission refuses a chain
+  first, with 76, and its link doesn't read the exit code of a child that ended.
 - **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
   old copy (79) or a possible pending erase (80) also gets its own refusal and stderr line.
   If Quit arrives during settlement the link keeps that reason alongside the Quit receipt.

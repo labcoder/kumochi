@@ -79,9 +79,7 @@ pub use platform::windows::{
     resume_model_write, roaming_app_data, save_panic, unmark, user_sid, validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub use platform::windows::{
-    DaclEntry, FreshVolume, dacl_entries, dacl_sddl, set_dacl, set_junction,
-};
+pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};
 
 /// The checks [`hold_chain`] is built from, for the brain's own protected operations.
 #[cfg(windows)]
