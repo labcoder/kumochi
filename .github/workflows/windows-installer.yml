@@ -644,8 +644,11 @@ jobs:
             }
             while ((Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
             while (-not (Test-Path $staged) -and -not $setup.HasExited) { Start-Sleep -Milliseconds 20 }
+            # A hold that came too late has the kept shell, which Setup staged again under the same
+            # name and which is longer by the bytes added above; one that saw Setup end saw no put-back.
+            $met = $new -and $new.Length -eq (Get-Item "$package\kumochi.exe").Length -and -not $setup.HasExited
             & $until
-            Assert $new 'something held the new kumochi.exe in its place'
+            Assert $met 'something held the new kumochi.exe in its place while Setup put the kept one back'
             if ($new) { $new.Dispose() }
           }
           $moment = { Busy { Start-Sleep -Milliseconds 500 } }
