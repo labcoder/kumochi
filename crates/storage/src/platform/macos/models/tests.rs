@@ -451,7 +451,10 @@ fn native_resume_keeps_the_original_lock_for_both_seals() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_a_partial_is_published_sealed_and_an_arrival_is_kept"]
 #[expect(
     clippy::too_many_lines,
     reason = "one publish's whole sequence, from the arrival it keeps to the final it seals"
@@ -577,10 +580,10 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission: \
-            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-storage --lib \
-            platform::macos::models::tests::native_a_final_moved_after_its_rename_comes_back_as_left_final \
-            -- --ignored --exact --test-threads=1`"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_a_final_moved_after_its_rename_comes_back_as_left_final"]
 fn native_a_final_moved_after_its_rename_comes_back_as_left_final() {
     use std::os::unix::fs::MetadataExt as _;
 
@@ -667,7 +670,10 @@ fn umask_a_partial_refused_once_made_is_removed() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_only_a_partial_name_is_published_and_only_to_a_final_name"]
 fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -809,7 +815,10 @@ fn native_a_file_removal_deletes_only_a_checked_file() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_unsealed_linked_and_link_finals_refuse_before_opening"]
 fn native_unsealed_linked_and_link_finals_refuse_before_opening() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -870,7 +879,10 @@ fn native_unsealed_linked_and_link_finals_refuse_before_opening() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_an_acl_or_a_shared_mode_on_a_model_folder_refuses"]
 fn native_an_acl_or_a_shared_mode_on_a_model_folder_refuses() {
     let mut scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -908,7 +920,10 @@ fn native_an_acl_or_a_shared_mode_on_a_model_folder_refuses() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_discard_deletes_only_the_object_it_holds"]
 fn native_discard_deletes_only_the_object_it_holds() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -960,7 +975,10 @@ fn native_discard_deletes_only_the_object_it_holds() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_removal_checks_the_whole_tree_before_deleting_anything"]
 fn native_removal_checks_the_whole_tree_before_deleting_anything() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -1077,7 +1095,10 @@ fn native_removal_refuses_an_acl_child_or_file_and_takes_a_foreign_mode() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal"]
 fn native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -1148,7 +1169,10 @@ fn native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_resume_needs_the_lock_and_the_same_file"]
 fn native_resume_needs_the_lock_and_the_same_file() {
     use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new();

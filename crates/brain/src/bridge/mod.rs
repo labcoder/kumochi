@@ -7,13 +7,6 @@
 //! reads and writes on one file object; stdin and stdout stay on their own std threads.
 
 mod id;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "C5b binds a launch's run and C4b-2 dispatches its calls"
-    )
-)]
 pub(crate) mod listener;
 mod stdio;
 #[cfg(test)]

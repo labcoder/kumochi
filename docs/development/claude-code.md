@@ -10,7 +10,7 @@ protected-folder and peer-checked pipe adapters for each launch. Startup selects
 before it can run any of that work. Non-Windows builds still refuse native startup without
 creating a worker or transport.
 
-The dormant macOS adapter can find an install candidate in a supplied profile. Tests run a
+The test-only macOS adapter can find an install candidate in a supplied fixture profile. Tests run a
 stand-in with the [one-shot group guard](processes.md#containment-tiers), not an installed CLI.
 A real host still needs to bind discovery to the actual home, signed executable and policy
 sources, keep sign-in separate and verify how the CLI starts its helpers. Unlike a Windows job,

@@ -1,6 +1,8 @@
 //! Finding Claude Code: only the native installer's paths under the user's profile, never `PATH`.
 
+#[cfg(any(test, windows))]
 use std::ffi::OsStr;
+#[cfg(any(test, windows))]
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::message::ClaudeVersion;
@@ -11,14 +13,20 @@ pub(crate) enum FindError {
     /// None of the paths holds a file.
     NotFound,
     /// A path isn't an admitted native install.
+    #[cfg_attr(
+        not(any(test, windows)),
+        expect(dead_code, reason = "only Windows offers native Claude Code discovery")
+    )]
     Shim,
 }
 
 /// Finds a candidate under the supplied profile, not permission to launch it.
+#[cfg(any(test, windows))]
 pub(crate) fn locate(profile: &Path) -> Result<PathBuf, FindError> {
     crate::platform::locate_claude(profile)
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn locate_in(profile: &Path, paths: &[&str]) -> Result<PathBuf, FindError> {
     for relative in paths {
         let path = profile.join(relative);

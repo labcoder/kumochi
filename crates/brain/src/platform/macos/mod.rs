@@ -9,6 +9,7 @@ pub(super) mod capture;
     reason = "the guard fixture adopts inherited descriptors and sets a signal handler"
 )]
 pub(super) mod claude_group;
+#[cfg(test)]
 pub(super) mod claude_install;
 pub(super) mod clock;
 #[expect(

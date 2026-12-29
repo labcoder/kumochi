@@ -9,16 +9,8 @@
 //! [`Cancel`] aborts the pump and the engine's future with it, even while the pump waits on a
 //! full coordinator queue, so a cancelled round sends nothing more and never reads as truncated.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "A3b activates the Anthropic mapper")
-)]
 pub(crate) mod anthropic;
 pub(crate) mod chat;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the claude engine (slice 8's C5b) drives it")
-)]
 pub(crate) mod claude_code;
 #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
 pub(crate) mod fixture;
@@ -185,10 +177,6 @@ impl SendGate {
 
     /// As [`ask`](Self::ask), for a send whose lease is held for up to `hold` from now: one that
     /// can go out again until a process tree is confirmed ended. The coordinator caps it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "C5b-1b's question round is the first caller")
-    )]
     pub(crate) async fn ask_held(&self, hold: Duration) -> Answer {
         self.ask_for(Some(hold)).await
     }

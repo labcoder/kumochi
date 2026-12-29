@@ -297,14 +297,14 @@ pub(crate) use macos::log::brain_log;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::claude_install::locate as locate_claude;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::clock::{qpc_age, qpc_at, qpc_left};
 #[cfg(target_os = "macos")]
 pub use macos::serve_screen_leaf;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, all(test, not(target_os = "macos"))))]
 pub(crate) fn locate_claude(
     profile: &std::path::Path,
 ) -> Result<std::path::PathBuf, crate::engines::claude_code::install::FindError> {
