@@ -171,12 +171,19 @@ fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
                 _ => None,
             })
             .expect(expected);
-        let label = batch.items.iter().find_map(|item| match item {
-            MountItem::ViewProps { id, props } if *id == status => {
-                props.accessibility.label.as_deref()
-            }
-            _ => None,
-        });
+        let label = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::AccessibilityLabel { id, label } if *id == status => {
+                    Some(label.as_deref())
+                }
+                MountItem::ViewProps { id, props } if *id == status => {
+                    Some(props.accessibility.label.as_deref())
+                }
+                _ => None,
+            })
+            .expect("the header sets and clears its spoken label");
         assert_eq!(
             label,
             (failure == Text::HoldEmpty).then_some("No speech detected. Try again.")
