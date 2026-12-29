@@ -14,8 +14,8 @@ See the [signed Mac check](mac-dev-bundle.md#anthropic-api-key-check).
 
 ### Clipboard and legacy staging
 
-No row starts the staged paste any more. At its explicit Paste click, the UI thread samples the clipboard sequence number
-as metadata. A row-only Windows adapter reads the payload off the UI thread:
+Nothing in the app starts the staged paste now. At its explicit Paste click, the UI thread
+samples the clipboard sequence number as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before

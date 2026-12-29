@@ -1348,8 +1348,8 @@ database row or a pending shell turn.
 | `AnthropicKeyStageDone` | Control, brain to shell | the plan id and committed-adoption outcome; success does not imply the key is still current after a later Remove |
 
 - No key appears in an ordinary control message. Verified entry uses the
-  [protected private frame](#private-submission-layout); the old shell stages a pasted key
-  in Credential Manager and sends its plan id. No Claude Code token or output crosses the pipe.
+  [protected private frame](#private-submission-layout). The older route, which nothing in the
+  app starts now, stages a pasted key in Credential Manager and sends its plan id. No Claude Code token or output crosses the pipe.
 - Every reason is a closed enum: a refused key's `KeyRejection`, an `Unsupported` install. A
   launch that didn't start correctly is the one `ClaudeCodeView::Failed`, with no detail. A `ClaudeVersion` is three 16-bit numbers.
 - `Warm`, `Connections` and the fieldless connection ops are on the tap's
