@@ -192,14 +192,13 @@ fn dock_keeps_only_the_latest_point_and_refuses_it_while_blocked() {
     assert_eq!(dock.get(), None);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn dock_converts_only_open_peek_points_into_overlay_coordinates() {
     use std::sync::Arc;
 
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
 
-    use super::{DOCK, dock_move};
+    use super::{DOCK, dock_leave, dock_move};
     use crate::platform::shell::DockGeometry;
 
     let (changed, _changes) = async_channel::bounded(1);
@@ -219,6 +218,9 @@ fn dock_converts_only_open_peek_points_into_overlay_coordinates() {
 
     dock_move(&geometry, [x + 20, y + 16]);
     assert_eq!(sample.get(), Some(point(Points(10.0), Points(8.0))));
+    dock_leave();
+    assert_eq!(sample.get(), None);
+    dock_move(&geometry, [x + 20, y + 16]);
     dock_move(&geometry, [x + width, y + 16]);
     assert_eq!(sample.get(), None);
     geometry.visibility = Some(Visibility::Rest);

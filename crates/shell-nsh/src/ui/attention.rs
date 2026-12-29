@@ -17,7 +17,6 @@ use nsh_core::element::{
 use nsh_core::platform::Lifecycle;
 use nsh_core::{MouseEvent, Point, Points};
 
-#[cfg(any(windows, target_os = "macos"))]
 use crate::platform::shell::DockGeometry;
 
 /// The current input, in the face's window coordinates (right and down are positive).
@@ -191,10 +190,6 @@ const BLOCKED: u64 = EMPTY - 1;
 
 struct DockSample {
     point: AtomicU64,
-    #[cfg_attr(
-        not(any(windows, target_os = "macos", test)),
-        expect(dead_code, reason = "only a native dock proxy can publish positions")
-    )]
     changed: Sender<()>,
 }
 
@@ -211,7 +206,6 @@ impl DockSample {
         ))
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
     fn tell(&self, point: Option<Point<Points>>) {
         let bits = point.map_or(EMPTY, |at| {
             u64::from(at.x.0.to_bits()) | (u64::from(at.y.0.to_bits()) << 32)
@@ -271,7 +265,6 @@ pub(crate) fn watch_dock(appearance: Signal<AppearanceSettings>) {
 }
 
 /// Accepts only points from the confirmed native proxy, within the dock's drawing window.
-#[cfg(any(windows, target_os = "macos"))]
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -292,12 +285,10 @@ pub(crate) fn dock_move(geometry: &DockGeometry, at: [i32; 2]) {
 }
 
 /// Clears the dock's position on native exit, cancellation, or replacement.
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn dock_leave() {
     tell_dock(|| None);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 fn tell_dock(at: impl FnOnce() -> Option<Point<Points>>) {
     if let Some(sample) = DOCK.with_borrow(Weak::upgrade)
         && sample.point.load(Relaxed) != BLOCKED
