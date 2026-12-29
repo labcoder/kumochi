@@ -418,6 +418,7 @@ pub(crate) enum HoldKey {
     /// under, if any.
     Recognized {
         gesture: GestureId,
+        /// Empty until the keys publish this gesture's release for the drawing tick.
         released_at: Arc<OnceLock<Instant>>,
         generation: Result<
             kumochi_shell_core::platform::microphone::Generation,

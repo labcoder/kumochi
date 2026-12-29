@@ -209,7 +209,9 @@ early, and a release allows it either way. A key outside the chord, right Alt ab
 exactly, and so must every key at the 300 ms deadline. fn counts as outside on the Mac, unless the
 chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
-from when it happened.
+from when it happened. `EventTime` keeps that gesture time separate from when the native
+handler heard the edge. A screen hold uses the latter for the cursor cutoff and frozen
+frame deadline. Coarse Windows keyboard ticks can otherwise make a timely read look late.
 
 A key-up can go untold. Both the default and a saved chord check their keys every 250 ms
 while holding. The check counts only after one read has seen the whole chord down. Windows'

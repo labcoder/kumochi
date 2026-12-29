@@ -1453,7 +1453,8 @@ flowchart LR
   it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
   and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
   before the End event. Recognition shares a fresh release cell with the stage's sampler.
-  The keys publish the native instant before queuing End. After each cursor read the sampler
+  Before queuing End, the keys publish the time the native handler heard key-up, not the
+  event time used to recognize the gesture. After each cursor read the sampler
   checks that gesture's cell without waiting. A read completed at or after a published key-up
   changes neither the trail nor the last read time. If a late read got through before publication,
   a trail with points still makes the hold voice-only. An empty trail needs no paint receipt

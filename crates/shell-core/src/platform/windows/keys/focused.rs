@@ -363,7 +363,7 @@ impl Focused {
             }
             let event = self.edge((device, slot), (vk, raw.VKey), edge, physical)?;
             let occurred = origin.checked_add(Duration::from_millis(queued - after))?;
-            let mut at = EventTime::new(occurred.min(now));
+            let mut at = EventTime::new(now).with_occurrence(occurred);
             at.queued_press = Some(queued);
             at.layout = Some(self.layout.get().into());
             Some(Some((event, at)))
