@@ -70,7 +70,10 @@ fn current() -> io::Result<Arc<Attempt>> {
 pub(super) fn resolve(host: impl ToSocketAddrs) -> io::Result<Vec<SocketAddr>> {
     let authority = current()?;
     authority.with(|| ())?;
-    let addresses = host.to_socket_addrs()?.collect();
+    let addresses = host
+        .to_socket_addrs()
+        .map_err(|error| io::Error::new(error.kind(), super::super::LookupError(error)))?
+        .collect();
     authority.check()?;
     Ok(addresses)
 }

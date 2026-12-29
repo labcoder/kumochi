@@ -94,7 +94,7 @@ impl Fetcher {
     /// bound; and reports no preview when the page gives neither field.
     pub(crate) async fn load(&self, url: &str) -> Result<PreviewText, PreviewFailure> {
         // One absolute deadline for the whole preview, redirects included, set through the
-        // platform's connect scope: the macOS TLS boundary reads it, and cancels with it.
+        // platform's connect scope so native TLS checks share the same deadline.
         let by = tokio::time::Instant::now() + self.total();
         match crate::platform::connect_timeout_at(by, self.follow(url)).await {
             Ok(result) => result,
@@ -116,7 +116,7 @@ impl Fetcher {
     }
 
     async fn follow(&self, url: &str) -> Result<PreviewText, PreviewFailure> {
-        // The macOS TLS boundary refuses a request outside the platform's connect scope.
+        // The native TLS boundary refuses connections outside the platform's connect scope.
         #[cfg(test)]
         assert!(
             crate::platform::in_connect_scope(),

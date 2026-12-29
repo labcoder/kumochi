@@ -139,7 +139,12 @@ struct Chain(*mut CERT_CHAIN_CONTEXT);
 
 impl Chain {
     fn verify(&self, name: &ServerName<'_>) -> Result<ServerCertVerified, Error> {
-        let mut host: Vec<_> = name.to_str().encode_utf16().chain([0]).collect();
+        let mut host: Vec<_> = name
+            .to_str()
+            .trim_end_matches('.')
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let mut ssl = HTTPSPolicyCallbackData {
             Anonymous: HTTPSPolicyCallbackData_0 {
                 cbSize: size::<HTTPSPolicyCallbackData>(),

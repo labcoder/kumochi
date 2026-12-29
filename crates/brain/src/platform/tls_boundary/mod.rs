@@ -12,7 +12,7 @@ use tokio::sync::{Notify, Semaphore, SemaphorePermit, oneshot};
 use crate::platform::tls_control::{ConnectCut, Control};
 
 mod connect;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 #[path = "../macos/tls_boundary/staple.rs"]
 mod staple;
 #[cfg(target_os = "macos")]
