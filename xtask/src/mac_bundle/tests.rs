@@ -567,13 +567,19 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
             String::from_utf8_lossy(&matching.stderr)
         );
     }
+    // The beta's pair compiles exactly when packaging requires it. Without the libraries' feature
+    // both sides of the protocol's check are false whatever the runtime admits, so only the pair
+    // shows that packaging and the runtime agree.
     #[cfg(target_arch = "aarch64")]
     {
         let features = format!("{MAC_BETA_FEATURE},{SPEECH_LIBRARIES}");
-        let mismatch = check(Mode::Beta, false, &features);
-        let diagnostics = String::from_utf8_lossy(&mismatch.stderr);
-        assert_eq!(mismatch.status.code(), Some(101), "{diagnostics}");
-        assert!(diagnostics.contains("macOS beta speech libraries do not match speech admission"));
+        let paired = check(Mode::Beta, false, &features);
+        let diagnostics = String::from_utf8_lossy(&paired.stderr);
+        assert_eq!(paired.status.success(), MAC_BETA_SPEECH, "{diagnostics}");
+        assert_eq!(
+            diagnostics.contains("macOS beta speech libraries do not match speech admission"),
+            !MAC_BETA_SPEECH
+        );
     }
 }
 
@@ -790,14 +796,22 @@ fn beta_is_a_flag_given_at_most_once() {
         "--out",
         "o",
     ];
-    let beta = args(&[&["--beta"][..], &full].concat()).expect("beta");
+    let libraries = ["--speech-libraries", "pair"];
+    let beta = args(&[&["--beta"][..], &libraries, &full].concat()).expect("beta");
     assert_eq!(beta.mode, Mode::Beta);
+    assert_eq!(beta.features(), Some(SPEECH_LIBRARIES));
     assert_eq!(args(&full).expect("dev").mode, Mode::Dev);
     assert_eq!(
-        args(&[&full[..], &["--beta"]].concat())
+        args(&[&full[..], &libraries, &["--beta"]].concat())
             .expect("beta last")
             .identity,
         SHA1
+    );
+    assert_eq!(
+        args(&[&["--beta"][..], &full].concat())
+            .expect_err("a beta without the pair")
+            .to_string(),
+        "the beta must include --speech-libraries exactly when release speech is enabled"
     );
     assert_eq!(
         args(&[&["--beta", "--beta"][..], &full].concat())
@@ -968,10 +982,12 @@ fn speech_libraries_are_opt_in_for_plain_dev_and_the_speech_fixture() {
     );
     assert_eq!(parse(&[]).unwrap().features(), None);
     assert_eq!(dev.speech_libraries.as_deref(), Some(Path::new("local")));
+    let beta = parse(&[libraries.as_slice(), &["--beta"]].concat()).unwrap();
+    assert_eq!(beta.features(), dev.features());
+    assert!(parse(&[selected.as_slice(), &["--beta"]].concat()).is_err());
     for flags in [libraries.as_slice(), selected.as_slice()] {
         assert!(parse(&[flags, &libraries].concat()).is_err());
         for flag in [
-            "--beta",
             "--first-light",
             "--key-paste",
             "--key-submission",

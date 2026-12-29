@@ -7,7 +7,7 @@ use core_foundation::{
     string::CFString,
     url::CFURL,
 };
-use kumochi_process::{APPLE_DEVELOPMENT as DEVELOPMENT, SigningInfo};
+use kumochi_process::{AppleSigner, SigningInfo};
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement, SecStaticCode};
 
@@ -16,20 +16,13 @@ use super::hex;
 const RUNTIME: i64 = 0x10000;
 
 pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
-    let ids = kumochi_storage::instance_edition(ProductIdentity::ACTIVE).ok()?;
+    let (ids, signer) = edition(ProductIdentity::ACTIVE)?;
     let id = ids.brain;
-    let requirement = format!(r#"{DEVELOPMENT} and identifier "{id}""#);
-    let helper = sealed(app, &requirement.parse().ok()?)?;
+    let helper = sealed(app, &sealed_rule(signer, id).parse().ok()?)?;
     let team = helper_team(&helper, ids)?;
-    let signer = format!(r#"{DEVELOPMENT} and certificate leaf[subject.OU] = "{team}""#);
     let digest = helper.unique()?;
     let hash: &[u8; 20] = digest.bytes().try_into().ok()?;
-    let exact = format!(
-        r#"{signer} and identifier "{id}" and cdhash H"{}""#,
-        hex(hash)
-    )
-    .parse()
-    .ok()?;
+    let exact = live_rule(signer, &team, id, hash)?.parse().ok()?;
     let own = SecCode::for_self(Flags::NONE).ok()?;
     for code in [&own, parent] {
         code.check_validity(Flags::NO_NETWORK_ACCESS, &exact).ok()?;
@@ -38,6 +31,30 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// An admitted edition's identifiers and the one certificate class that signs its helper and
+/// worker: Apple Development for Dev, Developer ID Application for Release, never either for
+/// both.
+fn edition(identity: ProductIdentity) -> Option<(AppleIds, AppleSigner)> {
+    let ids = kumochi_storage::instance_edition(identity).ok()?;
+    let signer = if identity == ProductIdentity::DEV {
+        AppleSigner::Development
+    } else {
+        AppleSigner::DeveloperIdApplication
+    };
+    Some((ids, signer))
+}
+
+/// The sealed helper's rule before its team is read: the edition's chain and identifier.
+fn sealed_rule(signer: AppleSigner, id: &str) -> String {
+    format!(r#"{} and identifier "{id}""#, signer.chain())
+}
+
+/// The running worker's and parent's rule: that chain, the helper's team, identifier and hash.
+fn live_rule(signer: AppleSigner, team: &str, id: &str, hash: &[u8; 20]) -> Option<String> {
+    let rule = signer.requirement(team, id)?;
+    Some(format!(r#"{rule} and cdhash H"{}""#, hex(hash)))
 }
 
 fn sealed(app: &Path, requirement: &SecRequirement) -> Option<SigningInfo> {
@@ -104,6 +121,41 @@ mod tests {
     use core_foundation::boolean::CFBoolean;
 
     use super::*;
+
+    /// Each edition's sealed and live requirements parse and name its own certificate class, Dev's
+    /// Apple Development and Release's Developer ID Application, with its brain's identifier, and
+    /// never the other's class. Gate has none. Only the requirements' text is read here: no signed
+    /// code is checked against them.
+    #[test]
+    fn each_editions_requirements_name_its_own_certificate_class_and_never_the_others() {
+        const DEVELOPMENT: [&str; 2] = ["100.6.2.1]", "100.6.1.12]"];
+        const DEVELOPER_ID: [&str; 2] = ["100.6.2.6]", "100.6.1.13]"];
+        assert_eq!(edition(ProductIdentity::GATE), None);
+        for (identity, ids, own, other) in [
+            (
+                ProductIdentity::DEV,
+                AppleIds::DEV,
+                DEVELOPMENT,
+                DEVELOPER_ID,
+            ),
+            (
+                ProductIdentity::RELEASE,
+                AppleIds::RELEASE,
+                DEVELOPER_ID,
+                DEVELOPMENT,
+            ),
+        ] {
+            let (found, signer) = edition(identity).expect("an admitted edition");
+            assert_eq!(found, ids);
+            let live = live_rule(signer, "TESTTEAM01", ids.brain, &[7; 20]).expect("a team");
+            for rule in [sealed_rule(signer, ids.brain), live] {
+                assert!(rule.parse::<SecRequirement>().is_ok(), "{rule}");
+                assert!(own.iter().all(|field| rule.contains(field)), "{rule}");
+                assert!(!other.iter().any(|field| rule.contains(field)), "{rule}");
+                assert!(rule.contains(&format!(r#"identifier "{}""#, ids.brain)));
+            }
+        }
+    }
 
     #[test]
     fn the_helper_needs_exact_dev_grants_even_when_the_prefix_differs_from_the_team() {

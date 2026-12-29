@@ -22,8 +22,7 @@ const DEBUGGED: i64 = 0x1000_0000;
 /// Entitlement required on both the task and the signed image.
 pub const APP_SANDBOX: &str = "com.apple.security.app-sandbox";
 
-/// Apple Development certificate chain, independent of team and product.
-pub const APPLE_DEVELOPMENT: &str = "anchor apple generic and \
+const APPLE_DEVELOPMENT: &str = "anchor apple generic and \
     certificate 1[field.1.2.840.113635.100.6.2.1] exists and \
     certificate leaf[field.1.2.840.113635.100.6.1.12] exists";
 
@@ -195,6 +194,15 @@ impl SigningInfo {
 }
 
 impl AppleSigner {
+    /// This class's certificate chain, independent of team and product.
+    #[must_use]
+    pub const fn chain(self) -> &'static str {
+        match self {
+            Self::Development => APPLE_DEVELOPMENT,
+            Self::DeveloperIdApplication => DEVELOPER_ID_APPLICATION,
+        }
+    }
+
     /// The same code requirement for a signed bundle and for a running process.
     #[must_use]
     pub fn requirement(self, team: &str, id: &str) -> Option<String> {
@@ -207,10 +215,7 @@ impl AppleSigner {
         {
             return None;
         }
-        let chain = match self {
-            Self::Development => APPLE_DEVELOPMENT,
-            Self::DeveloperIdApplication => DEVELOPER_ID_APPLICATION,
-        };
+        let chain = self.chain();
         Some(format!(
             r#"{chain} and certificate leaf[subject.OU] = "{team}" and identifier "{id}""#
         ))

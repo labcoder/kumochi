@@ -16,7 +16,17 @@ mod tests;
 const CODESIGN: &str = "/usr/bin/codesign";
 const RECORD: &str = "Contents/Resources/speech-libraries.bin";
 
+/// The modes of a speech library and of the record. One installed beta serves every login of a
+/// Mac, so each of them reads its files and none writes them; a Dev bundle is its builder's alone.
+const fn modes(mode: Mode) -> (u32, u32) {
+    match mode {
+        Mode::Dev => (0o500, 0o400),
+        Mode::Beta => (0o555, 0o444),
+    }
+}
+
 pub(super) fn stage(source: &Path, brain: &Path, args: &Args, team: &str) -> Result<PathBuf> {
+    let (library, record_mode) = modes(args.mode);
     let folder = brain.join("Contents/Frameworks");
     fs::create_dir(&folder)?;
     let ort = folder.join(ORT.name);
@@ -37,13 +47,13 @@ pub(super) fn stage(source: &Path, brain: &Path, args: &Args, team: &str) -> Res
             ],
             path,
         )?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(library))?;
     }
     let (pins, hashes) = signed_pair(brain, &args.identity, team, args.mode)?;
     fs::create_dir(brain.join("Contents/Resources"))?;
     let record = brain.join(RECORD);
     File::create_new(&record)?.write_all(&pins.encode())?;
-    fs::set_permissions(&record, fs::Permissions::from_mode(0o400))?;
+    fs::set_permissions(&record, fs::Permissions::from_mode(record_mode))?;
     let constraint = args.out.join("speech-library-constraint.plist");
     write_constraint(&constraint, team, &hashes)?;
     Ok(constraint)
@@ -52,17 +62,23 @@ pub(super) fn stage(source: &Path, brain: &Path, args: &Args, team: &str) -> Res
 pub(super) fn verify(brain: &Path, identity: &str, team: &str, mode: Mode) -> Result<u64> {
     imports::check(brain)?;
     let (pins, hashes) = signed_pair(brain, identity, team, mode)?;
-    check_record(&brain.join(RECORD), pins)?;
+    check_record(&brain.join(RECORD), pins, mode)?;
     check_constraint(brain, team, &hashes)?;
     Ok(pins.ort.bytes.get() + pins.sherpa.bytes.get())
 }
 
-fn check_record(record: &Path, pins: SignedLibraries) -> Result<()> {
-    let meta = record.symlink_metadata()?;
+/// One plain file with exactly `mode`, as [`stage`] left it.
+fn sealed(file: &Path, mode: u32) -> Result<fs::Metadata> {
+    let meta = file.symlink_metadata()?;
     ensure!(
-        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o400,
-        "expected a private sealed speech record"
+        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == mode,
+        "expected one sealed speech file with its edition's mode"
     );
+    Ok(meta)
+}
+
+fn check_record(record: &Path, pins: SignedLibraries, mode: Mode) -> Result<()> {
+    sealed(record, modes(mode).1)?;
     let mut bytes = Vec::new();
     File::open(record)?
         .take(u64::try_from(RECORD_BYTES + 1)?)
@@ -138,11 +154,7 @@ fn signed_pair(
     check_folder(&folder)?;
     let inspect = |name: &str| -> Result<(SignedFile, String)> {
         let path = folder.join(name);
-        let meta = path.symlink_metadata()?;
-        ensure!(
-            meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o500,
-            "expected a private signed speech library"
-        );
+        let meta = sealed(&path, modes(mode).0)?;
         command(
             CODESIGN,
             &[

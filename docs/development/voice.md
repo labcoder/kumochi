@@ -1351,8 +1351,9 @@ speech worker, recognizer or voice runtime. Its native entry refuses before disp
 
 On macOS `platform::MAC_SPEECH` says which ordinary workers start. It is `SpeechMode::Leaf`, which
 starts speech input and Supertonic's owner; `SpeechMode::Replies` would start only the second. Either
-admits only arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures, and a
-bundle only when `mac-bundle --speech-libraries` put the libraries in it. The
+admits only arm64 macOS 14 or later, in a debug build of Dev or in Release's bundle, without first
+light or the fixtures, and a bundle only when `mac-bundle --speech-libraries` put the libraries in
+it, which `--beta` requires. The
 build part of that is one rule, `ProductIdentity::mac_speech` in `constants.rs`: the brain starts the
 workers by it and the Mac shell's `VOICE_MODELS` offers speech input by it, so any other build
 still says it has none. Only a

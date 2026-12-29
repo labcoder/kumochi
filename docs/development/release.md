@@ -170,8 +170,10 @@ The crate, file and line still identify a panic site. Private debugger data keep
 the original paths. Before creating Setup or notarizing a beta, packaging checks
 the staged programs and license documents for the builder's home directory in
 UTF-8 and UTF-16LE. Windows also checks the finished Setup. A match stops
-packaging and reports only the file name and count. Neither package includes
-the separately downloaded voice libraries.
+packaging and reports only the file name and count. The voice libraries a copy
+downloads after install are in neither package. The Mac beta's two speech
+libraries are the pinned upstream files, which packaging checks against their
+hashes instead.
 
 ### Reading a panic record offline
 
@@ -406,7 +408,7 @@ Both closures start at `kumochi-shell-nsh` and `kumochi-brain`, the same roots u
 packaging. The Windows x64 installer adds `kumochi-brain/windows-speech`; the Apple silicon
 beta adds `kumochi-protocol/mac-bundle-release` and `kumochi-brain/picture-helper`.
 The [beta speech selection](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check)
-also selects `kumochi-protocol/mac-speech-libraries` for notices when required.
+also selects `kumochi-protocol/mac-speech-libraries` for notices, since the beta requires the libraries.
 Locked, target-filtered Cargo metadata supplies package identities and license paths.
 `cargo tree --edges normal` with each package and target selection supplies the
 production graph: workspace metadata alone unifies development features and brings

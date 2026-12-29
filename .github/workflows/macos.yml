@@ -84,9 +84,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --offline --no-fail-fast -p kumochi-protocol \
-            --features mac-bundle-dev --lib only_an_arm64_debug_dev_build_runs_mac_speech 2>&1 \
+            --features mac-bundle-dev --lib mac_speech_runs_in_an_arm64_debug_dev_build_and_a_release_bundle_with_the_libraries 2>&1 \
             | tee "$RUNNER_TEMP/speech-libraries.log"
-          grep -q 'only_an_arm64_debug_dev_build_runs_mac_speech \.\.\. ok' "$RUNNER_TEMP/speech-libraries.log"
+          grep -q 'mac_speech_runs_in_an_arm64_debug_dev_build_and_a_release_bundle_with_the_libraries \.\.\. ok' "$RUNNER_TEMP/speech-libraries.log"
       - name: macOS platform tests
         run: |
           set -o pipefail
