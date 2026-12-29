@@ -2,13 +2,20 @@ name: Windows installer check
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
 # Server, and not on a computer someone uses. Nothing is signed in to or asked of a model.
-# Both callers upload test pictures. Only Release also uploads unsigned Setup and its checksum.
+# Both callers upload test pictures. Only Release also uploads unsigned Windows files.
 on:
   workflow_call:
     inputs:
       destination:
         type: string
         required: true
+    outputs:
+      setup:
+        value: ${{ jobs.installer.outputs.setup }}
+      symbols:
+        value: ${{ jobs.installer.outputs.symbols }}
+      artifact:
+        value: ${{ jobs.installer.outputs.artifact }}
 
 permissions:
   contents: read
@@ -22,7 +29,7 @@ jobs:
     name: Setup installs, starts and uninstalls
     if: >-
       ${{ inputs.destination == 'test' || (
-        inputs.destination == 'unsigned' &&
+        (inputs.destination == 'unsigned' || inputs.destination == 'draft') &&
         github.event_name == 'workflow_dispatch' && github.repository_id == '1437879604' &&
         github.workflow_ref == 'labcoder/kumochi/.github/workflows/release.yml@refs/heads/main' &&
         github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id &&
@@ -30,6 +37,10 @@ jobs:
       ) }}
     runs-on: windows-latest
     timeout-minutes: 90
+    outputs:
+      setup: ${{ steps.pack.outputs.setup }}
+      symbols: ${{ steps.pack.outputs.symbols }}
+      artifact: ${{ steps.pack.outputs.artifact }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -47,6 +58,8 @@ jobs:
           "$SYSTEMROOT/System32/tar.exe" -xf nsis.zip
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
       - uses: ./.github/actions/voice-engine
+        with:
+          fresh: ${{ inputs.destination == 'draft' }}
       - name: Build Setup
         shell: cmd
         env:
@@ -58,6 +71,16 @@ jobs:
           ) else (
             cargo xtask package-windows "%RUNNER_TEMP%\package" || exit /b 1
           )
+      - name: Record the original installer and matching symbols before testing
+        if: inputs.destination == 'draft'
+        id: pack
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          $symbols = 'Debug-symbols-only-windows-x64.zip'
+          Compress-Archive -LiteralPath package.symbols -DestinationPath $symbols
+          "setup=$((Get-FileHash package/Kumochi-Setup.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "symbols=$((Get-FileHash $symbols).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "artifact=Windows-stage-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - name: Install, start and uninstall
         env:
           PACKAGE_DIR: ${{ inputs.destination != 'test' && 'release\package' || 'package' }}
@@ -745,6 +768,16 @@ jobs:
           path: |
             ${{ runner.temp }}/release/package/Kumochi-Setup.exe
             ${{ runner.temp }}/release/SHA256SUMS
+      - name: Hand off only unsigned Windows files for staging
+        if: inputs.destination == 'draft'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/package/Kumochi-Setup.exe
+            ${{ runner.temp }}/release/Debug-symbols-only-windows-x64.zip
       - name: Show what stopped it
         if: failure()
         run: |

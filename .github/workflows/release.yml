@@ -1,5 +1,5 @@
 name: Release
-run-name: Unsigned Windows build
+run-name: ${{ inputs.action }} at ${{ github.sha }}
 
 on:
   workflow_dispatch:
@@ -7,9 +7,20 @@ on:
       action:
         description: What to do
         type: choice
-        options: [Unsigned]
+        options: [Unsigned, Signed]
         default: Unsigned
         required: true
+      notes:
+        description: Public release notes (Signed only)
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
@@ -18,11 +29,21 @@ jobs:
   request:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.source.outputs.version }}
     steps:
       - name: Check the request
         env:
           ACTION: ${{ inputs.action }}
+          NOTES: ${{ inputs.notes }}
+          EXPOSED: >-
+            ${{ secrets.DEVELOPER_ID_P12 != '' || secrets.DEVELOPER_ID_PASSWORD != '' ||
+                secrets.SHELL_PROFILE != '' || secrets.BRAIN_PROFILE != '' ||
+                secrets.NOTARY_P8 != '' || secrets.NOTARY_KEY_ID != '' ||
+                secrets.NOTARY_ISSUER_ID != '' || secrets.KUMOCHI_UPDATE_KEY != '' }}
           OWNER_ID: ${{ github.repository_owner_id }}
           OWNER: ${{ github.repository_owner }}
         shell: bash
@@ -33,13 +54,303 @@ jobs:
             echo '::error::Only the repository owner can run Release from main.'
             exit 1
           fi
-          if [[ "$ACTION" != Unsigned ]]; then
-            echo '::error::Choose Unsigned. No other release action is enabled.'
+          if [[ "$EXPOSED" != false ]]; then
+            echo '::error::Remove signing secrets from repository or organization scope. Use only release-signing.'
             exit 1
           fi
+          if [[ "$ACTION" == Unsigned && -z "$NOTES" ]]; then exit 0; fi
+          if [[ "$ACTION" != Signed || -z "$NOTES" || "$NOTES" == [[:space:]]* || "$NOTES" == *[[:space:]] ]]; then
+            echo '::error::Choose Unsigned without notes, or Signed with public notes and no surrounding whitespace.'
+            exit 1
+          fi
+      - name: Require the protected signing environment before requesting it
+        if: inputs.action == 'Signed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        run: |
+          path="repos/$GITHUB_REPOSITORY/environments/release-signing"
+          if ! gh api "$path" | jq -e --arg id "$OWNER_ID" '
+            .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies and
+            any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == false
+              and (.reviewers | length) == 1 and .reviewers[0].type == "User"
+              and (.reviewers[0].reviewer.id | tostring) == $id)' >/dev/null ||
+            ! gh api "$path/deployment-branch-policies" | jq -e '
+              .total_count == 1 and .branch_policies[0].name == "main"
+              and (.branch_policies[0].type // "branch") == "branch"' >/dev/null; then
+            echo '::error::Set up release-signing for main only, with owner review and administrator bypass off.'
+            exit 1
+          fi
+      - name: Require both main checks and the workspace version
+        if: inputs.action == 'Signed'
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          for workflow in ci macos; do
+            gh api "$actions/workflows/$workflow.yml/runs?branch=main&head_sha=$GITHUB_SHA" |
+              jq -e '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")]
+                | first.conclusion == "success"' || {
+                echo "::error::Run $workflow on this main commit and wait for success."; exit 1;
+              }
+          done
+          gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > Cargo.toml
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || {
+            echo '::error::Expected x.y.z or x.y.z-beta.n in Cargo.toml.'; exit 1;
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   unsigned:
     needs: request
     if: inputs.action == 'Unsigned'
     uses: ./.github/workflows/windows-installer.yml
     with:
       destination: unsigned
+
+  windows:
+    needs: request
+    if: inputs.action == 'Signed'
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      destination: draft
+
+  sign:
+    needs: [request, windows, stage-windows]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: macos-26
+    environment: release-signing
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - name: Check signing setup before the Mac build
+        env:
+          OWNER: ${{ github.repository_owner }}
+          READY: >-
+            ${{ secrets.DEVELOPER_ID_P12 != '' && secrets.DEVELOPER_ID_PASSWORD != '' &&
+                secrets.SHELL_PROFILE != '' && secrets.BRAIN_PROFILE != '' &&
+                secrets.NOTARY_P8 != '' && secrets.NOTARY_KEY_ID != '' &&
+                secrets.NOTARY_ISSUER_ID != '' && secrets.KUMOCHI_UPDATE_KEY != '' }}
+        run: |
+          [[ "$GITHUB_TRIGGERING_ACTOR" == "$OWNER" ]] || { echo '::error::Only the owner can retry signing.'; exit 1; }
+          if [[ "$READY" != true ]]; then
+            echo '::error::Signing is not set up. Add the Developer ID export and password, both profiles, notary key and IDs, and update key to release-signing.'
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check the release inputs and pinned Mac speech archive
+        run: |
+          rustup toolchain install
+          if ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk macosx metal --version
+          fi
+          cargo fetch --locked
+          CARGO_NET_OFFLINE=true cargo xtask notices --check
+          cd "$RUNNER_TEMP"
+          archive=sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2
+          curl --proto '=https' -fsSL --retry 3 -o "$archive" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$archive"
+          echo "e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d  $archive" | shasum -a 256 -c
+          mkdir speech
+          tar -xjf "$archive" -C speech --strip-components=1
+      - name: Compile the exact beta targets before importing the certificate
+        run: CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta
+      - name: Import Developer ID and the notary profile in a temporary keychain
+        working-directory: ${{ runner.temp }}
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          SHELL_PROFILE: ${{ secrets.SHELL_PROFILE }}
+          BRAIN_PROFILE: ${{ secrets.BRAIN_PROFILE }}
+          P8: ${{ secrets.NOTARY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          [[ "$PASSWORD" =~ ^[A-Za-z0-9]{24,128}$ && "$PWD" =~ ^/[A-Za-z0-9_./-]+$ ]] || {
+            echo '::error::Check DEVELOPER_ID_PASSWORD (24–128 letters or digits) and the hosted runner.'; exit 1;
+          }
+          fail() { echo "::error::Signing setup failed. Check $1."; exit 1; }
+          mkdir signing
+          cd signing
+          printf %s "$P12" | base64 -D > developer.p12 2>/dev/null || fail DEVELOPER_ID_P12
+          printf %s "$P8" | base64 -D > notary.p8 2>/dev/null || fail NOTARY_P8
+          printf %s "$SHELL_PROFILE" | base64 -D > shell 2>/dev/null || fail SHELL_PROFILE
+          printf %s "$BRAIN_PROFILE" | base64 -D > brain 2>/dev/null || fail BRAIN_PROFILE
+          unset P12 P8 SHELL_PROFILE BRAIN_PROFILE
+          kc="$PWD/build.keychain-db"
+          pass=$(openssl rand -hex 32)
+          {
+            printf 'create-keychain -p %s %s\n' "$pass" "$kc"
+            printf 'unlock-keychain -p %s %s\n' "$pass" "$kc"
+            printf 'import %s/developer.p12 -k %s -P %s -x -T /usr/bin/codesign\n' "$PWD" "$kc" "$PASSWORD"
+            printf 'set-key-partition-list -S apple-tool:,apple: -s -k %s %s\n' "$pass" "$kc"
+          } | security -i >/dev/null 2>&1 || fail 'DEVELOPER_ID_P12 and DEVELOPER_ID_PASSWORD'
+          unset PASSWORD pass
+          rm developer.p12
+          security set-keychain-settings -lut 10800 "$kc" 2>/dev/null &&
+            security list-keychains -d user -s "$kc" 2>/dev/null &&
+            identity=$(security find-identity -v -p codesigning "$kc" 2>/dev/null | awk '/"Developer ID Application: /{print $2}') &&
+            [[ "$identity" =~ ^[A-F0-9]{40}$ ]] || fail 'DEVELOPER_ID_P12 and DEVELOPER_ID_PASSWORD'
+          xcrun notarytool store-credentials kumochi-notary --keychain "$kc" \
+            --key notary.p8 --key-id "$KEY_ID" --issuer "$ISSUER" >/dev/null 2>&1 ||
+            fail 'NOTARY_P8, NOTARY_KEY_ID and NOTARY_ISSUER_ID'
+          rm notary.p8
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Sign, notarize and staple the app and disk image
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          KUMOCHI_NOTARY_KEYCHAIN: ${{ runner.temp }}/signing/build.keychain-db
+        run: |
+          target/debug/xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
+            --speech-libraries "$RUNNER_TEMP/speech/lib" --shell-profile "$RUNNER_TEMP/signing/shell" \
+            --brain-profile "$RUNNER_TEMP/signing/brain"
+          status=$(git status --porcelain)
+          [[ -z "$status" ]] || { echo '::error::Packaging changed the checkout.'; exit 1; }
+      - name: Remove the signing material
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          kc="$PWD/signing/build.keychain-db"
+          trap 'rm -rf -- signing' EXIT
+          if [[ -f "$kc" ]]; then security delete-keychain "$kc"; fi
+      - name: Stage Mac downloads and sign the answer for the uploaded Setup
+        working-directory: ${{ runner.temp }}/mac/package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
+          DRAFT: ${{ needs.stage-windows.outputs.draft }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          VERSION: ${{ needs.request.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: &stage |
+          key=${KUMOCHI_UPDATE_KEY:-}
+          unset KUMOCHI_UPDATE_KEY
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="v$VERSION"
+          name="$tag (run $GITHUB_RUN_ID)"
+          fail() { echo "::error::$1"; exit 1; }
+          id=${DRAFT:-}
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            gh api --paginate "$repo/releases?per_page=100" |
+              jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' > ../matches
+            if ! jq -e --arg name "$name" 'length <= 1 and all(.[]; .draft and .name == $name)' ../matches >/dev/null; then
+              ids=$(jq -r 'map(.id | tostring) | join(", ")' ../matches)
+              fail "Existing release for $tag (ID $ids). Delete the old unpublished draft, then start Signed again."
+            fi
+            if jq -e 'length == 0' ../matches >/dev/null; then
+              id=$(jq -n --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$NOTES" '
+                {tag_name:$tag,name:$name,target_commitish:$sha,draft:true,body:$body,prerelease:($tag|contains("-"))}' |
+                gh api "$repo/releases" --input - | jq -r .id)
+            else
+              id=$(jq -r 'first.id' ../matches)
+            fi
+          fi
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || fail 'Expected a numeric draft ID.'
+          release="$repo/releases/$id"
+          inspect() {
+            gh api "$release" | jq -e --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$NOTES" '
+              select(.draft and .tag_name == $tag and .name == $name and .target_commitish == $sha
+                and .body == $body and .prerelease == ($tag|contains("-")))' > ../candidate ||
+              fail "Draft $id is missing, published or changed."
+          }
+          inspect
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            files=(Kumochi-Setup.exe Debug-symbols-only-windows-x64.zip)
+          else
+            setup=$(jq -r '.assets[] | select(.name == "Kumochi-Setup.exe" and .state == "uploaded") | .id' ../candidate)
+            [[ "$setup" =~ ^[1-9][0-9]*$ ]] || fail "Expected one uploaded Setup in draft $id."
+            gh api "$repo/releases/assets/$setup" -H 'Accept: application/octet-stream' > Kumochi-Setup.exe
+            actual=$(shasum -a 256 Kumochi-Setup.exe | cut -d' ' -f1)
+            [[ "$actual" == "$SETUP" ]] || fail 'Draft Setup differs from the tested Windows build. Refusing to sign.'
+            ditto -c -k --keepParent "$RUNNER_TEMP/mac.symbols" Debug-symbols-only-mac-arm64.zip
+            size=$(stat -f %z Kumochi-arm64.zip)
+            [[ "$size" -le 209715200 ]] || fail 'The Mac update ZIP exceeds 200 MiB.'
+            previous=$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/updates | cut -f1)
+            after=(--first)
+            serial=1
+            if [[ -n "$previous" ]]; then
+              [[ "$previous" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a single updates commit.'
+              gh api "$repo/contents/update.answer?ref=$previous" -H 'Accept: application/vnd.github.raw+json' > ../previous
+              prior=$(tail -n +2 ../previous | jq -r '.serial | select(type == "number")')
+              [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] ||
+                fail 'The published serial is missing, invalid or exhausted.'
+              serial=$((prior + 1))
+              after=(--after ../previous)
+            fi
+            base="https://github.com/$GITHUB_REPOSITORY/releases"
+            task="$GITHUB_WORKSPACE/target/debug/xtask"
+            GH_TOKEN='' KUMOCHI_UPDATE_KEY="$key" "$task" update-answer make update.answer \
+              "$VERSION" "$serial" "$base/tag/$tag" "${after[@]}" --models "$GITHUB_WORKSPACE/.github/release-models.txt" \
+              "windows-x86_64=Kumochi-Setup.exe=$base/download/$tag/Kumochi-Setup.exe" \
+              "macos-aarch64=Kumochi-arm64.zip=$base/download/$tag/Kumochi-arm64.zip"
+            unset key
+            GH_TOKEN='' "$task" update-answer check update.answer "$VERSION" \
+              windows-x86_64=Kumochi-Setup.exe macos-aarch64=Kumochi-arm64.zip
+            files=(Kumochi-arm64.{dmg,zip} Debug-symbols-only-mac-arm64.zip update.answer)
+          fi
+          for file in "${files[@]}"; do
+            inspect
+            prior=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .id' ../candidate)
+            if [[ -n "$prior" ]]; then
+              [[ "$GITHUB_RUN_ATTEMPT" -gt 1 && "$prior" =~ ^[1-9][0-9]*$ ]] || fail "Unexpected existing asset: $file."
+              gh api -X DELETE "$repo/releases/assets/$prior" --silent
+            fi
+            digest=$(shasum -a 256 "$file" | cut -d' ' -f1)
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsS --config - -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+                "https://uploads.github.com/$release/assets?name=$file" > ../asset
+            for attempt in 1 2 3; do
+              inspect
+              remote=$(jq -r --slurpfile uploaded ../asset --arg file "$file" '
+                .assets[] | select(.id == $uploaded[0].id and .name == $file and .state == "uploaded") |
+                .digest // empty' ../candidate)
+              if [[ -n "$remote" || "$attempt" == 3 ]]; then break; fi
+              sleep 3
+            done
+            if [[ "$remote" != "sha256:$digest" ]] || ! jq -e --arg hash "$remote" '(.digest // $hash) == $hash' ../asset; then
+              echo "::error::GitHub returned a missing or different digest for $file."; exit 1
+            fi
+          done
+          if [[ "$RUNNER_OS" == Linux ]]; then echo "draft=$id" >> "$GITHUB_OUTPUT"; fi
+          echo "Staged files in draft **$id** for $tag at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+
+  stage-windows:
+    name: Stage Windows
+    needs: [request, windows]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      draft: ${{ steps.stage.outputs.draft }}
+    steps:
+      - name: Match both Windows files to the original build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.windows.outputs.artifact }}
+          SETUP: ${{ needs.windows.outputs.setup }}
+          SYMBOLS: ${{ needs.windows.outputs.symbols }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D windows
+          cd windows
+          mv package/Kumochi-Setup.exe .
+          [[ "$SETUP" =~ ^[a-f0-9]{64}$ && "$SYMBOLS" =~ ^[a-f0-9]{64}$ ]] || {
+            echo '::error::Expected both SHA-256 hashes from Windows.'; exit 1;
+          }
+          printf '%s  %s\n' "$SETUP" Kumochi-Setup.exe "$SYMBOLS" Debug-symbols-only-windows-x64.zip | sha256sum -c -
+      - name: Open the draft and upload the verified Windows files
+        id: stage
+        working-directory: windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.request.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: *stage

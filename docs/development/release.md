@@ -34,10 +34,46 @@ After all checks pass, it verifies the checksum again and uploads `package/Kumoc
 and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
 can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
 
-The workflow has read-only repository access, uses no signing secrets and makes no release
+The Unsigned choice has read-only repository access, uses no signing secrets and makes no release
 or tag. Both Release and **Windows installer (manual)** (`windows-installer-manual.yml`)
 upload the installer check's test pictures separately. The manual check uploads
 nothing else.
+
+## Stage a signed draft
+
+Run **CI** and **macOS** on the candidate `main` commit first. Choose **Signed**
+with public notes and no surrounding whitespace. Use `x.y.z` or `x.y.z-beta.n`
+in `Cargo.toml`. The request checks `release-signing` protection and refuses any
+signing secret visible outside the environment. This choice never publishes a
+release, tag or update.
+
+Windows runs first. It builds the speech kit without
+the shared cache, hashes Setup and matching symbols before testing, then hands off
+only these unsigned files as a one-day public artifact, separate from the test
+pictures. A Linux job with no checkout compares them with both build hashes before
+staging them in this run's draft. Only then, about an hour in, does GitHub ask
+the owner to approve `release-signing`. Cancel an unwanted run: it holds the release
+queue while waiting for approval. Missing secrets stop the Mac job before its build.
+
+Mac requires Release speech and both public update keys before importing the
+certificate. It checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
+before extraction and both library pins before signing. It [notarizes the app and
+DMG](mac-dev-bundle.md#notarization). It downloads Setup by draft ID and requires
+the original Windows build hash before signing the update for Setup and the
+stapled-app ZIP (at most 200 MiB). Reviewed model IDs are in
+`.github/release-models.txt`, one per line. The first answer uses serial 1. Each
+later one uses the authenticated published serial plus one, including on a retry.
+
+Only the protected Mac job runs project code with repository write access. Checkout
+does not save credentials. Only the upload step receives the token in its environment.
+That narrows exposure, not access: actions can read `github.token` and build code
+can leave a process running. No signed file goes through Actions artifacts.
+Use **Re-run failed jobs** at the same commit. A Mac retry keeps the Windows
+outputs; rebuilding Windows reruns staging and protected signing too. Each uploader
+replaces only its own assets in the still-unpublished draft for this run. A Mac
+retry rebuilds and notarizes again. Watch for another approval request; we haven't
+verified the repeat prompt. Before starting a new run for that version, delete
+the old unpublished draft, never a release.
 
 ## Private symbols
 

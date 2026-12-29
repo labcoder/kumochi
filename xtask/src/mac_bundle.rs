@@ -69,13 +69,15 @@ const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta
+    "  mac-bundle --prepare-beta
+                    Compile the beta with speech before importing signing credentials. Do not package or launch.
+  mac-bundle [--beta
               | [--first-light] [--live-budget=<count>]
               | [--speech-leaf-fixture] [--speech-libraries <dir>]]
              --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
-                    Use it in plain Dev or with --speech-leaf-fixture. A beta requires exactly
-                    the libraries selected for release. Fixtures are Dev only.
+                    Use it in plain Dev or with --speech-leaf-fixture. Refused with --beta
+                    while Release speech is off. Fixtures are Dev only.
                     --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
                     --key-paste adds the legacy stage writer to --first-light only.
@@ -217,14 +219,37 @@ fn load_profile(file: &Path, name: &str) -> Result<Profile> {
 }
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
-    let args = parse(args)?;
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--prepare-beta").is_some() {
+        ensure!(
+            args.next().is_none(),
+            "--prepare-beta takes no other options"
+        );
+        let speech = MAC_BETA_SPEECH.then_some(SPEECH_LIBRARIES);
+        let feature = beta_speech(speech, ProductIdentity::RELEASE.update_keys.len())?;
+        build(Some(feature), Mode::Beta)?;
+        return Ok(());
+    }
+    bundle(&parse(args)?)
+}
+
+fn beta_speech(speech: Option<&str>, keys: usize) -> Result<&str> {
+    let feature = speech.context("Release speech must be enabled before signing")?;
+    ensure!(
+        keys == 2,
+        "both public update keys are required before signing"
+    );
+    Ok(feature)
+}
+
+fn bundle(args: &Args) -> Result<()> {
     let (product, ids) = args.mode.edition();
     let [shell, brain] = roles(
         &ids,
         load_profile(&args.shell_profile, "shell")?,
         load_profile(&args.brain_profile, "brain")?,
     );
-    let checked = || check_pair([&shell, &brain], &args, ids.instance_group);
+    let checked = || check_pair([&shell, &brain], args, ids.instance_group);
     checked()?;
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
     let notary = notarize::profile();
@@ -250,7 +275,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let constraint = args
         .speech_libraries
         .as_deref()
-        .map(|source| speech::stage(source, &brain_app, &args, team))
+        .map(|source| speech::stage(source, &brain_app, args, team))
         .transpose()?;
     for (role, app, constraint) in [
         (&brain, &brain_app, constraint.as_deref()),
