@@ -87,6 +87,40 @@ commit (or `first`), notes hash and run ID. No other assets are accepted. Use th
 draft ID from its summary to review the exact candidate. Check both original
 hosted symbol archives for unexpected personal paths and signing material.
 
+## Publish the verified draft
+
+Use **Release** with the numeric ID from Signed, or **Signed + release** with
+notes to continue from a fresh build. The owner must separately approve
+`release-publishing`. Before approving, check the draft, test the downloads and
+confirm **Settings → General → Releases → Enable release immutability** is on.
+The workflow token cannot read that administrator setting. Only the published
+release reports whether GitHub actually made it immutable.
+
+Before requesting approval and again before publishing, the workflow stops if
+any other draft has an `update.answer`. Listing drafts needs repository write
+access. Confirm the reported version and ID, delete the abandoned draft on GitHub
+and rerun the job. Deleting the draft removes the file, not its signature:
+anyone who already downloaded that answer still has it.
+
+No rebuild. The job checks the manifest's GitHub attestation against this repository,
+the Release workflow, main and the source commit. It rehashes the exact files and
+checks the version, URLs, notes, previous answer and tag history. It refuses an
+existing tag for a draft. A beta is a prerelease. After publishing it checks the
+immutable release and tag target and downloads every asset without credentials.
+Repeated signing can produce different valid answers with the same serial. Only
+the exact `update.answer` from this immutable release may advance `updates`, in
+a one-file commit without a force push. The job verifies the public raw file by
+commit and checks the branch still points there. Branch caches can lag.
+
+If forwarding fails after publication, start **Release** again with the same ID.
+It can finish forwarding an unchanged immutable release, not overwrite a newer
+answer. Do not rebuild, edit the release, move the tag or push an older answer.
+
+**Withdraw a bad update:** sign a new answer on main with the current version,
+the next serial and **no files**. Advance only `updates`. This stops new offers;
+it does not downgrade installed copies. **Ship the fix** as a higher version
+with the following serial through the normal release process.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
