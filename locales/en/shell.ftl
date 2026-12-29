@@ -923,6 +923,7 @@ voice-install-model = Install model
 voice-retry-model = Retry setup
 voice-load-model = Load model
 voice-cancel-setup = Cancel voice setup
+voice-cancel-help = Applies to pending setup for all voice features. Some loading or finishing work cannot be stopped. Installed files are kept.
 voice-cancel-accessible = { voice-cancel-setup }. { voice-cancel-help }
 # What a voice model's Settings line says until Kumochi answers the button that was pressed.
 voice-starting = Starting setup…

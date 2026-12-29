@@ -1,10 +1,10 @@
 use kumochi_protocol::message::{
-    AssistantName, DockPosition, MaxFrameRate, OnboardingStep, SettingsView, SttUnload, ThreadId,
-    UserName,
+    AssistantName, DockPosition, ErrorKey, MaxFrameRate, OnboardingStep, SettingsView, SttUnload,
+    ThreadId, UserName,
 };
 
-use super::{Exit, Landing, Leave, ThisRun, Welcome, WelcomePages};
-use crate::settings::{Field, Settings, Update};
+use super::{Exit, Landing, Leave, NameAdvance, ThisRun, Welcome, WelcomePages};
+use crate::settings::{Error, Field, Settings, Update};
 
 #[expect(
     clippy::fn_params_excessive_bools,
@@ -77,6 +77,28 @@ fn welcome_uses_the_available_pages_in_both_directions_and_when_resuming() {
             assert_eq!(pages.begin(&view, ThisRun::PutOff), None);
         }
     }
+}
+
+/// Mutation: hold Continue back on the brain's error too, and the page can't be left without
+/// editing the name again.
+#[test]
+fn a_refusal_stays_with_the_saved_name_and_continue_then_goes_on_without_sending() {
+    let mut settings = Settings::default();
+    let mut advance = NameAdvance::default();
+    settings.set_view(view("Kumo", None, false), Update::Unsolicited);
+    settings.change(Field::Assistant, "Mochi");
+    assert!(settings.save(Field::Assistant, |_| true));
+    assert!(!advance.requested(Some(Field::Assistant), &settings));
+    settings.error(ErrorKey::SettingsRefused.into());
+    settings.set_view(view("Kumo", None, false), Update::Answer);
+    assert!(!advance.settled(&settings));
+    assert_eq!(settings.value(Field::Assistant), "Kumo");
+    assert_eq!(
+        settings.field(Field::Assistant).error,
+        Some(Error::Brain(ErrorKey::SettingsRefused.into()))
+    );
+    assert!(!settings.save(Field::Assistant, |_| panic!("nothing changed")));
+    assert!(advance.requested(Some(Field::Assistant), &settings));
 }
 
 #[test]

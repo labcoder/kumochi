@@ -2187,6 +2187,21 @@ mod tests {
         }
     }
 
+    /// Fluent shows a message, term or function it can't find as its name in braces. An argument
+    /// this test doesn't give keeps its `$`. A message that chooses between texts is checked only
+    /// in its default one.
+    #[test]
+    fn every_message_finds_what_it_refers_to() {
+        let strings = Strings::english();
+        for (id, _) in super::ENGLISH
+            .lines()
+            .filter_map(|line| line.split_once(" ="))
+        {
+            let shown = strings.format(id, None).replace("{$", "");
+            assert!(!shown.contains('{'), "{id} shows {shown:?}");
+        }
+    }
+
     #[test]
     fn every_error_is_in_the_catalog() {
         let strings = Strings::english();

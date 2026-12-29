@@ -464,7 +464,7 @@ through each system's decoder and expects the same decisions.
   invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
   observers.
 - **The talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it delivers an
-  edge that ends the hold and unregisters it right after . On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
+  edge that ends the hold and unregisters it right after. On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
   unregisters it inside that delivery, so a press queued before then is stale by its serial. A
   give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
   give-back makes no later end continuous. A custom hold's Esc is the same `MacEscape` with that
@@ -565,7 +565,7 @@ log says `focused=false`.
 
 Side effects:
 
-- Other apps' low-level mouse hooks see the event with `LLMHF_INJECTED`. 
+- Other apps' low-level mouse hooks see the event with `LLMHF_INJECTED`.
 - It resets the idle timer (`GetLastInputInfo`), which the user's keypress just did anyway.
 - UIPI drops it when the app in front is elevated, so the panel can't take focus over an admin
   app.
