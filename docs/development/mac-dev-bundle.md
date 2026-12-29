@@ -16,7 +16,7 @@ the [picture helper](#picture-helper-container). With
 `--beta`. Dev and Release both use [verified key entry](accounts.md).
 
 ```text
-cargo xtask mac-bundle [--beta
+cargo xtask mac-bundle [--beta --speech-libraries <dir>
                         | [--first-light] [--live-budget=<count>]
                         | [--speech-leaf-fixture] [--speech-libraries <dir>]]
                        --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
@@ -54,8 +54,10 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 `AppleIds::admitted` in `constants.rs` is the one rule for which editions may run on the Mac: Dev
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
 Keychain items and the Input Monitoring grant tile all ask it. `ProductIdentity::mac_speech` beside
-it is the one rule for which Mac builds may run the speech workers: an arm64 debug build of Dev,
-and a bundle only one made with [`--speech-libraries`](#speech-libraries-and-the-speech-leaf-check).
+it is the one rule for which Mac builds may run the speech workers: on arm64, a debug build of Dev
+and Release's bundle, and a bundle of either only when made with
+[`--speech-libraries`](#speech-libraries-and-the-speech-leaf-check). An ordinary optimized build
+and Gate run none.
 The brain's start and the shell's Voice page both ask it, and each leaves out its own first-light
 and fixture builds.
 
@@ -77,11 +79,12 @@ the voice for Spanish, French and Portuguese need it: a bundle made without it s
 Settings says speech input isn't available in this build. Neither the pair nor the fixture
 can be combined with `--first-light` or `--live-budget`.
 
-For `--beta`, `MAC_BETA_SPEECH` selects both the required packaging input and the
-notice graph. It is off while Release speech is off: passing `--speech-libraries`
-is an error. When selected, omitting the pair is an error instead. The compiled
-arm64 beta also refuses a mismatch between its speech feature and its worker
-admission. Beta signing requires a secure timestamp on both libraries; Dev signs
+`--beta` requires `--speech-libraries <dir>`: Release hears, and speaks the other languages,
+only as a bundle made with the pair. `MAC_BETA_SPEECH` in `xtask/src/notices.rs` is on and
+selects both that required input and the notice graph, so omitting the pair is an error.
+The compiled arm64 beta also refuses a mismatch between its speech feature and its worker
+admission, and a packaging test compiles the beta with the pair and expects success exactly
+while the switch is on. Beta signing requires a secure timestamp on both libraries; Dev signs
 offline. Packaging reports the signed libraries separately from the core, and
 counts every file in the stapled app, including the nested helpers.
 
@@ -105,8 +108,8 @@ Only the combination of both speech options selects the brain's `speech-leaf-lib
 feature, which requires the pair. With `--speech-leaf-fixture`, omit
 `--speech-libraries` for the original empty control. In a fixture build, only the explicitly run
 signed package and model tests load the libraries, on the first valid `Unload` or `Load`. An
-ordinary Dev bundle made with the pair loads them when speech input or the other languages' voice
-first loads.
+ordinary Dev bundle or a beta made with the pair loads them when speech input or the other
+languages' voice first loads.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 

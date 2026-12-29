@@ -71,13 +71,13 @@ const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len())
 pub(crate) const USAGE: &str =
     "  mac-bundle --prepare-beta
                     Compile the beta with speech before importing signing credentials. Do not package or launch.
-  mac-bundle [--beta
+  mac-bundle [--beta --speech-libraries <dir>
               | [--first-light] [--live-budget=<count>]
               | [--speech-leaf-fixture] [--speech-libraries <dir>]]
              --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
-                    Use it in plain Dev or with --speech-leaf-fixture. Refused with --beta
-                    while Release speech is off. Fixtures are Dev only.
+                    Use it in plain Dev or with --speech-leaf-fixture. --beta requires it:
+                    Release hears and speaks other languages only with them. Fixtures are Dev only.
                     --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
                     --key-paste adds the legacy stage writer to --first-light only.
@@ -431,17 +431,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !speech_leaf_fixture || plain_dev,
         "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
     );
-    if mode == Mode::Beta {
-        ensure!(
-            speech_libraries.is_some() == MAC_BETA_SPEECH,
-            "the beta must include --speech-libraries exactly when release speech is enabled"
-        );
-    } else {
-        ensure!(
-            speech_libraries.is_none() || plain_dev,
-            "--speech-libraries excludes --first-light, --key-paste and --live-budget"
-        );
-    }
+    ensure!(
+        mode == Mode::Beta || speech_libraries.is_none() || plain_dev,
+        "--speech-libraries excludes --first-light, --key-paste and --live-budget"
+    );
     ensure!(
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
@@ -450,6 +443,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     ensure!(
         live_budget.is_none() || mode == Mode::Dev,
         "--live-budget excludes --beta"
+    );
+    ensure!(
+        mode == Mode::Dev || speech_libraries.is_some() == MAC_BETA_SPEECH,
+        "the beta must include --speech-libraries exactly when release speech is enabled"
     );
     Ok(Args {
         mode,

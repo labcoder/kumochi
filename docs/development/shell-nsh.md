@@ -4476,7 +4476,8 @@ applies each call's steps at once.
   (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
   can change it. A host with no speech input, which on the Mac is every build
   `ProductIdentity::mac_speech` turns down and every first-light build (so all but an arm64 debug
-  Dev one outside first light, bundled with the speech libraries), refuses
+  Dev one outside first light and Release's arm64 bundle, a bundle only with the speech
+  libraries), refuses
   every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
   this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the

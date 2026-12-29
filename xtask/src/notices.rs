@@ -24,7 +24,9 @@ pub(crate) const SHIPPED_PACKAGES: [&str; 2] = [SHELL_PACKAGE, BRAIN_PACKAGE];
 pub(crate) const MAC_BETA_FEATURE: &str = "kumochi-protocol/mac-bundle-release";
 pub(crate) const MAC_PICTURE_FEATURE: &str = "kumochi-brain/picture-helper";
 pub(crate) const SPEECH_LIBRARIES: &str = "kumochi-protocol/mac-speech-libraries";
-pub(crate) const MAC_BETA_SPEECH: bool = false;
+/// Whether Release hears on the Mac, as `ProductIdentity::mac_speech` admits its bundle made with
+/// the speech libraries: the beta then requires them, and the notices cover them.
+pub(crate) const MAC_BETA_SPEECH: bool = true;
 pub(crate) const WINDOWS_SPEECH: &str = "kumochi-brain/windows-speech";
 const SPEECH_SOURCES: &str = "https://github.com/labcoder/kumochi/blob/8362db250bf2849f2e081fcdd4c6ac4b1dea3ffe/xtask/src/voice_engine/engine.lock";
 

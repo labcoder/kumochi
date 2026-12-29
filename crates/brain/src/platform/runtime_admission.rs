@@ -94,29 +94,36 @@ mod tests {
 
     use super::{Mode, admits_parent_bound, supports};
 
+    /// Dev and Release each start the ordinary workers only where the one build rule,
+    /// `ProductIdentity::mac_speech`, admits that edition, on macOS 14 and without a fixture.
+    /// Gate never does.
     #[test]
-    fn ordinary_speech_requires_an_enabled_dev_without_fixtures() {
+    fn ordinary_speech_requires_an_edition_the_build_admits_without_fixtures() {
         use super::{
             SpeechMode::{Leaf, Off, Replies},
             speech,
         };
 
-        assert_eq!(speech(Off, ProductIdentity::DEV), Off);
         #[cfg(target_os = "macos")]
-        let eligible = objc2::available!(macos = 14.0)
-            && ProductIdentity::DEV.mac_speech()
+        let supported = objc2::available!(macos = 14.0)
             && !cfg!(any(
                 draw_replay,
                 speech_leaf_fixture,
                 feature = "gate-fixture"
             ));
         #[cfg(not(target_os = "macos"))]
-        let eligible = false;
-        for on in [Replies, Leaf] {
-            assert_eq!(speech(on, ProductIdentity::GATE), Off);
-            assert_eq!(speech(on, ProductIdentity::RELEASE), Off);
-            let dev = speech(on, ProductIdentity::DEV);
-            assert_eq!(dev, if eligible { on } else { Off });
+        let supported = false;
+        assert!(!ProductIdentity::GATE.mac_speech());
+        for edition in [
+            ProductIdentity::DEV,
+            ProductIdentity::RELEASE,
+            ProductIdentity::GATE,
+        ] {
+            assert_eq!(speech(Off, edition), Off);
+            let eligible = supported && edition.mac_speech();
+            for on in [Replies, Leaf] {
+                assert_eq!(speech(on, edition), if eligible { on } else { Off });
+            }
         }
     }
 

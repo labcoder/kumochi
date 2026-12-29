@@ -57,7 +57,7 @@ On the Mac, the worker and its headless Dev fixture check the same signed packag
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
-[Dev packaging check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) therefore keeps hardened
+[packaging check](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check) therefore keeps hardened
 library validation on (Apple or the executable's team), then restricts non-Apple libraries
 to that team **and** the two final CodeDirectory hashes. These are code identities, not file
 digests. The control applies to the brain executable in every role. Apple system code,
@@ -91,7 +91,8 @@ either process. All these files must be regular and
 single-link on the app's own local volume. The worker refuses links and online-only
 placeholders before opening them. Security checks the
 nested helper seal strictly and offline.
-The helper must have the Dev brain identifier, Apple development signing, hardened
+The helper must have its edition's brain identifier and certificate class, Apple Development
+for Dev and Developer ID Application for Release and never the other's, the hardened
 runtime and exactly the three expected grants. Dynamic validity binds **both** running
 processes to the verified helper's CodeDirectory hash. `kumochi-process` reads the signing
 fields, but speech enforces this same-image requirement. The worker then checks both
