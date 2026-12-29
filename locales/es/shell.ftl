@@ -714,7 +714,7 @@ report-help = Abre un borrador de correo con tu versión de { $app } y los datos
 report-copy-address = Copiar dirección
 report-copy-details = Copiar detalles
 report-mail-failed = No se pudo abrir tu app de correo. Copia la dirección y los detalles.
-report-attach = Puedes adjuntar tú mismo un registro o un informe de fallo. Léelo primero.
+report-attach = Puedes adjuntar por tu cuenta un registro o un informe de fallo. Léelo primero.
 report-subject = Informe de un problema con { $app }
 report-details =
     ¿Qué pasó?
@@ -938,7 +938,7 @@ appearance-blurred = Difuminado
 appearance-solid = Sólido
 appearance-glass = Cristal
 appearance-width = Ancho del panel
-appearance-width-help = Qué tan ancho se abre { $assistant } desde la barra
+appearance-width-help = El ancho con el que se abre { $assistant } desde la barra
 appearance-width-small = Pequeño
 appearance-width-medium = Mediano
 appearance-width-large = Grande
