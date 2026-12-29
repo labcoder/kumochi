@@ -5,6 +5,8 @@ The shell link resolves the sibling brain executable at preparation. On its back
 control pipe before starting the detached brain. While a drawing sample is pending, it checks
 for a missing pipe with `WaitNamedPipeW` without taking a connection. Only a missing pipe can
 start the detached brain early; every other result leaves the decision to the ordinary open.
+If the window goes away during that early start, the detached brain exits on its own after
+30 seconds without a shell.
 A missing pipe can start the brain once, and a build mismatch lets it try starting again after
 that server exits. A busy pipe is retried and a foreign server is refused. The connector checks
 the server image before sending a greeting on either leg, opens the data leg only after Welcome,

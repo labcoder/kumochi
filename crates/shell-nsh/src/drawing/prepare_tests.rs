@@ -265,21 +265,12 @@ fn a_missing_profile_is_probed_again_on_the_next_attempt_only_and_a_kept_one_nee
     let mut text = profiles("Test Family", move |_, _| {
         (count.fetch_add(1, Ordering::SeqCst) > 0).then_some(PROFILE)
     });
-    let attempt = Instant::now() + WAIT;
-    let missing = settled(text(attempt)).profile;
-    let same_attempt = text(attempt);
+    let missing = settled(text(Instant::now() + WAIT)).profile;
     let found = settled(text(Instant::now() + WAIT)).profile;
     let kept = text(Instant::now()).snapshot.profile;
     assert_eq!(
-        (
-            missing,
-            same_attempt.snapshot.profile,
-            same_attempt.pending.is_some(),
-            found,
-            kept,
-            probes.load(Ordering::SeqCst)
-        ),
-        (None, None, false, Some(PROFILE), Some(PROFILE), 2)
+        (missing, found, kept, probes.load(Ordering::SeqCst)),
+        (None, Some(PROFILE), Some(PROFILE), 2)
     );
 }
 

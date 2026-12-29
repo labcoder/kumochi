@@ -24,6 +24,7 @@ struct Waiting {
     ui: Receiver<LinkEvent>,
     result: mpsc::Receiver<Option<DrawingText>>,
     by: Instant,
+    first_park_until: Instant,
 }
 
 fn waiting(within: Duration) -> Waiting {
@@ -51,19 +52,20 @@ fn waiting(within: Duration) -> Waiting {
         let mut first = Some(parked);
         let text = sample.wait(|left| {
             if let Some(parked) = first.take() {
-                parked.send(by).unwrap();
+                parked.send((by, Instant::now() + left)).unwrap();
             }
             thread::park_timeout(left);
         });
         done.send(text).ok();
     });
-    let by = entered.recv_timeout(WAIT).expect("the link is waiting");
+    let (by, first_park_until) = entered.recv_timeout(WAIT).expect("the link is waiting");
     Waiting {
         link,
         answer,
         ui,
         result,
         by,
+        first_park_until,
     }
 }
 
@@ -121,6 +123,7 @@ fn a_held_probe_is_waited_for_until_the_attempts_deadline_and_not_after() {
 #[test]
 fn the_probes_answer_ends_the_wait_with_its_profile() {
     let wait = waiting(2 * WAIT);
+    assert!(wait.first_park_until >= wait.by, "no periodic wake");
     wait.answer.try_send(PROFILE).unwrap();
     assert_eq!(snapshot(&wait.result), Some(PROFILE));
 }

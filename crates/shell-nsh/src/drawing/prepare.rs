@@ -99,18 +99,12 @@ where
 {
     let kept = Arc::new(OnceLock::new());
     let mut out: Option<(async_channel::Receiver<TextMetricsV1>, Instant)> = None;
-    let mut probed_for = None;
     move |connect_by| {
         if out.as_ref().is_some_and(|(answer, _)| answer.is_closed()) {
             out = None;
         }
         let probe_by = connect_by.min(Instant::now() + PROBE_BUDGET);
-        if kept.get().is_none()
-            && out.is_none()
-            && probed_for != Some(connect_by)
-            && Instant::now() < probe_by
-        {
-            probed_for = Some(connect_by);
+        if kept.get().is_none() && out.is_none() && Instant::now() < probe_by {
             let (answered, answer) = async_channel::bounded(1);
             let kept = Arc::clone(&kept);
             let probe = probe.clone();
