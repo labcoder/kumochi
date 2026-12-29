@@ -692,6 +692,28 @@ impl Popout {
         }
     }
 
+    /// Shows `landing` in place of the tab shown, or of the one the window is opening on.
+    pub(super) fn land_on(&self, landing: Landing) {
+        self.focus_landing.with(|pending| {
+            if let Some(
+                FieldLanding::OnFocus(to) | FieldLanding::AwaitingSample { landing: to, .. },
+            ) = pending
+            {
+                *to = landing;
+            }
+        });
+        let Some(mounted) = self.mounted.borrow().clone() else {
+            return;
+        };
+        if mounted.header.admitted.get_untracked() {
+            mounted
+                .header
+                .navigate(Some(mounted.field), self.view, |n| n.land(landing));
+        } else {
+            mounted.header.navigation.set(self.view.selected(landing));
+        }
+    }
+
     fn current_mount(&self, identity: &Rc<Mounted>) -> bool {
         self.mounted
             .borrow()
@@ -746,10 +768,12 @@ impl Popout {
         let chat = state.chat.map(|conversation| {
             let this = Rc::clone(self);
             let identity = Rc::clone(&mounted);
+            let host = move || this.chat_host(&identity);
+            header.tell_tab(host.clone(), self.natives.clone());
             header.chat_mount(
                 conversation,
                 state.tasks(),
-                move || this.chat_host(&identity),
+                host,
                 self.natives.clone(),
                 state.presses(),
             )

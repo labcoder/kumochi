@@ -288,7 +288,7 @@ impl Panel {
             | TypingAsk::OpenShortcut {
                 opening, position, ..
             }
-            | TypingAsk::NewTask {
+            | TypingAsk::Task {
                 opening, position, ..
             } => {
                 if self.ended.get() {
@@ -297,7 +297,7 @@ impl Panel {
                 let (shortcut, landing) = match ask {
                     TypingAsk::OpenShortcut { shortcut, .. } => (Some(shortcut), None),
                     TypingAsk::Back { tab, .. } => (None, Some(Landing::Tab(tab))),
-                    TypingAsk::NewTask { shortcut, .. } => (shortcut, Some(Landing::NewTask)),
+                    TypingAsk::Task { shortcut, .. } => (shortcut, Some(Landing::Task)),
                     _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
@@ -427,6 +427,15 @@ impl Panel {
     ) {
         if before(pin!(stopped.recv()), deadline).await.is_none() {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
+        }
+    }
+
+    /// Shows `landing` in place of the tab shown, or of the one this opening was to land on.
+    pub(super) fn land_on(&self, landing: Landing) {
+        if self.arriving.borrow().is_some() {
+            self.landing.set(Some(landing));
+        } else if let Some(header) = self.header.get() {
+            header.navigate(self.field.get(), self.view, |n| n.land(landing));
         }
     }
 

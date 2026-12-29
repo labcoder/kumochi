@@ -1,8 +1,8 @@
 //! A run's `Focus`, as [`Runs`] fences it.
 
-use kumochi_protocol::message::{Incarnation, Phase, RunId, RunOrigin, ThreadId};
+use kumochi_protocol::message::{GestureId, Incarnation, Phase, RunId, RunOrigin, ThreadId};
 
-use super::{Runs, Target};
+use super::{HoldState, Runs, ScreenTarget, Target};
 
 const KUMO: ThreadId = ThreadId(1);
 const TASK: ThreadId = ThreadId(9);
@@ -116,4 +116,73 @@ fn a_reconnect_fences_the_last_connections_run_and_its_numbering_restarts() {
         runs.focus(RunId(3), TASK),
         "the new brain's run reusing the id"
     );
+}
+
+const SPOKEN: Option<RunOrigin> = Some(RunOrigin::Hold {
+    gesture: GestureId(1),
+});
+
+fn hold(runs: &mut Runs, gesture: u32) {
+    let begun = runs.begin_screen_hold(GestureId(gesture), 0, ScreenTarget::Unsettled, None);
+    assert!(begun.is_ok(), "the hold began");
+}
+
+/// Mutation: let only a typed turn's run move the input, or drop the hold that asked.
+#[test]
+fn a_spoken_request_moves_the_input_and_its_own_hold_goes_on() {
+    let mut runs = typed(0);
+    hold(&mut runs, 1);
+    named(&mut runs, 1, SPOKEN);
+    assert!(runs.focus(RunId(1), TASK));
+    assert_eq!(runs.target(), Target::Task(TASK));
+    assert_eq!(runs.pending_hold_cancel(), None, "the move cancels nothing");
+    let applied = runs.apply_state(RunId(1), KUMO, Phase::Answering, None);
+    assert_eq!(applied.hold, Some(HoldState::Ended(GestureId(1))));
+}
+
+/// Anything the person did since outdates the request. Mutation: drop any one of the checks.
+#[test]
+fn nothing_moves_once_the_person_did_something_else() {
+    type Did = fn(&mut Runs);
+    let since: [(&str, Did); 5] = [
+        ("a tab change", Runs::tab_changed),
+        ("a later message", |runs| submit(runs, "and another")),
+        ("a later hold", |runs| hold(runs, 2)),
+        ("another task", |runs| {
+            assert!(runs.select_thread(Some(ThreadId(7))));
+        }),
+        ("Esc", |runs| assert!(runs.stop().run.is_some())),
+    ];
+    for (what, did) in since {
+        for spoken in [false, true] {
+            let mut runs = typed(usize::from(!spoken));
+            if spoken {
+                hold(&mut runs, 1);
+                named(&mut runs, 1, SPOKEN);
+                runs.apply_state(RunId(1), KUMO, Phase::Answering, None);
+            } else {
+                named(&mut runs, 1, Some(RunOrigin::Typed { turn: 1 }));
+            }
+            did(&mut runs);
+            let before = runs.target();
+            assert!(!runs.focus(RunId(1), TASK), "{what}, spoken: {spoken}");
+            assert_eq!(runs.target(), before, "{what}, spoken: {spoken}");
+        }
+    }
+}
+
+/// A tab changed before the request says nothing about it. Mutation: never move after one.
+#[test]
+fn a_tab_change_before_the_request_leaves_it_alone() {
+    let mut runs = typed(0);
+    runs.tab_changed();
+    submit(&mut runs, "go there");
+    named(&mut runs, 1, Some(RunOrigin::Typed { turn: 1 }));
+    assert!(runs.focus(RunId(1), TASK));
+
+    let mut runs = typed(0);
+    runs.tab_changed();
+    hold(&mut runs, 1);
+    named(&mut runs, 1, SPOKEN);
+    assert!(runs.focus(RunId(1), TASK));
 }

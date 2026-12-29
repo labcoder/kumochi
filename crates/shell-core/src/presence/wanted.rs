@@ -142,8 +142,8 @@ pub enum Tab {
 pub enum Landing {
     Tab(Tab),
     Settings(SettingsTarget),
-    /// The Tasks tab on its New task box, ready to type in.
-    NewTask,
+    /// The Tasks tab on the task or the New task it has open, ready to type in.
+    Task,
 }
 
 impl Landing {
@@ -152,14 +152,14 @@ impl Landing {
         match self {
             Self::Tab(tab) => tab,
             Self::Settings(_) => Tab::Settings,
-            Self::NewTask => Tab::Tasks,
+            Self::Task => Tab::Tasks,
         }
     }
 
     #[must_use]
     pub fn target(self) -> Option<SettingsTarget> {
         match self {
-            Self::Tab(_) | Self::NewTask => None,
+            Self::Tab(_) | Self::Task => None,
             Self::Settings(target) => Some(target),
         }
     }
@@ -593,7 +593,7 @@ impl Surfaces {
             Open::Window(window) if window.shown => Some(Effect::ShowWindow {
                 generation: window.generation,
                 landing: match from {
-                    Asker::Seated => Landing::NewTask,
+                    Asker::Seated => Landing::Task,
                     _ => Landing::Tab(tab),
                 },
             }),

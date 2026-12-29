@@ -70,6 +70,10 @@ impl Shell {
                 self.tasks_input(visit, input, now);
                 None
             }
+            NativeEvent::Tab(host, tab) => {
+                self.tab_shown(host, tab);
+                None
+            }
             NativeEvent::Compose(visit, input) => {
                 self.compose(&visit, input, now);
                 None

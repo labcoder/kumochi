@@ -1063,6 +1063,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
             Owed::Next(Next::Tasks(_)) => "tasks".to_owned(),
+            Owed::Next(Next::Land(_)) => "land".to_owned(),
             Owed::Next(Next::Renamed(..)) => "renamed".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
@@ -5227,7 +5228,7 @@ fn a_seated_double_tap_keeps_its_lease_and_uses_the_drop_in_an_open_window_too()
     keyed(&mut shell, 1, open);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
-        Owed::Next(Next::Typing(TypingAsk::NewTask {
+        Owed::Next(Next::Typing(TypingAsk::Task {
             shortcut: Some(_),
             ..
         }))
@@ -5241,7 +5242,7 @@ fn a_seated_double_tap_keeps_its_lease_and_uses_the_drop_in_an_open_window_too()
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     press_kumo(&mut shell, 7, pull::Origin::Dock, now);
     shell.pulls.step(pointer::PullInput::Landed(SEAT), now);
-    for landing in [Landing::NewTask, Landing::Tab(Tab::Chat)] {
+    for landing in [Landing::Task, Landing::Tab(Tab::Chat)] {
         shell.owed.clear();
         keyed(&mut shell, 1, KeyEffect::OpenInput);
         assert!(

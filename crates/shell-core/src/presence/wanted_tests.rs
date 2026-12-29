@@ -1119,7 +1119,7 @@ fn a_double_tap_from_a_seat_asks_for_a_new_task_wherever_the_box_is() {
     step(Event::OpenWindow(Tab::Chat));
     assert_eq!(step(Event::SeatedDoubleTap), None, "not shown yet");
     step(window(G1, WindowReport::Shown));
-    let landing = Landing::NewTask;
+    let landing = Landing::Task;
     let shown = Effect::ShowWindow {
         generation: G1,
         landing,

@@ -71,17 +71,19 @@ impl Panel {
         }
         let chat = self.view.chat.map(|conversation| {
             let panel = Rc::clone(self);
+            let host = move || {
+                if panel.window_life.get() != Some(life)
+                    || !panel.view.owns(panel.draft_writer.get())
+                {
+                    return None;
+                }
+                panel.opening.get().map(chat::Host::Panel)
+            };
+            header.tell_tab(host.clone(), self.natives.clone());
             header.chat_mount(
                 conversation,
                 self.view.tasks(),
-                move || {
-                    if panel.window_life.get() != Some(life)
-                        || !panel.view.owns(panel.draft_writer.get())
-                    {
-                        return None;
-                    }
-                    panel.opening.get().map(chat::Host::Panel)
-                },
+                host,
                 self.natives.clone(),
                 self.view.presses(),
             )

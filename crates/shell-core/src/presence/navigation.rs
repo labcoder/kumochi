@@ -97,12 +97,12 @@ impl Navigation {
         }
     }
 
-    /// Goes to `landing` as a press there would, and to the message box for a new task.
+    /// Goes to `landing` as a press there would, and to the message box for an open or new task.
     pub fn land(&mut self, landing: Landing) -> Focus {
         match landing {
             Landing::Tab(tab) => self.choose(tab, Intent::Activated),
             Landing::Settings(target) => self.settings(Some(target)),
-            Landing::NewTask => {
+            Landing::Task => {
                 self.tab = Tab::Tasks;
                 Focus::Composer
             }
@@ -178,7 +178,7 @@ mod tests {
         let mut at = Navigation::default();
         assert_eq!(at.land(Landing::Tab(Tab::Tasks)), Focus::Tabs);
         assert_eq!(at.land(Landing::Tab(Tab::Chat)), Focus::Composer);
-        assert_eq!(at.land(Landing::NewTask), Focus::Composer);
+        assert_eq!(at.land(Landing::Task), Focus::Composer);
         assert_eq!(at.tab(), Tab::Tasks);
         let row = SettingsTarget::Row(Row::ShowScreen);
         assert_eq!(at.land(Landing::Settings(row)), Focus::Row(Row::ShowScreen));

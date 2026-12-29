@@ -3555,6 +3555,11 @@ stateDiagram-v2
     Task --> Task: Next
 ```
 
+- **A move the user asked for.** A run's `Focus` (tools.md) moves the target first, in
+  `Shell::move_input`; the intent follows, and `Next::Land` has the open host show it. With no host
+  open the target stays on the task with no Tasks visit (`Model::moved_unseen`), so the next panel or
+  window asked for lands there. `NativeEvent::Tab` tells the pump each tab a host shows: one other
+  than Tasks sends such a target back to Kumo, and a change makes earlier requests stale.
 - **One conversation.** The Chat tab's conversation and message box are the ones a task open
   shows. `Model::member` picks Browse, with its own `ChatRows`, while the target is New or the task
   Browse has open, and Kumo's member otherwise, so a task open leaves Kumo's history loaded. Browse's

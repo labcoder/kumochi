@@ -390,7 +390,6 @@ fn exact_origin_binds_new_once_and_next_hold_uses_real_thread() {
         runs.shown().map(|shown| shown.text.as_str()),
         Some("answer")
     );
-    assert!(!runs.focus(RunId(2), ThreadId(8)));
     assert!(state(&mut runs, 2, 8, 7, Phase::Thinking).visible);
     assert_eq!(runs.target(), Target::Task(ThreadId(9)));
     state(&mut runs, 2, 9, 7, Phase::Answering);

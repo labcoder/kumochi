@@ -135,7 +135,9 @@ Only a run's first `RunState` can answer a pending submit, through its explicit
 can instead bind the returned thread, and adopts it only at the same selection revision
 while the target is still New and the thread holds no delete slot. `TurnRefused` settles only
 its exact turn and captured optional thread. Neither path falls back to FIFO. Duplicate,
-unknown, Hold-origin and origin-less states cannot take pending text or Focus authority;
+unknown, Hold-origin and origin-less states cannot take pending text. A Hold-origin state takes
+Focus authority only for the hold it adopts, and the other three never do
+([`focus`](tools.md#focus));
 ordinary unowned runs still show output, release held data credit and remain stoppable.
 Later origin-less phases can finish an already-bound run and its recovery normally.
 

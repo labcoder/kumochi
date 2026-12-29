@@ -485,6 +485,10 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
+                Next::Land(landing) => {
+                    panel.land_on(landing);
+                    popout.land_on(landing);
+                }
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),

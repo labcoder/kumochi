@@ -11,6 +11,7 @@ use kumochi_protocol::message::{RunOrigin, ScreenChoice};
 use kumochi_shell_core::attach::{self, Press};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
+use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 
@@ -4539,7 +4540,7 @@ fn a_double_tap_while_kumo_sits_on_an_app_opens_a_new_task_linked_to_it_once() {
     owed(&mut shell);
     assert_eq!(
         tap(&mut shell),
-        ["NewTask { opening: 2, position: Center, shortcut: None }"]
+        ["Task { opening: 2, position: Center, shortcut: None }"]
     );
     let (visit, app) = arrive(&mut shell, 2);
     assert_eq!(app.as_deref(), Some("Notes"));
@@ -4551,7 +4552,169 @@ fn a_double_tap_while_kumo_sits_on_an_app_opens_a_new_task_linked_to_it_once() {
     drop_kumo(&mut shell, 9, None);
     assert_eq!(
         tap(&mut shell),
-        ["NewTask { opening: 4, position: Center, shortcut: None }"]
+        ["Task { opening: 4, position: Center, shortcut: None }"]
     );
     assert_eq!(arrive(&mut shell, 4).1, None, "no name, and not Notes");
+}
+
+/// Run 5 answers turn 1 on `thread` and asks to move input `to` another.
+fn asks_to_go(shell: &mut Shell, thread: u64, to: u64) {
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(thread),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    let _ = shell.apply(LinkEvent::Focus {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(to),
+    });
+}
+
+fn lands(shell: &Shell) -> Vec<Landing> {
+    (shell.owed.iter())
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Land(landing)) => Some(*landing),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Kumo's chat shown in panel 1, with its box asked "take me to task 3" as turn 1.
+fn asked_in_chat() -> (
+    Shell,
+    Receiver<DataToBrain>,
+    Receiver<kumochi_protocol::message::ControlToBrain>,
+) {
+    let (mut shell, visit, sent, heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    shell.native(NativeEvent::Tab(Host::Panel(1), Tab::Chat), Instant::now());
+    let chat = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(chat.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let at = box_field(&mut shell, &chat);
+    box_press_at(&mut shell, &chat, at, "take me to task 3");
+    assert_eq!(typed(&sent).len(), 1);
+    leave_box(&mut shell, &chat, Source { edits: 2, ..at }, "");
+    (shell, sent, heard)
+}
+
+/// Mutation: ignore the brain's `Focus`, move input without showing where, or carry the draft.
+#[test]
+fn a_typed_request_to_go_to_a_task_opens_it_and_leaves_the_draft_behind() {
+    let (mut shell, sent, _heard) = asked_in_chat();
+    let chat = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(chat.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let (at, _) = box_took(&mut shell, &chat);
+    asks_to_go(&mut shell, 1, 3);
+    assert_eq!(lands(&shell), [Landing::Task]);
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+
+    leave_box(
+        &mut shell,
+        &chat,
+        Source { edits: 1, ..at },
+        "half a thought",
+    );
+    let tasks = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &tasks, TasksInput::Enter(String::new())),
+        Some(Opened::Task {
+            id: ThreadId(3),
+            title: "task 3".into(),
+            group: Some(Group::NeedsYou),
+            stopped: None,
+            app: None,
+        })
+    );
+    let _ = shell.native(
+        NativeEvent::Chat(chat.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.enter_shown_pane(&chat);
+    let (at, words) = box_took(&mut shell, &chat);
+    assert_eq!(words, "", "the draft stays in Kumo's chat");
+    box_press_at(&mut shell, &chat, at, "for the task");
+    assert!(matches!(
+        typed(&sent).as_slice(),
+        [DataToBrain::TextSubmit {
+            thread: Some(ThreadId(3)),
+            ..
+        }]
+    ));
+
+    let _ = intend(&mut shell, &tasks, TasksInput::Leave);
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(box_took(&mut shell, &chat).1, "half a thought");
+}
+
+/// Mutation: land on Tasks whatever the run asked for.
+#[test]
+fn a_request_to_go_back_to_kumo_from_a_task_opens_chat() {
+    let (mut shell, _visit, composer, _sent) = box_on_task_3();
+    box_press(&mut shell, &composer, "back to Kumo");
+    asks_to_go(&mut shell, 3, 1);
+    assert_eq!(lands(&shell), [Landing::Tab(Tab::Chat)]);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// Mutation: hear no tab change, or count the opening of a host as one.
+#[test]
+fn a_tab_changed_since_the_request_keeps_input_where_it_is() {
+    let (mut shell, _sent, _heard) = asked_in_chat();
+    shell.native(
+        NativeEvent::Tab(Host::Panel(1), Tab::Settings),
+        Instant::now(),
+    );
+    asks_to_go(&mut shell, 1, 3);
+    assert_eq!(lands(&shell), []);
+    assert_eq!(target(&shell), Target::Kumo);
+
+    let (mut shell, _sent, _heard) = asked_in_chat();
+    shell.native(NativeEvent::Tab(Host::Panel(1), Tab::Chat), Instant::now());
+    asks_to_go(&mut shell, 1, 3);
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+}
+
+/// With no host open nothing opens, the next opening lands on the task, and one that shows
+/// another tab instead addresses Kumo. Mutation: open Chat, or leave Chat's box on the task.
+#[test]
+fn input_moved_with_nothing_open_waits_on_the_task_for_the_next_opening() {
+    let now = Instant::now();
+    for tab in [Tab::Tasks, Tab::Settings] {
+        let (mut shell, _sent, _heard) = asked_in_chat();
+        let left = TypingEvent::Deactivated(1, Front::Other);
+        shell.native(NativeEvent::Typing(left), now);
+        shell.chat_settle(now);
+        asks_to_go(&mut shell, 1, 3);
+        assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+        assert!(shell.panel().is_none(), "nothing opens");
+        owed(&mut shell);
+        let keys = NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::OpenInput,
+        };
+        assert!(shell.native(keys, now).is_none());
+        assert_eq!(
+            owed(&mut shell),
+            ["Task { opening: 2, position: Center, shortcut: None }"]
+        );
+        active(&mut shell, 2);
+        shell.native(NativeEvent::Tab(Host::Panel(2), tab), now);
+        let stays = tab == Tab::Tasks;
+        let to = if stays {
+            Target::Task(ThreadId(3))
+        } else {
+            Target::Kumo
+        };
+        assert_eq!(target(&shell), to, "{tab:?}");
+    }
 }

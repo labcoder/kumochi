@@ -11,6 +11,9 @@ the groups sit side by side.
   that can title it.
 - Open a task and what you type and say goes to it, until you choose **All tasks** or another tab.
   Under **Needs you**, you can reply without opening it. **Next** goes to the next one that needs you.
+- Ask Kumo to take you to a task, or to start one and go there, and your next message goes to it. If
+  Kumochi is closed it stays closed, and your next message still goes to the task. Kumo leaves you
+  where you are if you've since sent something else, changed tabs or pressed Esc.
 - Each keeps its own unsent words.
 - A task starts on the **Chat** model in Settings → Models. Once started, the model chip changes
   only that task.

@@ -396,6 +396,8 @@ struct Live {
     thread: ThreadId,
     /// The turn number and selection of the submission it answered, when it answered one.
     typed: Option<(u32, u64)>,
+    /// The turns sent and the selection when the hold it answers began, when it answers one.
+    spoken: Option<(u32, u64)>,
     /// A hold's run, by its gesture: the screen watch may be showing its marks, or expecting them,
     /// and a Stop pressed for that hold stops it.
     held: Option<GestureId>,
@@ -442,6 +444,9 @@ pub struct Runs {
     /// state or the pair. The shell resolves the target only when it moved.
     screen_epoch: u64,
     turns_sent: u32,
+    /// The last turn and hold begun when the person last changed tabs: no run answering one of
+    /// them moves the input.
+    tab_changed: (u32, u32),
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
     /// The newest run that moved to a model on this computer, and that model's name.
@@ -1497,17 +1502,36 @@ impl Runs {
     }
 
     /// A run's `Focus`. It moves the target, as an explicit switch does, only while `run` is
-    /// the newest named run and not stopped, answers a turn typed at the current selection, and
-    /// no turn was sent after that one on this connection, even one the brain then refused.
+    /// the newest named run and not stopped, answers a turn or a hold asked at the current
+    /// selection, and the person has since sent no turn on this connection, even one the brain
+    /// then refused, begun no hold and changed no tab.
     pub fn focus(&mut self, run: RunId, thread: ThreadId) -> bool {
+        let now = (self.turns_sent, self.revision);
         let current = self.connection.is_some()
             && run > self.fence
             && self.owned_disposition(run) == RunDisposition::Live
             && run == self.answered
+            && self.hold.is_none_or(|hold| hold.run == Some(run))
             && self.live.is_some_and(|live| {
-                live.run == run && live.typed == Some((self.turns_sent, self.revision))
+                let typed = live.typed == Some(now) && self.turns_sent > self.tab_changed.0;
+                let spoken = live.spoken == Some(now)
+                    && live.held == Some(GestureId(self.hold_high))
+                    && self.hold_high > self.tab_changed.1;
+                live.run == run && (typed || spoken)
             });
-        current && self.select_thread(Some(thread))
+        if !current {
+            return false;
+        }
+        // The hold asking for the move is answered here: the switch must not cancel it.
+        let asking = self.hold.take();
+        let moved = self.select_thread(Some(thread));
+        self.hold = asking;
+        moved
+    }
+
+    /// The person changed tabs, so nothing they asked before may move the input.
+    pub fn tab_changed(&mut self) {
+        self.tab_changed = (self.turns_sent, self.hold_high);
     }
 
     /// The brain this connection reached. A new one can reuse the run id of a turn the last
@@ -1697,6 +1721,7 @@ impl Runs {
         self.erase.connected(generation);
         self.reset_screen_offer();
         self.turns_sent = 0;
+        self.tab_changed.0 = 0;
         self.drawing.connected(generation);
     }
 
@@ -1883,6 +1908,10 @@ impl Runs {
                     run,
                     thread,
                     typed,
+                    spoken: self
+                        .hold
+                        .filter(|hold| hold.run == Some(run))
+                        .map(|hold| (hold.sent, hold.revision)),
                     held: match origin {
                         Some(RunOrigin::Hold { gesture }) => Some(gesture),
                         _ => None,

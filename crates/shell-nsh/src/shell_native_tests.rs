@@ -111,6 +111,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Connections(_) => "connections",
         Next::ChatChanged => "chat changed",
         Next::Tasks(_) => "tasks",
+        Next::Land(_) => "land",
         Next::Renamed(..) => "renamed",
         Next::Compose(_) => "compose",
         Next::Composer(_) => "composer",

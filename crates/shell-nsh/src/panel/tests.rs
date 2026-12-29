@@ -89,7 +89,7 @@ fn an_ask_whose_lease_ended_before_it_arrived_starts_no_opening() {
             position,
             shortcut: ended(),
         },
-        TypingAsk::NewTask {
+        TypingAsk::Task {
             opening: 1,
             position,
             shortcut: Some(ended()),
@@ -333,7 +333,7 @@ impl Component for LandingPanel {
         let field = element_ref();
         panel.field.set(Some(field));
         let now = Instant::now();
-        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::NewTask));
+        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::Task));
         let bodies = panel.bodies(1, field);
         panel.finish(1, TypingEvent::Activated(1), now);
         bodies
@@ -7052,3 +7052,63 @@ pub(in crate::platform) fn ring_fault(
 
 #[path = "short_dock_tests.rs"]
 mod short_dock;
+
+/// Panel 1 shows Chat, then input moves to a task.
+struct MovedPanel;
+
+impl Component for MovedPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use nsh_core::element::Accessible as _;
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        view().size_full().child(bodies).child(
+            crate::ui::theme::text_input()
+                .label("pump")
+                .on_change(move |_: &str| {
+                    state.show_tasks(Cards {
+                        list: kumochi_shell_core::tasks::List::Ready,
+                        open: Opened::New,
+                        ..Cards::default()
+                    });
+                    panel.land_on(Landing::Task);
+                }),
+        )
+    }
+}
+
+/// Mutation: move input in the pump alone, or leave the keyboard on the tabs.
+#[test]
+fn input_moved_to_a_task_shows_it_with_the_keyboard_in_its_box() {
+    let (mut core, mut items) = mount::<MovedPanel>();
+    items.extend(turn(&mut core));
+    items.extend(next_frame(&mut core));
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+        stamp: core.input_stamp(labelled(&items, "pump")),
+        splice: None,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let mut shown = turn(&mut core);
+    shown.extend(next_frame(&mut core));
+    let focused = shown.iter().rev().find_map(|item| match item {
+        MountItem::Command {
+            id,
+            command: Command::Focus,
+        } => Some(*id),
+        _ => None,
+    });
+    assert_eq!(focused, Some(labelled(&shown, "Start a task")));
+}

@@ -13,7 +13,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
-use kumochi_shell_core::presence::wanted::{Generation, Tab};
+use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenNotice, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
@@ -318,6 +318,8 @@ struct Model {
     /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
     /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
     lent: Option<ThreadId>,
+    /// The host that showed a tab last, and that tab.
+    tab: Option<(Host, Tab)>,
     /// The conversation visit whose history asked for a stored drawing, which alone may show it.
     drawing: Option<Visit>,
     /// The view's visit that shows something expanded over the conversation, which Esc closes first,
@@ -479,6 +481,31 @@ impl Model {
         self.refresh();
     }
 
+    /// Applies a run's `Focus` and says where a host shows it. A card's reply keeps the target.
+    fn move_input(
+        &mut self,
+        current: Option<u64>,
+        focus: (u64, RunId, ThreadId),
+    ) -> Option<Landing> {
+        if self.lent.is_some() || !policy::focus(&mut self.runs, current, focus) {
+            return None;
+        }
+        let open = task_intent::reconcile(&self.runs, &mut self.browse);
+        self.overview.show(open);
+        self.overview.named = false;
+        self.overview.dirty = true;
+        self.refresh();
+        Some(match open {
+            Open::Task(_) => Landing::Task,
+            Open::Overview | Open::New => Landing::Tab(Tab::Chat),
+        })
+    }
+
+    /// Input was moved to a task no Tasks tab has shown yet.
+    pub(super) fn moved_unseen(&self) -> bool {
+        self.tasks.is_none() && self.lent.is_none() && matches!(self.runs.target(), Target::Task(_))
+    }
+
     fn project(&mut self) {
         if !std::mem::take(&mut self.project) {
             return;
@@ -547,6 +574,10 @@ impl Model {
 }
 
 impl Chat {
+    pub(super) fn moved_unseen(&self) -> bool {
+        self.0.borrow().moved_unseen()
+    }
+
     /// The task whose open rename editor Esc reaches: only while the Tasks visit is the one
     /// showing, since a hidden editor is not a layer of the press.
     pub(super) fn renaming(&self) -> Option<ThreadId> {
@@ -596,6 +627,7 @@ impl Chat {
             connected: Connected::Something,
             issues: issues::Issues::default(),
             lent: None,
+            tab: None,
             previews: preview::Previews::default(),
             retiring: preview::Retirement::default(),
         })))
@@ -1319,6 +1351,32 @@ impl Shell {
             self.retire_selected_hold(gesture);
         }
         result
+    }
+
+    /// A run asked to move input, as the person asked it: input moves, and the host that is open
+    /// shows where, only while the runs agree. With none open, the next opening lands there.
+    pub(super) fn move_input(&mut self, focus: (u64, RunId, ThreadId)) {
+        let current = self.session.as_ref().map(Session::generation);
+        if let Some(landing) = self.retarget(|m| m.move_input(current, focus)) {
+            self.owed.push(Owed::Next(Next::Land(landing)));
+        }
+    }
+
+    /// `host` shows `tab`. A change there outdates what was asked before it, and a tab other than
+    /// Tasks addresses Kumo, also when input was moved to a task with no host open.
+    pub(super) fn tab_shown(&mut self, host: Host, tab: Tab) {
+        if !self.admits_chat(host) {
+            return;
+        }
+        self.retarget(|m| {
+            let before = m.tab.replace((host, tab));
+            if before.is_some_and(|(was, from)| was == host && from != tab) {
+                m.runs.tab_changed();
+            }
+            if tab != Tab::Tasks && m.moved_unseen() {
+                m.intend(tab);
+            }
+        });
     }
 
     /// Finishes a hold a selection newly owed a cancel for, before anything else runs.

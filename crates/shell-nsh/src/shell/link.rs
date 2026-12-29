@@ -553,6 +553,14 @@ impl Shell {
                 self.sample_heard(request, state);
                 None
             }
+            LinkEvent::Focus {
+                generation,
+                run,
+                thread,
+            } => {
+                self.move_input((generation, run, thread));
+                None
+            }
             LinkEvent::NarrationReady(wake) => {
                 self.drive(|driver| driver.narration_ready(wake));
                 None
@@ -583,8 +591,6 @@ impl Shell {
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
-            // None of the shipped NativeShell flows asks the brain to move input.
-            | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
             | LinkEvent::HoldScreen { .. }

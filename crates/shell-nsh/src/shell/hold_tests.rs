@@ -1741,3 +1741,55 @@ fn leaving_an_adopted_hold_with_a_busy_speaker_arms_its_retry() {
         (shell.owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == retry));
     assert!(woken, "the pump wakes for the retry");
 }
+
+/// "Take me to that task", said with nothing open: input moves, the hold that asked goes on, and
+/// the next hold goes to the task. Mutations: move only a typed request; cancel the asking hold.
+#[test]
+fn a_spoken_request_to_go_to_a_task_sends_the_next_hold_there() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_ready(now);
+    shell.link.set_recorded_generation(1);
+    thinking_in_chat(&mut shell);
+    shell.owed.clear();
+    shell.apply(LinkEvent::Focus {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(3),
+    });
+    assert_eq!(shell.hold.state.status, Some(Text::HoldThinking));
+    assert!(shell.panel().is_none(), "nothing opens");
+    for phase in [Phase::Answering, Phase::Done] {
+        shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: ThreadId(1),
+            phase,
+            error: None,
+            origin: Some(RunOrigin::Hold { gesture: G1 }),
+        });
+    }
+    assert!(!shell.hold.state.owns(G1), "the answer ended the hold");
+    while let Ok(told) = heard.try_recv() {
+        assert!(
+            !matches!(told, ControlToBrain::GestureCancel { .. }),
+            "{told:?}"
+        );
+    }
+    let session = shell.session.clone().expect("connected");
+    let stopped = ControlToBrain::VoiceHoldStopped { gesture: G1 };
+    assert!(shell.link.send_control(&session, stopped));
+    shell.link.accept_recorded_microphone_stop(1, G1);
+    drop(admitted(&mut shell, G2, None, now));
+    let threads: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|told| match told {
+            ControlToBrain::VoiceHoldRecognized {
+                gesture, thread, ..
+            }
+            | ControlToBrain::ScreenHoldRecognized {
+                gesture, thread, ..
+            } => Some((gesture, thread)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(threads, [(G2, Some(ThreadId(3)))]);
+}

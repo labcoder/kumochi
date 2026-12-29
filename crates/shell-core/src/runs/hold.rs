@@ -129,6 +129,8 @@ impl ScreenNotice<'_> {
 pub(super) struct Hold {
     pub(super) gesture: GestureId,
     pub(super) revision: u64,
+    /// The turns sent when it began.
+    pub(super) sent: u32,
     pub(super) thread: Option<ThreadId>,
     working: Option<WorkingTask>,
     pub(super) run: Option<RunId>,
@@ -348,6 +350,7 @@ impl Runs {
         Ok(self.hold.insert(Hold {
             gesture,
             revision: self.revision,
+            sent: self.turns_sent,
             thread,
             working,
             run: None,

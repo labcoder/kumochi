@@ -1655,3 +1655,32 @@ fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
     });
     root.dispose();
 }
+
+/// The pump hears each tab an admitted host shows, once. Mutation: tell the tab before admission,
+/// or only as the host opens.
+#[test]
+fn a_host_tells_the_tab_it_opens_on_and_each_change() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let state = ViewState::new();
+    let header = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(false),
+        row: signal(None),
+        targets: None,
+    };
+    header.tell_tab(|| Some(chat::Host::Panel(1)), natives);
+    assert!(reports.is_empty());
+    header.admitted.set(true);
+    for tab in [Tab::Settings, Tab::Settings, Tab::Tasks] {
+        header.navigate(None, state, |n| n.choose(tab, Intent::Roved));
+    }
+    let told: Vec<_> = std::iter::from_fn(|| reports.try_recv().ok())
+        .map(|event| match event {
+            NativeEvent::Tab(chat::Host::Panel(1), tab) => tab,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(told, [Tab::Chat, Tab::Settings, Tab::Tasks]);
+}

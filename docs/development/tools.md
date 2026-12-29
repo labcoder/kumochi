@@ -484,14 +484,24 @@ The shell applies it, as an explicit switch, only when all of these hold:
 
 - it came over the current connection;
 - `run` is the newest run the shell named, past the Esc and delete fence;
-- `run` answered a turn the user typed, under the turn number that is still the last one this
-  connection sent, at the selection that is still current.
+- `run` answers a turn the user typed or a hold they spoke, asked at the selection that is still
+  current;
+- that turn or hold is still the newest thing they did: no turn sent since, no hold begun since and
+  no tab changed since. Opening or closing a panel or window isn't a tab change.
 
-So a manual switch, a later turn (even one the brain refused), Esc, a reconnect or a new brain
-each make a pending `Focus` stale. The turn number is taken at send and kept with the submission,
-so with several turns pending only the run answering the last can move the input. The turn
+So a manual switch, a later turn (even one the brain refused), a later hold, Esc, a reconnect or a
+new brain each make a pending `Focus` stale. The turn number is taken at send and kept with the
+submission, so with several turns pending only the run answering the last can move the input. The turn
 numbering restarts with each connection. The run fence is kept across a reconnect to the same
 brain and starts over only for a new incarnation.
+
+The host that is open switches to the task, or to Chat for Kumo, with the keyboard in its box
+(`Next::Land`). Words not sent yet stay in the chat they were typed in. With no host open none
+opens: the next hold goes to the task, and the next opening lands on it. The hold that asked is not
+cancelled by the switch, since its answer is still coming.
+
+The model is never told whether the shell moved. It reads "The user's next message should go to that
+task, unless they have already moved elsewhere", which holds for each stale case above.
 
 ## A round's calls
 

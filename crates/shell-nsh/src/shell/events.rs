@@ -139,6 +139,8 @@ pub(crate) enum NativeEvent {
     Chat(chat::Visit, chat::Input),
     /// The Tasks tab of `Visit`'s host.
     Tasks(chat::Visit, chat::TasksInput),
+    /// The tab this host shows, as it opens and at each change.
+    Tab(chat::Host, Tab),
     /// The message box on the Chat tab of `Visit`'s host.
     Compose(chat::Visit, chat::compose::Input),
     /// A file window's answer.
@@ -341,6 +343,7 @@ impl fmt::Debug for NativeEvent {
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
+            Self::Tab(..) => "Tab",
             Self::Compose(_, _) => "Compose",
             Self::ImagePicked(..) => "ImagePicked",
             Self::ImageSealed(..) => "ImageSealed",
@@ -562,8 +565,8 @@ pub(crate) enum TypingAsk {
         position: Position,
         tab: Tab,
     },
-    /// Open on the New task box, inside the shortcut's lease when one is live.
-    NewTask {
+    /// Open on the open or New task's box, inside the shortcut's lease when one is live.
+    Task {
         opening: u64,
         position: Position,
         shortcut: Option<PairedLease>,
@@ -594,6 +597,8 @@ pub(crate) enum Next {
     ChatChanged,
     /// What the Tasks tab shows changed.
     Tasks(chat::tasks::Cards),
+    /// Input moved, as the person asked: the host that is open or opening shows where.
+    Land(Landing),
     /// The pump's answer to a task's rename: why nothing was sent, or none to close the editor.
     Renamed(
         kumochi_protocol::message::ThreadId,

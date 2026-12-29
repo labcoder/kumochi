@@ -250,7 +250,7 @@ impl ViewState {
             Landing::Settings(target) => {
                 navigation.settings(Some(target));
             }
-            Landing::Tab(_) | Landing::NewTask => {
+            Landing::Tab(_) | Landing::Task => {
                 navigation.choose(landing.tab(), Intent::Roved);
             }
         }
@@ -555,6 +555,24 @@ impl Header {
 
     pub(super) fn selected_tab(self) -> Option<ElementRef> {
         typing_view::tab_ref(self.targets?.tabs, self.navigation.get_untracked().tab())
+    }
+
+    /// Tells the pump the tab `host` shows, as it is admitted and at each change.
+    pub(super) fn tell_tab(
+        self,
+        host: impl Fn() -> Option<chat::Host> + 'static,
+        natives: Sender<NativeEvent>,
+    ) {
+        // Read again at each admission, as `chat_mount` reads its host.
+        let shows = computed(move || {
+            let tab = self.navigation.get().tab();
+            self.admitted.get().then(|| Some((host()?, tab)))?
+        });
+        effect(move || {
+            if let Some((host, tab)) = shows.get() {
+                drop(natives.try_send(NativeEvent::Tab(host, tab)));
+            }
+        });
     }
 
     pub(super) fn chat_mount(

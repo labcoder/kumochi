@@ -49,6 +49,7 @@ fn typing_ask(
     position: Position,
     lease: Option<super::ShortcutLease>,
     session: Option<&Session>,
+    moved: Option<Landing>,
 ) -> Option<TypingAsk> {
     Some(if ask.from == Asker::BackToDock {
         TypingAsk::Back {
@@ -56,12 +57,12 @@ fn typing_ask(
             position,
             tab: ask.tab,
         }
-    } else if ask.from == Asker::Seated {
+    } else if ask.from == Asker::Seated || moved == Some(Landing::Task) {
         let shortcut = match lease {
             Some(shortcut) => Some(super::PairedLease(shortcut, session?.clone())),
             None => None,
         };
-        TypingAsk::NewTask {
+        TypingAsk::Task {
             opening,
             position,
             shortcut,
@@ -653,6 +654,7 @@ impl Shell {
         }
         let inert = self.inert();
         let waiting_panel = self.waiting_panel();
+        let moved = (asks_for_chat && self.chat.moved_unseen()).then_some(Landing::Task);
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         if !peek.owns_input(event) {
@@ -689,8 +691,9 @@ impl Shell {
                         .shortcut
                         .filter(|(id, _)| *id == opening)
                         .map(|(_, lease)| lease);
-                    panel_open = typing_ask(ask, opening, position, lease, self.session.as_ref())
-                        .map(|ask| (ask, self.owed.len()));
+                    panel_open =
+                        typing_ask(ask, opening, position, lease, self.session.as_ref(), moved)
+                            .map(|ask| (ask, self.owed.len()));
                     continue;
                 }
                 Effect::HidePanel { opening, restore } => {
@@ -709,6 +712,7 @@ impl Shell {
                     landing,
                 } => {
                     peek.window_binding_expected = true;
+                    let landing = moved.unwrap_or(landing);
                     let ask = window_ask(lease, self.session.as_ref(), generation, landing);
                     let Some(ask) = ask else { continue };
                     Next::Window(ask)
