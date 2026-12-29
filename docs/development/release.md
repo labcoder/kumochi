@@ -47,6 +47,15 @@ in `Cargo.toml`. The request checks `release-signing` protection and refuses any
 signing secret visible outside the environment. This choice never publishes a
 release, tag or update.
 
+From starting Signed until Release finishes, **do not merge changes to
+`.github/workflows`**. [GitHub checks workflow files against the default branch](https://docs.github.com/en/rest/releases/releases#update-a-release)
+even when the draft's target stays the same. The job token cannot write workflows.
+If they differ, restore those files on main to the draft commit's versions or
+delete the draft and start Signed again. Never retarget the draft.
+Do not edit the title, notes or prerelease mark until Release finishes, even after publication.
+
+For multiline notes: `jq -n --rawfile n notes.txt '{action:"Signed",notes:($n|gsub("^\\s+|\\s+$";""))}' | gh workflow run release.yml --ref main --json`.
+
 Windows runs first. It builds the speech kit without
 the shared cache, hashes Setup and matching symbols before testing, then hands off
 only these unsigned files as a one-day public artifact, separate from the test
@@ -91,7 +100,9 @@ hosted symbol archives for unexpected personal paths and signing material.
 
 Use **Release** with the numeric ID from Signed, or **Signed + release** with
 notes to continue from a fresh build. The owner must separately approve
-`release-publishing`. Before approving, check the draft, test the downloads and
+`release-publishing`. Cancel an unwanted approval wait: it holds the queue.
+Before approving, open the summary link, check the version and ID, test the
+draft downloads while signed in to GitHub and
 confirm **Settings → General → Releases → Enable release immutability** is on.
 The workflow token cannot read that administrator setting. Only the published
 release reports whether GitHub actually made it immutable.
@@ -112,9 +123,11 @@ the exact `update.answer` from this immutable release may advance `updates`, in
 a one-file commit without a force push. The job verifies the public raw file by
 commit and checks the branch still points there. Branch caches can lag.
 
-If forwarding fails after publication, start **Release** again with the same ID.
-It can finish forwarding an unchanged immutable release, not overwrite a newer
-answer. Do not rebuild, edit the release, move the tag or push an older answer.
+- **Published, not immutable:** that ID cannot be rescued. Leave `updates` alone,
+  enable immutability and use a higher version. The setting is not retroactive.
+- **Published immutable, forwarding failed:** run **Release** again with the same
+  ID. This skips the workflow comparison and never overwrites a newer answer.
+  Do not rebuild, edit the release, move the tag or push an older answer.
 
 **Withdraw a bad update:** sign a new answer on main with the current version,
 the next serial and **no files**. Advance only `updates`. This stops new offers;

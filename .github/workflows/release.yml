@@ -496,14 +496,53 @@ jobs:
       DRAFT: ${{ inputs.draft || needs.stage-windows.outputs.draft }}
       REPO: repos/${{ github.repository }}
     steps:
+      - &workflows
+        name: Check the candidate and compare its workflows with current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="$RUNNER_TEMP/candidate.json"
+          gh api "$REPO/releases/$DRAFT" > "$file"
+          jq -e --arg id "$DRAFT" '(.id | tostring) == $id and any(.assets[];
+            .name == "SHA256SUMS" and .state == "uploaded")' "$file" || {
+            echo '::error::Check the release ID and finish Signed before publishing.'; exit 1;
+          }
+          tag=$(jq -er .tag_name "$file")
+          sha=$(jq -er .target_commitish "$file")
+          link=$(jq -er .html_url "$file")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || {
+            echo '::error::Expected a release version and a source commit.'; exit 1;
+          }
+          echo "[$tag (ID $DRAFT)]($link) at $sha" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e '.draft == false' "$file"; then
+            jq -e '.immutable == true' "$file" || {
+              echo '::error::Mutable release. Leave updates alone, enable immutability and use a higher version.'; exit 1;
+            }
+            exit 0
+          fi
+          repo="$RUNNER_TEMP/workflows.git"
+          git init -q --bare "$repo"
+          git -C "$repo" fetch --no-tags --depth=1 --filter=blob:none "https://github.com/$GITHUB_REPOSITORY.git" \
+            "$sha:refs/heads/candidate" refs/heads/main:refs/heads/current
+          changed=$(git -C "$repo" diff --name-only --no-renames candidate current -- .github/workflows | paste -sd , -)
+          if [[ -n "$changed" ]]; then
+            echo "::error::Changed: $changed. Restore main's workflow files to $sha, or delete draft $DRAFT and start Signed again."
+            exit 1
+          fi
       - &conflicts
         name: Refuse other drafts with signed answers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          others=$(gh api --paginate "$REPO/releases?per_page=100" | jq -sr --arg draft "$DRAFT" '
-            .[][] | select(.draft and (.id | tostring) != $draft and any(.assets[]; .name == "update.answer")) |
-            "\(.tag_name | @uri) (ID \(.id))"')
+          listing="$RUNNER_TEMP/releases.json"
+          gh api --paginate "$REPO/releases?per_page=100" | jq -s 'add' > "$listing"
+          if jq -e .draft "$RUNNER_TEMP/candidate.json" &&
+              ! jq -e --arg id "$DRAFT" 'any(.[]; .draft and (.id | tostring) == $id)' "$listing"; then
+            echo "::error::Draft $DRAFT is missing from the release listing. Check draft access."; exit 1
+          fi
+          others=$(jq -r --arg draft "$DRAFT" '
+            .[] | select(.draft and (.id | tostring) != $draft and any(.assets[]; .name == "update.answer")) |
+            "\(.tag_name | @uri) (ID \(.id))"' "$listing")
           if [[ -n "$others" ]]; then
             while IFS= read -r other; do
               echo "::error::Another draft has update.answer: $other. Delete that draft on GitHub and rerun this job."
@@ -594,8 +633,7 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
           echo "SOURCE=$sha" >> "$GITHUB_ENV"
           echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
-      - *conflicts
-      - name: Refuse a stale candidate or changed draft, then publish once
+      - name: Refuse a stale version, predecessor or serial
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -636,16 +674,23 @@ jobs:
             fi
             [[ "$(jq -er .serial answer.json)" == "$serial" ]] || { echo '::error::Expected the next serial.'; exit 1; }
           fi
+      - *workflows
+      - *conflicts
+      - name: Publish only the unchanged draft and verify the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/verified"
           release="$REPO/releases/$DRAFT"
           snapshot() { jq -Sc '[.name,.body,.target_commitish,.tag_name,.prerelease,
             [.assets[] | [.id,.name,.digest,.state]]]' ; }
           snapshot < release.json > before
-          if [[ "$draft" == true ]]; then
+          if jq -e .draft release.json; then
             gh api "$release" | jq -e 'select(.draft)' | snapshot | cmp - before
             gh api --method PATCH "$release" -F draft=false --silent
           fi
           gh api "$release" | jq -e 'select(.immutable == true and .draft == false)' | snapshot | cmp - before || {
-            echo '::error::The release is changed or not immutable. Updates were not advanced.'; exit 1;
+            echo '::error::Check the release. If mutable, leave updates alone, enable immutability and use a higher version.'; exit 1;
           }
           git -C "$GITHUB_WORKSPACE" fetch --no-tags origin "refs/tags/$TAG"
           tagged=$(git -C "$GITHUB_WORKSPACE" rev-parse 'FETCH_HEAD^{commit}')
@@ -655,7 +700,7 @@ jobs:
         run: |
           mkdir public
           for file in Kumochi-Setup.exe Kumochi-arm64.{dmg,zip} Debug-symbols-only-{windows-x64,mac-arm64}.zip update.answer SHA256SUMS; do
-            host=$(curl -fsSL --proto '=https' --max-redirs 1 --retry 3 --max-time 300 -o "public/$file" \
+            host=$(curl -fsSL --proto '=https' --max-redirs 1 --retry 3 --retry-all-errors --max-time 300 -o "public/$file" \
               -w '%{url_effective}' "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$file")
             [[ "$host" == https://release-assets.githubusercontent.com/* || "$host" == https://github.com/* ]] || {
               echo "::error::Unexpected public download host for $file."; exit 1;
@@ -665,15 +710,25 @@ jobs:
       - name: Advance only updates, without forcing or replacing a newer answer
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
         run: |
           cd "$RUNNER_TEMP/verified"
           head=$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/updates | cut -f1)
           if [[ "${head:-first}" == "$PREVIOUS" ]]; then
-            tree=$(jq -n --rawfile answer update.answer '
+            jq -n --rawfile answer update.answer '
               {tree:[{path:"update.answer",mode:"100644",type:"blob",content:$answer}]}' |
-              gh api "$REPO/git/trees" --input - --jq .sha)
-            commit=$(jq -n --arg tree "$tree" --arg parent "$head" --arg tag "$TAG" '
-              {tree:$tree,message:("Publish update for " + $tag),parents:([$parent] - [""])}' |
+              gh api "$REPO/git/trees" --input - > tree.json
+            blob=$(git hash-object update.answer)
+            tree=$(jq -er --arg blob "$blob" 'select((.tree | length) == 1 and .tree[0].path == "update.answer"
+              and .tree[0].type == "blob" and .tree[0].mode == "100644" and .tree[0].sha == $blob) | .sha' tree.json) || {
+              echo '::error::The new update tree does not contain the exact verified answer.'; exit 1;
+            }
+            commit=$(jq -n --arg tree "$tree" --arg parent "$head" --arg tag "$TAG" \
+              --arg owner "$OWNER" --arg email "$OWNER_ID+$OWNER@users.noreply.github.com" '
+              {name:$owner,email:$email} as $identity |
+              {tree:$tree,message:("Publish update for " + $tag),parents:([$parent] - [""]),
+                author:$identity,committer:$identity}' |
               gh api "$REPO/git/commits" --input - --jq .sha)
             [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid new update commit.'; exit 1; }
             if [[ -z "$head" ]]; then
@@ -689,7 +744,7 @@ jobs:
       - name: Verify the public answer by commit without waiting for branch caches
         working-directory: ${{ runner.temp }}/verified
         run: |
-          curl -fsS --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/update.answer" |
+          curl -fsS --retry 3 --retry-all-errors "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/update.answer" |
             cmp - update.answer
           head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/updates | cut -f1)
           [[ "$head" == "$COMMIT" ]] || { echo '::error::The updates branch moved during publication.'; exit 1; }
