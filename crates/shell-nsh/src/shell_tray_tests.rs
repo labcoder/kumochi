@@ -306,6 +306,35 @@ fn the_tray_offers_restart_to_update_while_a_newer_version_can_be_installed() {
 }
 
 #[test]
+fn reopening_during_either_quit_question_does_not_open_chat_even_after_cancel() {
+    let now = Instant::now();
+    for update in [false, true] {
+        let (mut shell, _heard) = connected(now);
+        working(&mut shell);
+        let ticket = if update {
+            shell.ask_restart_to_update();
+            shell.native(NativeEvent::Due, now);
+            let [Ask::UpdateQuestion(ticket, true)] = asks(&mut shell)[..] else {
+                panic!("restart question");
+            };
+            ticket
+        } else {
+            question(&mut shell, now)
+        };
+        shell.native(NativeEvent::ReopenApp, now);
+        answer(&mut shell, ticket, Decision::Cancel, now);
+        shell.native(NativeEvent::ReopenApp, now);
+        shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+        assert!(
+            !shell
+                .owed
+                .iter()
+                .any(|o| matches!(o, Owed::Next(Next::Typing(_) | Next::TypingPlaced(..))))
+        );
+    }
+}
+
+#[test]
 fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);

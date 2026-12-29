@@ -267,6 +267,7 @@ impl Shell {
             _ => false,
         };
         if replaced {
+            self.reopen_app = false;
             self.reset_drawing_notices();
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }

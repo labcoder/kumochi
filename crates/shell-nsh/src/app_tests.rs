@@ -62,7 +62,7 @@ mod mac_switcher {
                 },
                 Rc::default(),
             );
-            let show = app_shower(root, natives, settings, Rc::clone(&popout));
+            let show = app_shower(root, natives, settings, Rc::clone(&popout), || false);
             show(Screen {
                 page: Page::Welcome(Welcome::Greeting),
                 window: 1,
@@ -4446,7 +4446,7 @@ impl Component for Shower {
             },
             Rc::default(),
         );
-        let show = app_shower(root, natives, settings, popout);
+        let show = app_shower(root, natives, settings, popout, || false);
         spawn(async move {
             while let Ok(screen) = screens.recv().await {
                 show(screen);

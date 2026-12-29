@@ -121,6 +121,8 @@ screen. `Wait` and `Ignore` keep it for the next press.
 
 The Win32 foreground calls are in `platform::windows::presence::focus`: `activate` (the tagged focus
 input, then `SetForegroundWindow`, returning the window it replaced with that window's process),
+`request` (a second launch asks for the foreground without the tagged input; refusal closes
+the typing panel, while an existing Welcome stays open),
 `restore` (only while the surface still holds the front and the saved handle still names the same
 process's window) and `foreground`. The raw place, hide, pointer, clock and capture calls are beside
 it, in shell-core's `platform/windows/presence`.

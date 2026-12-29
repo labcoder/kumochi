@@ -193,12 +193,16 @@ impl Host for Mac {
 
     fn watch_normal_windows(
         windows: impl Fn() -> NormalWindows + Clone + 'static,
+        ignore: impl Fn() -> bool + 'static,
         open_app: impl Fn() + 'static,
     ) {
         let open = windows.clone();
         let policy = computed(move || activation_policy(&open()));
         effect(move || apply_policy(policy.get()));
         on_reopen(move || {
+            if ignore() {
+                return;
+            }
             let target = windows()
                 .into_iter()
                 .flatten()

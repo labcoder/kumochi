@@ -247,6 +247,7 @@ pub(crate) trait Host {
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
     fn watch_normal_windows(
         _windows: impl Fn() -> NormalWindows + Clone + 'static,
+        _ignore: impl Fn() -> bool + 'static,
         _open: impl Fn() + 'static,
     ) {
     }

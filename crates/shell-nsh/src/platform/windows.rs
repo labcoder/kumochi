@@ -153,9 +153,13 @@ impl super::Host for Windows {
 
     fn watch_normal_windows(
         windows: impl Fn() -> super::NormalWindows + Clone + 'static,
+        ignore: impl Fn() -> bool + 'static,
         open: impl Fn() + 'static,
     ) {
         reopen::listen(move || {
+            if ignore() {
+                return;
+            }
             if let [Some((state, window)), _] = windows() {
                 if !state.focused {
                     window.focus();

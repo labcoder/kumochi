@@ -48,6 +48,8 @@ and hides Welcome without finishing onboarding. After you choose **Finish**, clo
 window or pressing Esc only skips the rest of Kumo's goodbye. Next time, Welcome resumes at the
 first step you haven't done, and once you've finished it doesn't open again.
 
+To bring Kumochi back, open it again from Start on Windows or Finder on a Mac.
+
 To see Welcome again from the start, set `onboarded = false` and delete any `onboarding_from`
 line in `config.toml`, in the `Kumochi` folder under `%APPDATA%`, then restart Kumochi.
 

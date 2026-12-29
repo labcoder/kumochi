@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
-use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::{LinkState, Session};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
@@ -43,13 +43,23 @@ fn window_ask(
     })
 }
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Surface,
+    Reopen,
+}
+
 fn typing_ask(
     ask: Ask,
     opening: u64,
     position: Position,
     shortcut: Option<(u64, super::ShortcutLease)>,
     session: Option<&Session>,
+    origin: Origin,
 ) -> Option<TypingAsk> {
+    if matches!(origin, Origin::Reopen) {
+        return Some(TypingAsk::Reopen { opening, position });
+    }
     let lease = shortcut
         .filter(|(id, _)| *id == opening)
         .map(|(_, lease)| lease);
@@ -633,7 +643,12 @@ impl Shell {
     }
 
     fn open_again(&mut self, now: Instant) {
-        if self.quitting_or_restarting() || self.inert() || self.page != Page::Hidden {
+        if self.quitting_or_restarting()
+            || self.inert()
+            || self.page != Page::Hidden
+            || self.linked == LinkState::Reconnecting
+            || self.tray.quit_action() != super::tray::QuitAction::Quit
+        {
             self.reopen_app = false;
             return;
         }
@@ -645,7 +660,7 @@ impl Shell {
             self.onboarding_run = kumochi_shell_core::onboarding::ThisRun::Owed;
             self.sync_welcome(now);
         } else if matches!(self.placing.shown(), Shown::At(_)) {
-            self.surface(Event::TrayOpen, now);
+            self.dispatch_surface(Event::TrayOpen, now, None, Origin::Reopen);
         } else {
             return;
         }
@@ -665,6 +680,25 @@ impl Shell {
         event: Event,
         now: Instant,
         lease: Option<super::ShortcutLease>,
+    ) {
+        if moves_host(event)
+            || matches!(
+                event,
+                Event::Window(_, WindowReport::Closed)
+                    | Event::Panel(_, PanelReport::Dismissed | PanelReport::Left(Front::Other))
+            )
+        {
+            self.reopen_app = false;
+        }
+        self.dispatch_surface(event, now, lease, Origin::Surface);
+    }
+
+    fn dispatch_surface(
+        &mut self,
+        event: Event,
+        now: Instant,
+        lease: Option<super::ShortcutLease>,
+        origin: Origin,
     ) {
         let event = self.seated_or_not(event);
         let asks_for_chat = asks_for_chat(event);
@@ -711,11 +745,14 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    let typing = if self.reopen_app && event == Event::TrayOpen {
-                        Some(TypingAsk::Reopen { opening, position })
-                    } else {
-                        typing_ask(ask, opening, position, peek.shortcut, self.session.as_ref())
-                    };
+                    let typing = typing_ask(
+                        ask,
+                        opening,
+                        position,
+                        peek.shortcut,
+                        self.session.as_ref(),
+                        origin,
+                    );
                     panel_open = typing.map(|ask| (ask, self.owed.len()));
                     continue;
                 }
