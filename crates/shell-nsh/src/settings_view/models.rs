@@ -12,7 +12,7 @@ use crate::ui::setting::{row, title};
 use crate::ui::text::caption;
 use crate::words::catalog;
 
-// shortcut: Chat is the only job; Drawing's row waits on its own setting (OSC-1539).
+// Drawing uses the chat model rather than a separate setting.
 pub(super) fn content(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + Copy + 'static,

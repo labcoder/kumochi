@@ -5,8 +5,9 @@ from the tray menu and starting Kumochi again is a safe first step. A window cra
 
 ## Kumochi stops or won't connect
 
-- If the window crashes, the background process reopens it. After four crashes within a minute it
-  stops trying; start Kumochi yourself.
+- On Windows, if the window crashes, the background process reopens it. After four crashes
+  within a minute it stops trying; start Kumochi yourself.
+- On a Mac, open Kumochi again after a window crash. Your saved chats and settings are still there.
 - If the background process stops, the window restarts it once. If it stops again within a minute,
   choose **Retry** on the dock's card or in the tray menu.
 - After a crash, Chat may say **Kumochi stopped unexpectedly.** once. **Report a problem** takes you to

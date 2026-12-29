@@ -727,16 +727,14 @@ where
         .links(TextViewLinks::Report)
         // A link tints under the pointer, deepens while pressed and fills when Tab reaches it.
         // Copy code shows quietly at rest and in full under the pointer or with the focus.
-        // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
-        // its header would also follow a click, until the pin rings the action (OSC-1477).
+        // The pinned Copy code button draws no focus ring, and a ring on its header would also
+        // follow a click.
         .classes(|| TextViewClasses {
             code_block_header: Some("focus-within:opacity-100".into()),
             table_grid: Some(format!("auto-cols-[minmax({}px,auto)]", 14.0 * font_scale()).into()),
             ..link_classes()
         })
-        // shortcut: nsh shows an app's menu items everywhere in the view, so Load
-        // preview also appears on plain text and does nothing there; scoping items to a
-        // hit-tested link is the nsh extension tracked in OSC-1803.
+        // The menu belongs to the text view; Load preview needs the hit-tested URL.
         .context_menu(menu)
         .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
             if event.id.as_ref() == LOAD_PREVIEW

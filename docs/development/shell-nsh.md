@@ -516,9 +516,8 @@ The root is shared code in `app.rs`, with the helpers that name no system: the d
 window's attributes, the capability grant, `ask` (the root's, panel's and pop-out's way to the UI
 thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
 `typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
-compile on every system, though only Windows runs them yet, and their headless tests run on
-Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
-typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
+run on Windows and macOS, and their headless tests use `platform::TextEngine`. The root reads what
+a Gate launch asked for (the typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
 **App text.** English is the only shipped language. At the first root mount, `words` takes
 NativeShell's ordered system UI language subtags. Shell-core picks the first shipped match,
@@ -708,8 +707,8 @@ global default, so a pick there, in a New chat and in Kumo's chat while it follo
 write the same value. The settings picker is its own `Picker`, kept beside the admission that
 opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
 admitted. One picker is open at a time: opening
-either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
-its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
+either closes the other, so neither ticks a model the other replaced. Drawing uses the chat model.
+About (`settings_view::about`) shows a large Kumo who smiles, blinks and
 hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, the build id (`BUILD_ID`) with the chat's
 Copy button, and links: Help and Source
 code open their web addresses from the constants file. Under them, Licenses and notices
@@ -908,7 +907,7 @@ and fills with `info` when Tab reaches it. A code block's
 Copy code always shows, as two sheets and the word Copy while its button keeps the name Copy code:
 both use `foreground` at 75% opacity at rest and in full under the pointer or with the focus.
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
-itself can't say it, and it has no focus ring of its own (OSC-1477).
+itself can't say it, and it has no focus ring of its own.
 
 On both desktops, a secondary click on an inline link goes to the innermost span that listens
 for a context menu (`nsh_core::input::context_link`), not to its paragraph. Clicking outside an
@@ -921,14 +920,13 @@ and nothing is fetched before it. The brain loads it and the answer's preview ar
 child of the row, shows the host the page was finally read from (after redirects) with its title
 and description under the text, or Loading preview… while it waits and Preview unavailable when
 it couldn't load. The request is
-numbered on the open pair; an answer from another pair is dropped with its generation. Previews
-belong to the conversation's reading and to the visit that asked: leaving the view, clearing the
-chat, deleting it or a replaced history cancels its fetches and drops its cards, so a late
-answer is discarded, and a disconnect forgets the requests still out (the brain aborts them with
-the connection). A fetch the brain still runs is cancelled by `CancelLinkPreview`; one that is
-gone is bounded at 10 seconds anyway.
-// shortcut: nsh shows an app's menu item everywhere in the view, so Load preview also appears on
-// plain text, where it does nothing, until OSC-1803 scopes items to a hit-tested link.
+numbered on the open pair; an answer from another pair is dropped with its generation. Leaving
+the view cancels that visit's pending fetches but keeps loaded cards if the same conversation
+and history are still being read. Clearing, deleting or replacing that history drops its cards
+and cancels its fetches. A disconnect forgets requests still out (the brain aborts them with the
+connection). Cancelled requests discard late answers; `CancelLinkPreview` cancels a fetch the
+brain is still running, and fetches are bounded at 10 seconds. The text view's menu action
+only loads a preview when the event supplies a previewable URL.
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -1315,8 +1313,7 @@ given, and the scale the open host shows at. The painter posts to a
 `Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
 stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, locks or allocates,
 which async-channel's wake can't promise, and an event it can't take comes back to the stage.
-Waking a waiting pump still runs NativeShell's task waker, which takes its own locks, so the
-stage's post through that wake is measured before drawings are switched on (OSC-1359). Either
+Waking a waiting pump still runs NativeShell's task waker, which takes its own locks. Either
 end's drop closes the route. `Driver` (`drawing/driver.rs`) borrows the reducer's link, session
 and settings and the `Drawings`, adapting them to shell-core's `presenter::owner::Port`. `Shell`
 queues the driver's watch asks and acts (including a sealed session's `Act::End`) for the root,
@@ -1506,9 +1503,9 @@ flowchart LR
   is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
   pass again, on that same pair only. A refused update seals the pair and ends it once. Windows
   and the Mac ask for `Conducted` where they draw.
-- **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
-  state to update. Where it doesn't
-  draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
+- **Drawing ownership.** The drawing driver's plain Escape, activity and run callbacks are no-ops;
+  the shell applies run state in Chat. Where it doesn't draw, the shell starts neither the
+  drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
   run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
   cancelled input's newly named run is stopped through `named_run_stop`.
@@ -4975,10 +4972,9 @@ plain Esc reaching the drag. The tests drive the pointer's rules and the
   preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
-  on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
-  voice-ready once it connects, so a hold is recognized in the app; only the native rows show it.
-- `owns_escape` is tested only false: nothing registers a plain Esc yet, so core never asks it, and
-  its true case waits for the first plain-Esc owner.
+  on a hidden window of their own, and the pump's `KeysRole`. The shell uses a queued-required link;
+  only native checks exercise a hold through OS input.
+- Windows key dispatch tests both keeping and yielding plain Escape based on `owns_escape`.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - Placement still targets the primary work area only.

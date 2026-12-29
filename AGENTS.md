@@ -49,8 +49,8 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
   missing chain certificates and trust lists. macOS may also fetch certificate status.
   An OS trust evaluation admitted before refusal
   or cancellation can still make those lookups; Kumochi sends no credentials or application data to them.
-- Secrets live only in Windows Credential Manager: never in logs, command lines, files or the
-  environment. Hold them in `Secret`, which prints `***`.
+- Secrets live only in Windows Credential Manager or the macOS Keychain: never in logs, command
+  lines, files or the environment. Hold them in `Secret`, which prints `***`.
 - A fresh profile's random ChatGPT host ID is not an authentication credential. It lives in the
   profile's SQLite authority and stays redacted; this does not move any secret out of the vault.
 - The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only.

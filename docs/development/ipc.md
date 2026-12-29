@@ -34,14 +34,13 @@ zero bytes. The local transport selects the authorization method; a session-boun
 come from the authenticated pair's own reader, match the build, and carry only that zero
 placeholder on either leg. A nonzero placeholder is refused without capability fallback.
 Only the macOS pair's greeting reads construct a bound greeting, from a frame they opened
-themselves; on other platforms the type has no values. Neither shell startup nor brain
-admission selects session authorization yet.
+themselves; on other platforms the type has no values.
 
 ## Queued-required session mode
 
-Both Windows shells select queued-required and send QueuedHello on both pipes. Their output is
-Conducted, except in a NativeShell that doesn't draw, which asks for Plain. The brain still accepts Legacy: control Hello, Welcome, then data
-Hello, with their existing bytes. Both modes follow their data Hello with one drawing-font
+The shell selects queued-required on Windows and macOS and sends `QueuedHello` on both legs.
+It asks for Conducted output where it draws, and Plain otherwise. The brain still accepts Legacy:
+control Hello, Welcome, then data Hello, with their existing bytes. Both modes follow their data Hello with one drawing-font
 startup frame.
 The queued data Hello echoes this Welcome's incarnation and issue epoch. The brain
 checks the executable, matching build and capability on both legs and the existing same-process
@@ -179,9 +178,8 @@ while both slots are occupied; neither quiet nor a different run's marker releas
 the predecessor. For a natural end, the exact data `RunEnd` and settled drawing binding
 release the run's narration for the next reply. That releases the audio binding, not an
 already installed frame or its outstanding paint receipt. Decision receipts remain on the
-control pipe. Link preparation takes the narration mode explicitly; both Windows shells
-prepare `Conducted` on their queued-required session when they draw, which selects the narrated
-adapter.
+control pipe. Link preparation takes the narration mode explicitly; on either platform,
+the shell asks for `Conducted` when it draws, which selects the narrated adapter.
 
 ## Voice-only hold messages
 
@@ -1865,8 +1863,8 @@ requires the same replacement confirmation as a new message.
 
 The hold variants are appended to the control enums, and `Listening` is appended to `Phase`.
 Existing handshake bytes stay unchanged; the build-id check still rejects mixed binaries.
-`GestureId(u32)` and `LeaseGeneration(u32)` are shell-owned counters scoped to a connection;
-there is no hold sender yet. A display is a `DisplayRef(PhysicalRect)`, with an `[i32; 2]`
+`GestureId(u32)` and `LeaseGeneration(u32)` are shell-owned counters scoped to a connection.
+A display is a `DisplayRef(PhysicalRect)`, with an `[i32; 2]`
 physical desktop origin and `[u32; 2]` pixel size. Negative origins support displays left of
 or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or CGWindowID on macOS.
 
@@ -1886,9 +1884,8 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled`, `Unavailable` or, appended, `NotPermitted` when the system refused the capture |
 
-These controls are staged: the brain ignores hold controls and logs only their operation
-names until B2a supplies admission and capture tickets; the shell releases a matching
-exclusion lease on a capture result. The tap records only these controls' operation and payload
+The brain admits holds and handles capture as described in [Screen holds](#screen-holds); the
+shell releases a matching exclusion lease on a capture result. The tap records only these controls' operation and payload
 length, never coordinates or native window references, even when dumping a forged payload.
 The largest of these is 52 payload bytes, below the 64 KiB control cap. `t_qpc` is the
 shell's performance-counter reading when the key moved, for latency checks only.
@@ -1941,8 +1938,8 @@ was needed for it. One lost before any send could write it fails the run with
 words with no screenshot. Its developer line says the user chose to include it. The brain
 preserves FIFO admission and copies that submit's `turn` into `TurnRefused` or the admitted
 run's first `RunState.origin: Some(RunOrigin::Typed { turn })`. Later states have `origin: None`.
-`RunOrigin::Hold { gesture }` and `Phase::Listening` are reserved for hold admission. The shell
-still settles pending turns in FIFO order; B2a replaces that with keyed correlation.
+The shell correlates typed turns by `turn` and hold admission by `RunOrigin::Hold { gesture }`;
+`Phase::Listening` names the admitted hold before release.
 Slice 7 appended `t_qpc`, `chunks`, `KeyDown`, `MicPcm` and `Transcribing` without renaming these
 types or allocating another run.
 
