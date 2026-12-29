@@ -1946,8 +1946,8 @@ generation that never started, and `Retired` once the worker's receipt arrives o
 generation finishes. A busy retirement retries. The dispatcher keeps the inhibit while a
 speaker stop is still queued, so releasing capture can't overtake that stop. Esc needs no wait of
 its own: the pump handles a press, which queues its speaker stops, before it steps the gates. On
-a speaking queued Hold it sends KeyUp only after both the Joined receipt and successful retirement of that gesture's inhibit. A refused proof leaves the inhibit held
-and shows `hold-unconfirmed` once no Hold is pending.
+a speaking queued Hold it sends KeyUp only after both the Joined receipt and successful retirement
+of that gesture's inhibit. A refused proof leaves the inhibit held and shows `hold-unconfirmed` once no Hold is pending.
 
 ### Held words after a lost brain
 

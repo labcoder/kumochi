@@ -615,8 +615,9 @@ pending hold takes it, so the same press cannot also dismiss typing. Cleanup deb
 capture Esc from newer ordinary work. If registration is refused,
 the peek shows Stop instead, and the refusal is logged without key or text content.
 
-A plain press that waits in the pump's queue carries nothing else from when it was made. It acts on the connection, turns and drawings as they are when its turn comes, in the order above. A
-press that cancels a pull also takes the screen marks, then stops only the answer they belonged to
+A plain press that waits in the pump's queue carries nothing else from when it was made. It acts
+on the connection, turns and drawings as they are when its turn comes, in the order above. A press
+that cancels a pull also takes the screen marks, then stops only the answer they belonged to
 (`Press::after_pull`).
 
 An ignored fixture,
