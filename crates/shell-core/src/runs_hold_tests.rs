@@ -1740,6 +1740,9 @@ fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
         assert_eq!(runs.hold_screen_text(), text, "{stored:?}");
         assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
         assert_eq!(runs.hold_screen_text(), None, "it goes with the hold");
+        let kept = runs.answer_screen_reason(RunId(1));
+        assert_eq!(kept, text.map(|text| (GestureId(1), text)), "{stored:?}");
+        assert_eq!(runs.answer_screen_reason(RunId(2)), None, "another answer");
     }
 }
 

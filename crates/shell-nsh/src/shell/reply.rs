@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Phase, RunId, ThreadId};
+use kumochi_protocol::message::{GestureId, Phase, RunId, ThreadId};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEvent};
 use kumochi_shell_core::runs::Shown;
@@ -114,6 +114,13 @@ fn say(
 }
 
 impl Shell {
+    /// Why the screen was left out of the hold whose answer the peek shows: the hold is gone by
+    /// then, and its reason stays readable for as long as its answer does.
+    pub(super) fn answer_reason(&self) -> Option<(GestureId, Text)> {
+        let answer = (self.hold.answered.as_ref()).filter(|answer| !answer.closed)?;
+        self.chat.runs().answer_screen_reason(answer.run)
+    }
+
     /// `run` took the hold over, on the open pair or none.
     pub(super) fn hold_answered(&mut self, run: RunId) -> bool {
         self.hold.answered = (self.session.as_ref())

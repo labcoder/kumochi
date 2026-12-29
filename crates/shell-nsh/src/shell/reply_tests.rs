@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent, Primary};
 use kumochi_shell_core::speaker::{Frontier, SEGMENT_WORDS};
@@ -18,7 +19,7 @@ use super::super::hold::tests::{
     ANSWER, G1, answer, answer_on, leave_for_task, placed_ready, released, released_on, tell,
 };
 use super::super::{
-    Announcement, KeyEffect, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent,
+    Announcement, DockGeometry, KeyEffect, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent,
 };
 
 type Heard = async_channel::Receiver<ControlToBrain>;
@@ -406,6 +407,43 @@ fn a_reply_stays_off_the_peek_when_chat_showed_during_its_hold() {
         shell.apply_hold([Step::TurnBegan], now);
         assert!(shell.hold.covered, "from its start, before the next event");
     }
+}
+
+/// Why a hold's screen was left out stays under the answer to that hold for as long as the peek
+/// shows it, since an answer can start the moment the reason lands. A screen reader hears it once,
+/// though the answer began before the peek had said it. A newer hold takes it with the card.
+/// Mutations: let the line go with the hold; keep it for the next hold; never say it; say it twice.
+#[test]
+fn a_hold_s_screen_reason_stays_under_its_answer() {
+    const WHY: &str = "Screen not included: you turned screen sharing off";
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    let mut open = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 2560, 1440],
+        1.0,
+        Some(Visibility::Open),
+    )
+    .expect("the display fits the dock");
+    open.peek_opening = std::num::NonZeroU64::new(1);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    assert_eq!(at(&mut shell, now).said().len(), 1, "the opening's status");
+    shell.chat.runs_mut().hold_screen_turned_off();
+    answer(&mut shell, Phase::Answering);
+    let began = at(&mut shell, now);
+    assert_eq!(began.lines().map(|(_, second, _)| second), Some(WHY));
+    assert_eq!(began.said().join("/").matches(WHY).count(), 1, "said once");
+    text(&mut shell, "Yes, at six.");
+    let (now, wrote, _) = written(&mut shell, now);
+    assert_eq!(wrote.lines(), Some(("Yes, at six.", WHY, Some(false))));
+    assert!(
+        wrote.copy.as_ref().is_some_and(|copy| copy.notice),
+        "two lines"
+    );
+    assert!(!wrote.said().join("/").contains(WHY), "not again");
+    shell.apply_hold([Step::TurnBegan], now);
+    let next = at(&mut shell, now);
+    assert!(next.lines().is_some_and(|(_, second, _)| second != WHY));
 }
 
 /// A newer hold takes the card, and the older reply neither returns nor is said. Mutation: keep

@@ -119,11 +119,14 @@ pub(super) enum PeekVoice {
 
 impl Shell {
     /// Why the live hold's screen was left out, once its keys are up: said sooner, its open
-    /// microphone could take the words down as the person's own.
+    /// microphone could take the words down as the person's own. An answer that started first
+    /// still has it to say.
     pub(super) fn reason_to_say(&self) -> Option<(GestureId, Text)> {
-        let pending = self.hold.state.pending.as_ref()?;
-        let released = pending.released().map(|_| pending.token().gesture());
-        (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
+        let pending = self.hold.state.pending.as_ref();
+        let released = pending.and_then(|hold| hold.released().map(|_| hold.token().gesture()));
+        (self.chat.runs().hold_screen_reason())
+            .filter(|(hold, _)| released == Some(*hold))
+            .or_else(|| self.answer_reason())
     }
 
     pub(super) fn unsaved_to_say(&self, key: &copy::Key<'_>) -> Option<Text> {
