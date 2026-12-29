@@ -212,6 +212,8 @@ pub enum CaptureFailure {
     Cancelled,
     /// The capture worker or platform failed.
     Unavailable,
+    /// The system didn't permit the capture. Appended.
+    NotPermitted,
 }
 
 /// The input that admitted a run, present on its first state only.

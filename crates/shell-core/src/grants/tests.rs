@@ -1119,11 +1119,11 @@ fn an_off_row_keeps_whether_it_was_asked_for_or_lost() {
 /// The system can refuse a use while the row still reads on, as macOS does for a running app
 /// whose Screen Recording was switched off. From then no read that says on counts: the row keeps
 /// the refusal, a press opens System Settings instead of ending allowed, and the handoff stays
-/// open and never offers the system's prompt, until a use goes through. A read that says off is
-/// the system's own word, and the row takes it as any loss. Mutations: let a read that says on
-/// forget the refusal; end the press allowed at its check; let the ask's report replace the
-/// refusal; end the handoff on a read that says on; keep the refusal after a use; offer the
-/// prompt.
+/// open, until a use goes through. The prompt stays the launch's to spend: a refusal isn't the
+/// person's answer. A read that says off is the system's own word, and the row takes it as any
+/// loss. Mutations: let a read that says on forget the refusal; end the press allowed at its
+/// check; let the ask's report replace the refusal; end the handoff on a read that says on; keep
+/// the refusal after a use; take the prompt away.
 #[test]
 fn a_refused_use_outlasts_every_read_that_says_on_until_a_use_goes_through() {
     const ON_ASKABLE: Seen = Seen {
@@ -1138,7 +1138,7 @@ fn a_refused_use_outlasts_every_read_that_says_on_until_a_use_goes_through() {
     assert_eq!(grants.refused(Grant::Microphone), [], "no such row");
     assert_eq!(grants.refused(screen), []);
     let row = state(&grants, screen);
-    assert_eq!((row.witness, row.prompt), (Witness::Refused, false));
+    assert_eq!((row.witness, row.prompt), (Witness::Refused, true));
     assert!(row.revision > before, "the row redraws");
     let read = refresh_one(&mut grants, screen);
     assert_eq!(
@@ -1169,7 +1169,7 @@ fn a_refused_use_outlasts_every_read_that_says_on_until_a_use_goes_through() {
     };
     assert_eq!(poll(&mut grants), [], "on proves nothing yet");
     let row = state(&grants, screen);
-    assert_eq!((row.witness, row.prompt), (Witness::Refused, false));
+    assert_eq!((row.witness, row.prompt), (Witness::Refused, true));
     assert_eq!(row.open, Some((id, Open::Settings(Guide::List))));
 
     assert_eq!(grants.used(screen), []);
@@ -1188,4 +1188,114 @@ fn a_refused_use_outlasts_every_read_that_says_on_until_a_use_goes_through() {
     let read = refresh_one(&mut off, screen);
     assert_eq!(off.read(screen, read, Some(OFF), Page::Current), []);
     assert_eq!(state(&off, screen).witness, Witness::Lost);
+}
+
+/// A refusal means only that a read of on is wrong, so it never outlives a read that says off.
+/// Refused while the row reads off, or before its first read, which then says off, the row is
+/// plain off: macOS can still be asked, and once the person turns the switch on the handoff ends
+/// allowed and is said, once. Before a first read that says on, the refusal stands. Mutations:
+/// keep the refusal through a read that says off; take it on a row that reads off; call an unread
+/// row's refusal a loss; drop it at an unread row's first read of on.
+#[test]
+fn a_refusal_never_outlives_a_read_that_says_off() {
+    let screen = Grant::Screen;
+    for unread in [false, true] {
+        let mut grants = if unread {
+            Grants::new(&[screen])
+        } else {
+            read_as(screen, OFF_ASKABLE)
+        };
+        assert_eq!(grants.refused(screen), []);
+        let kept = if unread {
+            Witness::Refused
+        } else {
+            Witness::None
+        };
+        assert_eq!(state(&grants, screen).witness, kept, "unread: {unread}");
+        let read = refresh_one(&mut grants, screen);
+        assert_eq!(
+            grants.read(screen, read, Some(OFF_ASKABLE), Page::Current),
+            []
+        );
+        let row = state(&grants, screen);
+        assert_eq!(
+            (row.witness, row.prompt),
+            (Witness::None, true),
+            "unread: {unread}"
+        );
+
+        let id = launch(
+            &mut grants,
+            screen,
+            How::Settings,
+            OFF_ASKABLE,
+            How::Settings,
+        );
+        assert_eq!(
+            grants.asked(id, Ok(Route::Settings(Guide::List))),
+            [
+                Effect::Follow(id),
+                Effect::Helper(Some((id, screen, Guide::List)))
+            ]
+        );
+        let [Effect::Read(Grant::Screen, due)] = grants.due(id)[..] else {
+            panic!("one read");
+        };
+        assert_eq!(
+            grants.read(screen, due, Some(ON), Page::Current),
+            [
+                Effect::Helper(None),
+                Effect::Release(id, End::Allowed),
+                Effect::Say(screen)
+            ],
+            "unread: {unread}"
+        );
+        let read = refresh_one(&mut grants, screen);
+        assert_eq!(grants.read(screen, read, Some(ON), Page::Current), []);
+        let row = state(&grants, screen);
+        assert_eq!((row.witness, row.open), (Witness::None, None));
+    }
+
+    let mut first_on = Grants::new(&[screen]);
+    assert_eq!(first_on.refused(screen), []);
+    let read = refresh_one(&mut first_on, screen);
+    assert_eq!(first_on.read(screen, read, Some(ON), Page::Current), []);
+    assert_eq!(state(&first_on, screen).witness, Witness::Refused);
+}
+
+/// A use refused while System Settings is open on a row that reads off tells nothing new: what
+/// the row saw, its prompt and its handoff stay, and the switch turned on ends it allowed.
+/// Mutation: take the refusal on a row that reads off.
+#[test]
+fn a_refusal_during_a_handoff_from_off_changes_nothing() {
+    let screen = Grant::Screen;
+    let mut grants = read_as(screen, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        screen,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    grants.asked(id, Ok(Route::Settings(Guide::List)));
+    let handoff = state(&grants, screen);
+    assert_eq!((handoff.witness, handoff.prompt), (Witness::Asked, true));
+    assert_eq!(grants.refused(screen), []);
+    assert_eq!(state(&grants, screen), handoff);
+    let poll = |grants: &mut Grants, seen| {
+        let [Effect::Read(Grant::Screen, due)] = grants.due(id)[..] else {
+            panic!("one read");
+        };
+        grants.read(screen, due, Some(seen), Page::Current)
+    };
+    assert_eq!(poll(&mut grants, OFF_ASKABLE), []);
+    assert_eq!(state(&grants, screen), handoff);
+    assert_eq!(
+        poll(&mut grants, ON),
+        [
+            Effect::Helper(None),
+            Effect::Release(id, End::Allowed),
+            Effect::Say(screen)
+        ]
+    );
 }

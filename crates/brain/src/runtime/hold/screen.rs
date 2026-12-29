@@ -342,6 +342,8 @@ impl super::Holds {
             Outcome::Closed(_) | Outcome::Unsupported => event.generation.is_none(),
             Outcome::Retired => true,
         };
+        let refused = Closed::Refused(Refusal::NotPermitted);
+        let refused = matches!(&event.outcome, Outcome::Closed(closed) if *closed == refused);
         let accepted = self.screen_event(event);
         let terminal = self
             .publication
@@ -365,6 +367,11 @@ impl super::Holds {
                 (PublicationEnd::Raw, ScreenAcceptance::Held)
                 | (PublicationEnd::Seal, ScreenAcceptance::Sealed) => ControlToShell::CaptureDone {
                     capture_for: key.capture_for(),
+                },
+                // The system's refusal is the capture's own end, told whether or not a run follows.
+                (_, ScreenAcceptance::Closed) if refused => ControlToShell::CaptureFailed {
+                    capture_for: key.capture_for(),
+                    reason: CaptureFailure::NotPermitted,
                 },
                 _ => publication.failure(),
             });

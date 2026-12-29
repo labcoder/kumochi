@@ -762,6 +762,7 @@ fn capture_results_round_trip_fit_the_cap_and_stay_redacted() {
             CaptureFailure::ExclusionUnavailable,
             CaptureFailure::Cancelled,
             CaptureFailure::Unavailable,
+            CaptureFailure::NotPermitted,
         ] {
             let failed = ControlToShell::CaptureFailed {
                 capture_for,
@@ -771,6 +772,9 @@ fn capture_results_round_trip_fit_the_cap_and_stay_redacted() {
             redacted(&failed, Direction::ToShell, "CaptureFailed", 8);
         }
     }
+    // Appended: the three older reasons keep their bytes.
+    let appended = postcard::to_allocvec(&CaptureFailure::NotPermitted).unwrap();
+    assert_eq!(appended, [3]);
 }
 
 #[test]

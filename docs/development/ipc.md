@@ -1884,7 +1884,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
 | Brain to shell | `ScreenOfferAnswered` | the requested `ScreenHolds`, distinct from the initial state and unsolicited changes |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
-| Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
+| Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled`, `Unavailable` or, appended, `NotPermitted` when the system refused the capture |
 
 These controls are staged: the brain ignores hold controls and logs only their operation
 names until B2a supplies admission and capture tickets; the shell releases a matching
@@ -1918,7 +1918,8 @@ later turns wait for the read and the capture. The held frame answers the lease 
 `CaptureDone { Turn(turn) }`. Its own lease lapsing before the frame, a `CancelPictured`
 covering it, showing the screen turned off, or its recipient losing pictures (or Claude Code's
 generation moving, for a Claude Code recipient) closes the capture: its frame is retired and its
-turn refused once, with `CaptureFailed` only if no frame answered the lease. A lost connection
+turn refused once, with `CaptureFailed` only if no frame answered the lease: `NotPermitted`
+when the system refused the capture, `Cancelled` otherwise. A lost connection
 retires it and owes nothing. A capture the worker refuses because the display changed or is
 mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
 error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the

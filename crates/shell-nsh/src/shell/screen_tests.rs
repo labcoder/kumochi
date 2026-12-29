@@ -5883,35 +5883,38 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
 /// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
 /// turn's words back too.
 /// A pictured turn the brain turned down for a reason says that reason beside its words, not that the
-/// screen couldn't be included. Mutation: tell the box the screen's notice whatever the reason.
+/// screen couldn't be included: so too when the reason is that macOS didn't allow the screenshot,
+/// and the words are back in the field. Mutation: tell the box the screen's notice whatever the
+/// reason.
 #[test]
 fn a_pictured_turn_refused_for_a_reason_says_the_reason_alone() {
     use chat::boxed::BoxTold;
     use chat::compose::{Said, Told};
     use kumochi_protocol::message::ErrorKey;
 
-    let now = Instant::now();
-    let mut typed = typed_ready(now);
-    typed.send_pictured(WORDS, now);
-    let lease = typed.covered(now);
-    watch_started(&mut typed.shell, lease, now);
-    drop(typed.told_box(now));
-    typed.shell.apply(LinkEvent::TurnRefused {
-        generation: 1,
-        turn: 1,
-        thread: Some(ThreadId(1)),
-        reason: Some(ErrorKey::ScreenUnavailable.into()),
-    });
-    let told = typed.told_box(now);
-    let [Told::Box(BoxTold::Write(write))] = &told[..] else {
-        panic!("the words alone: {told:?}");
-    };
-    typed.apply(write, now);
-    drop(typed.told_box(now));
-    assert_eq!(
-        typed.shell.box_says_for_tests().0,
-        Some(Said::Error(ErrorKey::ScreenUnavailable))
-    );
+    for key in [ErrorKey::ScreenUnavailable, ErrorKey::ScreenNotPermitted] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        drop(typed.told_box(now));
+        typed.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: Some(key.into()),
+        });
+        let told = typed.told_box(now);
+        let [Told::Box(BoxTold::Write(write))] = &told[..] else {
+            panic!("{key:?}: the words alone: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), WORDS, "{key:?}");
+        typed.apply(write, now);
+        drop(typed.told_box(now));
+        let said = typed.shell.box_says_for_tests().0;
+        assert_eq!(said, Some(Said::Error(key)));
+    }
 }
 
 #[test]
@@ -5976,6 +5979,7 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
         (false, Refills::Taken, None),
         (true, Refills::Taken, None),
         (true, Refills::Taken, Some(ErrorKey::ScreenDisplayChanged)),
+        (true, Refills::Taken, Some(ErrorKey::ScreenNotPermitted)),
         (true, Refills::TypedSince, None),
         (true, Refills::Elsewhere, None),
     ] {
@@ -7413,13 +7417,15 @@ fn a_live_hold_s_reason_is_announced_once() {
     );
 }
 
-/// macOS can refuse a screenshot while Screen Recording still reads on. A hold's or a typed
-/// message's refusal for want of the permission marks the row, whatever it reads, and the box's
-/// button says so and still offers the screen; the next screenshot taken clears both. No other
-/// refusal marks it. Mutations: mark the row for any refusal; never mark it from a typed send;
+/// macOS can refuse a screenshot while Screen Recording still reads on. A capture that ends not
+/// permitted on the open connection, a hold's or a typed message's, marks a row that doesn't read
+/// off, and the box's button says so and still offers the screen; a capture that finishes there
+/// clears both. Nothing else does either: not another failure, not another connection's word, and
+/// not the hold's or the message's own line about it. Mutations: mark the row for any failure;
+/// mark or clear it from another connection; mark it from the hold's notice or the turn's reason;
 /// keep the mark after a screenshot; switch the button off.
 #[test]
-fn a_screenshot_the_system_refused_marks_screen_recording_until_one_is_taken() {
+fn a_capture_the_system_refused_marks_screen_recording_until_one_is_taken() {
     use kumochi_protocol::message::ErrorKey;
     use kumochi_shell_core::grants::{Grant, Grants, Witness};
 
@@ -7427,28 +7433,44 @@ fn a_screenshot_the_system_refused_marks_screen_recording_until_one_is_taken() {
     let mut typed = typed_ready(now);
     let _ = typed.field(now);
     typed.shell.grants = Grants::new(&[Grant::Screen]);
-    let held = |class| LinkEvent::HoldScreen {
-        generation: 1,
-        gesture: G1,
-        outcome: HeldScreen::NotIncluded(class),
+    let failed = |generation, capture_for, reason| LinkEvent::CaptureFailed {
+        generation,
+        capture_for,
+        reason,
     };
-    let refused = |key: ErrorKey| LinkEvent::TurnRefused {
-        generation: 1,
-        turn: 1,
-        thread: Some(ThreadId(1)),
-        reason: Some(key.into()),
-    };
-    let taken = |capture_for| LinkEvent::CaptureDone {
-        generation: 1,
+    let taken = |generation, capture_for| LinkEvent::CaptureDone {
+        generation,
         capture_for,
     };
+    let (hold, turn) = (CaptureFor::Gesture(G1), CaptureFor::Turn(1));
+    let (refused, other) = (CaptureFailure::NotPermitted, CaptureFailure::Unavailable);
     for (step, event, marked) in [
-        (1, held(ScreenClass::NotReady), false),
-        (2, held(ScreenClass::NotPermitted), true),
-        (3, taken(CaptureFor::Gesture(G1)), false),
-        (4, refused(ErrorKey::ScreenMirrored), false),
-        (5, refused(ErrorKey::ScreenNotPermitted), true),
-        (6, taken(CaptureFor::Turn(1)), false),
+        (1, failed(1, hold, other), false),
+        (2, failed(2, hold, refused), false),
+        (3, failed(1, hold, refused), true),
+        (4, taken(2, hold), true),
+        (5, taken(1, hold), false),
+        (6, failed(1, turn, refused), true),
+        (7, taken(1, turn), false),
+        (
+            8,
+            LinkEvent::HoldScreen {
+                generation: 1,
+                gesture: G1,
+                outcome: HeldScreen::NotIncluded(ScreenClass::NotPermitted),
+            },
+            false,
+        ),
+        (
+            9,
+            LinkEvent::TurnRefused {
+                generation: 1,
+                turn: 1,
+                thread: Some(ThreadId(1)),
+                reason: Some(ErrorKey::ScreenNotPermitted.into()),
+            },
+            false,
+        ),
     ] {
         typed.shell.apply(event);
         let witness = typed.shell.grants.row(Grant::Screen).map(|row| row.witness);

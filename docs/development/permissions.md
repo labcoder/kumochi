@@ -84,11 +84,14 @@ The rules, each held by a test in `grants/tests.rs`:
   was refused changes neither. Nothing is saved: after a relaunch an off row is plain off.
 - **On can be out of date.** A system can refuse a use while its read still says on (macOS does
   for Screen Recording, below). The feature that was refused tells the machine (`refused`), and
-  the row keeps `Refused` whatever it reads: no read that says on forgets it or ends an attempt
-  `Allowed`, an ask doesn't replace it, and the row offers no prompt, since the system refuses
-  only once the person has answered. A press then opens System Settings like any other. Only a
-  use that went through (`used`) forgets it; a read that says off is the system's own word and
-  makes it a loss. Nothing is saved, so a relaunch forgets it too.
+  `Refused` means only that: the read says on, and that's wrong. While it stands no read that
+  says on forgets it or ends an attempt `Allowed`, and an ask doesn't replace it; a press opens
+  System Settings like any other. A use that went through (`used`) forgets it. It never outlives
+  a read that says off: after on that is a loss, as ever, and on a row refused before its first
+  read it is plain off, with no loss invented. A refusal on a row that already reads off tells
+  nothing new and changes nothing, so `Asked`, `Lost`, the prompt and an open handoff stay as
+  they were. A refusal never counts against the prompt: the system refuses an app it never asked
+  about too. Nothing is saved, so a relaunch forgets it.
 - **A link that didn't open is remembered.** When an ask is refused `Unopened`, nothing opened
   System Settings, so the row keeps `unopened` and draws its path in words, with Open Settings
   to try the link again and, while macOS can still ask, Ask macOS instead. A press there starts
@@ -229,21 +232,22 @@ quit, the next hold's screenshot went. Others report the same out-of-date read i
 process ([electron#36722](https://github.com/electron/electron/issues/36722)). So the read is
 kept as a hint, and a refused capture is the truth:
 
-- A hold whose capture ends `NotPermitted`, or a typed message refused with the
-  `ScreenNotPermitted` error key, tells the machine the grant was `refused`. Only those two do,
-  and both come from the worker's own check at a capture a person asked for (its read, or
-  ScreenCaptureKit's `SCStreamErrorUserDeclined`). Nothing captures to find out and nothing asks
-  macOS.
-- While that stands the row doesn't say Allowed. It says macOS didn't allow the last screenshot,
-  to turn Screen Recording on in System Settings, and to quit and reopen Kumochi if it's already
-  on, with **Open Settings**. The 28 and 29 December runs differ on whether a reopen is needed,
-  so the line covers both.
-- Holds and typed messages keep trying: Privacy still says a hold could send a screenshot, and
-  the box's screen button stays pressable, with the refusal in its name. If it were off, someone
-  who only types could switch Screen Recording back on and Kumochi wouldn't find out before a
-  restart.
-- A capture that finishes (`CaptureDone`, a hold's or a typed message's) tells the machine the
-  grant was `used`, and the row and the button are as before.
+- The capture's own end is the only word on it. `CaptureFailed` with the reason `NotPermitted`,
+  for a hold or a typed message on the open connection, tells the machine the grant was
+  `refused`; `CaptureDone` there tells it the grant was `used`. The brain sends the first when
+  the worker's own check refuses a capture a person asked for (its read, or ScreenCaptureKit's
+  `SCStreamErrorUserDeclined`), whether or not the hold caught any words, so a silent hold counts
+  too. The hold's line on the peek and the typed message's failure line say the same thing to the
+  person and tell the machine nothing. Nothing captures to find out and nothing asks macOS.
+- While macOS still says on, the row doesn't say Allowed. It says macOS didn't allow the last
+  screenshot, to turn Screen Recording on in System Settings, and to quit and reopen Kumochi if
+  it's already on, with **Open Settings**. The 28 and 29 December runs differ on whether a reopen
+  is needed, so the line covers both. A read that says off shows the ordinary off row, with
+  whatever it offered before.
+- Holds and typed messages can still try: Privacy still says a hold could send a screenshot, and
+  where the box's screen button offers to include the screen it stays pressable, with the
+  refusal in its name. If it were off, someone who only types could switch Screen Recording back
+  on and Kumochi wouldn't find out before a restart.
 
 ### Other apps
 

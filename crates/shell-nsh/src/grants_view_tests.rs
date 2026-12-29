@@ -113,13 +113,6 @@ fn each_row_state_draws_its_line_and_buttons() {
         prompt: false,
         ..opened
     };
-    let refused = {
-        let mut grants = Grants::new(&[Grant::Keys]);
-        let effects = grants.refresh(SETTINGS);
-        read(&mut grants, &effects, Some(seen(Access::On, Offer::Prompt)));
-        assert_eq!(grants.refused(Grant::Keys), []);
-        row(&grants)
-    };
     for (state, reopen, drawn) in [
         (unread, false, draws(None, false, false, &[])),
         (
@@ -192,16 +185,6 @@ fn each_row_state_draws_its_line_and_buttons() {
             draws(Some(Text::GrantAllowed), false, false, &[]),
         ),
         (on, true, draws(Some(Text::GrantReopen), false, false, &[])),
-        (
-            refused,
-            false,
-            draws(
-                Some(Text::GrantScreenRefused),
-                true,
-                false,
-                &[(Button::OpenSettings, false)],
-            ),
-        ),
     ] {
         assert_eq!(
             face(&GrantRow {
@@ -213,6 +196,23 @@ fn each_row_state_draws_its_line_and_buttons() {
             "{state:?} reopen {reopen}"
         );
     }
+
+    let screen = Grant::Screen;
+    let mut grants = Grants::new(&[screen]);
+    let [Effect::Read(_, id)] = grants.refresh(SETTINGS)[..] else {
+        panic!("one read");
+    };
+    let on = Some(seen(Access::On, Offer::Prompt));
+    assert_eq!(grants.read(screen, id, on, Page::Current), []);
+    assert_eq!(grants.refused(screen), []);
+    let refused = GrantRow {
+        grant: screen,
+        state: grants.row(screen).expect("the screen's row"),
+        reopen: false,
+    };
+    let buttons = [(Button::OpenSettings, false)];
+    let sentence = Some(Text::GrantScreenRefused);
+    assert_eq!(face(&refused), draws(sentence, true, false, &buttons));
 }
 
 /// What the machine saw of a row that reads off decides its line, and every such line comes with

@@ -5,9 +5,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kumochi_protocol::message::CaptureFailure;
 use kumochi_shell_core::grants::{
     Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page, Witness,
 };
+use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::role::{Capability, Reason, Report};
@@ -307,16 +309,21 @@ impl Shell {
             .is_some_and(|row| !row.failed && row.seen.access == Access::Off)
     }
 
-    /// The system refused a hold's or a typed message's screenshot. Screen Recording's read can
-    /// go on saying on after that, so its row and the box's button say so until one is taken.
-    pub(super) fn screenshot_refused(&mut self) {
-        let effects = self.grants.refused(Grant::Screen);
-        self.grant_effects(effects);
-    }
-
-    /// A screenshot was taken, which only happens while the system permits them.
-    pub(super) fn screenshot_taken(&mut self) {
-        let effects = self.grants.used(Grant::Screen);
+    /// What a capture's end on the open connection says of Screen Recording, whose read can go
+    /// on saying on after the switch went off: the system's refusal marks its row, and a capture
+    /// that finished clears the mark. Nothing else does either, so the two can't cross.
+    pub(super) fn capture_heard(&mut self, event: &LinkEvent) {
+        if event.stale(self.session.as_ref().map(Session::generation)) {
+            return;
+        }
+        let effects = match event {
+            LinkEvent::CaptureFailed {
+                reason: CaptureFailure::NotPermitted,
+                ..
+            } => self.grants.refused(Grant::Screen),
+            LinkEvent::CaptureDone { .. } => self.grants.used(Grant::Screen),
+            _ => return,
+        };
         self.grant_effects(effects);
     }
 

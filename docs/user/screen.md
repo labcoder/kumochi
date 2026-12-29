@@ -63,9 +63,11 @@ Kumochi was open and screenshots still aren't included, quit and reopen Kumochi.
 [Input Monitoring](shortcut.md#on-a-mac), which the talk shortcut already uses.
 
 If you turn Screen Recording off while Kumochi is open, macOS can go on telling Kumochi it's
-allowed. Kumochi finds out when macOS refuses a screenshot. From then the row says macOS didn't
-allow the last screenshot and offers **Open Settings**, and the screen button in Chat says so too.
-Holds and the button keep working, and both go back to normal after the next screenshot that goes.
+allowed. Kumochi finds out when macOS refuses a screenshot. From then on, while macOS still says
+it's allowed, the row says macOS didn't allow the last screenshot and offers **Open Settings**,
+and the screen button in Chat says so too. You can still try again, and both go back to normal
+after the next screenshot that goes. Once macOS says it's off, the row is the ordinary one for a
+permission that's off.
 
 Three things are left out: Kumochi's own dock and panels; windows of apps that ask Windows to
 keep them out of screenshots, which show blank; and some videos, which show black. On a Mac,

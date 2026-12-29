@@ -1597,7 +1597,12 @@ impl Coordinator {
                 thread,
                 reason,
             } => {
-                let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
+                use kumochi_protocol::message::{CaptureFailure, ErrorKey};
+                // The system's refusal is the capture's own end; any other turn was cancelled.
+                let owed = Some(match reason {
+                    Some(ErrorKey::ScreenNotPermitted) => CaptureFailure::NotPermitted,
+                    _ => CaptureFailure::Cancelled,
+                });
                 self.screen_turn(turn, thread, owed, reason, &mut effects);
             }
             Input::TypedRefused {

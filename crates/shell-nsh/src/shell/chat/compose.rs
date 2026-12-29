@@ -760,9 +760,6 @@ impl Shell {
                 thread,
                 ref reason,
             } if self.holds_pair(generation) => {
-                if reason.as_ref().map(UserError::key) == Some(ErrorKey::ScreenNotPermitted) {
-                    self.screenshot_refused();
-                }
                 let mut m = self.chat.0.borrow_mut();
                 let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only
@@ -872,7 +869,7 @@ impl Shell {
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing, self.pick_blocked(&m, now)));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
-        let screen = slot.and_then(|_| self.screen_drawn(&m, offered));
+        let screen = slot.and_then(|_| self.screen_shown(&m, offered));
         let drafts = &m.compose.boxes;
         let (slot, held, held_for, held_pictured, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),

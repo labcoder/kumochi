@@ -43,8 +43,9 @@ pub enum Witness {
     Asked,
     /// The row read granted, and then off.
     Lost,
-    /// The system refused a use of the grant. A read can go on saying on after that, so no read
-    /// that says on counts until a use goes through.
+    /// The system refused a use of the grant, and no read said off: a read that says on is
+    /// wrong, or is still to come. No read that says on counts until a use goes through, and a
+    /// read that says off takes its place.
     Refused,
 }
 
@@ -257,12 +258,16 @@ struct Row {
 }
 
 impl Row {
-    /// Takes `seen` as the row's truth. Off after granted is a loss; granted forgets what was seen.
+    /// Takes `seen` as the row's truth. Off after granted is a loss; granted forgets what was seen,
+    /// but for a refusal, which says that very read is wrong. Off explains a refusal, so a row
+    /// refused before its first read is plain off.
     fn accept(&mut self, seen: Seen) {
+        let refused = self.witness == Witness::Refused;
         self.witness = match (self.seen.access.granted(), seen.access.granted()) {
-            (_, true) if self.witness == Witness::Refused => Witness::Refused,
+            (_, true) if refused => Witness::Refused,
             (_, true) => Witness::None,
             (true, false) => Witness::Lost,
+            (false, false) if refused => Witness::None,
             (false, false) => self.witness,
         };
         self.unopened &= !seen.access.granted();
@@ -565,17 +570,20 @@ impl Grants {
         })
     }
 
-    /// The system refused a use of `grant`, whatever its row reads: the row keeps that until
-    /// [`Grants::used`].
+    /// The system refused a use of `grant`. A row that reads off already says why, and keeps
+    /// what it saw; any other row keeps the refusal until [`Grants::used`] or a read that says
+    /// off.
     pub fn refused(&mut self, grant: Grant) -> Vec<Effect> {
         self.changing(|grants, _| {
-            if let Some(index) = grants.index(grant) {
+            if let Some(index) = grants.index(grant)
+                && grants.rows[index].seen.access != Access::Off
+            {
                 grants.rows[index].witness = Witness::Refused;
             }
         })
     }
 
-    /// A use of `grant` went through, which is the one thing that ends a refusal.
+    /// A use of `grant` went through, which no read that says on can stand in for.
     pub fn used(&mut self, grant: Grant) -> Vec<Effect> {
         self.changing(|grants, _| {
             if let Some(index) = grants.index(grant)
@@ -724,10 +732,10 @@ impl Grants {
     }
 }
 
-/// Whether the system can still ask: the last read offers its prompt, none went out this launch,
-/// and the system hasn't already refused a use, which it does only once the person has answered.
+/// Whether the system can still ask: the last read offers its prompt and none went out this launch.
+/// A refused use doesn't count against it: the system refuses an app it never asked about too.
 fn prompts(row: &Row) -> bool {
-    row.seen.offer == Offer::Prompt && !row.spent && row.witness != Witness::Refused
+    row.seen.offer == Offer::Prompt && !row.spent
 }
 
 pub mod follow;

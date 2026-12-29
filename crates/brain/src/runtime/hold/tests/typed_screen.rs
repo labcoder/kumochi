@@ -1082,7 +1082,8 @@ async fn a_typed_capture_the_worker_refuses_is_refused_once() {
 
 /// A capture the worker refuses because its display changed or is mirrored, or because the system
 /// didn't permit it, tells the shell which, before its frame or after it, with the lease still
-/// answered once; any other refusal names nothing. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
+/// answered once; any other refusal names nothing. The lease's own answer says the system didn't
+/// permit the capture, and that any other was cancelled. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
 #[tokio::test]
 async fn a_typed_capture_refused_for_its_display_says_which() {
     use crate::coordinator::Effect;
@@ -1131,9 +1132,13 @@ async fn a_typed_capture_refused_for_its_display_says_which() {
             reason: key.map(Into::into),
         })];
         if !held {
+            let reason = match refusal {
+                Refusal::NotPermitted => CaptureFailure::NotPermitted,
+                _ => CaptureFailure::Cancelled,
+            };
             told.push(Effect::Control(ControlToShell::CaptureFailed {
                 capture_for: CaptureFor::Turn(turn),
-                reason: CaptureFailure::Cancelled,
+                reason,
             }));
         }
         assert_eq!(desk.brain.handle(refused), Some(told), "turn {turn}");
