@@ -7,15 +7,11 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{
-    ControlToBrain, GestureId, MAX_VISIBLE_SCENES, RunId, SceneId, ThreadId,
-};
+use kumochi_protocol::message::{ControlToBrain, RunId};
 
 use crate::link::output::ActiveRun;
-use crate::presence::drag::Generation;
 use crate::presenter::{Broken, Effect, Presenter};
 use crate::runs::Runs;
-use crate::settings::Field;
 
 mod lease;
 
@@ -379,153 +375,6 @@ fn release_cleared(runs: &mut Runs, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects
 }
 
-/// One exact run's stop at the presenter, for a press or a hold that names that run.
-pub struct OwnedStop {
-    /// A drawing is on screen or still moving, so its `StopScenes` tells the brain and the
-    /// run's own `Stop` stays unsent.
-    pub scenes: bool,
-    pub effects: Result<Vec<Effect>, Broken>,
-}
-
-/// Stops `run`'s owned scenes. With no drawing on screen or moving, the scene stop stays
-/// local and the caller tells the brain the run's `Stop` instead.
-pub fn stop_owned(presenter: &mut Presenter, run: RunId, now: Instant) -> OwnedStop {
-    let scenes = presenter.holds_scenes() || presenter.live_work(now);
-    let effects = presenter.stop_owned(run, now).map(|mut effects| {
-        if !scenes {
-            effects.retain(|effect| {
-                !matches!(effect, Effect::Control(ControlToBrain::StopScenes { .. }))
-            });
-        }
-        effects
-    });
-    OwnedStop { scenes, effects }
-}
-
-/// A panel edit a press may cancel, with the edit's epoch, so a replacement edit is a different
-/// owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edit {
-    Name(u64, Field),
-    Rename(u64, ThreadId),
-}
-
-/// A running answer's marks, seen when the press was published.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MarkedAnswer {
-    pub run: RunId,
-    pub scene: SceneId,
-    /// The presenter's other stoppable work, read only when this press would stop the answer.
-    pub other_work: Option<RunId>,
-}
-
-impl MarkedAnswer {
-    /// The marks of `run` in `scene`. `other_work` is read only when `action` stops that same
-    /// run with no hold taking the press.
-    pub fn new(
-        (run, scene): (RunId, SceneId),
-        action: Escape,
-        stoppable: Option<RunId>,
-        hold: Option<GestureId>,
-        other_work: impl FnOnce() -> Option<RunId>,
-    ) -> Self {
-        Self {
-            run,
-            scene,
-            other_work: (matches!(action, Escape::Stop | Escape::CancelPull)
-                && stoppable == Some(run)
-                && hold.is_none())
-            .then(other_work)
-            .flatten(),
-        }
-    }
-}
-
-/// The owners the aggregate plain Esc route may affect, excluding paint and phase progress. A
-/// panel's window is an opaque comparable `W`, and a hold's screen watch an opaque `M`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlainEscape<W, M> {
-    pub pair: Option<u64>,
-    pub target: (Option<ThreadId>, u64),
-    pub frontier: (u32, RunId),
-    pub moving: (Option<RunId>, Option<RunId>),
-    pub action: Escape,
-    pub scenes: [[Option<SceneId>; MAX_VISIBLE_SCENES]; 2],
-    pub hold: Option<GestureId>,
-    pub watch: Option<M>,
-    pub marks: Option<MarkedAnswer>,
-    pub selection: Option<GestureId>,
-    pub pull: Option<Generation>,
-    pub panel: Option<(Panel, W, u64)>,
-    pub edit: Option<Edit>,
-}
-
-/// How a published press still matches the live owners.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlainMatch {
-    Unchanged,
-    /// Only the marks of this running answer went, as Esc's first effect does; the press still
-    /// stops that answer.
-    MarkGone(RunId),
-}
-
-impl<W: Copy + Eq, M: Copy + Eq> PlainEscape<W, M> {
-    /// The scope with its panel's live edit: a dismiss that finds an edit cancels that edit.
-    #[must_use]
-    pub fn with_edit(self, edit: Option<Edit>) -> Self {
-        Self {
-            action: if edit.is_some() {
-                Escape::CancelEdit
-            } else {
-                self.action
-            },
-            edit,
-            ..self
-        }
-    }
-
-    /// False when an onboarding dismiss or edit cancel names a name edit onboarding no longer
-    /// has. `live` is read only for that case.
-    pub fn onboarding_current(&self, live: impl FnOnce() -> Option<Field>) -> bool {
-        let field = match self.edit {
-            Some(Edit::Name(_, field)) => Some(field),
-            _ => None,
-        };
-        !(matches!(self.action, Escape::Dismiss | Escape::CancelEdit)
-            && matches!(self.panel, Some((Panel::Onboarding, ..)))
-            && field != live())
-    }
-
-    /// Whether this press, published before it waited, may act on `live`.
-    pub fn matches(&self, live: &Self) -> Option<PlainMatch> {
-        if self == live {
-            return Some(PlainMatch::Unchanged);
-        }
-        let MarkedAnswer {
-            run,
-            scene,
-            other_work,
-        } = self.marks?;
-        if !matches!(self.action, Escape::Stop | Escape::CancelPull)
-            || self.hold.is_some()
-            || self.moving.0 != Some(run)
-            || !self.scenes[1].contains(&Some(scene))
-        {
-            return None;
-        }
-        let [legacy, presented] = self.scenes;
-        let mut remaining = presented.into_iter().filter(|&id| id != Some(scene));
-        let scenes = [legacy, std::array::from_fn(|_| remaining.next().flatten())];
-        (Self {
-            marks: None,
-            scenes,
-            moving: (Some(run), other_work),
-            ..*self
-        } == *live)
-            .then_some(PlainMatch::MarkGone(run))
-    }
-}
-
 /// One local press: its speech target and the running answer whose marks it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
@@ -533,17 +382,6 @@ pub struct Press {
     /// The marked run the same press stops: Esc's stop target, and the speech's own live run
     /// when the press targets speech.
     pub answer: Option<RunId>,
-}
-
-/// What a press does before its local decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lead {
-    /// A hold's question is being taken: the press cancels the hold and nothing else.
-    CancelHold,
-    /// The selection ends first; the press goes on only to stop the answer whose marks it took.
-    EndSelection { goes_on: bool },
-    /// Nothing comes first.
-    Decide,
 }
 
 /// The stop that follows a cancelled pull, once that cancel has applied.
@@ -563,19 +401,6 @@ impl Press {
                 && speech.is_none_or(|press| press.run == *run && !runs.state_ended(*run))
         });
         Self { speech, answer }
-    }
-
-    /// Read after the marks went: a hold being taken comes first, then a selection.
-    pub fn lead(self, hold: Option<GestureId>, selection: Option<GestureId>) -> Lead {
-        if hold.is_some() {
-            Lead::CancelHold
-        } else if selection.is_some() {
-            Lead::EndSelection {
-                goes_on: self.answer.is_some(),
-            }
-        } else {
-            Lead::Decide
-        }
     }
 
     /// Only an answer whose marks this press took is stopped after a pull's cancel.
@@ -695,15 +520,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use kumochi_protocol::message::{
-        ControlToBrain, DataToShell, GestureId, MAX_VISIBLE_SCENES, Phase, RunId, SceneId, Step,
-        ThreadId,
+        ControlToBrain, DataToShell, Phase, RunId, SceneId, Step, ThreadId,
     };
 
     use super::{
-        Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
-        MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
-        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, app_switched, clear, decide,
-        local_decision, moving_run, run_stop, stop_drawing, stop_moving,
+        Activity, AfterClear, AfterPull, Escape, EscapeHold, Interrupt, MovingStop, Panel, Press,
+        RunStop, SpeechEscapeOwner, SpeechPress, SpeechRoute, SpeechStop, TalkEscape,
+        TalkEscapeRefused, app_switched, clear, decide, local_decision, moving_run, run_stop,
+        stop_drawing, stop_moving,
     };
     use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
@@ -712,7 +536,6 @@ mod tests {
         only_job, presenter, rect, scene_ids, snapshot,
     };
     use crate::runs::Runs;
-    use crate::settings::Field;
 
     const ANSWER: RunId = RunId(5);
     const MARKED: SceneId = SceneId(7);
@@ -995,223 +818,6 @@ mod tests {
             SpeechStop::Speaker,
             "terminal audio"
         );
-    }
-    const OTHER: SceneId = SceneId(8);
-
-    fn presented(scenes: &[SceneId]) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
-        std::array::from_fn(|index| scenes.get(index).copied())
-    }
-
-    /// A Stop press over a running answer, published while its marks were up in the Open panel.
-    fn published() -> PlainEscape<u8, u8> {
-        PlainEscape {
-            pair: Some(1),
-            target: (Some(ThreadId(1)), 3),
-            frontier: (2, ANSWER),
-            moving: (Some(ANSWER), Some(ANSWER)),
-            action: Escape::Stop,
-            scenes: [presented(&[]), presented(&[MARKED, OTHER])],
-            hold: None,
-            watch: None,
-            marks: Some(MarkedAnswer {
-                run: ANSWER,
-                scene: MARKED,
-                other_work: Some(RunId(4)),
-            }),
-            selection: None,
-            pull: None,
-            panel: Some((Panel::Open, 1, 0)),
-            edit: None,
-        }
-    }
-
-    /// The same owners once the press's first effect took the answer's marks.
-    fn marks_gone(press: &PlainEscape<u8, u8>) -> PlainEscape<u8, u8> {
-        PlainEscape {
-            marks: None,
-            scenes: [presented(&[]), presented(&[OTHER])],
-            moving: (Some(ANSWER), Some(RunId(4))),
-            ..*press
-        }
-    }
-
-    #[test]
-    fn a_published_press_acts_only_on_the_owners_it_saw() {
-        let press = published();
-        assert_eq!(press.matches(&press), Some(PlainMatch::Unchanged));
-        for (owner, live) in [
-            (
-                "an unnamed successor turn",
-                PlainEscape {
-                    frontier: (3, ANSWER),
-                    ..press
-                },
-            ),
-            (
-                "a replacement pair",
-                PlainEscape {
-                    pair: Some(2),
-                    ..press
-                },
-            ),
-            (
-                "a reopened panel",
-                PlainEscape {
-                    panel: Some((Panel::Open, 1, 1)),
-                    ..press
-                },
-            ),
-            (
-                "another window",
-                PlainEscape {
-                    panel: Some((Panel::Open, 2, 0)),
-                    ..press
-                },
-            ),
-            (
-                "a new hold",
-                PlainEscape {
-                    hold: Some(GestureId(9)),
-                    ..press
-                },
-            ),
-            (
-                "a new selection",
-                PlainEscape {
-                    selection: Some(GestureId(9)),
-                    ..press
-                },
-            ),
-        ] {
-            assert_eq!(press.matches(&live), None, "{owner}");
-        }
-        let edit = |epoch| {
-            PlainEscape {
-                action: Escape::Dismiss,
-                marks: None,
-                panel: Some((Panel::Settings, 1, 0)),
-                ..press
-            }
-            .with_edit(Some(Edit::Name(epoch, Field::User)))
-        };
-        assert_eq!(edit(1).matches(&edit(1)), Some(PlainMatch::Unchanged));
-        assert_eq!(edit(1).matches(&edit(2)), None, "a replacement edit");
-    }
-
-    #[test]
-    fn a_press_that_took_an_answers_marks_still_stops_that_answer_in_either_wake_order() {
-        let press = published();
-        assert_eq!(
-            press.matches(&press),
-            Some(PlainMatch::Unchanged),
-            "the marks are still up when the press is handled"
-        );
-        assert_eq!(
-            press.matches(&marks_gone(&press)),
-            Some(PlainMatch::MarkGone(ANSWER)),
-            "the marks went while the press waited"
-        );
-        let pull = PlainEscape {
-            action: Escape::CancelPull,
-            ..press
-        };
-        assert_eq!(
-            pull.matches(&marks_gone(&pull)),
-            Some(PlainMatch::MarkGone(ANSWER))
-        );
-        for (owner, press) in [
-            (
-                "a clear stops no answer",
-                PlainEscape {
-                    action: Escape::Clear,
-                    ..press
-                },
-            ),
-            (
-                "a hold owns the press",
-                PlainEscape {
-                    hold: Some(GestureId(9)),
-                    ..press
-                },
-            ),
-            (
-                "another run moves",
-                PlainEscape {
-                    moving: (Some(RunId(6)), Some(ANSWER)),
-                    ..press
-                },
-            ),
-        ] {
-            assert_eq!(press.matches(&marks_gone(&press)), None, "{owner}");
-        }
-        let replaced = PlainEscape {
-            moving: (Some(ANSWER), Some(RunId(6))),
-            ..marks_gone(&press)
-        };
-        assert_eq!(press.matches(&replaced), None, "the other work changed too");
-    }
-
-    #[test]
-    fn a_marked_answer_reads_other_work_only_when_the_press_stops_that_answer() {
-        let owner = (ANSWER, MARKED);
-        let read = |action, stoppable, hold| {
-            MarkedAnswer::new(owner, action, stoppable, hold, || Some(RunId(4))).other_work
-        };
-        assert_eq!(read(Escape::Stop, Some(ANSWER), None), Some(RunId(4)));
-        assert_eq!(read(Escape::CancelPull, Some(ANSWER), None), Some(RunId(4)));
-        assert_eq!(read(Escape::Clear, Some(ANSWER), None), None);
-        assert_eq!(read(Escape::Stop, Some(RunId(6)), None), None);
-        assert_eq!(read(Escape::Stop, Some(ANSWER), Some(GestureId(9))), None);
-    }
-
-    #[test]
-    fn a_dismiss_cancels_a_live_edit_and_onboarding_names_its_own_edit() {
-        let dismiss = PlainEscape {
-            action: Escape::Dismiss,
-            marks: None,
-            panel: Some((Panel::Onboarding, 1, 0)),
-            ..published()
-        };
-        assert_eq!(dismiss.with_edit(None).action, Escape::Dismiss);
-        let editing = dismiss.with_edit(Some(Edit::Name(1, Field::User)));
-        assert_eq!(editing.action, Escape::CancelEdit);
-        assert!(editing.onboarding_current(|| Some(Field::User)));
-        assert!(!editing.onboarding_current(|| Some(Field::Assistant)));
-        assert!(!editing.onboarding_current(|| None), "the edit was saved");
-        assert!(dismiss.onboarding_current(|| None));
-        assert!(
-            !dismiss.onboarding_current(|| Some(Field::User)),
-            "a new edit"
-        );
-        let settings = PlainEscape {
-            panel: Some((Panel::Settings, 1, 0)),
-            ..editing
-        };
-        assert!(settings.onboarding_current(|| unreachable!("only onboarding reads it")));
-    }
-
-    #[test]
-    fn a_press_ends_a_hold_then_a_selection_before_its_local_decision() {
-        let answer = Press {
-            speech: None,
-            answer: Some(ANSWER),
-        };
-        let plain = Press {
-            speech: None,
-            answer: None,
-        };
-        let (hold, selection) = (Some(GestureId(1)), Some(GestureId(2)));
-        assert_eq!(answer.lead(hold, selection), Lead::CancelHold);
-        assert_eq!(plain.lead(hold, None), Lead::CancelHold);
-        assert_eq!(
-            answer.lead(None, selection),
-            Lead::EndSelection { goes_on: true }
-        );
-        assert_eq!(
-            plain.lead(None, selection),
-            Lead::EndSelection { goes_on: false }
-        );
-        assert_eq!(answer.lead(None, None), Lead::Decide);
     }
 
     #[test]

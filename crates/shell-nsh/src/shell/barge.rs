@@ -70,7 +70,7 @@ impl Shell {
         run: Option<(RunId, bool)>,
         now: Instant,
     ) -> bool {
-        let (pair, fresh) = (send.pair(), self.hold.gates.enter());
+        let (pair, fresh) = (send.pair(), self.hold.gates.stamp_input());
         let input = Input::Typed(send);
         let steps = (self.hold.barge).cut(&self.hold.gates, now, pair, run, fresh, input);
         let waits = self.hold.barge.typed_waits();

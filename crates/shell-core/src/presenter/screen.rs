@@ -48,12 +48,6 @@ impl Presenter {
         self.sources = Some(sources);
     }
 
-    /// Whether the platform's sources are installed. Without them no watch can run, so a
-    /// release has nothing to start and nothing to keep.
-    pub fn watches_screen(&self) -> bool {
-        self.sources.is_some()
-    }
-
     /// Whether the last release still has an unchanged screen for capture. A click invalidates
     /// capture even when committed marks keep the watch listening. Reads without consuming any
     /// pending events.

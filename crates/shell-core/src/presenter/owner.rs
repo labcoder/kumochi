@@ -57,8 +57,6 @@ pub trait Port {
     fn follow_drawn(&mut self);
     /// Shows the overlay for `sample`, or hides it.
     fn sync(&mut self, sample: Sample) -> Result<(), Self::Error>;
-    /// Repaints a shown overlay; true when it is shown and a hold's line has points.
-    fn repaint_line(&mut self) -> bool;
     /// Arms the next frame callback; false when it couldn't be armed.
     fn arm_frame(&mut self) -> bool;
     /// Whether the activity the runs report has changed by `now`.
@@ -445,14 +443,6 @@ fn draw_current_at<P: Port>(p: &mut P, now: Instant) -> bool {
     let moving = p.presenter().animating(now);
     watchdog(p, now, moving);
     moving
-}
-
-/// Follows a change in a screen hold's line: a shown overlay with a line only repaints.
-pub fn line_changed<P: Port>(p: &mut P) {
-    if p.repaint_line() {
-        return;
-    }
-    draw_changed(p);
 }
 
 #[cfg(test)]

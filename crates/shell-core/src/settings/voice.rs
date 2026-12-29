@@ -685,13 +685,6 @@ impl Settings {
             .or(Some(saved))
     }
 
-    pub fn stt_unload_index(&self) -> Option<usize> {
-        let choice = self.stt_unload_choice()?;
-        STT_UNLOAD_OPTIONS
-            .iter()
-            .position(|(policy, _)| *policy == choice)
-    }
-
     pub fn stt_unload_pending(&self) -> bool {
         self.pending
             .iter()

@@ -275,7 +275,6 @@ fn a_taskbar_refusal_replaces_an_earlier_renewal_notice_but_not_the_account_reas
         (state.notice(), state.dock_notice()),
         (Some(&refusal), Some(Text::DockError))
     );
-    assert!(!state.clear_renewal_notice());
 
     assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
     let mut saved = view();

@@ -57,7 +57,7 @@ fn step(
     let output = cx.link.output();
     gate.wake = None;
     if matches!(gate.stage, Stage::Ending) {
-        return retire(gate, gates, cx, stops, now, after);
+        return retire(gate, cx, stops, now, after);
     }
     match std::mem::replace(&mut gate.authority, Authority::None) {
         Authority::Acquiring => {
@@ -176,7 +176,6 @@ fn wait(
 /// False once the gate is gone.
 fn retire(
     gate: &mut Gate,
-    gates: &Gates,
     cx: &Ctx<'_>,
     stops: &SpeakerStops<Session>,
     now: Instant,
@@ -194,9 +193,8 @@ fn retire(
         (Some(_), true) => Retirement::Unstarted,
         _ => Retirement::NoMic,
     };
-    // A resume never overtakes a speaker stop a busy owner hasn't taken, an undecided Esc,
-    // or the end of a session whose brain refused a stop.
-    if !stops.is_empty() || gates.held_back() {
+    // A resume never overtakes a speaker stop a busy owner hasn't taken.
+    if !stops.is_empty() {
         gate.authority = Authority::Held(token);
         return true;
     }

@@ -5,12 +5,10 @@
 //! (through `strokes`) pin the same literals; a core-side pin comes with the first shell-nsh
 //! consumer.
 
-use std::num::NonZeroU8;
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{
-    MAX_PATH_POINTS, PhysicalPoint, PhysicalRect, PointerPath, TrailSample, VisiblePath,
-    VisiblePoint, trail_alpha,
+    MAX_PATH_POINTS, PhysicalPoint, PhysicalRect, PointerPath, TrailSample,
 };
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
@@ -25,35 +23,6 @@ pub const CORE: f32 = 1.5;
 pub const EDGE: f32 = 2.5;
 /// What the brain shrinks a display's picture to fit; it never enlarges one.
 pub const IMAGE_LIMIT: [u32; 2] = [1280, 720];
-
-/// Projects a presented line at its own clock, never the later capture or lease clock.
-/// `None` refuses an impossible snapshot; an empty path means no visible ink.
-#[must_use]
-pub fn visible_path(samples: &[(PhysicalPoint, Instant)], shown: Instant) -> Option<VisiblePath> {
-    if samples.len() > MAX_PATH_POINTS
-        || !samples.is_sorted_by_key(|&(_, born)| born)
-        || samples.last().is_some_and(|&(_, born)| born > shown)
-    {
-        return None;
-    }
-    let mut points: Vec<_> = samples
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &(point, born))| {
-            let age = shown.duration_since(born).as_millis();
-            let alpha = if index + 1 == samples.len() {
-                u8::MAX
-            } else {
-                trail_alpha(u32::try_from(age).unwrap_or(u32::MAX))
-            };
-            NonZeroU8::new(alpha).map(|alpha| VisiblePoint { point, alpha })
-        })
-        .collect();
-    if points.len() < 2 {
-        points.clear();
-    }
-    VisiblePath::try_from(points).ok()
-}
 
 /// How many of a display's physical pixels one pixel of its picture covers.
 pub fn shrink(display: [u32; 2]) -> f32 {

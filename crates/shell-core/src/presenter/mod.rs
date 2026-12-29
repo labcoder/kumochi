@@ -33,7 +33,6 @@ mod conduction;
 pub(crate) use conduction::RetirementLane;
 mod dismiss;
 pub use dismiss::DismissTarget;
-pub mod overlay_input;
 pub mod owner;
 mod paint;
 mod placement;
@@ -165,7 +164,6 @@ pub enum Effect {
 pub struct Presenter {
     draw_timing: Option<Box<dyn FnMut(DrawTiming)>>,
     conduction: Option<Box<conduction::Conduction>>,
-    pub input: overlay_input::OverlayOwner,
     surface: SurfaceGeometry,
     drawing_stage: Option<kumochi_scene::geom::Rect>,
     recovery_fits: [Option<(SceneId, RecoveryFit)>; MAX_VISIBLE_SCENES],
@@ -230,7 +228,6 @@ impl Presenter {
         Self {
             draw_timing: None,
             conduction: None,
-            input: overlay_input::OverlayOwner::default(),
             surface,
             drawing_stage: None,
             recovery_fits: [None; MAX_VISIBLE_SCENES],

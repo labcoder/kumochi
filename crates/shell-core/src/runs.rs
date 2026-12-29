@@ -744,12 +744,6 @@ impl Runs {
         }
     }
 
-    /// The composer accepted a user edit. A later refusal must not put the confirmed draft back,
-    /// even if the user clears their new text again. Do not call for the clear after enqueue.
-    pub fn draft_edited(&mut self) {
-        self.forget_confirmed_draft(|submitted| submitted.replaces.is_some() || submitted.pictured);
-    }
-
     fn forget_confirmed_draft(&mut self, owned: impl FnOnce(&Submitted) -> bool) {
         if let Some(submitted) = self
             .submitted

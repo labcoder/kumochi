@@ -41,17 +41,6 @@ impl SignInMark {
         };
     }
 
-    /// A waiting sign-in this process didn't ask for, after a shell restart, becomes this
-    /// surface's own.
-    pub fn adopt(&mut self, generation: u64) {
-        if *self == Self::Settled {
-            *self = Self::Open {
-                generation,
-                shown: true,
-            };
-        }
-    }
-
     /// An accepted view on connection `generation`. An open mark ends at a view leaving the wait
     /// it showed, or at a newer connection's view that isn't waiting. Until the wait shows, no
     /// view on the asking connection ends it: that view may predate the brain reading the op. An
@@ -119,14 +108,6 @@ impl SignInMark {
     /// Onboarding finished: a sign-in still waiting is the rest of the app's, not cancelled.
     pub fn hand_over(&mut self) {
         if matches!(self, Self::Open { .. }) {
-            *self = Self::Settled;
-        }
-    }
-
-    /// The user sent this connection an op from elsewhere, so the attempt is theirs to steer
-    /// there: an owed cancel is dropped.
-    pub fn superseded(&mut self) {
-        if matches!(self, Self::CancelOwed { .. }) {
             *self = Self::Settled;
         }
     }

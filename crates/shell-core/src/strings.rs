@@ -446,7 +446,6 @@ texts! {
     TasksAgoWeeks => "tasks-ago-weeks",
     DeleteThread => "thread-delete",
     DeleteThreadTitle => "thread-delete-title",
-    DeleteThreadBody => "thread-delete-body",
     DeleteThreadCancel => "thread-delete-cancel",
     ThreadDeleting => "thread-deleting",
     ThreadDeleteFailed => "thread-delete-failed",

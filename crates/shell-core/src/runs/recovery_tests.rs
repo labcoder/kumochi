@@ -105,17 +105,9 @@ fn a_confirmed_refusal_returns_its_exact_draft_once_without_stopping_the_working
 #[test]
 fn a_replacement_refusal_cannot_restore_after_draft_ownership_is_lost() {
     let target = Some(ThreadId(3));
-    for change in [
-        "edit",
-        "selection",
-        "deletion",
-        "newer send",
-        "stop",
-        "owned stop",
-    ] {
+    for change in ["selection", "deletion", "newer send", "stop", "owned stop"] {
         let mut runs = confirmed_replacement();
         match change {
-            "edit" => runs.draft_edited(),
             "selection" => {
                 runs.back_to_kumo();
                 assert!(runs.select_thread(target));

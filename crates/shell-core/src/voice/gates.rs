@@ -125,29 +125,11 @@ pub struct Gates {
     on: Rc<Cell<bool>>,
     /// The offer presence published last, and how many changes it has published.
     offer: Rc<Cell<(Option<Offer>, u64)>>,
-    /// Undecided Esc deliveries and refused stops' session ends: no gate retires while one is.
-    held_back: Rc<Cell<usize>>,
-    /// The count of explicit inputs that may cut speech, and the count at the newest accepted
-    /// Enter: the fresher of a hold and a question wins.
-    inputs: Rc<Cell<(u64, u64)>>,
+    /// The count of explicit inputs that may cut speech: the fresher of a hold and a question wins.
+    inputs: Rc<Cell<u64>>,
     cutting: CutView,
     poke: Sender<()>,
     pokes: Receiver<()>,
-}
-
-/// A hold on every retirement: an Esc delivery's until its decision is applied, or a refused
-/// stop's until its session end has run.
-/// It keeps only the count it adds to and the dispatcher's wake.
-pub struct HoldBack {
-    held_back: Rc<Cell<usize>>,
-    poke: Sender<()>,
-}
-
-impl Drop for HoldBack {
-    fn drop(&mut self) {
-        self.held_back.set(self.held_back.get().saturating_sub(1));
-        let _woken = self.poke.try_send(());
-    }
 }
 
 /// The raw chord reads the presentation, drain and screen offer together without waiting.
@@ -202,7 +184,6 @@ impl Default for Gates {
             list: Rc::default(),
             on: Rc::default(),
             offer: Rc::default(),
-            held_back: Rc::default(),
             inputs: Rc::default(),
             cutting: CutView::default(),
             poke,
@@ -255,15 +236,6 @@ impl Gates {
             .and_then(|gate| gate.offer)
     }
 
-    /// Holds every retirement until the returned hold is dropped.
-    pub fn hold_back(&self) -> Rc<HoldBack> {
-        self.held_back.set(self.held_back.get() + 1);
-        Rc::new(HoldBack {
-            held_back: Rc::clone(&self.held_back),
-            poke: self.poke.clone(),
-        })
-    }
-
     /// Wakes the dispatcher; a full channel already holds a wake.
     pub fn poke(&self) {
         let _woken = self.poke.try_send(());
@@ -274,30 +246,11 @@ impl Gates {
         self.offer.get().0
     }
 
-    /// Counts a recognized hold that cuts speech, and returns its place.
+    /// Counts a recognized hold that cuts speech or an accepted Enter, and returns its place.
     pub fn stamp_input(&self) -> u64 {
-        let (count, entered) = self.inputs.get();
-        let count = count.wrapping_add(1);
-        self.inputs.set((count, entered));
+        let count = self.inputs.get().wrapping_add(1);
+        self.inputs.set(count);
         count
-    }
-
-    /// Counts an accepted Enter, which no hold recognized before it may overtake.
-    pub fn enter(&self) -> u64 {
-        let count = self.inputs.get().0.wrapping_add(1);
-        self.inputs.set((count, count));
-        count
-    }
-
-    /// Whether a hold that cuts speech was recognized since the newest accepted Enter.
-    pub fn held_since_enter(&self) -> bool {
-        let (count, entered) = self.inputs.get();
-        count != entered
-    }
-
-    /// Whether an input at `fresh` came after the newest accepted Enter.
-    pub fn after_enter(&self, fresh: u64) -> bool {
-        fresh > self.inputs.get().1
     }
 
     /// The run whose stopped speech `session`'s waiting input waits on.
@@ -324,19 +277,9 @@ impl Gates {
         self.pokes.clone()
     }
 
-    /// A sender that wakes the dispatcher, for a host task that pokes later.
-    pub fn poker(&self) -> Sender<()> {
-        self.poke.clone()
-    }
-
     /// Whether hold-to-talk can take a hold.
     pub fn on(&self) -> bool {
         self.on.get()
-    }
-
-    /// Whether an Esc delivery or a refused stop's session end holds every retirement back.
-    pub fn held_back(&self) -> bool {
-        self.held_back.get() > 0
     }
 
     /// Steps every gate, keeping those `step` returns true for. The list stays borrowed, so
@@ -461,38 +404,12 @@ impl Gates {
         self.poke();
     }
 
-    /// Accounts for a skipped recognition without touching a gate that already owns its mic.
-    pub fn skip_recognition(&self, mic: Generation) -> bool {
-        let mut gates = self.list.borrow_mut();
-        match gates.iter_mut().find(|gate| gate.gesture == mic.gesture()) {
-            Some(gate) if gate.mic.is_some() => false,
-            Some(gate) if matches!(gate.stage, Stage::Recognized | Stage::Ending) => {
-                gate.mic = Some(mic);
-                gate.stage = Stage::Ending;
-                drop(gates);
-                self.poke();
-                true
-            }
-            _ => {
-                drop(gates);
-                mic.discard_unstarted().is_ok()
-            }
-        }
-    }
-
     /// `gesture`'s `Warm` was applied with `run` speaking: what its recognition fences.
     pub fn capture(&self, gesture: GestureId, run: Option<(u64, RunId)>) {
         for gate in self.list.borrow_mut().iter_mut() {
             if gate.gesture == gesture && gate.mic.is_none() {
                 gate.run = run;
             }
-        }
-    }
-
-    /// Esc: no gate fences a run any more.
-    pub fn forget_runs(&self) {
-        for gate in self.list.borrow_mut().iter_mut() {
-            gate.run = None;
         }
     }
 

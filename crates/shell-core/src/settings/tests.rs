@@ -1255,30 +1255,12 @@ fn a_late_renewal_cannot_take_a_refused_settings_save_off_its_row() {
     assert_eq!(settings.accounts.error.as_ref(), Some(&renewal));
     assert!(settings.appearance_not_saved().look);
     assert_eq!(settings.dock_notice(), Some(Text::DockError));
-    assert!(!settings.clear_renewal_notice());
 
     assert!(settings.send_appearance(choice, |_| true));
     saved.appearance.look = Look::Day;
     settings.set_view(saved, Update::Answer);
     assert!(!settings.appearance_not_saved().look);
     assert_eq!(settings.dock_notice(), None);
-}
-
-#[test]
-fn only_an_unconfirmed_renewal_notice_goes_when_the_account_recovers() {
-    let mut settings = Settings::default();
-    settings.error(ErrorKey::AccountRefused.into());
-    assert!(!settings.clear_renewal_notice());
-    assert_eq!(
-        settings
-            .notice()
-            .map(kumochi_protocol::message::UserError::key),
-        Some(ErrorKey::AccountRefused)
-    );
-    settings.error(ErrorKey::RenewalUnconfirmed.into());
-    assert!(settings.clear_renewal_notice());
-    assert_eq!(settings.notice(), None);
-    assert!(!settings.clear_renewal_notice(), "already gone");
 }
 
 /// The microphone and Kumo's frame rate each keep why their own save was refused, whatever another

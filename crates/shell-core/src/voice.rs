@@ -619,22 +619,6 @@ impl State {
         }
     }
 
-    pub fn input_ended(&mut self, run: RunId) {
-        for (_, receipt) in self.receipts() {
-            if let Some(tail) = receipt.as_mut().filter(|tail| tail.run == run) {
-                tail.data_ended = true;
-            }
-        }
-    }
-
-    pub fn thread_deleted(&mut self, thread: ThreadId) {
-        for (_, receipt) in self.receipts() {
-            if let Some(tail) = receipt.as_mut().filter(|tail| tail.thread == thread) {
-                tail.control_closed = true;
-            }
-        }
-    }
-
     /// Keeps the accepted hold's words, from its own connection, until its receipt.
     pub fn words(&mut self, generation: u64, gesture: GestureId, words: Content) {
         if words.len() > MAX_TRANSCRIPT_BYTES {
@@ -682,10 +666,6 @@ impl State {
 
     pub fn forget_recovery(&mut self) {
         self.recovery = None;
-    }
-
-    pub fn forget_ended(&mut self) {
-        self.ended = None;
     }
 
     /// The brain was lost with a hold's turn unstored. Words its Esc didn't revoke go to

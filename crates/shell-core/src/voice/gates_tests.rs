@@ -138,11 +138,11 @@ fn warm(gates: &Gates, link: &LinkHandle, gesture: GestureId) {
     );
 }
 
-/// A press that ends as a tap gives its inhibit back once, after any stop or Esc still undecided
-/// and a busy owner's recheck, so the next press can take it. Mutations: leave the gate native in
-/// `disengaged`; retire past `held_back` or a queued stop; drop the busy retire's wake.
+/// A press that ends as a tap gives its inhibit back once, after any stop still queued and a busy
+/// owner's recheck, so the next press can take it. Mutations: leave the gate native in
+/// `disengaged`; retire past a queued stop; drop the busy retire's wake.
 #[test]
-fn a_tap_gives_its_inhibit_back_once_nothing_is_undecided() {
+fn a_tap_gives_its_inhibit_back_once_no_stop_is_queued() {
     let (link, _data) = LinkHandle::recording();
     link.output().begin_quiet(link.link_generation());
     let gates = Gates::default();
@@ -153,12 +153,6 @@ fn a_tap_gives_its_inhibit_back_once_nothing_is_undecided() {
     assert_eq!(gates.held(G1), Some(true));
     gates.disengaged();
 
-    let esc = gates.hold_back();
-    assert!(
-        step(&gates, &link, &stops, t0).is_empty(),
-        "an undecided Esc"
-    );
-    drop(esc);
     stops.push(Session::detached(1, Incarnation(1)), RunId(5), Told::Brain);
     assert!(step(&gates, &link, &stops, t0).is_empty(), "a queued stop");
     let stops = SpeakerStops::default();

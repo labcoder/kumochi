@@ -627,7 +627,7 @@ async fn play(
         drop(shell);
     };
     let (_, ()) = tokio::time::timeout(super::super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
+        tokio::join!(Box::pin(brain.serve(control, data, &mut tap)), client)
     })
     .await
     .unwrap();

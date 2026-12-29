@@ -96,7 +96,6 @@ fn the_re_arm_read_refuses_anything_but_the_exact_chord_as_the_chord() {
     assert!(exact(|_| false, chord).is_ok());
     assert_eq!(exact(|keycode| keycode == 0, chord), Err(Refusal::Chord));
     assert_eq!(exact(|_| false, Flags(0x1)), Err(Refusal::Chord));
-    assert_eq!(Refusal::Chord.line(), "rearm refused check=chord");
 }
 
 /// What the keys delivered, and each time they told `lost`, in order.

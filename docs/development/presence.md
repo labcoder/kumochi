@@ -3,9 +3,7 @@
 The app's own page is [shell-nsh.md](shell-nsh.md). This one covers the presence rules it takes from
 shell-core and the systems' native calls behind them.
 
-`presenter/overlay_input.rs` holds the rules for regions a drawing could own and for selecting on
-screen ([mode diagram and exit rules](input.md#overlay-pointer-ownership)). The app registers no
-region and never enters the selecting mode: its drawings pass every click through.
+The app's drawings pass every click through.
 Shell Core's `presence/desktop.rs` holds the geometry a Mac presence will place with. Its Mac
 reader, `platform/macos/desktop.rs`, lists the active displays from Quartz and reads the first
 `NSScreen`'s `frame` and `visibleFrame` on the main thread, and the Mac dock places with it.

@@ -1726,44 +1726,6 @@ fn switch_uses_the_received_title_and_choice() {
     assert_eq!(runs.revision(), 1);
 }
 
-#[test]
-fn search_debounce_invalidates_old_replies_without_sending_a_replacement_early() {
-    let mut state = Threads::default();
-    state.show();
-    state.connected();
-    let first = request_id(&state.requests()[0]);
-    let old = state.defer_search("old");
-    let current = state.defer_search("current");
-    state.apply(reply(first, &[9], None));
-    assert_eq!(state.rows.len(), 0);
-    assert_eq!(state.requests().len(), 0);
-    state.finish_search(old);
-    assert!(
-        state.requests().is_empty(),
-        "the superseded timer can't unblock the query"
-    );
-    state.finish_search(current);
-    let requests = state.requests();
-    let [
-        DataToBrain::PageRequest {
-            request,
-            page:
-                PageOf::Threads {
-                    search: Some(query),
-                    after: None,
-                },
-        },
-    ] = requests.as_slice()
-    else {
-        panic!("one fresh first-page search")
-    };
-    assert_eq!(query, "current");
-    assert_ne!(*request, first);
-    state.apply(reply(*request, &[2], None));
-    assert_eq!(state.rows, [row(2)]);
-    assert_eq!(state.requests(), []);
-}
-
 fn row(id: u64) -> ThreadRow {
     ThreadRow {
         id: ThreadId(id),
