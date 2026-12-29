@@ -47,6 +47,15 @@ in `Cargo.toml`. The request checks `release-signing` protection and refuses any
 signing secret visible outside the environment. This choice never publishes a
 release, tag or update.
 
+From starting Signed until Release finishes, **do not merge changes to
+`.github/workflows`**. [GitHub checks workflow files against the default branch](https://docs.github.com/en/rest/releases/releases#update-a-release)
+even when the draft's target stays the same. The job token cannot write workflows.
+If they differ, restore those files on main to the draft commit's versions or
+delete the draft and start Signed again. Never retarget the draft.
+Do not edit the title, notes or prerelease mark until Release finishes, even after publication.
+
+For multiline notes: `jq -n --rawfile n notes.txt '{action:"Signed",notes:($n|gsub("^\\s+|\\s+$";""))}' | gh workflow run release.yml --ref main --json`.
+
 Windows runs first. It builds the speech kit without
 the shared cache, hashes Setup and matching symbols before testing, then hands off
 only these unsigned files as a one-day public artifact, separate from the test
@@ -86,6 +95,44 @@ attestations. The first line binds the source SHA, draft ID, tag, previous `upda
 commit (or `first`), notes hash and run ID. No other assets are accepted. Use the
 draft ID from its summary to review the exact candidate. Check both original
 hosted symbol archives for unexpected personal paths and signing material.
+
+## Publish the verified draft
+
+Use **Release** with the numeric ID from Signed, or **Signed + release** with
+notes to continue from a fresh build. The owner must separately approve
+`release-publishing`. Cancel an unwanted approval wait: it holds the queue.
+Before approving, open the summary link, check the version and ID, test the
+draft downloads while signed in to GitHub and
+confirm **Settings → General → Releases → Enable release immutability** is on.
+The workflow token cannot read that administrator setting. Only the published
+release reports whether GitHub actually made it immutable.
+
+Before requesting approval and again before publishing, the workflow stops if
+any other draft has an `update.answer`. Listing drafts needs repository write
+access. Confirm the reported version and ID, delete the abandoned draft on GitHub
+and rerun the job. Deleting the draft removes the file, not its signature:
+anyone who already downloaded that answer still has it.
+
+No rebuild. The job checks the manifest's GitHub attestation against this repository,
+the Release workflow, main and the source commit. It rehashes the exact files and
+checks the version, URLs, notes, previous answer and tag history. It refuses an
+existing tag for a draft. A beta is a prerelease. After publishing it checks the
+immutable release and tag target and downloads every asset without credentials.
+Repeated signing can produce different valid answers with the same serial. Only
+the exact `update.answer` from this immutable release may advance `updates`, in
+a one-file commit without a force push. The job verifies the public raw file by
+commit and checks the branch still points there. Branch caches can lag.
+
+- **Published, not immutable:** that ID cannot be rescued. Leave `updates` alone,
+  enable immutability and use a higher version. The setting is not retroactive.
+- **Published immutable, forwarding failed:** run **Release** again with the same
+  ID. This skips the workflow comparison and never overwrites a newer answer.
+  Do not rebuild, edit the release, move the tag or push an older answer.
+
+**Withdraw a bad update:** sign a new answer on main with the current version,
+the next serial and **no files**. Advance only `updates`. This stops new offers;
+it does not downgrade installed copies. **Ship the fix** as a higher version
+with the following serial through the normal release process.
 
 ## Private symbols
 
