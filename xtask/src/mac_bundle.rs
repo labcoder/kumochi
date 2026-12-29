@@ -225,10 +225,21 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             args.next().is_none(),
             "--prepare-beta takes no other options"
         );
-        build(Some(SPEECH_LIBRARIES), Mode::Beta)?;
+        let speech = MAC_BETA_SPEECH.then_some(SPEECH_LIBRARIES);
+        let feature = beta_speech(speech, ProductIdentity::RELEASE.update_keys.len())?;
+        build(Some(feature), Mode::Beta)?;
         return Ok(());
     }
     bundle(&parse(args)?)
+}
+
+fn beta_speech(speech: Option<&str>, keys: usize) -> Result<&str> {
+    let feature = speech.context("Release speech must be enabled before signing")?;
+    ensure!(
+        keys == 2,
+        "both public update keys are required before signing"
+    );
+    Ok(feature)
 }
 
 fn bundle(args: &Args) -> Result<()> {
