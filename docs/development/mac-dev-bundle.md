@@ -74,8 +74,16 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair and builds the shell and the brain
 with `kumochi-protocol/mac-speech-libraries`, which tells them the pair is there. Speech input and
 the voice for Spanish, French and Portuguese need it: a bundle made without it starts neither, and
-Settings says speech input isn't available in this build. Like the fixture, the pair excludes
-`--beta`, `--first-light` and `--live-budget`.
+Settings says speech input isn't available in this build. Neither the pair nor the fixture
+can be combined with `--first-light` or `--live-budget`.
+
+For `--beta`, `MAC_BETA_SPEECH` selects both the required packaging input and the
+notice graph. It is off while Release speech is off: passing `--speech-libraries`
+is an error. When selected, omitting the pair is an error instead. The compiled
+arm64 beta also refuses a mismatch between its speech feature and its worker
+admission. Beta signing requires a secure timestamp on both libraries; Dev signs
+offline. Packaging reports the signed libraries separately from the core, and
+counts every file in the stapled app, including the nested helpers.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
 in a debug Dev bundle. It excludes `--beta`, `--first-light` and

@@ -18,7 +18,10 @@ use kumochi_protocol::constants::{
 };
 use serde_json::{Value, json};
 
-use crate::notices::{BRAIN_PACKAGE, MAC_BETA_FEATURE, MAC_PICTURE_FEATURE, SHELL_PACKAGE};
+use crate::notices::{
+    BRAIN_PACKAGE, MAC_BETA_FEATURE, MAC_BETA_SPEECH, MAC_PICTURE_FEATURE, SHELL_PACKAGE,
+    SPEECH_LIBRARIES,
+};
 
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
@@ -61,9 +64,6 @@ const MAX_CERTIFICATES: usize = 64;
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
-/// Tells the shell and the brain the bundle carries the speech libraries, so they offer and start
-/// speech; a bundle without it has none.
-const SPEECH_LIBRARIES: &str = "kumochi-protocol/mac-speech-libraries";
 /// The shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
@@ -125,6 +125,13 @@ impl Mode {
         match self {
             Self::Dev => AppleSigner::Development,
             Self::Beta => AppleSigner::DeveloperIdApplication,
+        }
+    }
+
+    fn timestamp(self) -> &'static str {
+        match self {
+            Self::Beta => "--timestamp",
+            Self::Dev => "--timestamp=none",
         }
     }
 
@@ -239,15 +246,7 @@ fn bundle(args: &Args) -> Result<()> {
         notarize::check(&notary)?;
     }
 
-    if args.mode == Mode::Beta || args.speech_libraries.is_some() {
-        private_output(&args.out)?;
-    } else {
-        std::fs::create_dir(&args.out)
-            .context("creating the output folder, which must not exist")?;
-    }
-    let archive = (args.mode == Mode::Beta)
-        .then(|| crate::symbols::create(&args.out))
-        .transpose()?;
+    let archive = args.create_output()?;
     let features = args.features();
     let version = build_version()?;
     let built = build(features, args.mode)?;
@@ -265,7 +264,7 @@ fn bundle(args: &Args) -> Result<()> {
     let constraint = args
         .speech_libraries
         .as_deref()
-        .map(|source| speech::stage(source, &brain_app, &args.out, &args.identity, team))
+        .map(|source| speech::stage(source, &brain_app, args, team))
         .transpose()?;
     for (role, app, constraint) in [
         (&brain, &brain_app, constraint.as_deref()),
@@ -306,7 +305,8 @@ fn bundle(args: &Args) -> Result<()> {
             .with_context(|| format!("the signed {}", role.name))?;
     }
     if constraint.is_some() {
-        speech::verify(&brain_app, &args.identity, team)?;
+        let bytes = speech::verify(&brain_app, &args.identity, team, args.mode)?;
+        println!("signed speech libraries: {bytes} bytes");
     }
     if let Some(dir) = archive {
         symbols::archive(&dir, &built, &shell_app, &brain_app, &picture_app)?;
@@ -316,6 +316,7 @@ fn bundle(args: &Args) -> Result<()> {
     println!("signed and verified the bundle; the detached brain refused launch as expected");
     if args.mode == Mode::Beta {
         notarize::package(&shell_app, &args.out, &notary, &args.identity)?;
+        println!("installed app: {} bytes", installed_bytes(&shell_app)?);
         println!("notarized and stapled the app and disk image; the downloads are in package");
     }
     if let Some(count) = args.live_budget {
@@ -325,6 +326,21 @@ fn bundle(args: &Args) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn installed_bytes(app: &Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(app)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        total += if meta.is_dir() {
+            installed_bytes(&entry.path())?
+        } else {
+            ensure!(meta.is_file(), "unexpected entry in the signed app");
+            meta.len()
+        };
+    }
+    Ok(total)
 }
 
 /// The shell, which will capture the microphone, and the brain nested in it as a background helper.
@@ -404,10 +420,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !speech_leaf_fixture || plain_dev,
         "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
     );
-    ensure!(
-        speech_libraries.is_none() || plain_dev,
-        "--speech-libraries excludes --beta, --first-light, --key-paste and --live-budget"
-    );
+    if mode == Mode::Beta {
+        ensure!(
+            speech_libraries.is_some() == MAC_BETA_SPEECH,
+            "the beta must include --speech-libraries exactly when release speech is enabled"
+        );
+    } else {
+        ensure!(
+            speech_libraries.is_none() || plain_dev,
+            "--speech-libraries excludes --first-light, --key-paste and --live-budget"
+        );
+    }
     ensure!(
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
@@ -442,7 +465,19 @@ fn signing_identity(value: Option<String>) -> Result<String> {
 }
 
 impl Args {
-    /// The default-off features the Dev build turns on, if any.
+    fn create_output(&self) -> Result<Option<PathBuf>> {
+        if self.mode == Mode::Beta || self.speech_libraries.is_some() {
+            private_output(&self.out)?;
+        } else {
+            std::fs::create_dir(&self.out)
+                .context("creating the output folder, which must not exist")?;
+        }
+        (self.mode == Mode::Beta)
+            .then(|| crate::symbols::create(&self.out))
+            .transpose()
+    }
+
+    /// Extra features selected by the bundle inputs.
     fn features(&self) -> Option<&'static str> {
         if self.speech_leaf_fixture {
             return Some(if self.speech_libraries.is_some() {
@@ -1136,10 +1171,7 @@ fn sign(
 fn sign_args<'a>(entitlements: &'a str, identity: &'a str, mode: Mode) -> [&'a str; 8] {
     [
         "--force",
-        match mode {
-            Mode::Beta => "--timestamp",
-            Mode::Dev => "--timestamp=none",
-        },
+        mode.timestamp(),
         "--options",
         "runtime",
         "--entitlements",

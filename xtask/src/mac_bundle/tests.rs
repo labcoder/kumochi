@@ -501,11 +501,23 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
 }
 
 #[test]
+fn installed_size_counts_nested_files_but_refuses_links() {
+    let app = crate::scratch::dir("installed-app");
+    let nested = app.join("Contents/Helpers");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(app.join("shell"), b"123").unwrap();
+    std::fs::write(nested.join("brain"), b"4567").unwrap();
+    assert_eq!(installed_bytes(&app).unwrap(), 7);
+    std::os::unix::fs::symlink(app.path(), nested.join("again")).unwrap();
+    assert!(installed_bytes(&app).is_err());
+}
+
+#[test]
 fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
     let target = crate::scratch::dir("mac-bundle-protocol-edition");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let check = |mode: Mode, debug: bool| {
+    let check = |mode: Mode, debug: bool, features: &str| {
         let profile = mode.build_profile();
         Command::new(&cargo)
             .current_dir(&root)
@@ -518,7 +530,7 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
                 "-p",
                 "kumochi-protocol",
             ])
-            .args(["--profile", profile, "--features", mode.identity_feature()])
+            .args(["--profile", profile, "--features", features])
             .arg("--target-dir")
             .arg(target.path())
             .args([
@@ -531,7 +543,7 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
             .expect("Cargo checks protocol")
     };
     for (mode, dev) in [(Mode::Dev, true), (Mode::Beta, false)] {
-        let wrong = check(mode, !dev);
+        let wrong = check(mode, !dev, mode.identity_feature());
         let diagnostics = String::from_utf8_lossy(&wrong.stderr);
         assert_eq!(wrong.status.code(), Some(101), "{mode:?}: {diagnostics}");
         assert!(
@@ -539,12 +551,20 @@ fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
                 .contains("macOS bundle edition does not match the compiled product identity"),
             "{mode:?}: {diagnostics}"
         );
-        let matching = check(mode, dev);
+        let matching = check(mode, dev, mode.identity_feature());
         assert!(
             matching.status.success(),
             "{mode:?}: {}",
             String::from_utf8_lossy(&matching.stderr)
         );
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let features = format!("{MAC_BETA_FEATURE},{SPEECH_LIBRARIES}");
+        let mismatch = check(Mode::Beta, false, &features);
+        let diagnostics = String::from_utf8_lossy(&mismatch.stderr);
+        assert_eq!(mismatch.status.code(), Some(101), "{diagnostics}");
+        assert!(diagnostics.contains("macOS beta speech libraries do not match speech admission"));
     }
 }
 

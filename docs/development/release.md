@@ -84,9 +84,15 @@ saves copies of the staged executables with their PDBs (Windows) or dSYMs (Mac),
 checks the copies and writes `index.txt` last. It refuses mismatched or missing
 symbols. On Mac this includes the [picture helper](mac-dev-bundle.md#picture-helper-container)
 alongside the shell and brain. All three signed arm64 programs and the license documents
-must total under 50,000,000 bytes, excluding speech libraries. Neither Setup nor the app
-bundle contains the archive. Don't distribute
-it: it can name local source paths. Kumochi uploads no symbols or panic records.
+must total under 50,000,000 bytes, excluding speech libraries. The final app byte
+count includes all files in the stapled bundle. Neither Setup nor the app bundle
+contains the archive. Kumochi uploads no symbols or panic records.
+
+**Never publish symbols from a developer's computer.** They can name local source
+paths. Only the matching archive from the GitHub-hosted job that built the release
+may accompany it, never a local rebuild. Keep the original PDBs or dSYMs, image
+index and matching executables together. On Mac those executables carry the same
+Developer ID signature as the app. The unsigned workflow does not upload symbols.
 
 ### Source paths in shipped files
 
@@ -328,8 +334,9 @@ the actual linked installer and bundled files and close any remaining notice gap
 
 Both closures start at `kumochi-shell-nsh` and `kumochi-brain`, the same roots used by
 packaging. The Windows x64 installer adds `kumochi-brain/windows-speech`; the Apple silicon
-beta adds `kumochi-protocol/mac-bundle-release` and `kumochi-brain/picture-helper`, not
-the Dev bundle's extra features.
+beta adds `kumochi-protocol/mac-bundle-release` and `kumochi-brain/picture-helper`.
+The [beta speech selection](mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check)
+also selects `kumochi-protocol/mac-speech-libraries` for notices when required.
 Locked, target-filtered Cargo metadata supplies package identities and license paths.
 `cargo tree --edges normal` with each package and target selection supplies the
 production graph: workspace metadata alone unifies development features and brings
