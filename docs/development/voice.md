@@ -124,8 +124,9 @@ The one other starting point is the GPU part's exact archive URL on `github.com`
 redirect chain that started there may reach `release-assets.githubusercontent.com`.
 Signed CDN queries never enter diagnostics.
 
-Off Windows a trust refusal fails the download as `Transport`. Once roots load the downloader
-builds. On Linux, which has no protected-path adapter, creating the protected model folder then
+On Windows and macOS, each full handshake uses the [system certificate check](accounts.md#checked-http-and-roots).
+A trust refusal fails the download as `Transport`.
+On Linux, which has no protected-path adapter, creating the protected model folder
 refuses with `Unsupported` before any request; the installer reports that platform limitation and
 does not requeue the download.
 

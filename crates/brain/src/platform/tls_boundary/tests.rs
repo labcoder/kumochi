@@ -198,16 +198,25 @@ async fn a_real_reqwest_connector_requires_scope_and_runs_off_the_caller() {
     assert_eq!(wait_resolve.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_successful_reqwest_connection_cannot_be_reused_without_authority() {
+    check_pool().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_second_authorized_request_reuses_the_idle_windows_connection() {
+    check_pool().await;
+}
+
+async fn check_pool() {
     use std::net::Ipv4Addr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _shared = SHARED_BOUNDARY.lock().await;
     let (root, server) = fixture(Peer::Valid, &rustls::version::TLS13);
-    let anchor =
-        security_framework::certificate::SecCertificate::from_der(&root).expect("fixture root");
-    let tls = trust::fixture_config(vec![anchor], None).expect("offline SecTrust verifier");
+    let tls = fixture_config(Some(root));
     let client = super::super::http_builder(tls)
         .no_proxy()
         .timeout(TEST_BOUND)
@@ -247,13 +256,21 @@ async fn a_successful_reqwest_connection_cannot_be_reused_without_authority() {
         .expect("authorized connection");
     assert_eq!(authorized.status().as_u16(), 204);
     assert_eq!(requests.try_recv(), Ok(()));
-    assert!(
-        request()
+    if cfg!(windows) {
+        let second = crate::platform::connect_scope(by().into(), None, request())
             .await
-            .expect_err("no connection scope")
-            .is_connect()
-    );
-    assert_ne!(requests.try_recv(), Ok(()));
+            .expect("second request on the only accepted socket");
+        assert_eq!(second.status().as_u16(), 204);
+        assert_eq!(requests.try_recv(), Ok(()));
+    } else {
+        assert!(
+            request()
+                .await
+                .expect_err("no connection scope")
+                .is_connect()
+        );
+        assert_ne!(requests.try_recv(), Ok(()));
+    }
     peer.abort();
 }
 
@@ -324,6 +341,7 @@ async fn either_original_cut_stops_the_direct_worker_without_polling_its_answer(
     }
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_stalled_check_times_out_but_keeps_the_only_native_slot() {
     let owner = Arc::new(Executor::new().expect("executor"));
@@ -418,6 +436,7 @@ async fn a_stalled_check_times_out_but_keeps_the_only_native_slot() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn overlapping_native_checks_wait_and_both_finish_without_retry() {
     let owner = Arc::new(Executor::new().expect("executor"));
@@ -688,6 +707,7 @@ async fn recover_capacity(end: End) {
             Some(())
         );
     }
+    #[cfg(target_os = "macos")]
     assert_eq!(
         owner
             .connect(Arc::new(Stop::default()), by(), async {
@@ -696,6 +716,28 @@ async fn recover_capacity(end: End) {
             .await,
         Err::<(), _>(Refusal::Busy)
     );
+    #[cfg(windows)]
+    let fifth = {
+        let stop = Arc::new(Stop::default());
+        let mut waiting = Box::pin(owner.connect(Arc::clone(&stop), by(), async {
+            panic!("a cancelled waiter cannot start");
+        }));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        stop.close();
+        assert_eq!(waiting.await, Err::<(), _>(Refusal::Cancelled));
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert_eq!(
+            owner
+                .connect(Arc::new(Stop::default()), soon, async {
+                    panic!("a waiter cannot extend its deadline");
+                })
+                .await,
+            Err::<(), _>(Refusal::Deadline)
+        );
+        let mut waiting = Box::pin(owner.connect(Arc::new(Stop::default()), by(), async { 5 }));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        waiting
+    };
     match end {
         End::DropAnswer => answers.clear(),
         End::Cancel => cancel.close(),
@@ -709,6 +751,8 @@ async fn recover_capacity(end: End) {
                 .is_err()
         );
     }
+    #[cfg(windows)]
+    assert_eq!(fifth.await, Ok(5));
     let fresh = tokio::time::timeout(TEST_BOUND, async {
         loop {
             match owner
@@ -736,6 +780,7 @@ async fn full_capacity_is_recovered_without_polling_parked_answers() {
 enum Peer {
     Valid,
     Expired,
+    WrongUsage,
     UnknownIssuer,
     WrongKey,
 }
@@ -750,6 +795,8 @@ fn fixture(
 
     let ca_key = KeyPair::generate().expect("fixture CA key");
     let mut ca = CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca.distinguished_name
+        .push(rcgen::DnType::CommonName, "Test issuer");
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let root = ca.self_signed(&ca_key).expect("CA certificate");
     let leaf_key = KeyPair::generate().expect("fixture leaf key");
@@ -763,7 +810,11 @@ fn fixture(
         } else {
             30
         });
-    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf.extended_key_usages = vec![if matches!(case, Peer::WrongUsage) {
+        ExtendedKeyUsagePurpose::ClientAuth
+    } else {
+        ExtendedKeyUsagePurpose::ServerAuth
+    }];
     let leaf = leaf
         .signed_by(&leaf_key, &Issuer::from_params(&ca, &ca_key))
         .expect("CA-signed leaf");
@@ -786,6 +837,26 @@ fn fixture(
     (root.der().clone(), server)
 }
 
+#[cfg(target_os = "macos")]
+fn fixture_config(root: Option<CertificateDer<'_>>) -> rustls::ClientConfig {
+    let anchors = root
+        .into_iter()
+        .map(|root| {
+            security_framework::certificate::SecCertificate::from_der(&root).expect("fixture root")
+        })
+        .collect();
+    trust::fixture_config(anchors, None).expect("offline verifier")
+}
+
+#[cfg(windows)]
+fn fixture_config(root: Option<CertificateDer<'_>>) -> rustls::ClientConfig {
+    let anchor = Arc::new(OnceLock::new());
+    if let Some(root) = root {
+        anchor.set(root.to_vec()).expect("test anchor");
+    }
+    verifier::build(Some(anchor)).expect("offline verifier")
+}
+
 async fn handshake(
     name: &'static str,
     case: Peer,
@@ -793,14 +864,7 @@ async fn handshake(
 ) -> Result<(), rustls::Error> {
     let _shared = SHARED_BOUNDARY.lock().await;
     let (root, server) = fixture(case, version);
-    let anchors = if matches!(case, Peer::UnknownIssuer) {
-        vec![]
-    } else {
-        vec![
-            security_framework::certificate::SecCertificate::from_der(&root).expect("fixture root"),
-        ]
-    };
-    let config = trust::fixture_config(anchors, None).expect("offline verifier");
+    let config = fixture_config((!matches!(case, Peer::UnknownIssuer)).then_some(root));
     let (client, peer) = tokio::io::duplex(16 * 1024);
     let peer = tokio::spawn(async move {
         tokio_rustls::TlsAcceptor::from(Arc::new(server))
@@ -844,12 +908,15 @@ async fn tls_requires_the_leaf_name_native_chain_and_handshake_key() {
         handshake("wrong.invalid", Peer::Valid, tls13).await,
         Err(Error::InvalidCertificate(CertificateError::NotValidForName))
     );
-    for case in [Peer::UnknownIssuer, Peer::Expired] {
+    for case in [Peer::UnknownIssuer, Peer::Expired, Peer::WrongUsage] {
+        let expected = if cfg!(windows) && matches!(case, Peer::UnknownIssuer) {
+            CertificateError::UnknownIssuer
+        } else {
+            CertificateError::ApplicationVerificationFailure
+        };
         assert_eq!(
             handshake("localhost", case, tls13).await,
-            Err(Error::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure
-            ))
+            Err(Error::InvalidCertificate(expected))
         );
     }
     for version in [&rustls::version::TLS12, tls13] {

@@ -639,6 +639,8 @@ pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };
+#[cfg(all(windows, test))]
+pub(crate) use trust_roots::OFFLINE_ROOT;
 #[cfg(test)]
 pub(crate) use trust_roots::client_tls_from_roots;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -723,7 +725,7 @@ pub use windows::{
     PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
     detached_command, exit_code, free_space, has_exited, links_unsupported, model_free_space,
     process_image, product_folder, quiet_failures, replace_file, server_image, session_id,
-    session_lock_path, trust_roots,
+    session_lock_path,
 };
 #[cfg(all(test, windows))]
 pub(crate) use windows::{SpawnEdge, observe_next_spawn};

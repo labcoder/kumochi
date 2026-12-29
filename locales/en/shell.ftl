@@ -684,7 +684,7 @@ github-refresh = Refresh
 github-sign-out = Sign out
 github-timeout = GitHub sign-in timed out. Connect again when you're ready.
 github-failure = Couldn't complete the GitHub operation. Try again.
-github-offline = Couldn't reach GitHub. Check your connection and try again.
+github-offline = Couldn't reach GitHub. Check your connection, or try again later.
 github-credentials = Couldn't access the saved GitHub sign-in. Try again.
 github-refused = GitHub refused that operation. Check the connection and try again.
 github-unavailable = GitHub connection controls aren't available in this build.
@@ -1431,7 +1431,7 @@ error-anthropic-key-format = That doesn't look like an Anthropic API key.
 error-anthropic-key-subscription-token = { anthropic-subscription-token-reason } Paste an Anthropic API key instead.
 error-anthropic-key-admin-key = { anthropic-admin-key-reason } Paste an Anthropic API key instead.
 error-anthropic-key-workspace-required = { anthropic-workspace-required-reason } Paste a key scoped to a workspace instead.
-error-anthropic-unreachable = Anthropic couldn't be reached. Check your connection and try again.
+error-anthropic-unreachable = Anthropic couldn't be reached. Check your connection, or try again later.
 error-anthropic-rate-limited = Anthropic is limiting requests for this key. Try again in a moment.
 error-anthropic-credit = You're out of API credit. Check Billing in the Claude Console.
 error-anthropic-spend-limit = You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.
@@ -1492,7 +1492,7 @@ claude-status-unsupported =
 # Voice
 
 error-voice-no-space = There isn't enough free disk space to install voice.
-error-voice-download = Voice couldn't be downloaded. Check your connection and try again.
+error-voice-download = Voice couldn't be downloaded. Check your connection, or try again later.
 error-voice-corrupt = A voice file didn't match what Kumochi expected, so it wasn't used.
 error-voice-storage = Kumochi couldn't read, write or delete its voice files.
 error-voice-load = Voice couldn't start.

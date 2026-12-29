@@ -19,7 +19,6 @@ pub(crate) mod ocr;
 mod pipe;
 mod process;
 mod protected;
-mod root_store;
 mod spawn;
 
 pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
@@ -68,7 +67,6 @@ pub(crate) use protected::local_app_data;
 pub(crate) use protected::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 pub(super) use protected::{check_marker, file_id};
 pub(crate) use protected::{profile_dir, user_folders};
-pub use root_store::trust_roots;
 pub use spawn::spawn;
 pub(crate) use spawn::spawn_if;
 #[cfg(test)]

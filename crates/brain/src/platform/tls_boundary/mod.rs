@@ -7,20 +7,30 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, Id, Runtime};
-use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit, oneshot};
 
 use crate::platform::tls_control::{ConnectCut, Control};
 
 mod connect;
+#[cfg(target_os = "macos")]
 #[path = "../macos/tls_boundary/staple.rs"]
 mod staple;
+#[cfg(target_os = "macos")]
 #[path = "../macos/tls_boundary/trust.rs"]
 mod trust;
+#[cfg(windows)]
+#[path = "../windows/tls.rs"]
+#[expect(
+    unsafe_code,
+    reason = "builds and verifies chains with Windows CryptoAPI"
+)]
+mod trust;
+mod verifier;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use {crate::platform::tls_control::ConnectCut as Stop, tokio::sync::Notify};
+use crate::platform::tls_control::ConnectCut as Stop;
 
 pub use connect::NativeStream;
 pub(super) use connect::{direct, http};
@@ -144,6 +154,7 @@ fn evaluate<T>(verify: impl FnOnce(&Attempt) -> T) -> Result<T, Refusal> {
 struct Executor {
     reactor: Handle,
     workers: Vec<Worker>,
+    available: Arc<Notify>,
     checks: Arc<Semaphore>,
     reactor_stop: Arc<oneshot::Sender<()>>,
 }
@@ -211,7 +222,8 @@ impl Executor {
         Ok(Self {
             reactor,
             workers,
-            checks: Arc::new(Semaphore::new(1)),
+            available: Arc::new(Notify::new()),
+            checks: Arc::new(Semaphore::new(if cfg!(windows) { MAX_CONNECTS } else { 1 })),
             reactor_stop: Arc::new(shutdown),
         })
     }
@@ -240,23 +252,33 @@ impl Executor {
             checks: Arc::clone(&self.checks),
         });
         attempt.check()?;
-        let (sender, slot) = self
-            .workers
-            .iter()
-            .find_map(|worker| {
+        let (sender, slot) = loop {
+            let available = self.available.notified();
+            if let Some(worker) = self.workers.iter().find_map(|worker| {
                 Arc::clone(&worker.idle)
                     .try_acquire_owned()
                     .ok()
                     .map(|slot| (&worker.job, slot))
-            })
-            .ok_or(Refusal::Busy)?;
+            }) {
+                break worker;
+            }
+            if cfg!(target_os = "macos") {
+                return Err(Refusal::Busy);
+            }
+            tokio::select! {
+                biased;
+                () = attempt.request.until_cancelled() => return Err(Refusal::Cancelled),
+                () = tokio::time::sleep_until(by.into()) => return Err(Refusal::Deadline),
+                () = available => attempt.check()?,
+            }
+        };
         let (send, answer) = oneshot::channel();
         let reactor = self.reactor.clone();
         let reactor_stop = Arc::clone(&self.reactor_stop);
+        let available = Arc::clone(&self.available);
         let worker = Arc::clone(&attempt);
         sender
             .try_send(Box::new(move || {
-                let _slot = slot;
                 let _reactor_stop = reactor_stop;
                 let result = reactor.block_on(CONNECTING.scope(Arc::clone(&worker), async move {
                     worker.check()?;
@@ -271,6 +293,8 @@ impl Executor {
                     Ok(result)
                 }));
                 let _unheard = send.send(result);
+                drop(slot);
+                available.notify_waiters();
             }))
             .map_err(|_| Refusal::Unavailable)?;
         let _abandon = Abandon(Arc::clone(&attempt.abandoned));

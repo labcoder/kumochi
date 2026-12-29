@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use rcgen::{BasicConstraints, CertificateParams, CustomExtension, IsCa, Issuer, KeyPair};
 use ring::{digest, rand, signature};
+use rustls::client::danger::ServerCertVerifier;
 use yasna::Tag;
 use yasna::models::{GeneralizedTime, ObjectIdentifier};
 
