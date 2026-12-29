@@ -457,7 +457,12 @@ its consent rules are that machine's:
   that is what's missing, since no screen watch starts without the keys. Screen Recording is
   named first, and neither is named while the model or the setting keeps the screen out. An
   unread or failed row offers the screen as before, and the worker's check at
-  the capture still decides.
+  the capture still decides. A typed message the worker refuses for want of the grant gives its
+  words back with a line that says macOS didn't allow the screenshot.
+- **On can be wrong.** macOS can go on telling the shell the grant is on after it was switched
+  off, so a capture refused for want of it marks the row: it stops saying Allowed and the box's
+  button says so, while both keep trying, until a screenshot is taken
+  ([permissions.md](permissions.md), "Screen Recording").
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›
   Screen & System Audio Recording**, shows whenever System Settings is involved. After a link

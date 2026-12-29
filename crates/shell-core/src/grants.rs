@@ -33,7 +33,8 @@ impl Access {
     }
 }
 
-/// What the machine saw of a row that reads off, this launch: the system itself only says off.
+/// What the machine saw of a row this launch that its read doesn't say: the system itself only
+/// says off or on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Witness {
     /// Nothing asked and nothing lost.
@@ -42,6 +43,9 @@ pub enum Witness {
     Asked,
     /// The row read granted, and then off.
     Lost,
+    /// The system refused a use of the grant. A read can go on saying on after that, so no read
+    /// that says on counts until a use goes through.
+    Refused,
 }
 
 /// What this system calls the pane that holds [`Grant::Control`]; it picks the row's path in words.
@@ -256,6 +260,7 @@ impl Row {
     /// Takes `seen` as the row's truth. Off after granted is a loss; granted forgets what was seen.
     fn accept(&mut self, seen: Seen) {
         self.witness = match (self.seen.access.granted(), seen.access.granted()) {
+            (_, true) if self.witness == Witness::Refused => Witness::Refused,
             (_, true) => Witness::None,
             (true, false) => Witness::Lost,
             (false, false) => self.witness,
@@ -353,9 +358,10 @@ impl Grants {
                 None => row.failed = true,
             }
             if let Some(attempt) = grants.attempt.filter(|a| a.grant == grant) {
-                let on = seen.is_some_and(|seen| {
-                    seen.access == Access::On || (seen.access.granted() && !attempt.limited)
-                });
+                let on = row.witness != Witness::Refused
+                    && seen.is_some_and(|seen| {
+                        seen.access == Access::On || (seen.access.granted() && !attempt.limited)
+                    });
                 match attempt.phase {
                     Phase::Checking(checked) if checked == id => {
                         if page == Page::Stale {
@@ -435,7 +441,7 @@ impl Grants {
             let Some(index) = grants.index(attempt.grant) else {
                 return;
             };
-            if route.is_ok() {
+            if route.is_ok() && grants.rows[index].witness != Witness::Refused {
                 grants.rows[index].witness = Witness::Asked;
             }
             grants.rows[index].unopened = route == Err(Refused::Unopened);
@@ -555,6 +561,27 @@ impl Grants {
             grants.rows[index].reading = None;
             if std::mem::take(&mut grants.rows[index].again) != ReadAgain::No {
                 grants.want_read(index, effects);
+            }
+        })
+    }
+
+    /// The system refused a use of `grant`, whatever its row reads: the row keeps that until
+    /// [`Grants::used`].
+    pub fn refused(&mut self, grant: Grant) -> Vec<Effect> {
+        self.changing(|grants, _| {
+            if let Some(index) = grants.index(grant) {
+                grants.rows[index].witness = Witness::Refused;
+            }
+        })
+    }
+
+    /// A use of `grant` went through, which is the one thing that ends a refusal.
+    pub fn used(&mut self, grant: Grant) -> Vec<Effect> {
+        self.changing(|grants, _| {
+            if let Some(index) = grants.index(grant)
+                && grants.rows[index].witness == Witness::Refused
+            {
+                grants.rows[index].witness = Witness::None;
             }
         })
     }
@@ -697,9 +724,10 @@ impl Grants {
     }
 }
 
-/// Whether the system can still ask: the last read offers its prompt and none went out this launch.
+/// Whether the system can still ask: the last read offers its prompt, none went out this launch,
+/// and the system hasn't already refused a use, which it does only once the person has answered.
 fn prompts(row: &Row) -> bool {
-    row.seen.offer == Offer::Prompt && !row.spent
+    row.seen.offer == Offer::Prompt && !row.spent && row.witness != Witness::Refused
 }
 
 pub mod follow;

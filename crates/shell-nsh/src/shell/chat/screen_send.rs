@@ -82,6 +82,9 @@ pub(crate) struct ScreenShown {
     pub(crate) included: Option<ScreenCheck>,
     /// The screen this conversation's message included was dropped.
     pub(crate) gone: Option<Text>,
+    /// The system refused the last screenshot, as the pump's settle found: the button says so and
+    /// a press still ticks it, since only a send finds out whether one goes now.
+    pub(crate) refused: bool,
 }
 
 /// What a pictured press pointed at. No `Debug`: it carries where the pointer was.
@@ -174,6 +177,7 @@ impl Model {
             gone: slot
                 .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
                 .then_some(Text::TypedScreenRemoved),
+            refused: false,
         })
     }
 }

@@ -3,8 +3,8 @@
 use std::time::{Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, DataToShell, ErrorKey, HeldScreen, Phase, RunOrigin, SettingsOp,
-    SettingsView,
+    CaptureFor, ControlToBrain, DataToShell, ErrorKey, HeldScreen, Phase, RunOrigin, ScreenClass,
+    SettingsOp, SettingsView,
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
@@ -536,6 +536,9 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.chat.runs_mut().hold_screen(gesture, outcome);
+                if outcome == HeldScreen::NotIncluded(ScreenClass::NotPermitted) {
+                    self.screenshot_refused();
+                }
                 if outcome != HeldScreen::Screen {
                     self.drive(|driver| driver.marks_dropped(gesture));
                 }
@@ -556,9 +559,12 @@ impl Shell {
                 self.drive(|driver| driver.narration_ready(wake));
                 None
             }
-            // The capture pass above settled these.
-            LinkEvent::CaptureDone { .. }
-            | LinkEvent::CaptureFailed { .. }
+            LinkEvent::CaptureDone { .. } => {
+                self.screenshot_taken();
+                None
+            }
+            // The capture pass above settled this.
+            LinkEvent::CaptureFailed { .. }
             // Stale: an error from another connection, or with none open, has no save to undo.
             | LinkEvent::Error { .. }
             // Another connection's.

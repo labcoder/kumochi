@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page};
+use kumochi_shell_core::grants::{
+    Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page, Witness,
+};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::role::{Capability, Reason, Report};
@@ -303,6 +305,24 @@ impl Shell {
     pub(super) fn recording_off(&self) -> bool {
         (self.grants.row(Grant::Screen))
             .is_some_and(|row| !row.failed && row.seen.access == Access::Off)
+    }
+
+    /// The system refused a hold's or a typed message's screenshot. Screen Recording's read can
+    /// go on saying on after that, so its row and the box's button say so until one is taken.
+    pub(super) fn screenshot_refused(&mut self) {
+        let effects = self.grants.refused(Grant::Screen);
+        self.grant_effects(effects);
+    }
+
+    /// A screenshot was taken, which only happens while the system permits them.
+    pub(super) fn screenshot_taken(&mut self) {
+        let effects = self.grants.used(Grant::Screen);
+        self.grant_effects(effects);
+    }
+
+    /// Whether the system refused the last screenshot.
+    pub(super) fn recording_refused(&self) -> bool {
+        (self.grants.row(Grant::Screen)).is_some_and(|row| row.witness == Witness::Refused)
     }
 
     /// The box started to show its screen button, or that button's window took focus: reads

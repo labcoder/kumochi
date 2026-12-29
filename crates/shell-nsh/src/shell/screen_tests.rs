@@ -7412,3 +7412,52 @@ fn a_live_hold_s_reason_is_announced_once() {
         "{cancelled:?}"
     );
 }
+
+/// macOS can refuse a screenshot while Screen Recording still reads on. A hold's or a typed
+/// message's refusal for want of the permission marks the row, whatever it reads, and the box's
+/// button says so and still offers the screen; the next screenshot taken clears both. No other
+/// refusal marks it. Mutations: mark the row for any refusal; never mark it from a typed send;
+/// keep the mark after a screenshot; switch the button off.
+#[test]
+fn a_screenshot_the_system_refused_marks_screen_recording_until_one_is_taken() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::grants::{Grant, Grants, Witness};
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.shell.grants = Grants::new(&[Grant::Screen]);
+    let held = |class| LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::NotIncluded(class),
+    };
+    let refused = |key: ErrorKey| LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: Some(key.into()),
+    };
+    let taken = |capture_for| LinkEvent::CaptureDone {
+        generation: 1,
+        capture_for,
+    };
+    for (step, event, marked) in [
+        (1, held(ScreenClass::NotReady), false),
+        (2, held(ScreenClass::NotPermitted), true),
+        (3, taken(CaptureFor::Gesture(G1)), false),
+        (4, refused(ErrorKey::ScreenMirrored), false),
+        (5, refused(ErrorKey::ScreenNotPermitted), true),
+        (6, taken(CaptureFor::Turn(1)), false),
+    ] {
+        typed.shell.apply(event);
+        let witness = typed.shell.grants.row(Grant::Screen).map(|row| row.witness);
+        assert_eq!(witness == Some(Witness::Refused), marked, "step {step}");
+        let shown = typed.screen(now).expect("the button shows");
+        assert_eq!(
+            (shown.refused, shown.offer.is_ok()),
+            (marked, true),
+            "step {step}"
+        );
+    }
+}

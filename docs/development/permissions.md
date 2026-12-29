@@ -28,7 +28,7 @@ run, and a row never turns a feature on.
 
 `Grants::new` takes the grants this build can use, once each. A row keeps the last accepted read
 (`Seen`: `Access` and the `Offer` the backend last saw), whether the last read failed, what the
-machine saw while the row was off (`Witness`), whether this launch has used the system's prompt,
+machine saw that the read doesn't say (`Witness`), whether this launch has used the system's prompt,
 and a revision. `Access` is unknown, off, limited (on for the apps the person chose) or on;
 limited and on both count as granted. `RowState` is what a view draws, and
 its revision rises whenever any of it changes.
@@ -82,6 +82,13 @@ The rules, each held by a test in `grants/tests.rs`:
   dialog's no) and the row hasn't read granted since; `Lost` when a row that read granted reads
   off. A granted read forgets both, a new ask replaces a loss, and a failed read or an ask that
   was refused changes neither. Nothing is saved: after a relaunch an off row is plain off.
+- **On can be out of date.** A system can refuse a use while its read still says on (macOS does
+  for Screen Recording, below). The feature that was refused tells the machine (`refused`), and
+  the row keeps `Refused` whatever it reads: no read that says on forgets it or ends an attempt
+  `Allowed`, an ask doesn't replace it, and the row offers no prompt, since the system refuses
+  only once the person has answered. A press then opens System Settings like any other. Only a
+  use that went through (`used`) forgets it; a read that says off is the system's own word and
+  makes it a loss. Nothing is saved, so a relaunch forgets it too.
 - **A link that didn't open is remembered.** When an ask is refused `Unopened`, nothing opened
   System Settings, so the row keeps `unopened` and draws its path in words, with Open Settings
   to try the link again and, while macOS can still ask, Ask macOS instead. A press there starts
@@ -211,6 +218,32 @@ its own name, and with it allowed there a hold and a typed message each sent a s
 it switched off again no screenshot went and macOS asked nothing; switched back on, a screenshot
 went only after a quit and reopen. **Not measured yet**: that the alert shows from the signed
 bundle, and whether a running Kumochi sees a first grant without a reopen.
+
+**The read can be out of date.** Apple documents no notification for the switch, and the page
+for [`CGPreflightScreenCaptureAccess`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess())
+is a bare declaration that says nothing about when its answer changes. All macOS says is its own
+alert when the switch moves: Quit & Reopen, or Later. On 29 December 2026, in a signed build,
+Screen Recording was switched off with Kumochi open and Later chosen: the shell's read went on
+saying on, while the worker's capture of the next hold was refused. Switched on again with no
+quit, the next hold's screenshot went. Others report the same out-of-date read in a running
+process ([electron#36722](https://github.com/electron/electron/issues/36722)). So the read is
+kept as a hint, and a refused capture is the truth:
+
+- A hold whose capture ends `NotPermitted`, or a typed message refused with the
+  `ScreenNotPermitted` error key, tells the machine the grant was `refused`. Only those two do,
+  and both come from the worker's own check at a capture a person asked for (its read, or
+  ScreenCaptureKit's `SCStreamErrorUserDeclined`). Nothing captures to find out and nothing asks
+  macOS.
+- While that stands the row doesn't say Allowed. It says macOS didn't allow the last screenshot,
+  to turn Screen Recording on in System Settings, and to quit and reopen Kumochi if it's already
+  on, with **Open Settings**. The 28 and 29 December runs differ on whether a reopen is needed,
+  so the line covers both.
+- Holds and typed messages keep trying: Privacy still says a hold could send a screenshot, and
+  the box's screen button stays pressable, with the refusal in its name. If it were off, someone
+  who only types could switch Screen Recording back on and Kumochi wouldn't find out before a
+  restart.
+- A capture that finishes (`CaptureDone`, a hold's or a typed message's) tells the machine the
+  grant was `used`, and the row and the button are as before.
 
 ### Other apps
 
@@ -362,6 +395,7 @@ it's for, and a line and buttons for its state:
 | System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
 | On | Allowed, with a decorative check | None |
 | On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+| On, after macOS refused a screenshot | macOS didn't allow the last screenshot, what to do about it, and the path | **Open Settings** |
 
 Input Monitoring's read can lag a grant: keys lost for want of it come back only when Kumochi
 reopens, and whether the read changes before then isn't measured. So while the keys are lost

@@ -1080,9 +1080,9 @@ async fn a_typed_capture_the_worker_refuses_is_refused_once() {
     desk.brain.close().await;
 }
 
-/// A capture the worker refuses because its display changed or is mirrored tells the shell which,
-/// before its frame or after it, with the lease still answered once; any other refusal names
-/// nothing. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
+/// A capture the worker refuses because its display changed or is mirrored, or because the system
+/// didn't permit it, tells the shell which, before its frame or after it, with the lease still
+/// answered once; any other refusal names nothing. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
 #[tokio::test]
 async fn a_typed_capture_refused_for_its_display_says_which() {
     use crate::coordinator::Effect;
@@ -1109,6 +1109,13 @@ async fn a_typed_capture_refused_for_its_display_says_which() {
         ),
         (3, true, Refusal::DisplayChanged, changed.0, Some(changed.1)),
         (4, false, Refusal::WindowChanged, NoScreen::Uncaptured, None),
+        (
+            5,
+            false,
+            Refusal::NotPermitted,
+            NoScreen::NotPermitted,
+            Some(ErrorKey::ScreenNotPermitted),
+        ),
     ] {
         desk.capturing(turn);
         let generation = held.then(|| {

@@ -1922,7 +1922,8 @@ turn refused once, with `CaptureFailed` only if no frame answered the lease. A l
 retires it and owes nothing. A capture the worker refuses because the display changed or is
 mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
 error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
-words it gives back, unless the person stopped that turn in the shell before the refusal arrived:
+words it gives back, and so does one the system didn't permit, with appended error key 93
+`ScreenNotPermitted`, unless the person stopped that turn in the shell before the refusal arrived:
 the stop wins, so the words come back, with their check when they are the untouched draft again, and nothing is said. Every other refusal of a screen turn before its run carries no reason, and
 the shell says only that the screen couldn't be included, again unless the person stopped that turn. At the seal the checks after the read
 run again (a stop or lapse,

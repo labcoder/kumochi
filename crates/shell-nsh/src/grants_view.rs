@@ -119,7 +119,7 @@ fn face(row: &GrantRow) -> Face {
                 let line = match state.witness {
                     Witness::Lost => Text::GrantLost,
                     Witness::Asked if !row.reopen => Text::GrantAsked,
-                    Witness::Asked | Witness::None => Text::GrantOff,
+                    Witness::Asked | Witness::None | Witness::Refused => Text::GrantOff,
                 };
                 if state.unopened && state.prompt {
                     let buttons = [(Button::OpenSettings, false), (Button::AskMacos, false)];
@@ -132,6 +132,11 @@ fn face(row: &GrantRow) -> Face {
             }
             Access::Limited => face(
                 Some(Text::GrantLimited),
+                true,
+                &[(Button::OpenSettings, false)],
+            ),
+            Access::On if state.witness == Witness::Refused => face(
+                Some(Text::GrantScreenRefused),
                 true,
                 &[(Button::OpenSettings, false)],
             ),

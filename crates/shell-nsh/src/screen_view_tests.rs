@@ -23,6 +23,7 @@ fn boxed(
             offer,
             included,
             gone,
+            refused: false,
         }),
         ..composer(Some(shown(None, None, Press::Plain)))
     }
@@ -81,7 +82,8 @@ fn the_screen_button_asks_for_a_look_only_as_its_window_takes_focus() {
 
 /// Mutations: leave the reason out of the name; let an off button be pressed; turn it off while
 /// the screen is included; leave the model out of what the chip says; drop the line;
-/// leave the row clear.
+/// leave the row clear; name the button as ever after the system refused a screenshot; turn it
+/// off then.
 #[test]
 fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
     let strings = catalog();
@@ -151,6 +153,21 @@ fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
         };
         assert_eq!(SCREENED.take(), asked, "{state}");
     }
+
+    let refused = Composer {
+        screen: Some(ScreenShown {
+            offer: Ok(OFFERED),
+            included: None,
+            gone: None,
+            refused: true,
+        }),
+        ..boxed(Ok(OFFERED), None, None)
+    };
+    let hint = strings.get(Text::TypedScreenIncludeRefused);
+    let mut mounted = mounted(refused);
+    assert!(!mounted.off(&hint), "a press tries again");
+    mounted.press(&hint);
+    assert_eq!(SCREENED.take(), [ScreenInput::Include(OFFERED)]);
 }
 
 /// Windows announces a live region's changed text, never a text that is new, so the line that the

@@ -98,6 +98,8 @@ enum NoScreen {
     DisplayChanged,
     /// A typed turn whose display is mirrored.
     Mirrored,
+    /// A typed turn whose capture the system didn't permit.
+    NotPermitted,
 }
 
 impl NoScreen {
@@ -106,6 +108,7 @@ impl NoScreen {
         match self {
             Self::DisplayChanged => Some(ErrorKey::ScreenDisplayChanged),
             Self::Mirrored => Some(ErrorKey::ScreenMirrored),
+            Self::NotPermitted => Some(ErrorKey::ScreenNotPermitted),
             _ => None,
         }
     }
