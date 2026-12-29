@@ -2887,6 +2887,30 @@ fn a_left_open_window_waits_for_welcome() {
 }
 
 #[test]
+fn reopening_the_app_twice_before_settings_opens_one_panel_unless_quitting() {
+    let now = Instant::now();
+    for quitting in [false, true] {
+        let (mut shell, _) = placed(LinkHandle::detached(), now);
+        shell.native(NativeEvent::ReopenApp, now);
+        shell.native(NativeEvent::ReopenApp, now);
+        assert_eq!(owed(&mut shell), Vec::<String>::new());
+        shell.apply(LinkEvent::Connected(session(1)));
+        if quitting {
+            shell.link.begin_quit();
+        }
+        shell.apply(settings_at(1, DockPosition::Center));
+        let asks = owed(&mut shell);
+        if quitting {
+            assert_eq!(asks, Vec::<String>::new());
+        } else {
+            assert_eq!(asks, ["Reopen { opening: 1, position: Center }"]);
+        }
+        shell.native(NativeEvent::ReopenApp, now);
+        assert_eq!(owed(&mut shell), Vec::<String>::new());
+    }
+}
+
+#[test]
 fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     let now = Instant::now();
     let mut absent = Shell::new(LinkHandle::detached());

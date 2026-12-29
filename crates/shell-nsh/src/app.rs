@@ -735,12 +735,19 @@ fn app_shower(
 ) -> impl Fn(Screen) {
     let screen = settings.screen;
     let app = signal(None::<Rc<AppWindow>>);
-    Os::watch_normal_windows(move || {
-        [
-            app.get().and_then(|app| app.switchable()),
-            popout.switchable(),
-        ]
-    });
+    let again = natives.clone();
+    Os::watch_normal_windows(
+        move || {
+            if popout.quitting.get() {
+                return [None, None];
+            }
+            [
+                app.get().and_then(|app| app.switchable()),
+                popout.switchable(),
+            ]
+        },
+        move || drop(again.try_send(NativeEvent::ReopenApp)),
+    );
     let tried = Cell::new(0_u64);
     move |next: Screen| {
         let (page, id) = (next.page, next.window);

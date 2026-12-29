@@ -471,6 +471,29 @@ fn greeting_saves_a_name_without_advancing_until_continue() {
 }
 
 #[test]
+fn reopening_the_app_after_finish_later_resumes_the_saved_step_once() {
+    let mut shell = Shell::new(LinkHandle::detached());
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!()
+    };
+    view.onboarding_from = kumochi_protocol::message::OnboardingStep::YourName;
+    shell.apply(event);
+    press(&mut shell, Press::FinishLater { window: 1 });
+    assert_eq!(shell.page, Page::Hidden);
+    for _ in 0..2 {
+        shell.native(NativeEvent::ReopenApp, Instant::now());
+        assert_eq!(shell.page, Page::Welcome(Welcome::YourName));
+        assert_eq!(shell.window, 2);
+    }
+    press(&mut shell, Press::FinishLater { window: 2 });
+    shell.link.begin_quit();
+    shell.native(NativeEvent::ReopenApp, Instant::now());
+    assert_eq!(shell.page, Page::Hidden);
+}
+
+#[test]
 fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
     use kumochi_protocol::message::{ErrorKey, OnboardingStep};
 

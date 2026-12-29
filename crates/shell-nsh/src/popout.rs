@@ -122,7 +122,7 @@ enum Show {
 
 pub(super) struct Popout {
     root: Owner,
-    quitting: Rc<Cell<bool>>,
+    pub(super) quitting: Rc<Cell<bool>>,
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
     life: Signal<Option<Life>>,

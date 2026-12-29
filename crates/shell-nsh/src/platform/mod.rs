@@ -245,7 +245,11 @@ pub(crate) trait Host {
     fn quit_declined() {}
 
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
-    fn watch_normal_windows(_windows: impl Fn() -> NormalWindows + Clone + 'static) {}
+    fn watch_normal_windows(
+        _windows: impl Fn() -> NormalWindows + Clone + 'static,
+        _open: impl Fn() + 'static,
+    ) {
+    }
 
     /// Shows `sentence` in the system's own box with OK and Cancel and waits for the answer, off
     /// the engine thread: whether OK was chosen. Only Windows' install can leave a mixed pair.
@@ -874,6 +878,10 @@ pub(crate) trait Panels {
     /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
     /// the same turn.
     fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)>;
+
+    fn show_reopened(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        Self::show(opening, field)
+    }
 
     /// Whether the activated panel still holds the keyboard for `opening`. If an early `field`
     /// was reported, it must still be the first responder.

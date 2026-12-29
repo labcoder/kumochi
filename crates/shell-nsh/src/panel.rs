@@ -177,6 +177,7 @@ pub(super) struct Panel {
     opening: Cell<Option<u64>>,
     connections: Cell<Option<crate::platform::shell::connections::Visit>>,
     arriving: RefCell<Option<Arrival>>,
+    reopening: Cell<bool>,
     window_life: Cell<Option<u64>>,
     /// Its field, once its content rendered.
     field: Cell<Option<ElementRef>>,
@@ -247,6 +248,7 @@ impl Panel {
             opening,
             connections: Cell::default(),
             arriving: RefCell::default(),
+            reopening: Cell::default(),
             window_life: Cell::default(),
             field,
             editor: Cell::default(),
@@ -282,6 +284,7 @@ impl Panel {
         let panel = Rc::clone(self);
         match ask {
             TypingAsk::Open { opening, position }
+            | TypingAsk::Reopen { opening, position }
             | TypingAsk::Back {
                 opening, position, ..
             }
@@ -294,6 +297,7 @@ impl Panel {
                 if self.ended.get() {
                     return;
                 }
+                let reopening = matches!(ask, TypingAsk::Reopen { .. });
                 let (shortcut, landing) = match ask {
                     TypingAsk::OpenShortcut { shortcut, .. } => (Some(shortcut), None),
                     TypingAsk::Back { tab, .. } => (None, Some(Landing::Tab(tab))),
@@ -306,6 +310,7 @@ impl Panel {
                 }
                 let (arrival, stopped) =
                     self.begin_with_lease(opening, Instant::now(), shortcut, landing);
+                self.reopening.set(reopening);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -945,6 +950,11 @@ impl Panel {
         let panel = Rc::clone(self);
         let gate = arrival.clone();
         let field = self.early_composer();
+        let show = if self.reopening.get() {
+            Os::show_reopened
+        } else {
+            Os::show
+        };
         let task = move || {
             if Os::dock_busy() {
                 return None;
@@ -957,7 +967,7 @@ impl Panel {
             }
             match Placement::confirmed(opening) {
                 Some(current) if current == place => {
-                    Os::show(opening, field).map(|(event, focused)| Acquired::Told(event, focused))
+                    show(opening, field).map(|(event, focused)| Acquired::Told(event, focused))
                 }
                 Some(_) => Some(Acquired::Replaced),
                 None => Some(Acquired::Told(

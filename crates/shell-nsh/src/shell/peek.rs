@@ -47,9 +47,12 @@ fn typing_ask(
     ask: Ask,
     opening: u64,
     position: Position,
-    lease: Option<super::ShortcutLease>,
+    shortcut: Option<(u64, super::ShortcutLease)>,
     session: Option<&Session>,
 ) -> Option<TypingAsk> {
+    let lease = shortcut
+        .filter(|(id, _)| *id == opening)
+        .map(|(_, lease)| lease);
     Some(if ask.from == Asker::BackToDock {
         TypingAsk::Back {
             opening,
@@ -607,6 +610,9 @@ impl Shell {
     /// done. Every native event and every settings view asks again, so whichever comes last opens
     /// it; a quit, a window action, its own open included, or a panel the user opens ends it.
     pub(super) fn reopen_window(&mut self, now: Instant) {
+        if self.reopen_app {
+            self.open_again(now);
+        }
         let profile = !self.quitting_or_restarting() && self.profile_open();
         let ready = profile
             && self.prefs.view().is_some_and(|view| view.onboarded)
@@ -624,6 +630,26 @@ impl Shell {
             Reopen::Owed if ready => self.surface(Event::OpenWindow(Tab::Chat), now),
             _ => {}
         }
+    }
+
+    fn open_again(&mut self, now: Instant) {
+        if self.quitting_or_restarting() || self.inert() || self.page != Page::Hidden {
+            self.reopen_app = false;
+            return;
+        }
+        if self.link_stopped() {
+            self.show_stopped(now);
+        } else if !self.profile_open() {
+            return;
+        } else if self.prefs.view().is_some_and(|view| !view.onboarded) {
+            self.onboarding_run = kumochi_shell_core::onboarding::ThisRun::Owed;
+            self.sync_welcome(now);
+        } else if matches!(self.placing.shown(), Shown::At(_)) {
+            self.surface(Event::TrayOpen, now);
+        } else {
+            return;
+        }
+        self.reopen_app = false;
     }
 
     /// A double tap while Kumo sits where he was dropped asks for a new task from there.
@@ -685,12 +711,12 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    let lease = peek
-                        .shortcut
-                        .filter(|(id, _)| *id == opening)
-                        .map(|(_, lease)| lease);
-                    panel_open = typing_ask(ask, opening, position, lease, self.session.as_ref())
-                        .map(|ask| (ask, self.owed.len()));
+                    let typing = if self.reopen_app && event == Event::TrayOpen {
+                        Some(TypingAsk::Reopen { opening, position })
+                    } else {
+                        typing_ask(ask, opening, position, peek.shortcut, self.session.as_ref())
+                    };
+                    panel_open = typing.map(|ask| (ask, self.owed.len()));
                     continue;
                 }
                 Effect::HidePanel { opening, restore } => {

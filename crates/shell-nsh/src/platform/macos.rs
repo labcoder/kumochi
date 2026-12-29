@@ -191,7 +191,10 @@ impl Host for Mac {
         nsh_platform_macos::decline_user_quit();
     }
 
-    fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {
+    fn watch_normal_windows(
+        windows: impl Fn() -> NormalWindows + Clone + 'static,
+        open_app: impl Fn() + 'static,
+    ) {
         let open = windows.clone();
         let policy = computed(move || activation_policy(&open()));
         effect(move || apply_policy(policy.get()));
@@ -200,10 +203,10 @@ impl Host for Mac {
                 .into_iter()
                 .flatten()
                 .min_by_key(|(state, _)| (!state.focused, state.minimized));
-            if let Some((state, window)) = target
-                && !state.focused
-            {
-                window.reopen();
+            match target {
+                Some((state, window)) if !state.focused => window.reopen(),
+                Some(_) => {}
+                None => open_app(),
             }
         });
     }

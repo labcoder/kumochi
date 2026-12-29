@@ -43,6 +43,8 @@ mod keys;
     reason = "reads and writes this edition's Run value in the user's registry"
 )]
 mod login;
+#[expect(unsafe_code, reason = "owns the Windows logon's reopen event")]
+mod reopen;
 #[expect(unsafe_code, reason = "shows Windows' own message box")]
 mod repair;
 #[expect(
@@ -149,6 +151,21 @@ impl super::Host for Windows {
         QuitRequestOptions::default()
     }
 
+    fn watch_normal_windows(
+        windows: impl Fn() -> super::NormalWindows + Clone + 'static,
+        open: impl Fn() + 'static,
+    ) {
+        reopen::listen(move || {
+            if let [Some((state, window)), _] = windows() {
+                if !state.focused {
+                    window.focus();
+                }
+            } else {
+                open();
+            }
+        });
+    }
+
     /// Report the Gate clock off the UI thread. `main` holds the lock until `run_app` exits.
     fn release() {
         use std::io::Write as _;
@@ -194,7 +211,10 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
         })
     };
     let (launch, held) = startup::start(admit, launch, || logging::init(constants::SHELL_LOG))
-        .map_err(Refused::exit_code)?;
+        .map_err(|reason| reopen::refused(reason, std::env::args_os().skip(1), reopen::signal))?;
+    if !constants::SCOPED_GATE {
+        reopen::prepare();
+    }
     // The first act, with the lock held and no brain started: a copy that updates itself hands
     // a newer version it holds to the brain's one-shot. Every copy ends while Setup runs.
     if let (Some(asked), Some(data)) = (launch.install, data_dir()) {
