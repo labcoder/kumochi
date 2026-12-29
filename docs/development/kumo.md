@@ -200,9 +200,12 @@ stateDiagram-v2
     Live --> Idle: another button's release, a move with none held, capture taken, the window closed, or no release by the end of its own capture loss's dispatch, Lost
 ```
 
-- **A capture loss** applies only to a drag whose press came before the loss was emitted. Both are stamped from one UI-thread input sequence where they're produced, never when they're drained, and no two stamps are equal, so one queued during an earlier drag can't end the next. A loss caused by the initiating button's own release is held, because the release that follows in the same dispatch is the ending. The caller calls `reconcile` at the end of the dispatch that delivered a loss: if that release never came, the drag ends there as `Lost`, so the next press starts a new generation instead of finding a drag still live.
+- **A capture loss** applies only to a drag whose press came before the loss was emitted. Both are stamped from one UI-thread input sequence where they're produced, never when they're drained, and no two stamps are equal, so one queued during an earlier drag can't end the next.
+- **On Windows** the dock's proxy takes capture, and any `WM_CAPTURECHANGED` during a drag ends it as `Lost` at once. The button's own release ends the drag before the proxy gives capture back, so the change that follows finds no drag. The Mac takes no capture: AppKit sends the pressing panel the drag and its release.
+- **A loss named as the initiating button's own release** is a rule neither dock uses: neither sends one or calls `reconcile`. The owner holds such a loss, because the release that follows in the same dispatch is the ending, and `reconcile` at the end of that dispatch ends the drag as `Lost` if none came.
 - **After the ending,** every event is ignored until the next press: a late release after Esc, a second Esc, or a loss after a release.
 - **Only `Released`** may have effects, and the caller still validates the drop. `Cancelled` and `Lost` never do.
+
 ## The carry
 
 While Kumo is in the hand away from the dock, shell-core's `Candidates`
