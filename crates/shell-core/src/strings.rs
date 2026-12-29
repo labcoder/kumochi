@@ -1084,6 +1084,7 @@ texts! {
     OnboardingVoiceCheckBusy => "onboarding-voice-check-busy",
     OnboardingReady => "onboarding-ready",
     OnboardingReadyHelp => "onboarding-ready-help",
+    OnboardingReadyNoModelHelp => "onboarding-ready-no-model-help",
     OnboardingTour => "onboarding-tour",
     TourHome => "tour-home",
     TourShortcut => "tour-shortcut",

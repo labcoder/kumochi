@@ -34,6 +34,8 @@ pub(crate) struct Detail {
     pub(crate) saving: bool,
     pub(crate) error: Option<Error>,
     pub(crate) finish_error: bool,
+    /// On Ready, nothing is connected that could answer.
+    pub(crate) needs_model: bool,
     /// Kumo is leaving Ready for the dock, which lies this way: across then down, each -1, 0 or 1.
     pub(crate) leaving: Option<[i8; 2]>,
 }
@@ -221,7 +223,16 @@ fn ready_page(
     let tour = element_ref();
     let gap = || px(length(Size::GapGroupHeader, 8.0));
     view()
-        .child(body(strings.get(Text::OnboardingReadyHelp)))
+        .child(body(move || {
+            let words = catalog();
+            screen.with(|s| {
+                if s.welcome.needs_model {
+                    words.with_names(Text::OnboardingReadyNoModelHelp, &s.assistant)
+                } else {
+                    words.get(Text::OnboardingReadyHelp)
+                }
+            })
+        }))
         .child(
             // The tour's own gap above it: revealed with the button, it keeps the focus ring
             // in view.

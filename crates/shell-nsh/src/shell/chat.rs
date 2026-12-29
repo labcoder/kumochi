@@ -685,6 +685,11 @@ impl Chat {
         }
     }
 
+    /// Whether anything could answer.
+    pub(super) fn connected(&self) -> Connected {
+        self.0.borrow().connected
+    }
+
     /// The card above the box, from the shown conversation's page and whether anything could
     /// answer.
     pub(crate) fn card(&self) -> Option<Card> {

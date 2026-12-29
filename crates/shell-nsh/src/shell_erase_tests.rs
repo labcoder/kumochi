@@ -587,6 +587,38 @@ fn at_ready(generation: u64) -> LinkEvent {
     event
 }
 
+/// Ready asks for a model only once every account reads not set up, and stops when one is
+/// connected with the page open. Mutations: ask before the accounts are heard; read them once.
+#[test]
+fn ready_knows_whether_a_model_can_answer() {
+    use kumochi_protocol::message::{AccountView, ClaudeCodeView, ConnectionsView, KeyView};
+
+    let (mut shell, _heard) = ready_over_a_dock(Instant::now());
+    let asks = |shell: &mut Shell| {
+        shell.erase_screen();
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+        shell.screen.welcome.needs_model
+    };
+    assert!(!asks(&mut shell), "no account heard yet");
+    shell.apply(LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedOut {
+            revocation_unconfirmed: false,
+        },
+    });
+    for (anthropic, needs) in [(KeyView::Missing, true), (KeyView::Ready, false)] {
+        shell.apply(LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic,
+                anthropic_revision: None,
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        });
+        assert_eq!(asks(&mut shell), needs);
+    }
+}
+
 /// The brain's answer that finishes the profile `at_ready` opened.
 fn finished(generation: u64) -> LinkEvent {
     let mut event = at_ready(generation);

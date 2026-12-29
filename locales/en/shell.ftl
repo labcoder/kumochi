@@ -202,7 +202,7 @@ chat-cause-claude-signed-out = I’ve been signed out of Claude Code.
 chat-cause-live-budget-spent = I ran out of model requests for this run.
 chat-open-connections = Open Connections
 chat-no-model-title = I need a model to think with
-chat-no-model-body = Connect a plan or a key and I’m good to go.
+chat-no-model-body = Connect a plan or a key, or set up a model on this computer in { settings-title } → { settings-models }.
 chat-plan-used-up-title = Your ChatGPT plan is used up for now
 chat-plan-used-up-body = Wait for it to reset, or pick a model from another connection.
 chat-pick-another-model = Pick another model
@@ -794,7 +794,7 @@ effort-provider-default = Provider default
 privacy-stays = It all stays here
 privacy-stays-help = { $app } keeps your chat, tasks and drawings on this computer. Screenshots aren't saved with them.
 privacy-leaves = What leaves
-privacy-leaves-help = Only what you send to the services you connected. { $app } sends a screenshot only to the model you're using.
+privacy-leaves-help = What you send goes to the services you connected. Link previews and downloads you ask for contact the sites they come from. { $app } sends a screenshot only to the model you're using.
 privacy-local-screenshots = Screenshots you share with { $model } go to { $address } on this computer. The server can keep them or pass them on.
 privacy-tracking = No tracking
 privacy-tracking-help = { $app } sends no analytics or telemetry about you.
@@ -1122,6 +1122,8 @@ onboarding-voice-heard = { $assistant } hears you
 onboarding-voice-check-busy = The microphone is busy. Try again in a moment.
 onboarding-ready = You’re ready
 onboarding-ready-help = Open the dock to start a conversation. You can change these choices in Settings. { chat-ai-notice }
+# The last page's help while no model can answer.
+onboarding-ready-no-model-help = { $assistant } still needs a model before you can chat. Connect a plan or a key, or set up a model on this computer, in Settings. You can change these choices in Settings. { chat-ai-notice }
 onboarding-tour = Take a short tour
 # The short tour's tips, shown together on Welcome's last page.
 tour-home = I live in the dock, the short line on your screen. Point at it to see me.

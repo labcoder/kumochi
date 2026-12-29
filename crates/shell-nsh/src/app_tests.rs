@@ -3843,6 +3843,7 @@ fn the_profile_folder_is_released_at_the_open_s_answer_or_its_bound() {
 
 thread_local! {
     static READY_INPUTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static READY_NEEDS_MODEL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Welcome's Ready page as the app window mounts it; each input it tells the pump lands in
@@ -3859,6 +3860,7 @@ impl Component for ReadyPage {
             assistant: "Kumo".to_owned(),
             welcome: super::super::welcome_view::Detail {
                 generation: Some(1),
+                needs_model: READY_NEEDS_MODEL.take(),
                 ..Default::default()
             },
             ..Screen::default()
@@ -4060,6 +4062,23 @@ fn the_page_keeps_the_tour_in_view(
          {by} in {shown:?}"
     );
     Points(by)
+}
+
+/// Without a model, Ready asks for one instead of inviting a conversation. Mutation: invite one
+/// whatever is connected.
+#[test]
+fn ready_asks_for_a_model_instead_of_a_conversation_while_none_can_answer() {
+    READY_NEEDS_MODEL.set(true);
+    let (_core, items) = ready_mounted(440.0, &nsh_core::element::Environment::default());
+    assert!(
+        ready_text(
+            &items,
+            "Kumo still needs a model before you can chat. Connect a plan or a key, or set up a \
+             model on this computer, in Settings. You can change these choices in Settings. Kumo \
+             is an AI and can make mistakes."
+        )
+        .is_some()
+    );
 }
 
 // One announcement: several polite changes at once would leave a reader only the last.

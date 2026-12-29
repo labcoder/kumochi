@@ -5,6 +5,7 @@ use kumochi_shell_core::onboarding::{Exit, Landing, Leave, ThisRun, Welcome, Wel
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::wanted::{Event, PeekEvent};
 use kumochi_shell_core::settings::Field;
+use kumochi_shell_core::threads::chat::Connected;
 
 use super::{Next, Owed, Shell};
 use crate::platform::erase::Page;
@@ -49,6 +50,7 @@ impl Shell {
             detail.notice = self.chat.runs().erase_notice();
         }
         if step == Welcome::Ready {
+            detail.needs_model = self.chat.connected() == Connected::Nothing;
             let leaving = matches!(self.welcome_finish, FinishOffer::Leaving { .. });
             detail.saving = self.prefs.finishing() || leaving;
             detail.leaving = leaving.then(|| {

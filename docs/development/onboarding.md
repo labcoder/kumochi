@@ -120,7 +120,9 @@ this window didn't ask for (another page, or no press) still closes quietly with
 ### The short tour
 
 Ready's existing help ends with the same AI notice as the typed composer, so a person who
-uses only voice can see it during Welcome without opening Chat.
+uses only voice can see it during Welcome without opening Chat. While nothing is connected that could
+answer (`Detail::needs_model`, the fact Chat's **I need a model to think with** card shows), the help
+asks for a model instead of inviting a conversation.
 
 **Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
 `tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
@@ -162,6 +164,8 @@ ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everythi
   draft, cancels Welcome's own sign-ins, puts Welcome off for this run and closes the window.
   `Exit::Close` drops the draft, hands the sign-ins over, closes and then lands. So a name is saved
   before anything is cancelled.
+- **Esc in a name field.** The first Esc cancels an unsaved edit and Welcome stays open (`Edit::Settings`
+  in `shell/escape.rs`). With nothing to cancel, or while the name is saving, Esc dismisses.
 - **Sign-ins.** Dismissing Welcome cancels only a sign-in Welcome asked for that hasn't ended. Going on
   from Connect hands it to the rest of the app instead ([Connections](shell-nsh.md#connections)).
 - **After a restart.** Welcome doesn't take over a sign-in it finds waiting. Closing it leaves that

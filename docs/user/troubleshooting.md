@@ -1,7 +1,8 @@
 # When something goes wrong
 
-Kumochi is two processes: the window you see and a background process that does the work. Quitting
-from the tray menu and starting Kumochi again is a safe first step. A window crash loses unsent words.
+Kumochi has two main parts: the window you see and a background process that does the work. It may
+also run helper processes. Quitting from the tray menu and starting Kumochi again is a safe first
+step. A window crash loses unsent words.
 
 ## Kumochi stops or won't connect
 
