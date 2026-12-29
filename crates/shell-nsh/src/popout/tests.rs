@@ -148,6 +148,49 @@ fn opened_popout() -> (
     (core, channels, id, batch)
 }
 
+#[test]
+fn the_window_header_names_a_silent_hold_without_relabeling_other_failures() {
+    use crate::platform::shell::PeekCopy;
+    use kumochi_shell_core::strings::Text;
+
+    let (mut core, (actions, _), _, _) = opened_popout();
+    for (failure, expected) in [
+        (Text::HoldEmpty, "No speech detected"),
+        (Text::HoldFailed, "Something failed"),
+    ] {
+        slot_turn(&mut core, &actions, move |popout| {
+            nsh_core::element::global::<PeekCopy>().set(PeekCopy::refused_for_tests(failure));
+            popout.mood.set(Mood::Failed);
+        });
+        let batch = core.commit().unwrap();
+        let status = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == expected => Some(*id),
+                _ => None,
+            })
+            .expect(expected);
+        let label = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::AccessibilityLabel { id, label } if *id == status => {
+                    Some(label.as_deref())
+                }
+                MountItem::ViewProps { id, props } if *id == status => {
+                    Some(props.accessibility.label.as_deref())
+                }
+                _ => None,
+            })
+            .expect("the header sets and clears its spoken label");
+        assert_eq!(
+            label,
+            (failure == Text::HoldEmpty).then_some("No speech detected. Try again.")
+        );
+    }
+}
+
 fn shown_state(
     core: &mut Core<crate::platform::TextEngine>,
     id: NodeId,

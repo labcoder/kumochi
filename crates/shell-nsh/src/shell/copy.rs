@@ -24,6 +24,7 @@ use crate::words::with_catalog;
     reason = "independent facts of one card, each read by a different part of it"
 )]
 pub(crate) struct PeekCopy {
+    pub status: Text,
     pub first: String,
     /// Line one is a hold's reply, being written over two lines, and how much of it is.
     pub reply: Option<Written>,
@@ -544,6 +545,7 @@ impl<'a> Key<'a> {
                 }
             });
             PeekCopy {
+                status: self.first,
                 first,
                 reply: (self.reply.as_ref()).map(|(_, written)| *written),
                 state: self.unsaid.then(|| self.status_in(words)),

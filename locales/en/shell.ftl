@@ -59,6 +59,7 @@ kumo-working = Working
 kumo-done = Done
 kumo-needs-you = Needs you
 kumo-failed = Something failed
+kumo-no-speech = No speech detected
 kumo-offline = Offline
 kumo-quiet = Quiet
 peek-voice-off = Voice off

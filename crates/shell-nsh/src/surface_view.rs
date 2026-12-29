@@ -37,7 +37,7 @@ use crate::platform::shell::chat::attach::FilePicked;
 use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
-use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::platform::shell::{NativeEvent, PeekCopy, SettingsPress, chat, connections};
 use crate::platform::{Os, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
@@ -945,21 +945,30 @@ impl Mount {
         let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
         let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
         let named = catalog();
+        let peek = nsh_core::element::global::<PeekCopy>();
         let word = move || {
-            let word = mood
-                .map(|m| m.get())
-                .filter(|&m| m != Mood::Ready)
-                .map(Mood::word)?;
+            let mood = mood?.get();
+            if mood == Mood::Ready {
+                return None;
+            }
+            if mood == Mood::Failed && peek.with(|copy| copy.status == Text::HoldEmpty) {
+                return Some((
+                    named.get(Text::KumoNoSpeech),
+                    Some(named.get(Text::HoldEmpty).into()),
+                ));
+            }
+            let word = mood.word();
             let task = cards.with(|c| match &c.open {
                 Opened::Task { title, .. } if task_open() && !title.is_empty() => {
                     Some(title.clone())
                 }
                 _ => None,
             });
-            Some(task.map_or_else(
+            let status = task.map_or_else(
                 || named.get(word),
                 |task| named.state_with_task(word, &task),
-            ))
+            );
+            Some((status, None))
         };
         let host = if window.is_some() {
             HostKind::Window

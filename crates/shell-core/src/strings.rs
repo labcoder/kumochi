@@ -95,6 +95,7 @@ texts! {
     KumoDone => "kumo-done",
     KumoNeedsYou => "kumo-needs-you",
     KumoFailed => "kumo-failed",
+    KumoNoSpeech => "kumo-no-speech",
     KumoOffline => "kumo-offline",
     KumoQuiet => "kumo-quiet",
     PeekVoiceOff => "peek-voice-off",
