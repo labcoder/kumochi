@@ -697,7 +697,10 @@ impl Drop for Scratch {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_shell_files_append_reopen_and_skip_unsafe_candidates"]
 #[expect(
     clippy::too_many_lines,
     reason = "one fixture exercises lock, log and retention on the same admitted namespace"
@@ -830,7 +833,10 @@ fn native_shell_files_append_reopen_and_skip_unsafe_candidates() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_held_identity_access_and_symlink_refusal"]
 fn native_held_identity_access_and_symlink_refusal() {
     let mut scratch = Scratch::new();
     let safe = scratch.directory(c"safe");
@@ -906,7 +912,10 @@ fn native_held_identity_access_and_symlink_refusal() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_inspection_query_and_present_acl_refusal"]
 fn native_inspection_query_and_present_acl_refusal() {
     let mut scratch = Scratch::new();
     let safe = scratch.directory(c"safe");
@@ -973,7 +982,10 @@ fn native_inspection_query_and_present_acl_refusal() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_returned_deny_acl_policy"]
 fn native_returned_deny_acl_policy() {
     let mut scratch = Scratch::new();
     let safe = scratch.directory(c"safe");
@@ -1056,7 +1068,10 @@ fn native_returned_deny_acl_policy() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_present_acl_query_failure"]
 fn native_present_acl_query_failure() {
     let scratch = Scratch::new();
     let expected = stat(scratch.root.as_raw_fd()).expect("owned fixture metadata");
@@ -1076,7 +1091,10 @@ fn native_present_acl_query_failure() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_product_lookup_creates_nothing"]
 fn native_product_lookup_creates_nothing() {
     use crate::{AcquisitionError, ProductFolder, admit_support};
     use std::os::unix::fs::PermissionsExt as _;
@@ -1161,7 +1179,10 @@ fn native_product_lookup_creates_nothing() {
 /// foreign-owned one needs another user, which no fixture has. Mutation: skip the check on the
 /// created branch.
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one"]
 fn a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one() {
     use crate::{AcquisitionError, ProductFolder, Support, admit_support};
     use std::os::unix::fs::PermissionsExt as _;
@@ -1224,7 +1245,10 @@ fn a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            a_lookup_in_a_held_anchor_is_not_redirected_by_a_rename"]
 fn a_lookup_in_a_held_anchor_is_not_redirected_by_a_rename() {
     use crate::{AcquisitionError, admit_support};
     use std::os::unix::fs::DirBuilderExt as _;
@@ -1267,7 +1291,10 @@ fn a_lookup_in_a_held_anchor_is_not_redirected_by_a_rename() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            a_product_lock_is_held_before_its_logs_folder_is_made"]
 fn a_product_lock_is_held_before_its_logs_folder_is_made() {
     use crate::{Product, ProductFolder, admit_support};
 

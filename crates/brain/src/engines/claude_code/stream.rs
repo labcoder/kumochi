@@ -120,6 +120,7 @@ impl LineFramer {
     }
 
     /// Whether a partial line is left: at EOF, the stream was cut.
+    #[cfg(test)]
     pub(crate) fn has_partial(&self) -> bool {
         self.start < self.end
     }
@@ -446,17 +447,20 @@ impl StreamMapper {
     }
 
     /// At EOF: `Finished(Truncated)` unless a result already ended the question.
+    #[cfg(test)]
     pub(crate) fn finish(&mut self) -> Option<TurnEvent> {
         (!std::mem::replace(&mut self.ended, true))
             .then_some(TurnEvent::Finished(Finish::Truncated))
     }
 
     /// Whether a 9th native request appeared, which means the version's turn cap didn't hold.
+    #[cfg(test)]
     pub(crate) const fn policy_broken(&self) -> bool {
         self.policy_broken
     }
 
     /// Lines of a type this mapper doesn't know.
+    #[cfg(test)]
     pub(crate) const fn unknown(&self) -> u32 {
         self.unknown
     }

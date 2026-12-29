@@ -183,7 +183,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission; sets the process's global subscriber"]
+    #[ignore = "sets the process's global subscriber and needs a private APFS fixture parent (P): \
+                STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+                -p kumochi-shell-core --lib -- --ignored --test-threads=1 \
+                a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back"]
     fn a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back() {
         let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
             .expect("an explicitly commissioned fixture parent");

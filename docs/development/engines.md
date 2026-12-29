@@ -1,8 +1,8 @@
 # Engines: what each request sends
 
 A model request is built from the store, never from what the shell sent. `context/` builds it as
-typed data (`ModelRequest`), and the engine gets only that request. PR 13a serialises it into the
-Responses body, with `store: false` and `stream: true`, and PR 11's transport sends it on the
+typed data (`ModelRequest`), and the engine gets only that request. The Responses engine serialises
+it with `store: false` and `stream: true`, and the transport sends it on the
 signed-in account ("The Responses engine"). A dev build can play a script instead, which sends
 nothing (runs.md, "The fixture engine").
 

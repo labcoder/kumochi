@@ -149,7 +149,10 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-brain --lib -- --ignored --test-threads=1 \
+            native_custody_makes_only_the_private_product_folder_and_is_busy_until_it_drops"]
 fn native_custody_makes_only_the_private_product_folder_and_is_busy_until_it_drops() {
     let support = support("planted-path-sentinel");
     let first = SessionCustody::bootstrap_at(&support);
@@ -176,7 +179,10 @@ fn native_custody_makes_only_the_private_product_folder_and_is_busy_until_it_dro
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-brain --lib -- --ignored --test-threads=1 \
+            draw_custody_refuses_even_an_empty_root_before_creating_a_lock"]
 fn draw_custody_refuses_even_an_empty_root_before_creating_a_lock() {
     let support = support("draw");
     let product = support.join(DATA_DIR);
@@ -195,7 +201,10 @@ fn draw_custody_refuses_even_an_empty_root_before_creating_a_lock() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-brain --lib -- --ignored --test-threads=1 \
+            native_custody_refuses_an_unsafe_lock_leaf_or_product_folder_without_repair"]
 fn native_custody_refuses_an_unsafe_lock_leaf_or_product_folder_without_repair() {
     let leaf = |label: &str, plant: &dyn Fn(&Path)| {
         let support = support(label);

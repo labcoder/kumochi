@@ -744,7 +744,10 @@ async fn the_attempt_prints_no_key_bytes() {
 }
 
 #[tokio::test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "uses the native session lock; on macOS use a private APFS fixture parent (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-brain --lib -- --ignored --test-threads=1 \
+            native_a_dropped_publish_keeps_the_session_lock_until_settlement_returns"]
 async fn native_a_dropped_publish_keeps_the_session_lock_until_settlement_returns() {
     use crate::platform::{instance_fixture, instance_fixture_clean};
     use crate::startup::custody::CustodyError;

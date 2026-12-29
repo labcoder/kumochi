@@ -121,7 +121,10 @@ fn record_saved(scratch: &mut Scratch, product: &CStr) {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_a_first_save_makes_private_settings_and_later_saves_replace_them"]
 fn native_a_first_save_makes_private_settings_and_later_saves_replace_them() {
     let mut scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -199,7 +202,10 @@ fn native_a_first_save_makes_private_settings_and_later_saves_replace_them() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_settings_refuse_what_isnt_private"]
 fn native_settings_refuse_what_isnt_private() {
     type Setup = fn(&mut Scratch, &File);
     let cases: [(&CStr, Setup, Untrusted); 8] = [
@@ -270,7 +276,10 @@ fn on_hook(point: Point, hook: impl FnOnce() + 'static) {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_a_replacement_reports_only_what_it_can_prove"]
 fn native_a_replacement_reports_only_what_it_can_prove() {
     let mut scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -321,7 +330,10 @@ fn native_a_replacement_reports_only_what_it_can_prove() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+            STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --test-threads=1 \
+            native_the_last_checks_see_an_acl_or_a_moved_folder"]
 fn native_the_last_checks_see_an_acl_or_a_moved_folder() {
     let mut scratch = Scratch::new();
     let support = anchor(&scratch);

@@ -85,10 +85,6 @@ pub(crate) enum Input {
     Seed(Vec<u8>),
     Picture(PictureChunk),
     /// Closes stdin, so the child reads its end.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "C5b's engine ends the first question")
-    )]
     End,
     /// The revocation's: the pump stops waiting for chunks.
     Wake,

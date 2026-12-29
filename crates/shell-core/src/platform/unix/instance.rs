@@ -104,7 +104,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+                STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+                -p kumochi-shell-core --lib -- --ignored --test-threads=1 \
+                native_first_touch_creates_no_product_folder"]
     fn native_first_touch_creates_no_product_folder() {
         let support = support("missing");
         let touched = try_acquire_existing_lock(&support).map(drop);
@@ -117,7 +120,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+                STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+                -p kumochi-shell-core --lib -- --ignored --test-threads=1 \
+                native_first_touch_is_busy_while_another_shell_holds_the_lock"]
     fn native_first_touch_is_busy_while_another_shell_holds_the_lock() {
         let support = support("busy");
         let product = support.join(constants::DATA_DIR);
@@ -139,7 +145,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+                STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+                -p kumochi-shell-core --lib -- --ignored --test-threads=1 \
+                native_a_logs_leaf_that_isnt_a_folder_leaves_the_lock_held"]
     fn native_a_logs_leaf_that_isnt_a_folder_leaves_the_lock_held() {
         let support = support("logs-leaf");
         let product = support.join(constants::DATA_DIR);

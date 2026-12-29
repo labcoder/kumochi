@@ -73,7 +73,10 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt as _;
 
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "requires a private 0700 APFS fixture parent under trusted ancestors (P): \
+                STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+                -p kumochi-brain --lib -- --ignored --test-threads=1 \
+                native_the_mac_pair_saves_reloads_and_refuses_text_that_isnt_utf8"]
     fn native_the_mac_pair_saves_reloads_and_refuses_text_that_isnt_utf8() {
         let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
             .expect("an explicitly commissioned fixture parent");
