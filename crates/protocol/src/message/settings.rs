@@ -954,7 +954,10 @@ mod tests {
                 SettingsOp::SetKumoStyle(super::KumoStyle::CottonOutline),
                 [31, 4],
             ),
-            (SettingsOp::SetKumoStyle(super::KumoStyle::Skylight), [31, 5]),
+            (
+                SettingsOp::SetKumoStyle(super::KumoStyle::Skylight),
+                [31, 5],
+            ),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);

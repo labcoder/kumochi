@@ -85,7 +85,12 @@ impl Turn {
         }
         if input.averted {
             words.eyes = [-0.2, 0.2].map(|x| [x, 0.4, 0.069, 0.018]);
-            words.lids = [[0.0, 0.0, 0.0, 0.024]; 2];
+            let bend = if style == KumoStyle::Skylight {
+                1.0
+            } else {
+                0.024
+            };
+            words.lids = [[0.0, 0.0, 0.0, bend]; 2];
             words.lid_support = 0.0;
             self.moving = None;
             self.target = [0.0; 2];
@@ -97,6 +102,16 @@ impl Turn {
             return;
         }
         self.follow(now, wake);
+        if style == KumoStyle::Skylight {
+            words.cloud.yaw = 0.36 * self.body[0];
+            words.cloud.pitch = 0.27 * self.body[1];
+            for eye in &mut words.eyes {
+                eye[0] += 0.042 * self.eyes[0];
+                eye[1] -= 0.024 * self.eyes[1];
+            }
+            drift_wake(now, wake);
+            return;
+        }
         let [left, right] = words.eyes;
         let dx = f32::midpoint(left[0], right[0]);
         let dy = f32::midpoint(left[1], right[1]) - super::EYE[1];
@@ -116,13 +131,17 @@ impl Turn {
         let elapsed = now.saturating_duration_since(start);
         let seconds = Duration::new(elapsed.as_secs() % 14, elapsed.subsec_nanos()).as_secs_f32();
         words.cloud.fleece = phase(TAU * seconds / 14.0);
-        let next = now + Duration::from_secs_f32(1.0 / 15.0);
-        *wake = match *wake {
-            Wake::None => Wake::At(next),
-            Wake::At(at) => Wake::At(at.min(next)),
-            Wake::Frame => Wake::Frame,
-        };
+        drift_wake(now, wake);
     }
+}
+
+fn drift_wake(now: Instant, wake: &mut Wake) {
+    let next = now + Duration::from_secs_f32(1.0 / 15.0);
+    *wake = match *wake {
+        Wake::None => Wake::At(next),
+        Wake::At(at) => Wake::At(at.min(next)),
+        Wake::Frame => Wake::Frame,
+    };
 }
 
 // The two prevailing winds in cotton() nearly cancel twice each lap. Invert their

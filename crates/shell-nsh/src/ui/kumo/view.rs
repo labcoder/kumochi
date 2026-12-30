@@ -19,7 +19,7 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
     Interactive, IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch,
-    blocking, cleanup, color, computed, dynamic, effect, element_ref, font_scale, idiom,
+    blocking, cleanup, color, computed, dark, dynamic, effect, element_ref, font_scale, idiom,
     layout_rtl, lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal,
     spawn, timer, timer_until, untracked, view, when,
 };
@@ -45,6 +45,8 @@ use crate::ui::theme::Tone;
 const SHARED: &str = include_str!("shared.wgsl");
 const CURRENT: &str = include_str!("../kumo.wgsl");
 const CLOUD: &str = include_str!("cloud.wgsl");
+const VOLUME: &str = include_str!("volume.wgsl");
+const SKYLIGHT: &str = include_str!("skylight.wgsl");
 const GREY_WEIGHT: f32 = 0.333;
 const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
 
@@ -91,25 +93,35 @@ fn shader_source(style: KumoStyle) -> String {
     if style == KumoStyle::Current {
         return format!("{grey}{SHARED}{CURRENT}");
     }
+    if style == KumoStyle::Skylight {
+        return format!("{grey}{SHARED}{VOLUME}{SKYLIGHT}");
+    }
     let solid = style != KumoStyle::Relief;
     let cotton = matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline);
     let outline = style == KumoStyle::CottonOutline;
     format!(
-        "{grey}const SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{CLOUD}"
+        "{grey}const SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{VOLUME}{CLOUD}"
     )
 }
 
 pub(super) type Program = Memo<Option<(KumoStyle, Shader)>>;
 
 fn program(appearance: Signal<AppearanceSettings>) -> Program {
+    static SKY: std::sync::OnceLock<Option<Shader>> = std::sync::OnceLock::new();
     let style = computed(move || appearance.with(|saved| saved.kumo_style));
     computed(move || {
         let style = style.get();
-        if let Ok(shader) = Shader::compile(&shader_source(style)) {
+        let compile = || Shader::compile(&shader_source(style)).ok();
+        let selected = if style == KumoStyle::Skylight {
+            SKY.get_or_init(compile).clone()
+        } else {
+            compile()
+        };
+        if let Some(shader) = selected {
             Some((style, shader))
         } else {
             drop(blocking(|| {
-                tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
+                tracing::warn!("Kumo's shader didn't compile; using the still drawing");
             }));
             None
         }
@@ -592,8 +604,19 @@ pub(super) fn cloud(
         program.with(|_| ());
         plain_only.set(false);
     });
+    let still_skylight = computed(move || {
+        !drawn.get()
+            && place.with(|p| p.is_some_and(Place::drawn))
+            && words.with(|words| words.fallback.is_some())
+    });
     dynamic(move || {
         let Some((style, program)) = program.get().filter(|_| drawn.get()) else {
+            if still_skylight.get()
+                && let Some(art) = super::fallback::view(place, words)
+            {
+                art_ready();
+                return art.into_element();
+            }
             return fallback().into_element();
         };
         // Every word goes as one uniform: each bound uniform is a binding the pin resolves
@@ -610,10 +633,11 @@ pub(super) fn cloud(
                 } else {
                     words.get()
                 };
-                let numbers = pose
-                    .packed(placed.peek_share)
-                    .into_iter()
-                    .chain(placed.packed(style, pose));
+                let body = match pose.skylight {
+                    Some(form) => form.packed(pose, placed.header, dark()),
+                    None => pose.packed(placed.peek_share),
+                };
+                let numbers = body.into_iter().chain(placed.packed(style, pose));
                 let [shared, header] = palettes.get();
                 let palette = mixed(shared, header, placed.header).map(|tone| color(tone).into());
                 let ground = color(theme().background).into();
@@ -974,7 +998,7 @@ pub(crate) fn listening_face(
         place,
         live_art(
             place,
-            move |shader| welcome_input(listening(), reduce_motion(), shader),
+            move |shader| move || welcome_input(listening(), reduce_motion(), shader.get()),
             appearance,
             (heard, VoiceLevel::default()),
             move || {
@@ -1010,9 +1034,11 @@ pub(crate) fn header_face(
         place,
         // Small beside other content: the header's pace, and no blink at rest.
         move |shader| {
-            let mut input = Input::new(None, facts.get(), reduce_motion(), shader);
-            input.focus = Focus::Ambient;
-            input
+            move || {
+                let mut input = Input::new(None, facts.get(), reduce_motion(), shader.get());
+                input.focus = Focus::Ambient;
+                input
+            }
         },
         appearance,
         (heard, kumo.spoken),
@@ -1027,9 +1053,9 @@ pub(crate) fn header_face(
 const HEADER: f32 = 40.0;
 
 /// Kumo at a fixed placement, shaded while `input(shader)` asks for it.
-fn live_art(
+fn live_art<F: Fn() -> Input + Copy + 'static>(
     place: Place,
-    input: impl Fn(bool) -> Input + Copy + 'static,
+    input: impl FnOnce(Memo<bool>) -> F,
     appearance: Signal<AppearanceSettings>,
     voices: (Signal<VoiceLevel>, VoiceLevel),
     art_ready: impl Fn() + Copy + 'static,
@@ -1037,12 +1063,14 @@ fn live_art(
     let place = computed(move || Some(place));
     let program = program(appearance);
     let refused = signal(false);
+    let shader =
+        computed(move || program.with(Option::is_some) && !refused.get() && shaders_available());
+    let input = input(shader);
     let frame = element_ref();
     let origin = signal(None::<[f32; 2]>);
     let screen = window_on_screen();
     let read = move || {
-        let mut next =
-            input(program.with(Option::is_some) && !refused.get() && shaders_available());
+        let mut next = input();
         if appearance.with(|s| s.kumo_style != KumoStyle::Current) && !screen.get() {
             next.motion = Motion::Reduced;
         }
@@ -1134,17 +1162,11 @@ pub(crate) fn about_face(
     let art = when(
         move || on_screen.get() && lifecycle() != Lifecycle::Background && shown(),
         move || {
-            let told = happy_moves();
             live_art(
                 place,
                 move |shader| {
-                    // The plain Kumo can't ease into a move, so he keeps the one face.
-                    let told = if shader {
-                        told.get()
-                    } else {
-                        Told::only(SMILING)
-                    };
-                    Input::new(None, told, reduce_motion(), shader)
+                    let told = happy_moves(shader);
+                    move || Input::new(None, told.get(), reduce_motion(), shader.get())
                 },
                 appearance,
                 (heard, VoiceLevel::default()),
@@ -1193,11 +1215,11 @@ fn about_place() -> Place {
 
 /// The smile, with an excited reply's two hops and a finished task's one taking turns over it while
 /// there is a shader to draw them.
-fn happy_moves() -> Signal<Told> {
+fn happy_moves(shader: Memo<bool>) -> Signal<Told> {
     let smiling = Told::only(SMILING);
     let told = signal(smiling);
     effect(move || {
-        if reduce_motion() || !shaders_available() {
+        if reduce_motion() || !shader.get() {
             told.set(smiling);
             return;
         }
@@ -1368,6 +1390,7 @@ mod tests {
             KumoStyle::Solid,
             KumoStyle::Cotton,
             KumoStyle::CottonOutline,
+            KumoStyle::Skylight,
         ] {
             let program = Shader::compile(&shader_source(style)).expect("cloud shader compiles");
             assert!(!program.animated(), "{style:?} must wait for a pose");

@@ -29,6 +29,9 @@ pub struct FrameState {
     pub body_scale: Vec2,
     pub body_lift: f32,
     pub eyes: [Eye; 2],
+    /// Blink closure and smoothed voice level before the face applies its own proportions.
+    pub blink: f32,
+    pub voice_level: f32,
     pub blush: f32,
     /// The mood's inner light: its colour, strength, radius and where it sits.
     pub(crate) glow: Rgb,
@@ -59,6 +62,8 @@ impl FrameState {
         body_scale: v2(1.0, 1.0),
         body_lift: 0.0,
         eyes: [Self::idle_eye(-1.0), Self::idle_eye(1.0)],
+        blink: 0.0,
+        voice_level: 0.0,
         blush: 0.0,
         glow: hex(0xB7_A4_FF),
         glow_k: 0.7,

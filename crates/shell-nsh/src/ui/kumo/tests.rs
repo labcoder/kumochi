@@ -185,6 +185,8 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             lid_support: 0.0,
             drift: 0.0,
             cloud: super::Cloud::default(),
+            skylight: None,
+            fallback: None,
         }
     );
 }
@@ -269,6 +271,7 @@ fn a_private_field_closes_both_eyes_immediately_even_when_still_or_plain_except_
         KumoStyle::Solid,
         KumoStyle::Cotton,
         KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
     ] {
         for (motion, shader) in [
             (Motion::Full, true),
@@ -914,6 +917,43 @@ fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
                     assert!(
                         alpha == 1.0 && x > unit && x < across - unit && y > unit && y <= down,
                         "{context}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn skylight_fits_the_turned_gather_and_rain_at_every_dock_edge() {
+    for position in [
+        Position::TopLeft,
+        Position::TopCenter,
+        Position::TopRight,
+        Position::MiddleLeft,
+        Position::MiddleRight,
+        Position::BottomLeft,
+        Position::BottomCenter,
+        Position::BottomRight,
+    ] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for width in [32.0, 48.0, 64.0] {
+                let geometry = open(position, scale);
+                let dock = DockPlacement::new(geometry, Some(width), false, super::CLOUD_BOX)
+                    .expect("a placed dock");
+                for header in [0.0, 0.5, 1.0] {
+                    let at = dock.at(KumoTravel {
+                        glass: (1.0, header),
+                        body: (1.0, header),
+                    });
+                    let [x, y, unit, _] = at.k;
+                    let [_, _, w, h] = at.frame;
+                    let pad = 0.5 / scale;
+                    assert!(
+                        x.min(w - x) >= 1.06 * unit + pad
+                            && y >= 1.31 * unit + pad
+                            && h - y >= 0.47 * unit + pad,
+                        "{position:?} at {scale} and {width}, header {header}: {at:?}"
                     );
                 }
             }

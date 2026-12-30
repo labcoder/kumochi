@@ -24,9 +24,11 @@ mod away;
 pub(crate) use away::Sheet;
 mod cloud;
 use cloud::{Cloud, Turn};
+mod fallback;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 mod puffs;
+mod skylight;
 pub(crate) use puffs::display_at;
 #[cfg(test)]
 pub(crate) use puffs::tests::DISPLAYS;
@@ -69,6 +71,8 @@ pub(crate) struct Words {
     lid_support: f32,
     drift: f32,
     cloud: Cloud,
+    skylight: Option<skylight::Form>,
+    fallback: Option<fallback::Pose>,
 }
 
 impl Words {
@@ -122,6 +126,8 @@ pub(crate) fn words(pose: &FrameState) -> Words {
         lid_support: 0.0,
         drift: 0.0,
         cloud: Cloud::default(),
+        skylight: None,
+        fallback: None,
     }
 }
 
@@ -178,8 +184,12 @@ impl Place {
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
     fn packed(self, style: KumoStyle, pose: Words) -> [[f32; 4]; 5] {
         let [near, mid, far] = smoke::sample(self.puffs, pose.drift);
-        let projection = match style {
-            KumoStyle::Current => [self.reach, 0.0, 0.0, 0.0],
+        let projection = match (style, pose.skylight) {
+            (KumoStyle::Current, _) => [self.reach, 0.0, 0.0, 0.0],
+            (KumoStyle::Skylight, Some(form)) => {
+                let [yaw, pitch, ..] = pose.cloud.packed();
+                [yaw, pitch, form.phase, form.overcast]
+            }
             _ => pose.cloud.packed(),
         };
         [self.k, projection, near, mid, far]
@@ -578,6 +588,7 @@ pub(crate) struct Stage {
     presenter: Presenter,
     drift: Drift,
     turn: Turn,
+    skylight: skylight::Skylight,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -594,6 +605,7 @@ impl Stage {
             presenter: Presenter::new(facts.mood(now), 1),
             drift: Drift::default(),
             turn: Turn::default(),
+            skylight: skylight::Skylight::new(now),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
@@ -609,10 +621,25 @@ impl Stage {
         };
         let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
         self.presenter.set_idle_blink(idle_blink);
-        let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
+        let facts = input.told.at(now);
+        let level = voice_level(facts.mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
         let mut words = words(&shown.pose);
         words.lid_support = shown.lid_support * RATIO;
+        if input.style == KumoStyle::Skylight {
+            words.fallback = Some(fallback::Pose::new(
+                shown.state,
+                facts
+                    .reply_expression
+                    .unwrap_or(kumochi_protocol::message::ReplyMood::Neutral),
+                input.averted,
+            ));
+        }
+        if input.style == KumoStyle::Skylight && input.shader {
+            self.skylight.draw(now, facts, &shown, motion, &mut words);
+        } else {
+            self.skylight.hide();
+        }
         let mut wake = shown.next_wake;
         let smoke = if motion == Motion::Full {
             input.smoke

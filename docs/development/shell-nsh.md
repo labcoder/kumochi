@@ -1828,7 +1828,7 @@ The second row reports voice configuration
 and the saved default model only when known. A failed shortcut or connection has its own
 wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
 
-`ui::attention` gives the four turning shader styles the latest native pointer point inside their
+`ui::attention` gives the five turning shader styles the latest native pointer point inside their
 own window. Welcome, the panel's About and the pop-out (Chat header and About) observe their
 existing content root. The click-through dock uses only moves the confirmed native peek proxy
 already owns. Transparent or unowned areas and the Mac's hover-only approach strip supply no point.

@@ -111,6 +111,10 @@ thread_local! {
 fn appearance_changes() -> nsh_core::element::Signal<AppearanceSettings> {
     let appearance = signal(AppearanceSettings::default());
     for (after, style) in STYLES.take() {
+        if after == 0 {
+            appearance.update(|saved| saved.kumo_style = style);
+            continue;
+        }
         spawn(async move {
             timer(Duration::from_millis(after)).await;
             appearance.update(|saved| saved.kumo_style = style);
@@ -576,6 +580,66 @@ fn a_new_drawing_can_load_after_the_device_refuses_the_previous_one() {
     let next = peek.step_by(Duration::from_millis(500));
     let (changed, _) = cloud_layer(&next);
     assert_ne!(changed, id);
+}
+
+#[test]
+fn a_refused_skylight_draws_still_paths_and_stops_asking_for_frames() {
+    STYLES.set(vec![(0, KumoStyle::Skylight)]);
+    DRAWS.set(false);
+    let (mut peek, first) = mount("working", &[]);
+    let (id, revision) = cloud_layer(&first);
+    let payload = peek
+        .core
+        .shader_pipeline_refused(id, revision)
+        .expect("refusal");
+    assert!(peek.core.component_event(id, EventKind::Error, &payload));
+    let still = peek.step();
+    assert!(still.iter().any(|item| matches!(item,
+        MountItem::Canvas { drawing, .. } if !drawing.ops.is_empty()
+    )));
+    assert!(
+        still
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id: old } if *old == id))
+    );
+    peek.step_by(Duration::from_secs(1));
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+#[test]
+fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
+    use nsh_core::element::Environment;
+    use nsh_core::platform::Lifecycle;
+
+    STYLES.set(vec![(20, KumoStyle::Skylight)]);
+    let (mut peek, _) = mount("working", &[]);
+    for _ in 0..120 {
+        peek.step();
+    }
+    let mut last = None;
+    for step in 0..60 {
+        let before = counting::made();
+        let items = peek.step();
+        let made = counting::made() - before;
+        assert!(made <= BUDGET, "step {step} made {made}");
+        let [Some(words)] = &layers(&items)[..] else {
+            panic!("one changed shader layer");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(words.len(), 76);
+        assert_ne!(last.replace(words[38]), Some(words[38]));
+    }
+    peek.core.set_environment(Environment {
+        lifecycle: Lifecycle::Background,
+        ..Environment::default()
+    });
+    peek.step();
+    assert!(peek.step_by(Duration::from_secs(1)).is_empty());
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+    peek.core.set_environment(Environment::default());
+    assert!(matches!(*layers(&peek.step()), [Some(_)]));
 }
 
 #[test]
