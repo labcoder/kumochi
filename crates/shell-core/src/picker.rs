@@ -78,7 +78,11 @@ pub fn chip<'a>(settings: &'a Settings, choice: Option<&ModelChoice>) -> Chip<'a
                 effort,
             }
         }
-        None if settings.model_choices().next().is_none() => Chip::Unknown,
+        None if !settings.has_catalog(choice.connection)
+            && settings.model_choices().next().is_none() =>
+        {
+            Chip::Unknown
+        }
         None => Chip::PickAnother,
     }
 }

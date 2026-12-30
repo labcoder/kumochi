@@ -4986,6 +4986,25 @@ index e21f60f..6313e8d 100644
                  let old = std::mem::replace(&mut node.attrs, attrs.clone());
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
+diff --git a/src/desktop/window_state.rs b/src/desktop/window_state.rs
+index 8deab48..88502de 100644
+--- a/src/desktop/window_state.rs
++++ b/src/desktop/window_state.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: whether other windows cover a window (docs/development/shell-nsh.md).
+ //! What the app reads of its windows and the displays (TS `nsh/desktop`'s
+ //! `WindowRef.state()`, `windowState()` and `displays()`), and the
+ //! placement it saves and restores a window with ([`WindowPlacement`],
+@@ -251,6 +252,9 @@ pub struct WindowState {
+     /// macOS's Hide). One there that `lifecycle()` reports in the
+     /// background is covered by other windows.
+     pub visible: bool,
++    /// It is `visible`, but other windows cover all of it, so nobody sees it
++    /// draw. Only macOS says so: elsewhere it stays `false`.
++    pub covered: bool,
+     /// It has the keyboard focus.
+     pub focused: bool,
+     /// Its outer frame now, window decorations included, in screen
 diff --git a/src/element/builder.rs b/src/element/builder.rs
 index 081dde1..1e7cf91 100644
 --- a/src/element/builder.rs
@@ -11610,3 +11629,36 @@ index f14f177..db853d3 100644
      #[test]
      fn a_character_key_extends_from_a_press_and_crosses_texts() {
          let texts = column();
+diff --git a/src/shader.rs b/src/shader.rs
+index d4da6c31..5165b8c3 100644
+--- a/src/shader.rs
++++ b/src/shader.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: keep the compiler's module only for GLSL (docs/development/shell-nsh.md).
+ //! Shaders: GPU programs apps write in WGSL, which a view draws its box with.
+ //!
+ //! An app writes one function, `fn shade(uv: vec2f) -> vec4f`, giving the
+@@ -573,11 +574,9 @@ struct Program {
+     hash: u64,
+     wgsl: String,
+     // The GLSL writer's input.
+-    #[cfg(feature = "shader")]
+-    #[cfg_attr(not(feature = "glsl"), allow(dead_code))]
++    #[cfg(feature = "glsl")]
+     module: Module,
+-    #[cfg(feature = "shader")]
+-    #[cfg_attr(not(feature = "glsl"), allow(dead_code))]
++    #[cfg(feature = "glsl")]
+     info: ModuleInfo,
+     uniforms: Vec<UniformField>,
+     uniform_size: u32,
+@@ -707,7 +706,9 @@ impl Shader {
+             source: source.into(),
+             hash: source_hash(source),
+             wgsl,
++            #[cfg(feature = "glsl")]
+             module,
++            #[cfg(feature = "glsl")]
+             info,
+             uniforms,
+             uniform_size,

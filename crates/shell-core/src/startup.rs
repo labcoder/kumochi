@@ -106,7 +106,18 @@ pub fn installing(
 
     let folder = data.join(UPDATE_FOLDER);
     let at_work = || match std::fs::File::open(folder.join(UPDATE_LOCK)) {
-        Ok(lock) => lock.try_lock().is_err(),
+        Ok(lock) => {
+            let held = lock.try_lock().is_err();
+            // Unlocked before it closes: a child started meanwhile shares the open file until
+            // its exec, and would keep the lock this look took.
+            if !held && let Err(error) = lock.unlock() {
+                tracing::warn!(
+                    kind = ?error.kind(),
+                    "unlocking the install lock failed; its close releases it"
+                );
+            }
+            held
+        }
         // Windows opens it for no one else. A lock this account may not open isn't one, and
         // elsewhere no failure to open it is an installer's.
         Err(error) => {
@@ -439,6 +450,8 @@ mod tests {
         assert!(installing(None), "held before the brain is asked");
         assert_eq!(asked.get(), 3, "so the brain isn't started");
         assert!(super::installing(&data, "Setup.exe", none), "in every copy");
+        // Setup's end leaves no copy of its lock. A child another test starts now would.
+        setup.unlock().expect("Setup's lock ends");
         drop(setup);
         assert!(!installing(None), "Setup ended");
     }

@@ -142,7 +142,14 @@ fn shell_runs(files: &EraseFiles<'_>) -> Result<bool, Untrusted> {
 /// Whether the lock at `path` is held. One that can't be opened or tried may be held, so it counts.
 fn locked(path: &Path) -> bool {
     match File::open(path) {
-        Ok(lock) => lock.try_lock().is_err(),
+        Ok(lock) => {
+            let held = lock.try_lock().is_err();
+            // A look that took the lock gives it back before it closes, as every lock here does.
+            if !held {
+                drop(crate::platform::UnlockOnDrop(lock));
+            }
+            held
+        }
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
 }

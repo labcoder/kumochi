@@ -15,7 +15,7 @@ use kumochi_protocol::update::{File, Version};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, timeout};
 
-use super::{Asked, Brain, Download, Event, NAP, Updates};
+use super::{Asked, Brain, Connections, Download, Event, NAP, Updates};
 use crate::config::UpdateState;
 use crate::config::tuning::UpdateTuning;
 use crate::connections::clock::{Clock, FixedClock};
@@ -58,6 +58,7 @@ fn updating(scratch: &Scratch, source: Source, first_check: Duration) -> Brain {
         state,
         Arc::new(FixedClock(NOW)),
         folder,
+        &mut brain.account.connections,
     );
     brain
 }
@@ -82,6 +83,7 @@ fn restart(brain: &mut Brain, now: u64) {
         state,
         Arc::new(FixedClock(now)),
         folder,
+        &mut brain.account.connections,
     );
 }
 
@@ -161,8 +163,8 @@ async fn pressed(
 /// shown as the last check.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
-    let server = Server::start(vec![served(&answer(3, "0.0.1"))]);
-    let scratch = Scratch::new("update-due");
+    let server = Server::start(vec![served(&crate::update::tests::reviews(3, &[]))]);
+    let scratch = Scratch::trusted("update-due");
     let mut brain = updating(&scratch, source(&server), Duration::from_mins(5));
     // On the timer alone, which moves only as far as this test waits: nothing is due a moment
     // before the five minutes are over, and the check is due a moment after.
@@ -192,15 +194,48 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     assert!(brain.update.due.0 > Instant::now() + DAY - BOUND);
 
     restart(&mut brain, NOW + 60);
-    let passed = DAY.saturating_sub(brain.update.due.0 - Instant::now());
-    let minute = Duration::from_mins(1);
-    assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
+    if cfg!(any(windows, target_os = "macos")) {
+        let passed = DAY.saturating_sub(brain.update.due.0 - Instant::now());
+        let minute = Duration::from_mins(1);
+        assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
+    } else {
+        assert_eq!(
+            brain.update.due.1,
+            Some(NOW + 60 + 300),
+            "no protected storage"
+        );
+    }
     restart(&mut brain, NOW - 60);
     assert!(
         brain.update.due.0 <= Instant::now() + brain.update.tuning.first_check,
         "a last answer in the future counts as none"
     );
     assert_eq!(brain.update.state.checked, None, "and isn't shown");
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_list_write_keeps_the_serial_but_rechecks_soon_after_restart() {
+    use crate::update::tests::reviews;
+
+    let server = Server::start(vec![served(&reviews(7, &["claude-next"]))]);
+    let scratch = Scratch::trusted("update-list-write");
+    let first = Duration::from_mins(5);
+    let mut brain = updating(&scratch, source(&server), first);
+    let folder = scratch.dir().join(FOLDER);
+    std::fs::write(&folder, b"not a directory").unwrap();
+    brain.check_for_updates(Asked::Pressed, None).unwrap();
+    let event = timeout(BOUND, brain.update.next(&brain.config))
+        .await
+        .unwrap();
+    brain.update_event(event, None).unwrap();
+    brain.drain_settings().await;
+    brain.close().await;
+
+    std::fs::remove_file(folder).unwrap();
+    let brain = updating(&scratch, source(&server), first);
+    assert_eq!(brain.update.state, kept(7, None));
+    assert_eq!(brain.update.due.1, Some(NOW + first.as_secs()));
     brain.close().await;
 }
 
@@ -404,19 +439,86 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
     assert_eq!(brain.config.update_state(), kept(7, None));
     let reached = kept(7, Some(env!("CARGO_PKG_VERSION")));
     let clock = Arc::new(FixedClock(NOW));
-    let installed = Updates::new(None, brain.update.tuning, reached, clock, PathBuf::new());
+    let installed = Updates::new(
+        None,
+        brain.update.tuning,
+        reached,
+        clock,
+        PathBuf::new(),
+        &mut Connections::default(),
+    );
     assert_eq!(installed.state.newer, None, "this copy is that version now");
     brain.close().await;
 }
 
-/// A copy that doesn't update itself, as every copy is until the address is settled: it asks
-/// nothing, tells the shell nothing and refuses the switch. Without the source's test, such a
-/// copy would save a switch that does nothing.
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn reviewed_models_cached_before_a_manual_upgrade_cannot_hide_a_builtin() {
+    use crate::update::tests::reviews_for;
+
+    let older = reviews_for(7, "0.0.1", &["claude-next"]);
+    let models = Box::pin(after_restart(&older)).await;
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].slug.as_str(), "claude-haiku-5-5");
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn reviewed_models_survive_restart_with_checks_off_before_the_key_arrives() {
+    use crate::update::tests::reviews;
+
+    let current = reviews(7, &["claude-next"]);
+    let models = Box::pin(after_restart(&current)).await;
+    assert!(
+        models.is_empty(),
+        "the signed list excludes the key's Haiku"
+    );
+}
+
+async fn after_restart(signed: &str) -> Vec<kumochi_protocol::message::ModelInfo> {
+    use crate::runtime::connections::verified_accounts;
+
+    let server = Server::start(vec![served(signed)]);
+    let scratch = Scratch::trusted("update-before-key");
+    let mut brain = updating(&scratch, source(&server), DAY);
+    brain.check_for_updates(Asked::Pressed, None).unwrap();
+    let event = timeout(BOUND, brain.update.next(&brain.config))
+        .await
+        .unwrap();
+    brain.update_event(event, None).unwrap();
+    brain
+        .queue_settings(SettingsOp::SetAutoUpdate(false), None)
+        .unwrap();
+    brain.drain_settings().await;
+    brain.close().await;
+    let (account, _, _) = verified_accounts(&scratch).await;
+    let mut brain = test_support::brain_with(&scratch, "", account);
+    assert!(!brain.config.auto_update());
+    assert_eq!(brain.config.update_state().serial, 7);
+    brain.update.source = Some(source(&server));
+    restart(&mut brain, NOW);
+    let key = &mut brain.account.connections;
+    key.connected();
+    let models = key.models_unsent().unwrap();
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    brain.close().await;
+    models
+}
+
+/// A copy that doesn't update itself, as every Dev and Gate build is: it asks nothing, tells
+/// the shell nothing and refuses the switch. Without the source's test, such a copy would save
+/// a switch that does nothing.
 #[tokio::test]
 async fn a_copy_that_does_not_update_itself_asks_nothing_and_has_no_switch() {
     assert!(
         Source::compiled().is_none(),
-        "no address is compiled in yet"
+        "only Kumochi itself has the address"
     );
     let scratch = Scratch::new("update-none");
     let mut brain = test_support::brain(&scratch, "");
@@ -1197,7 +1299,14 @@ async fn a_day_that_passed_asleep_is_due_within_a_nap() {
     };
     let clock = Arc::new(Wall(AtomicU64::new(NOW)));
     let wall = Arc::clone(&clock);
-    let mut updates = Updates::new(Some(source), tuning, kept(1, None), clock, PathBuf::new());
+    let mut updates = Updates::new(
+        Some(source),
+        tuning,
+        kept(0, None),
+        clock,
+        PathBuf::new(),
+        &mut Connections::default(),
+    );
 
     let awake = timeout(NAP * 3, updates.next(&config)).await;
     assert!(awake.is_err(), "due before the day is over");

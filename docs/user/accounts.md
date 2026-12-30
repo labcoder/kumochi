@@ -152,8 +152,9 @@ Anthropic bills your account for model usage.
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to
 use appear in the model picker, under **Chat** in **Settings → Models**. A model Kumochi doesn't know yet isn't listed,
 so if Anthropic offers none Kumochi knows, the key still shows as connected and
-the picker offers no Anthropic model to choose. A new model is added in a Kumochi update; this
-version knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
+the picker offers no Anthropic model to choose. The update check can add or withdraw reviewed
+models without installing a new version. Turning off updates keeps the last list. Before the
+first check, Kumochi knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
 saved default the key doesn't offer stays your default, and replies that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
 and their messages go to Anthropic with that key. A [screenshot](screen.md) goes only to a model the
@@ -163,7 +164,7 @@ to eight in all, and Anthropic bills for it each time.
 Fable 5.2, Opus 5.6 and Fable 5.1 work only where Anthropic keeps your prompts and its replies for at
 least 30 days. An ordinary Anthropic account already allows that. If your organization or workspace
 has zero data retention, those three refuse every message unless Anthropic has exempted you, and
-Kumochi says why; the other models on this list don't need it. Anthropic explains this on its
+Kumochi says why; the other four built-in models don't need it. Anthropic explains this on its
 [data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
 Kumochi refuses some entries before contacting Anthropic, and the row says why: a Claude subscription

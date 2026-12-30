@@ -1263,7 +1263,6 @@ error-live-budget-spent = Se agotaron las solicitudes de prueba de esta sesión.
 error-response-unreadable = No se pudo leer la respuesta. Inténtalo de nuevo.
 error-sign-in-needed = Inicia sesión en ChatGPT para obtener una respuesta.
 error-connection-needed = Conecta una cuenta en Ajustes para obtener una respuesta.
-error-model-unavailable = El modelo de esta conversación no está disponible en tu cuenta. Elige otro en Ajustes.
 error-local-off = Ahora no hay ningún modelo configurado en este equipo. Agrega su servidor en Ajustes o elige otro modelo.
 error-local-not-answering = El servidor de modelos de este equipo no responde. Inícialo e inténtalo de nuevo.
 error-local-model-gone = El modelo elegido para esta tarea ya no está en el servidor de modelos de este equipo. Inicia ese modelo o elige otro.

@@ -3935,8 +3935,9 @@ GitHub's ops through `GitHubConnections::send` with no Welcome mark. The heading
 owner's error text, a refused send, or an expired code. An unlisted, empty or incomplete listing
 gets its own line while no op waits. A refusal on GitHub's page reaches the shell as
 `SignInFailed` and reads as the generic GitHub failure. While a code is live the row offers
-**Copy code** and the details show the code with **Open GitHub verification** (`open_url` on
-GitHub's fixed device page); at expiry they disappear and Cancel stays. `Connections::repo_choices`
+**Copy code** beside Cancel, with the code and **Open GitHub verification** (`open_url` on
+GitHub's fixed device page) below. Settings reveals these controls together after layout without
+moving keyboard focus. At expiry they disappear and Cancel stays. `Connections::repo_choices`
 offers a complete, non-empty listing as **Default repository**, bound to the view it was read
 from, and disabled while an op waits; `choose_repository` sends one `SetDefaultRepo` for a choice
 from that same view, and nothing for one from a replaced view or from Welcome. A refusal keeps the
@@ -5273,6 +5274,11 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+`nsh-core` validates each shader with Naga and reads its uniform layout, inputs and use of time
+before returning it. The patch keeps Naga's module and validation data only with the `glsl`
+feature: the GLSL writer needs both later. Windows and macOS build pipelines from the saved WGSL,
+including after device loss. Neither needs the compiler's copy of the program.
+
 The engine's patch also makes the shader device's request smaller on Direct3D 12
 (`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
 process's private bytes in full, however little the heap holds, so two of the request's sizes cost
@@ -5449,6 +5455,11 @@ a newly mounted retained scroll, and retaining an outer form doesn't keep an ord
 Chat history, Tasks and the model picker list keep their existing culling or virtualization.
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
+
+`WindowState::covered` is Kumochi's addition to `nsh-core`, set by `nsh-platform-macos` from the
+window's own `occlusionState`; [Kumo](kumo.md) and the loading spinners rest by it. AppKit reports
+some windows visible late or never, so one counts as covered only once it has been seen since it was
+last ordered in. The Windows backend leaves it `false`.
 
 A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
 control, so the surface shows between them and the ring reads whatever the control's fill. The

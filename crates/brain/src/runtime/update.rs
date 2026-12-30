@@ -18,12 +18,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::connections::Connections;
 use super::settings::{BRAIN, Change, Queued};
 use super::{Brain, Full, Link};
 use crate::config::tuning::UpdateTuning;
 use crate::config::{Config, UpdateState};
 use crate::connections::clock::Clock;
-use crate::update::{CheckError, Source, running};
+use crate::update::{CheckError, Source, reviewed_models, running};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
 /// The longest the daily wait goes without asking the wall clock. The timer stops while a Mac
@@ -106,7 +107,7 @@ pub(super) enum Event {
 impl Updates {
     /// `state` is what the profile kept and `folder` where it keeps a newer version's file. The
     /// first check waits `first_check`, and longer while the last answer is under a
-    /// `check_every` old, unless a newer version is known and still to fetch or install. A last
+    /// `check_every` old, unless a newer version is known or the signed list is missing. A last
     /// answer in the future, left by a clock that was wrong, counts as none and isn't shown. A
     /// kept version this copy has reached since is forgotten, and one an earlier run downloaded
     /// whole is ready from the start.
@@ -116,7 +117,17 @@ impl Updates {
         mut state: UpdateState,
         clock: Arc<dyn Clock>,
         folder: PathBuf,
+        connections: &mut Connections,
     ) -> Self {
+        let mut missing_reviews = false;
+        if source.is_some() {
+            let reviews = crate::update::reviews(&folder, &mut state);
+            missing_reviews = state.serial > 0 && reviews.is_none();
+            if missing_reviews {
+                tracing::warn!("no saved model list matches the accepted update serial");
+            }
+            connections.review(reviews.unwrap_or_default());
+        }
         state.newer = state
             .newer
             .filter(|newer| newer.cmp_precedence(&running()).is_gt());
@@ -135,7 +146,11 @@ impl Updates {
             .checked
             .filter(|&checked| now.is_none_or(|now| checked <= now));
         let since = now
-            .zip(state.checked.filter(|_| state.newer.is_none()))
+            .zip(
+                state
+                    .checked
+                    .filter(|_| state.newer.is_none() && !missing_reviews),
+            )
             .map(|(now, checked)| now - checked);
         let wait = since.map_or(tuning.first_check, |since| {
             let left = tuning
@@ -339,13 +354,19 @@ impl Brain {
                 // A check runs only while the switch is on, so the file may be fetched. With
                 // nothing newer, what the installed version's download left goes.
                 match offered {
-                    Some(file) => update.fetch(file, signed),
+                    Some(file) => update.fetch(file, signed.clone()),
                     None => drop(crate::update::clear_others(&update.folder, "")),
                 }
                 self.settings_ops.push_back(Queued {
-                    change: Change::Update(state),
+                    change: Change::Update(state, kumochi_protocol::Secret::new(signed)),
                     epoch: BRAIN,
                 });
+                if self.account.connections.review(reviewed_models(answer)) {
+                    self.key_route_changed(link.as_deref_mut())?;
+                    if let Some(link) = link.as_deref_mut() {
+                        self.key_models(link)?;
+                    }
+                }
             }
             // A daily check that fails says nothing and waits for the next one.
             Err(error) => {

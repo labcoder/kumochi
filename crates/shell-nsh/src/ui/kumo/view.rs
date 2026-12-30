@@ -784,6 +784,12 @@ fn window_on_screen() -> Memo<bool> {
     })
 }
 
+/// Nobody can see the mount's own window: hidden, minimized or wholly covered. Other windows of ours
+/// may still show and keep frames coming, so what moves here rests by this.
+pub(in crate::ui) fn out_of_sight() -> Memo<bool> {
+    computed(|| window_state().is_some_and(|state| !state.visible || state.covered))
+}
+
 /// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.
 pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> + 'static) -> View {
     let [across, down, scale, opacity] = welcome_departure(leaving, window_on_screen());
@@ -798,7 +804,8 @@ pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> 
 pub(crate) fn welcome_face(step: Welcome) -> View {
     let visible = window_on_screen();
     let arrival = welcome_arrival(move || visible.get());
-    let (float, blink, look) = welcome_idle(visible);
+    let unseen = out_of_sight();
+    let (float, blink, look) = welcome_idle(computed(move || visible.get() && !unseen.get()));
     let place = computed(move || Some(guide_place(step)));
     let down = look.mul(3.0);
     let art = if step == Welcome::Greeting {
@@ -1077,10 +1084,10 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
     let input = input(shader);
     let frame = element_ref();
     let face = view().size_full().element_ref(&frame);
-    let screen = window_on_screen();
+    let unseen = out_of_sight();
     let read = move || {
         let mut next = input();
-        if appearance.with(|s| s.kumo_style != KumoStyle::Current) && !screen.get() {
+        if unseen.get() {
             next.motion = Motion::Reduced;
         }
         next

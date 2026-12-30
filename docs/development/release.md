@@ -206,6 +206,9 @@ Optimizations can inline or remove frames, and not every address has a source li
 
 ## Windows installer
 
+The hosted installer check compares the Start menu shortcut's app ID with the release
+identity in `crates/protocol/src/constants.rs`, regardless of how that declaration wraps.
+
 Build the kit and package from a checkout outside your user folder: the kit's source paths
 stay in the program, and the path check refuses paths under your user folder.
 

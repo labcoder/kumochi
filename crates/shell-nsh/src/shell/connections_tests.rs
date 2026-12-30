@@ -18,8 +18,8 @@ use kumochi_shell_core::presence::wanted::Front;
 use kumochi_shell_core::runs::{EraseStatus, Models, NotSent};
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
-    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
-    signal, spawn, view,
+    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, Styled, element_ref,
+    px, signal, spawn, view,
 };
 use nsh_core::keymap::{KeyFocus, KeyMatch, Modifiers};
 use nsh_core::platform::Os;
@@ -127,6 +127,7 @@ impl Component for App {
         });
         let section = signal(Section::Appearance);
         view()
+            .size_full()
             .child(typing_view::header(
                 signal(Navigation::default()),
                 signal(true),
@@ -469,6 +470,108 @@ fn connections_list_github_only_from_a_settings_host() {
 }
 
 const EXPIRED: &str = "This code is no longer available. Cancel and connect again for a new code.";
+
+#[test]
+fn a_github_code_brings_its_copy_and_verification_controls_into_view_without_focusing() {
+    for (height, scale) in [(600.0, 1.0), (600.0, 2.25), (480.0, 2.25)] {
+        let (mut app, mut items) = Mounted::new();
+        let window = Size::new(px(640.0), px(height));
+        app.core.set_viewport(window);
+        app.core.set_font_scale(scale);
+        app.core.set_environment(Environment {
+            os: Os::Windows,
+            window,
+            font_scale: scale,
+            ..Environment::default()
+        });
+        items.extend(app.flush());
+        let tab = named(&items, AccessibilityRole::Tab, "Connections");
+        items.extend(app.press(tab));
+        items.extend(app.event(LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedOut {
+                revocation_unconfirmed: false,
+            },
+        }));
+        items.extend(app.event(LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: KeyView::Missing,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        }));
+        let code = "ABCD-1234";
+        let shown = app.event(github(GitHubView::AwaitingUser {
+            user_code: UserCode::new(code).expect("fixture device code"),
+            expires_in_s: 60,
+        }));
+        let copy = named(&shown, AccessibilityRole::Button, "GitHub, Copy code");
+        let verify = named(
+            &shown,
+            AccessibilityRole::Button,
+            "Open GitHub verification",
+        );
+        let code = shown
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == code => Some(*id),
+                _ => None,
+            })
+            .expect("the device code");
+        assert!(
+            !shown.iter().any(|item| matches!(
+                item,
+                MountItem::Command {
+                    command: Command::Focus,
+                    ..
+                }
+            )),
+            "the code must not take the focus at {scale}×"
+        );
+        let frame = |core: &Core<TextEngine>, id| {
+            let measured = core.measure(id).expect("mounted control");
+            nsh_core::Bounds::new(measured.page, measured.frame.size)
+        };
+        let scroll = items
+            .iter()
+            .chain(&shown)
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, .. }
+                    if frame(&app.core, *id).left() <= frame(&app.core, copy).left()
+                        && frame(&app.core, *id).right() >= frame(&app.core, copy).right() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the Settings page's scroll view");
+        for item in &shown {
+            if let MountItem::Command {
+                id,
+                command: Command::ScrollTo { x, y, .. },
+            } = item
+                && *id == scroll
+            {
+                app.core
+                    .set_scroll_offset(scroll, nsh_core::element::point(*x, *y), u32::MAX);
+            }
+        }
+        let clip = frame(&app.core, scroll);
+        assert!(
+            clip.bottom() <= window.height,
+            "the Settings page fits its window"
+        );
+        for control in [code, copy, verify] {
+            let shown = frame(&app.core, control);
+            assert!(
+                shown.top() >= clip.top() && shown.bottom() <= clip.bottom(),
+                "{control} at {scale}× and {height}pt: {shown:?} is not inside {clip:?}"
+            );
+        }
+    }
+}
 
 #[test]
 fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() {

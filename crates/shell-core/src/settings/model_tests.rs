@@ -688,7 +688,7 @@ fn an_attached_images_recipient_is_known_only_from_committed_answers() {
         (found(SavedChoice::Inherit), known("m-0")),
         (own("m-1", Effort::Low), known("m-1")),
         (own("m-1", Effort::High), known("m-1")),
-        (own("gone", Effort::Low), Recipient::Unknown),
+        (own("gone", Effort::Low), Recipient::Withdrawn),
         (found(SavedChoice::Unavailable), Recipient::Missing),
         (Some(ChoiceRead::Missing), Recipient::Missing),
         (Some(ChoiceRead::Failed), Recipient::Unknown),

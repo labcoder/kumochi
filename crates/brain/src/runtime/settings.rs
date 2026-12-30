@@ -28,7 +28,10 @@ pub(super) enum Change {
     Voice(VoiceWrite),
     GitHub(GitHubWrite),
     /// What a read update answer leaves behind.
-    Update(crate::config::UpdateState),
+    Update(
+        crate::config::UpdateState,
+        kumochi_protocol::Secret<Vec<u8>>,
+    ),
 }
 
 #[derive(Clone, Debug)]
@@ -259,18 +262,14 @@ impl Brain {
         }
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the model-operation bit remains in flight through this settings write"
-    )]
     fn start_settings_write(
         &mut self,
         pending: Pending,
         epoch: u64,
-        model: bool,
         op: Option<SettingsOp>,
         voice: Option<VoiceWrite>,
         github: Option<GitHubWrite>,
+        reviews: Option<(u64, kumochi_protocol::Secret<Vec<u8>>)>,
     ) {
         self.local.saving = matches!(op, Some(SettingsOp::SetLocalServer(_)));
         #[cfg(test)]
@@ -279,6 +278,15 @@ impl Brain {
         let handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let (completed, unconfirmed) = held(gate);
+            if let Some((serial, signed)) = reviews
+                && let Err(error) = crate::update::keep_reviews(
+                    &profile.data_dir().join(crate::update::FOLDER),
+                    serial,
+                    signed.expose(),
+                )
+            {
+                tracing::warn!(%error, "the reviewed models weren't saved; keeping the serial anyway");
+            }
             let written = pending.write_for(&profile);
             #[cfg(test)]
             let written = if unconfirmed {
@@ -298,7 +306,7 @@ impl Brain {
         });
         self.config_write = Some(Write {
             epoch,
-            model,
+            model: matches!(op, Some(SettingsOp::SetDefaultModel(_))),
             op,
             voice,
             github,
@@ -415,6 +423,7 @@ impl Brain {
                 let effects = self.coordinator.cancel_current_hold();
                 self.apply(effects, link.as_deref_mut()).map_err(|_| Full)?;
             }
+            let mut reviews = None;
             let (staged, voice, github) = match change {
                 // Popped, so it applies even when its answer can't be sent; no Voice frame
                 // goes ahead of a missing answer.
@@ -534,11 +543,14 @@ impl Brain {
                     None,
                     Some(write),
                 ),
-                Change::Update(state) => (self.config.stage_update(&state), None, None),
+                Change::Update(state, signed) => {
+                    reviews = Some((state.serial, signed));
+                    (self.config.stage_update(&state), None, None)
+                }
             };
             match staged {
                 Ok(pending) => {
-                    self.start_settings_write(pending, epoch, model, op, voice, github);
+                    self.start_settings_write(pending, epoch, op, voice, github, reviews);
                 }
                 Err(error) => {
                     self.owed_failed();

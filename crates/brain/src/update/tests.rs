@@ -68,6 +68,23 @@ pub(crate) fn offer(serial: u64, version: &str, file: &File) -> String {
         file.size,
         file.sha256,
     );
+    signed(&body)
+}
+
+pub(crate) fn reviews(serial: u64, ids: &[&str]) -> String {
+    reviews_for(serial, env!("CARGO_PKG_VERSION"), ids)
+}
+
+pub(crate) fn reviews_for(serial: u64, version: &str, ids: &[&str]) -> String {
+    let body = serde_json::json!({
+        "product": ProductIdentity::ACTIVE.display_name,
+        "serial": serial, "version": version, "notes": "https://example.test/notes",
+        "files": {}, "claude_models": ids,
+    });
+    signed(&body.to_string())
+}
+
+fn signed(body: &str) -> String {
     let seed = update::unhex::<32>(SEED).expect("seed");
     let key = Ed25519KeyPair::from_seed_unchecked(&seed).expect("key");
     let signature: Signature = key
@@ -76,6 +93,56 @@ pub(crate) fn offer(serial: u64, version: &str, file: &File) -> String {
         .try_into()
         .expect("signature");
     String::from_utf8(update::seal(&signature, body.as_bytes())).expect("text")
+}
+
+#[test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib update::tests`"
+)]
+fn reviewed_models_reopen_only_the_newest_whole_signed_answer_above_the_floor() {
+    let scratch = Scratch::trusted("reviewed-models-cache");
+    let folder = scratch.dir().join(FOLDER);
+    for serial in 1..=3 {
+        let bytes = reviews(serial, &[&format!("model-{serial}")]);
+        super::keep_reviews(&folder, serial, bytes.as_bytes()).unwrap();
+    }
+    super::clear_others(&folder, "");
+    let mut state = UpdateState::default();
+    assert_eq!(super::reviews(&folder, &mut state).unwrap(), ["model-3"]);
+    assert_eq!(state.serial, 3, "publication before the settings write");
+    let latest = super::REVIEWS
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|path| std::fs::read_to_string(path).unwrap() == reviews(3, &["model-3"]))
+        .expect("the signed bytes, not an editable list");
+    let tampered = reviews(4, &["model-4"]).replace("model-4", "model-5");
+    replace(&latest, tampered.as_bytes());
+    assert_eq!(super::reviews(&folder, &mut state), None);
+    assert_eq!(state.serial, 3, "neither tampered nor replayed");
+    replace(&latest, reviews(3, &["model-3"]).as_bytes());
+    state.serial = 4;
+    assert!(
+        super::reviews(&folder, &mut state).is_none(),
+        "older reader advanced the serial"
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib update::tests`"
+)]
+async fn reviewed_models_saved_before_settings_also_fence_an_older_install_offer() {
+    let scratch = Scratch::trusted("reviewed-models-install");
+    let server = Server::start(vec![served("abcdef")]);
+    let file = named(&server.base.join("file").unwrap(), b"abcdef");
+    fetch(&source(&server), &scratch, &file, 6).await.unwrap();
+    let folder = scratch.dir().join(FOLDER);
+    assert!(super::kept(&folder, 0).is_some());
+    super::keep_reviews(&folder, 2, reviews(2, &["claude-next"]).as_bytes()).unwrap();
+    assert_eq!(scratch.config().update_state().serial, 0);
+    assert_eq!(installed(&scratch, Install::Start), None);
 }
 
 /// `file` as a whole, successful reply.

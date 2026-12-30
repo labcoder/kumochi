@@ -2014,6 +2014,119 @@ fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
     assert_eq!(run(30).0, 0, "and asleep");
 }
 
+/// Another window of ours can keep frames coming while Chat's is out of sight. Kumo asks for none
+/// then, draws a change of state once, so he is right as soon as he shows, and moves again from
+/// there. Mutation: leave `visible` or `covered` out of `out_of_sight`.
+#[test]
+fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
+    use std::time::SystemTime;
+
+    use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
+    use nsh_core::element::{Environment, Root, computed, timer};
+    use nsh_core::platform::Os;
+    use nsh_core::time::{Clock, FRAME};
+    use nsh_core::{ApproxTextEngine, Bounds, Core, EventKind, MountItem, Point, Points, Size};
+
+    use super::view::{HeaderKumo, header_face};
+
+    type Change = fn(&mut WindowState);
+
+    const WORKS_AFTER: Duration = Duration::from_secs(5);
+
+    struct Chat;
+
+    impl Component for Chat {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let live = signal(Told::only(Facts::READY));
+            spawn(async move {
+                timer(WORKS_AFTER).await;
+                let working = Preset::parse("working").expect("a state");
+                live.set(working.facts_at_mount(now()));
+            });
+            header_face(
+                HeaderKumo {
+                    facts: computed(move || live.get()),
+                    spoken: VoiceLevel::default(),
+                },
+                signal(AppearanceSettings::default()),
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+            )
+        }
+    }
+
+    /// The frames asked for in `frames` steps, and the pictures drawn.
+    fn run(core: &mut Core<ApproxTextEngine>, clock: &Clock, frames: u32) -> [u32; 2] {
+        let [mut asked, mut drawn] = [0; 2];
+        for _ in 0..frames {
+            clock.advance_to(clock.now() + FRAME);
+            if core.wants_frame() {
+                asked += 1;
+                core.run_frame(clock.now());
+            }
+            core.run_component_tasks();
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } = item
+                {
+                    drawn += 1;
+                    if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                        core.component_event(id, EventKind::Ready, &payload);
+                    }
+                }
+            }
+        }
+        [asked, drawn]
+    }
+
+    let size = Size::new(Points(584.0), Points(656.0));
+    let bounds = Bounds::new(Point::new(Points(0.0), Points(0.0)), size);
+    let window = |update: Change| {
+        let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+        update(&mut state);
+        Environment {
+            os: Os::MacOs,
+            window_state: Some(state),
+            ..Environment::default()
+        }
+    };
+    let mount = |root: Root| {
+        let mut core = Core::new(ApproxTextEngine, size);
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_environment(window(|_| {}));
+        core.mount_root(&root);
+        core
+    };
+
+    let unseen: [(&str, Change); 3] = [
+        ("covered", |state| state.covered = true),
+        ("minimized", |state| {
+            state.minimized = true;
+            state.visible = false;
+        }),
+        ("hidden", |state| state.visible = false),
+    ];
+    for (name, away) in unseen {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let mut chat = mount(Root::new::<Chat>(|| ()));
+        run(&mut chat, &clock, 30);
+        chat.set_environment(window(away));
+        let [_, drawn] = run(&mut chat, &clock, 330);
+        assert_eq!(drawn, 1, "{name}: only the change to Working");
+        assert_eq!(run(&mut chat, &clock, 30), [0, 0], "{name}: at rest");
+        chat.set_environment(window(|_| {}));
+        assert!(run(&mut chat, &clock, 30)[1] > 10, "{name}: seen again");
+        chat.set_environment(window(away));
+        run(&mut chat, &clock, 5);
+        assert_eq!(run(&mut chat, &clock, 30), [0, 0], "{name}: at rest again");
+    }
+}
+
 /// The words that take a card's place come as it's asked to close, a moment before it moves. They
 /// wait until it's asked to open again, halfway through closing too. Mutations: show them as they
 /// come; keep the old ones once it opens again.

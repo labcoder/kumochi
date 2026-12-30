@@ -271,6 +271,66 @@ async fn a_saved_older_model_keeps_answering_beside_the_newest_ones() {
 }
 
 #[tokio::test]
+async fn reviewed_models_withdrawal_keeps_the_stream_and_refuses_the_next_turn() {
+    use crate::update::tests::{Server, reviews, served, source};
+    use kumochi_protocol::message::SettingsOp;
+    use local_words::{now, reached, submit};
+
+    let scratch = Scratch::new("reviewed-models-stream");
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [http("application/json", &listing(&[MODEL]).to_string())].into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, seed_key(&scratch), peer.clone(), 2);
+    let server = Server::start(vec![served(&reviews(1, &["claude-haiku-5-5"]))]);
+    brain.update.source = Some(source(&server));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        assert!(
+            matches!(shell.data().await, DataToShell::Models { models, .. } if models[0].slug.as_str() == MODEL)
+        );
+        let (reader, mut writer) = tokio::io::duplex(4096);
+        peer.0.lock().unwrap().reader = Some(Box::new(reader));
+        submit(&mut shell, now(1, ThreadId(1))).await;
+        let answer = answers("Still answering.");
+        let (start, end) = answer.split_at(answer.len() - 2);
+        writer.write_all(start).await.unwrap();
+        reached(&mut shell, RunId(1), Phase::Answering).await;
+        shell
+            .send(&ControlToBrain::Settings(SettingsOp::CheckForUpdates))
+            .await;
+        while !matches!(shell.data().await, DataToShell::Models { connection: ConnectionKind::AnthropicKey, models, .. } if models.is_empty())
+        {
+        }
+        writer.write_all(end).await.unwrap();
+        reached(&mut shell, RunId(1), Phase::Done).await;
+        submit(&mut shell, now(2, ThreadId(1))).await;
+        let refused = reached(&mut shell, RunId(2), Phase::Failed).await.unwrap();
+        assert_eq!(refused.key(), ErrorKey::ModelUnavailable);
+        drop(shell);
+    };
+    timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("the next turn ends without a send");
+    assert_eq!(peer.0.lock().unwrap().starts, 2, "one check, one post");
+    assert_eq!(
+        brain
+            .config
+            .view()
+            .default_model
+            .as_ref()
+            .unwrap()
+            .model
+            .as_str(),
+        MODEL
+    );
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn routed_key_rounds_continue_once_and_replay_only_under_the_verified_tag() {
     let scratch = Scratch::new("offline-key-round-owner");
     let store = seed_key(&scratch);

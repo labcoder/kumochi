@@ -1812,7 +1812,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ChatGptInvalid => Text::PeekChatGptInvalid.id(),
         ErrorKey::ResponseUnreadable => "error-response-unreadable",
         ErrorKey::SignInNeeded => "error-sign-in-needed",
-        ErrorKey::ModelUnavailable => "error-model-unavailable",
+        ErrorKey::ModelUnavailable => Text::ChatRepeatModelUnavailable.id(),
         ErrorKey::LocalOff => "error-local-off",
         ErrorKey::LocalUnfinished => "error-local-unfinished",
         ErrorKey::LocalRefused => "error-local-refused",

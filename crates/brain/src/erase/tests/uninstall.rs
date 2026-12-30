@@ -117,7 +117,9 @@ fn a_ticked_box_leaves_no_folder_and_no_anchor() {
 fn a_running_shell_stops_it_before_anything_is_deleted() {
     let fixture = profile_in_use("uninstall-open");
     let shell = File::create(fixture.local.join(format!("{SHELL_LOCK}-3.lock"))).expect("lock");
-    shell.try_lock().expect("the shell's lock");
+    // As the shell holds it: a child another test starts must not keep it past the drop.
+    let shell = platform::UnlockOnDrop(shell);
+    shell.0.try_lock().expect("the shell's lock");
     let before = (data(&fixture).len(), fixture.store.names());
 
     assert_eq!(remove(&fixture, Scope::Everything), Err(Stopped::Open));
@@ -136,6 +138,8 @@ fn an_update_being_installed_stops_it_before_anything_is_deleted() {
     let updates = fixture.local.join(crate::update::FOLDER);
     private_dirs(&updates).expect("the downloads' folder");
     let setup = platform::open_alone(&updates.join(crate::update::LOCK)).expect("the lock");
+    // Setup's end leaves no copy of its lock. A child another test starts would, past the drop.
+    let setup = platform::UnlockOnDrop(setup);
     let before = (data(&fixture).len(), fixture.store.names());
 
     assert_eq!(remove(&fixture, Scope::Everything), Err(Stopped::Open));

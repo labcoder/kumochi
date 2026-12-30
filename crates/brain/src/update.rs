@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::config::Config;
+use crate::connections::anthropic::models::BUILT_INS;
 use crate::platform::{self, TrustDiagnostics};
 use crate::voice::download::{DownloadError, Downloader, Progress, Wanted, keep_whole};
 
@@ -268,20 +269,65 @@ impl Source {
     }
 }
 
-/// The signed offer kept in `folder`, which the caller holds, when it still stands for a profile
-/// that has accepted answers up to serial `accepted`.
-fn signed_offer(folder: &Path, accepted: u64) -> Option<Answer> {
+fn signed_answer(path: &Path, accepted: u64) -> Option<Answer> {
     let mut signed = Vec::new();
     let most = u64::try_from(MAX_BYTES).ok()? + 1;
-    let offer = platform::model_file(&folder.join(OFFER)).ok()?;
+    let offer = platform::model_file(path).ok()?;
     offer.take(most).read_to_end(&mut signed).ok()?;
     Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()
 }
 
-/// What the [`signed_offer`] offers this copy: its version, the file it names for this
+/// Publishing a whole file may first unlink its predecessor. Alternate names so even a
+/// failed replacement leaves the newest verified answer alone.
+const REVIEWS: [&str; 2] = ["reviews", "reviews-2"];
+
+fn latest(folder: &Path, accepted: u64) -> Option<(usize, Answer)> {
+    let _held = hold(folder).ok()?;
+    REVIEWS
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, name)| Some((slot, signed_answer(&folder.join(name), accepted)?)))
+        .max_by_key(|(_, answer)| answer.serial)
+}
+
+pub(crate) fn keep_reviews(folder: &Path, serial: u64, signed: &[u8]) -> Result<(), DownloadError> {
+    let slot = match latest(folder, 0) {
+        Some((_, current)) if current.serial >= serial => return Ok(()),
+        Some((slot, _)) => 1 - slot,
+        None => 0,
+    };
+    keep_whole(folder, REVIEWS[slot], signed)
+}
+
+/// The file can be newer than settings if a save was interrupted after publication.
+pub(crate) fn reviews(
+    folder: &Path,
+    state: &mut crate::config::UpdateState,
+) -> Option<Vec<String>> {
+    let (_, answer) = latest(folder, state.serial)?;
+    if answer.serial > state.serial {
+        state.serial = answer.serial;
+        state.checked = None;
+        state.newer = answer
+            .newer(&running(), &system())
+            .map(|_| answer.version.clone());
+    }
+    Some(reviewed_models(answer))
+}
+
+pub(crate) fn reviewed_models(mut answer: Answer) -> Vec<String> {
+    if answer.version.cmp_precedence(&running()).is_lt() {
+        answer
+            .claude_models
+            .extend(BUILT_INS.iter().copied().map(str::to_owned));
+    }
+    answer.claude_models
+}
+
+/// What the signed offer names for this copy: its version, the file for this
 /// computer, and where that file is kept. None once this copy has reached that version.
 fn offered(folder: &Path, accepted: u64) -> Option<(Version, File, PathBuf)> {
-    let answer = signed_offer(folder, accepted)?;
+    let answer = signed_answer(&folder.join(OFFER), accepted)?;
     let file = answer.newer(&running(), &system())?.clone();
     let path = folder.join(&file.sha256).join(platform::UPDATE_FILE);
     Some((answer.version, file, path))
@@ -335,7 +381,8 @@ pub(crate) fn install(
     let Ok(_held) = hold(&folder) else {
         return false;
     };
-    let Some(answer) = signed_offer(&folder, state.serial) else {
+    drop(reviews(&folder, &mut state));
+    let Some(answer) = signed_answer(&folder.join(OFFER), state.serial) else {
         return false;
     };
     let own = running();
