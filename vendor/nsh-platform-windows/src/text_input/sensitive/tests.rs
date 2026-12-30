@@ -2220,7 +2220,7 @@ fn outgoing_screen(action: MountItem, animated: bool) {
                 id: 104,
                 config: Box::new(nsh_core::ScreenConfig {
                     animation: if animated {
-                        nsh_core::ScreenAnimation::Default
+                        nsh_core::ScreenAnimation::Slide
                     } else {
                         nsh_core::ScreenAnimation::None
                     },
