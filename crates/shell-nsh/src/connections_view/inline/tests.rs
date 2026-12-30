@@ -1,18 +1,17 @@
 use std::cell::Cell;
+use std::time::SystemTime;
 
-use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::sensitive::Refused;
-use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size};
+use kumochi_shell_core::connections::Taken;
+use nsh_core::desktop::{WindowPlacement, WindowState};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, point};
+use nsh_core::time::Clock;
+use nsh_core::{Bounds, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size};
 
 use super::*;
 use crate::platform::shell::connections::tests::bound_key;
 
-const SHOWN: SensitiveState = SensitiveState {
-    visit: 1,
-    epoch: 11,
-    filled: true,
-    shown: true,
-};
+/// A stand-in no check accepts, planted to prove it never prints or returns to the platform.
+const PLANTED: &str = "sk-ant-api-planted-1736";
 
 #[test]
 fn a_lent_draft_exposes_only_the_key_region_and_never_prints_it() {
@@ -92,60 +91,45 @@ fn neither_a_receipt_nor_an_unsettled_save_can_claim_a_verified_key() {
 }
 
 #[test]
-fn only_the_current_attempt_can_fail_and_edits_retire_its_error() {
-    use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
-    exercise(|editor| {
-        let empty = SensitiveState {
-            visit: 1,
-            epoch: 12,
-            ..Default::default()
-        };
-        editor.observe(empty);
+fn only_the_current_attempt_can_fail_and_an_edit_retires_its_error() {
+    use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected};
+    mounted(|editor| {
         let send = |id, state| editor.feedback.outcome(Some((id, state)));
         send(1, Checked);
         send(2, ReadyToSubmit);
         send(1, Rejected(KeyRejection::Refused));
         assert_eq!(editor.feedback.error.get_untracked(), None);
-        editor.observe(SensitiveState { epoch: 13, ..empty });
         send(2, Rejected(KeyRejection::AdminKey));
         assert_eq!(
             editor.feedback.error.get_untracked(),
             Some(Text::AnthropicAdminKeyReason)
         );
-        editor.observe(SensitiveState { epoch: 14, ..SHOWN });
+        editor.edited("k");
         assert_eq!(editor.feedback.error.get_untracked(), None);
         send(2, Rejected(KeyRejection::AdminKey));
         assert_eq!(editor.feedback.error.get_untracked(), None);
-        editor.observe(SensitiveState { epoch: 15, ..empty });
         send(3, Checked);
         send(3, Failed(KeyCheckFailure::Unavailable));
         assert_eq!(
             editor.feedback.error.get_untracked(),
             Some(Text::AnthropicTryAgain)
         );
-        send(4, ReadyToSubmit);
-        editor.observe(SensitiveState {
-            visit: 2,
-            epoch: 16,
-            ..empty
-        });
-        send(4, Unverified);
-        assert_eq!(editor.feedback.error.get_untracked(), None);
-        for reason in [KeyRejection::Credit, KeyRejection::RateLimited] {
-            send(5, ReadyToSubmit);
-            send(5, Rejected(reason));
-            assert_eq!(
-                editor.feedback.error.get_untracked(),
-                Some(Text::AnthropicTryAgain)
-            );
-        }
+        // Emptying the field is no new draft: the reason stays until one is typed.
+        editor.edited("");
+        assert_eq!(
+            editor.feedback.error.get_untracked(),
+            Some(Text::AnthropicTryAgain)
+        );
     });
 }
 
 thread_local! {
     static EXERCISE: Cell<Option<fn(Editor)>> = const { Cell::new(None) };
-    static TRIGGER: Cell<nsh_core::NodeId> = const { Cell::new(0) };
-    static CONTROLS: Cell<Option<[nsh_core::NodeId; 2]>> = const { Cell::new(None) };
+    static TRIGGER: Cell<NodeId> = const { Cell::new(0) };
+    static NODES: Cell<Option<[NodeId; 3]>> = const { Cell::new(None) };
+    static BEGINS: Cell<u32> = const { Cell::new(0) };
+    static CANCELS: Cell<u32> = const { Cell::new(0) };
+    static LEND: Cell<bool> = const { Cell::new(true) };
 }
 
 struct BoundRow;
@@ -155,18 +139,27 @@ impl Component for BoundRow {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use kumochi_protocol::message::{ConnectionOp, ControlToBrain};
         let owner = Arc::new(());
         let (binding, send, heard) = bound_key(&owner);
         let inline = signal(None::<Inline>);
         let busy = computed(move || inline.get().is_some_and(|key| indication(key).disabled));
         let editor = Editor::new(busy, Feedback::new(), move |input| {
+            if matches!(input, Input::LendKey(..)) && !LEND.get() {
+                return;
+            }
             inline.set(send(input).inline);
             while let Ok(control) = heard.try_recv() {
-                if let kumochi_protocol::message::ControlToBrain::Connection(
-                    kumochi_protocol::message::ConnectionOp::BeginAnthropicKeyCheck { .. },
-                ) = control
-                {
-                    BEGINS.set(BEGINS.get() + 1);
+                match control {
+                    ControlToBrain::Connection(ConnectionOp::BeginAnthropicKeyCheck { .. }) => {
+                        BEGINS.set(BEGINS.get() + 1);
+                    }
+                    ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck {
+                        ..
+                    }) => {
+                        CANCELS.set(CANCELS.get() + 1);
+                    }
+                    _ => {}
                 }
             }
         });
@@ -177,46 +170,154 @@ impl Component for BoundRow {
         });
         editor.binding.replace(Some(binding));
         editor.ready.set(true);
-        editor.observe(SHOWN);
         view()
             .on_press(move |(): &()| {
                 assert_eq!(Arc::strong_count(&owner), 1);
-                CONTROLS.set(Some([
+                NODES.set(Some([
+                    editor.field.node().unwrap(),
                     editor.eye.node().unwrap(),
                     editor.button.node().unwrap(),
                 ]));
                 EXERCISE.get().unwrap()(editor);
                 EXERCISE.set(None);
             })
-            .child(controls(
-                editor,
-                computed(|| false),
-                computed(|| false),
-                || true,
-            ))
+            .child(controls(editor, computed(|| false), computed(|| false)))
     }
 }
 
-fn exercise(f: fn(Editor)) -> Vec<MountItem> {
-    mounted(f).0.commit().map_or_default(|b| b.items)
+type TestCore = Core<crate::platform::TextEngine>;
+
+struct Mounted {
+    core: TestCore,
+    clock: Clock,
+    window: WindowState,
+    _time: nsh_core::time::ClockGuard,
 }
 
-fn press(core: &mut Core<crate::platform::TextEngine>, f: fn(Editor)) {
-    EXERCISE.set(Some(f));
-    assert!(core.component_event(
-        TRIGGER.get(),
-        EventKind::Press,
-        &EventPayload::Press(nsh_core::PressEvent::default())
-    ));
-    assert!(EXERCISE.take().is_none());
+impl Mounted {
+    fn press(&mut self, f: fn(Editor)) -> [NodeId; 3] {
+        EXERCISE.set(Some(f));
+        assert!(self.core.component_event(
+            TRIGGER.get(),
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        assert!(EXERCISE.take().is_none());
+        NODES.take().unwrap()
+    }
+
+    /// Runs the UI until it rests: the tasks, the timers due now, and the commits.
+    fn settle(&mut self) -> Vec<MountItem> {
+        let mut items = Vec::new();
+        // A focus watch runs as its commit ends, and what it starts is due the turn after.
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.clock.advance_to(self.clock.now());
+            self.core.run_component_tasks();
+            items.extend(self.core.commit().map_or_default(|batch| batch.items));
+        }
+        items
+    }
+
+    fn event(&mut self, node: NodeId, kind: EventKind, payload: &EventPayload) -> Vec<MountItem> {
+        assert!(self.core.component_event(node, kind, payload));
+        self.settle()
+    }
+
+    fn typed(&mut self, text: &str) -> Vec<MountItem> {
+        let [field, ..] = self.press(|_| {});
+        let text = EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp: 0,
+            splice: None,
+        };
+        self.event(field, EventKind::ChangeText, &text)
+    }
+
+    /// The platform reports the keyboard coming to `node` (`Focus`) or leaving it (`Blur`).
+    fn focus(&mut self, node: NodeId, kind: EventKind) -> Vec<MountItem> {
+        let states = if kind == EventKind::Focus {
+            nsh_core::tailwind::state::FOCUSED
+        } else {
+            0
+        };
+        self.core.set_states(node, states);
+        self.core.component_event(node, kind, &EventPayload::None);
+        self.core.run_frame(nsh_core::time::now());
+        self.settle()
+    }
+
+    /// Tab moves the keyboard: the platform reports both ends before the turn is over.
+    fn tab(&mut self, from: NodeId, to: NodeId) -> Vec<MountItem> {
+        self.core.set_states(from, 0);
+        self.core
+            .component_event(from, EventKind::Blur, &EventPayload::None);
+        self.focus(to, EventKind::Focus)
+    }
+
+    fn gone(&self, field: NodeId) -> bool {
+        !self.core.listens(field, EventKind::ChangeText)
+    }
+
+    fn report(&mut self, window: WindowState) -> Vec<MountItem> {
+        self.core.set_environment(Environment {
+            window_state: Some(window),
+            ..Environment::default()
+        });
+        self.settle()
+    }
+
+    fn shown(&mut self) -> bool {
+        thread_local!(static SHOWN: Cell<bool> = const { Cell::new(false) });
+        self.press(|editor| SHOWN.set(editor.shown.get_untracked()));
+        SHOWN.get()
+    }
+
+    /// Types the planted key, shows it from the eye and checks the platform was told so.
+    fn show(&mut self) -> [NodeId; 3] {
+        self.typed(PLANTED);
+        let [field, eye, button] = self.press(|_| {});
+        self.focus(field, EventKind::Focus);
+        let items = self.event(
+            eye,
+            EventKind::Press,
+            &EventPayload::Press(Default::default()),
+        );
+        assert!(
+            masked(&items, field) == Some(false) && self.shown(),
+            "the eye shows the draft"
+        );
+        [field, eye, button]
+    }
 }
 
-fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::NodeId; 2]) {
-    let mut core = Core::new(
-        crate::platform::TextEngine::default(),
-        Size::new(Points(332.), Points(900.)),
-    );
+fn masked(items: &[MountItem], field: NodeId) -> Option<bool> {
+    items.iter().rev().find_map(|item| match item {
+        MountItem::Input { id, config } if *id == field => Some(config.secure),
+        _ => None,
+    })
+}
+
+fn mounted(f: fn(Editor)) -> Mounted {
+    BEGINS.set(0);
+    CANCELS.set(0);
+    LEND.set(true);
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let time = clock.enter();
+    let size = Size::new(Points(332.), Points(900.));
+    let mut core = Core::new(crate::platform::TextEngine::default(), size);
     core.set_tokens(crate::ui::theme::tokens().unwrap());
+    let mut window = WindowState::new(
+        Bounds::new(point(Points(0.), Points(0.)), size),
+        WindowPlacement::default(),
+    );
+    window.focused = true;
+    window.visible = true;
+    core.set_environment(Environment {
+        window_state: Some(window),
+        ..Environment::default()
+    });
     core.mount_root(&Root::new::<BoundRow>(|| ()));
     let items = core.commit().unwrap().items;
     let trigger = items
@@ -227,176 +328,192 @@ fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::Node
         })
         .unwrap();
     TRIGGER.set(trigger);
-    press(&mut core, f);
-    let [eye, submit] = CONTROLS.take().unwrap();
+    let mut row = Mounted {
+        core,
+        clock,
+        window,
+        _time: time,
+    };
+    let [field, eye, submit] = row.press(f);
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::Input { id, config } if *id == field
+            && config.secure
+            && !config.auto_correct
+            && config.auto_fill == nsh_core::AutoFill::Password
+            && config.max_length == Some(2048)
+    )));
     assert_ne!(eye, submit);
-    for button in [eye, submit] {
-        assert!(core.listens(button, EventKind::Press));
-        assert!(items.iter().any(|item| matches!(item,
-            MountItem::ViewProps { id, props } if *id == button
-                && props.focus_stop(true)
-                && props.accessibility.state.pressed.is_some() == (button == eye)
-        )));
-    }
-    (core, [eye, submit])
-}
-
-#[derive(Default)]
-struct EditorCalls(RefCell<Vec<(&'static str, Ticket)>>, bool);
-
-impl sensitive::Editors for EditorCalls {
-    fn fill(&self, _: Ticket, _: &SensitiveText) -> Result<SensitiveState, Refused> {
-        Err(Refused::Unsupported)
-    }
-
-    fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused> {
-        self.0.borrow_mut().push(("clear", ticket));
-        Ok(SensitiveState {
-            epoch: ticket.epoch + 1,
-            visit: SHOWN.visit,
-            ..Default::default()
-        })
-    }
-
-    fn show(&self, _: Ticket, _: bool) -> Result<SensitiveState, Refused> {
-        Err(Refused::Unsupported)
-    }
-
-    fn take_into_if(
-        &self,
-        ticket: Ticket,
-        into: &mut [u8],
-        live: &dyn Fn() -> bool,
-    ) -> Result<(sensitive::Took, SensitiveState), Refused> {
-        if !live() {
-            return Err(Refused::Stale);
-        }
-        if into.len() != MAX_KEY_CLIPBOARD_BYTES {
-            return Err(Refused::TooLong);
-        }
-        self.0.borrow_mut().push(("take", ticket));
-        let took = if self.1 {
-            into.fill(0);
-            Took::TooLong
-        } else {
-            let marker = b"sk-ant-api-SENTINEL";
-            into[..marker.len()].copy_from_slice(marker);
-            Took::Draft { len: marker.len() }
-        };
-        Ok((
-            took,
-            SensitiveState {
-                visit: SHOWN.visit,
-                epoch: ticket.epoch + 1,
-                ..Default::default()
-            },
-        ))
-    }
-
-    fn show_if(
-        &self,
-        ticket: Ticket,
-        _: bool,
-        live: &dyn Fn() -> bool,
-    ) -> Result<SensitiveState, Refused> {
-        if live() {
-            self.0.borrow_mut().push(("show", ticket));
-        }
-        Err(Refused::Stale)
-    }
-}
-
-fn submit_once(editor: Editor) {
-    let (submit, submissions) = async_channel::bounded(1);
-    editor.submissions.replace(Some(submissions));
-    submit
-        .try_send(Submission {
-            ticket: Ticket {
-                node: editor.field.node().unwrap(),
-                epoch: SHOWN.epoch,
-            },
-            pending: Arc::new(()),
-        })
-        .unwrap();
-    editor.submit();
-}
-
-thread_local! {
-    static BEGINS: Cell<u32> = const { Cell::new(0) };
+    row
 }
 
 #[test]
-fn a_native_take_begins_one_check_without_staging_the_draft() {
-    let calls = Rc::new(EditorCalls::default());
-    sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    let (mut core, _) = mounted(submit_once);
-    core.run_component_tasks();
-    assert_eq!(BEGINS.get(), 0);
-    for task in core.take_main_thread_tasks() {
-        task.run();
-    }
-    core.run_component_tasks();
-    assert_eq!(BEGINS.get(), 1);
-    assert!(matches!(calls.0.take().as_slice(), [("take", _)]));
+fn submit_moves_the_draft_into_one_check_and_leaves_a_fresh_empty_field() {
+    let mut row = mounted(|_| {});
+    let typed = row.typed(PLANTED);
     assert!(
-        core.commit()
-            .unwrap()
-            .items
-            .iter()
-            .any(|item| matches!(item,
-        MountItem::Input { config, .. } if config.sensitive && !config.editable))
+        !format!("{typed:?}").contains(PLANTED),
+        "the typed key never goes back to the platform"
     );
-    press(&mut core, |editor| {
-        assert!(!editor.observed.get_untracked().unwrap().filled);
+    let [old, ..] = row.press(|editor| {
+        assert_eq!(editor.draft.with(|d| format!("{d:?}")), "Draft(***)");
+        editor.submit();
+    });
+    let items = row.settle();
+    assert_eq!(BEGINS.get(), 1);
+    assert!(!format!("{items:?}").contains(PLANTED));
+    // Undo has nothing to bring back: the field that held the key is gone, not emptied.
+    assert!(row.gone(old));
+    let [field, ..] = row.press(|editor| {
+        assert!(editor.draft.with(|draft| draft.is_empty()));
+        assert!(!editor.filled.get_untracked() && !editor.shown.get_untracked());
+        assert!(editor.checking.get().unwrap().live());
+        // A second Submit has no draft to send.
+        editor.submit();
+    });
+    assert_ne!(field, old);
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::Input { id, config } if *id == field && config.secure && !config.editable)));
+    row.settle();
+    assert_eq!(BEGINS.get(), 1);
+}
+
+#[test]
+fn a_key_longer_than_the_loan_is_a_format_error_not_an_outage() {
+    thread_local!(static LONG: Cell<bool> = const { Cell::new(false) });
+    let mut row = mounted(|_| {});
+    row.press(|editor| {
+        editor.edited(&"é".repeat(MAX_KEY_CLIPBOARD_BYTES));
+        editor.submit();
+    });
+    row.settle();
+    assert_eq!(BEGINS.get(), 0);
+    row.press(|editor| {
+        LONG.set(editor.feedback.error.get_untracked() == Some(Text::AnthropicFormat));
+        assert!(editor.draft.with(|draft| draft.is_empty()));
+    });
+    assert!(LONG.get());
+}
+
+#[test]
+fn a_loan_that_never_comes_clears_the_draft_and_asks_to_try_again() {
+    let mut row = mounted(|_| {});
+    LEND.set(false);
+    let [old, ..] = row.press(|editor| {
+        editor.edited(PLANTED);
+        editor.submit();
+        assert!(editor.taking.get_untracked());
+    });
+    row.settle();
+    assert_eq!(BEGINS.get(), 0);
+    assert!(row.gone(old));
+    row.press(|editor| {
+        assert!(!editor.taking.get_untracked() && editor.draft.with(|draft| draft.is_empty()));
+        assert_eq!(
+            editor.feedback.error.get_untracked(),
+            Some(Text::AnthropicTryAgain)
+        );
     });
 }
 
 #[test]
-fn escape_in_the_field_cancels_the_loan_before_the_native_take() {
-    thread_local! {
-        static FIELD: Cell<Option<nsh_core::NodeId>> = const { Cell::new(None) };
-    }
-    let calls = Rc::new(EditorCalls::default());
-    sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    let (mut core, _) = mounted(|editor| {
-        FIELD.set(editor.field.node());
-        submit_once(editor);
-    });
-    core.run_component_tasks();
-    press(&mut core, |editor| {
-        assert!(editor.checking.get().unwrap().live());
-    });
+fn escape_cancels_a_check_and_otherwise_clears_the_draft_for_good() {
     let escape = EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str("Escape".into()))]);
-    assert!(core.component_event(FIELD.take().unwrap(), EventKind::KeyPress, &escape));
-    press(&mut core, |editor| {
-        assert!(!editor.checking.get().unwrap().live());
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.event(old, EventKind::KeyPress, &escape);
+    assert!(row.gone(old));
+    let [field, ..] = row.press(|editor| {
+        assert!(editor.draft.with(|draft| draft.is_empty()) && !editor.filled.get_untracked());
+        editor.edited(PLANTED);
+        editor.submit();
     });
-    for task in core.take_main_thread_tasks() {
-        task.run();
+    assert_ne!(field, old);
+    row.settle();
+    assert_eq!((BEGINS.get(), CANCELS.get()), (1, 0));
+    let [field, ..] = row.press(|_| {});
+    row.event(field, EventKind::KeyPress, &escape);
+    row.press(|editor| assert!(!editor.checking.get().unwrap().live()));
+    assert_eq!(CANCELS.get(), 1);
+}
+
+#[test]
+fn show_ends_when_the_keyboard_leaves_the_field_and_its_eye() {
+    let mut row = mounted(|_| {});
+    let [field, eye, button] = row.show();
+    // Tab from the field to its eye and back keeps it.
+    row.tab(field, eye);
+    assert!(row.shown());
+    row.tab(eye, field);
+    assert!(row.shown());
+    let items = row.tab(field, button);
+    assert!(!row.shown());
+    assert_eq!(masked(&items, field), Some(true));
+
+    // The keyboard going nowhere ends it too.
+    let [field, ..] = row.show();
+    let items = row.focus(field, EventKind::Blur);
+    assert!(!row.shown());
+    assert_eq!(masked(&items, field), Some(true));
+}
+
+#[test]
+fn show_ends_when_the_window_loses_the_keyboard_hides_or_is_minimized() {
+    for leave in [
+        (|w: &mut WindowState| w.focused = false) as fn(&mut WindowState),
+        |w| w.visible = false,
+        |w| w.minimized = true,
+    ] {
+        let mut row = mounted(|_| {});
+        let [field, ..] = row.show();
+        let mut window = row.window;
+        leave(&mut window);
+        let items = row.report(window);
+        assert!(!row.shown());
+        assert_eq!(masked(&items, field), Some(true));
+        // Coming back doesn't show it again.
+        let back = row.window;
+        row.report(back);
+        assert!(!row.shown());
     }
-    core.run_component_tasks();
-    press(&mut core, |editor| {
-        assert!(editor.feedback.error.get_untracked().is_none());
+}
+
+#[test]
+fn show_ends_at_submit_and_when_the_draft_is_emptied() {
+    let mut row = mounted(|_| {});
+    row.show();
+    row.typed("");
+    assert!(!row.shown());
+    row.show();
+    row.press(|editor| editor.submit());
+    row.settle();
+    assert!(!row.shown());
+    assert_eq!(BEGINS.get(), 1);
+}
+
+#[test]
+fn a_hidden_or_checking_row_cannot_be_shown() {
+    let mut row = mounted(|editor| {
+        editor.reveal(true);
+        assert!(!editor.shown.get_untracked(), "nothing to show");
     });
-    assert_eq!(calls.0.take(), []);
-    assert_eq!(BEGINS.get(), 0);
+    row.typed(PLANTED);
+    let mut away = row.window;
+    away.focused = false;
+    row.report(away);
+    row.press(|editor| editor.reveal(true));
+    row.settle();
+    assert!(!row.shown(), "a window without the keyboard shows no key");
 }
 
 #[test]
 fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
-    sensitive::install(Rc::new(EditorCalls::default()));
-    let (mut core, [_, button]) = mounted(|_| {});
-    core.set_states(button, nsh_core::tailwind::state::FOCUSED);
-    core.component_event(button, EventKind::Focus, &EventPayload::None);
-    core.run_frame(nsh_core::time::now());
-    core.commit();
-    press(&mut core, submit_once);
-    core.run_component_tasks();
-    for task in core.take_main_thread_tasks() {
-        task.run();
-    }
-    core.run_component_tasks();
-    let items = core.commit().unwrap().items;
+    let mut row = mounted(|_| {});
+    let [_, _, button] = row.press(|_| {});
+    row.focus(button, EventKind::Focus);
+    row.typed(PLANTED);
+    row.press(|editor| editor.submit());
+    let items = row.settle();
     assert!(items.iter().any(
         |item| matches!(item, MountItem::AccessibilityLabel { id, label }
         if *id == button && label.as_deref() == Some("Submit, unavailable"))
@@ -407,585 +524,35 @@ fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
             .any(|item| matches!(item, MountItem::ViewProps { id, props }
         if *id == button && !props.focus_stop(true)))
     );
-    assert!(core.component_event(
+    row.event(
         button,
         EventKind::Press,
-        &EventPayload::Press(nsh_core::PressEvent::default())
-    ));
-    core.run_component_tasks();
+        &EventPayload::Press(Default::default()),
+    );
     assert_eq!(BEGINS.get(), 1);
 }
 
 #[test]
-fn an_oversize_take_reports_a_format_error_instead_of_an_outage() {
-    sensitive::install(Rc::new(EditorCalls(RefCell::default(), true)));
-    let (mut core, _) = mounted(submit_once);
-    core.run_component_tasks();
-    for task in core.take_main_thread_tasks() {
-        task.run();
-    }
-    core.run_component_tasks();
-    press(&mut core, |editor| {
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicFormat)
-        );
-        assert!(!editor.observed.get_untracked().unwrap().filled);
-    });
-}
-
-#[test]
-fn an_edit_before_the_take_cancels_the_check_without_refusing_the_new_draft() {
-    let calls = Rc::new(EditorCalls::default());
-    sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    let (mut core, _) = mounted(submit_once);
-    core.run_component_tasks();
-    press(&mut core, |editor| {
-        editor.observe(SensitiveState { epoch: 12, ..SHOWN });
-    });
-    for task in core.take_main_thread_tasks() {
-        task.run();
-    }
-    core.run_component_tasks();
-    assert_eq!(BEGINS.get(), 0);
-    assert_eq!(calls.0.take(), []);
-    press(&mut core, |editor| {
-        assert_eq!(editor.observed.get_untracked().unwrap().epoch, 12);
-        assert!(!editor.busy.get_untracked());
-        assert!(editor.feedback.error.get_untracked().is_none());
-    });
-}
-
-#[test]
-fn a_dropped_take_clears_just_the_original_ticket() {
-    let calls = Rc::new(EditorCalls::default());
-    sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    let (mut core, _) = mounted(submit_once);
-    core.run_component_tasks();
-    drop(core.take_main_thread_tasks());
-    core.run_component_tasks();
-    for task in core.take_main_thread_tasks() {
-        task.run();
-    }
-    core.run_component_tasks();
-    assert!(
-        matches!(calls.0.take().as_slice(), [("clear", ticket)] if ticket.epoch == SHOWN.epoch)
-    );
-    press(&mut core, |editor| {
-        let cleared = editor.observed.get_untracked().unwrap();
-        assert!(!cleared.filled && !cleared.shown && cleared.epoch == SHOWN.epoch + 1);
-    });
-}
-
-#[test]
-fn a_refusal_outlives_an_earlier_edit_with_the_same_number() {
-    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
-    let _entered = clock.enter();
-    let (mut core, _) = mounted(|editor| {
-        let request = editor.begin(None).unwrap();
-        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
-    });
-    core.run_component_tasks();
-    clock.advance_to(clock.now() + Duration::from_secs(6));
-    press(&mut core, |editor| {
-        editor
-            .feedback
-            .outcome(Some((SHOWN.epoch, KeyCheckOutcome::ReadyToSubmit)));
-        editor
-            .feedback
-            .outcome(Some((SHOWN.epoch, KeyCheckOutcome::Unverified)));
-    });
-    core.run_component_tasks();
-    clock.advance_to(clock.now() + Duration::from_secs(4));
-    core.run_component_tasks();
-    press(&mut core, |editor| {
-        assert!(editor.feedback.error.get_untracked().is_some());
-    });
-}
-
-#[test]
-fn accepted_submit_supersedes_show_before_either_queue_can_reveal() {
-    thread_local! {
-        static GESTURES: Cell<Option<(Ticket, Gestures<()>)>> = const { Cell::new(None) };
-    }
-    let calls = Rc::new(EditorCalls::default());
-    sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    for main_first in [false, true] {
-        let (mut core, [eye, submit]) = mounted(|editor| {
-            let masked = SensitiveState {
-                epoch: 12,
-                shown: false,
-                ..SHOWN
-            };
-            editor.observe(masked);
-            let (press, intent) = async_channel::bounded(1);
-            let (submit, submissions) = async_channel::bounded(1);
-            editor.intent.replace(Some(intent));
-            editor.submissions.replace(Some(submissions));
-            let gestures = Gestures {
-                authority: editor.binding.get().unwrap(),
-                paste: async_channel::bounded(1).0,
-                intent: press,
-                shows: RefCell::default(),
-                submit,
-                pending: RefCell::default(),
-            };
-            let ticket = Ticket {
-                node: editor.field.node().unwrap(),
-                epoch: masked.epoch,
-            };
-            assert!(gestures.eye(masked));
-            GESTURES.set(Some((ticket, gestures)));
-        });
-        let (ticket, gestures) = GESTURES.take().unwrap();
-        let press = EventPayload::Press(nsh_core::PressEvent::default());
-        assert!(core.component_event(eye, EventKind::Press, &press));
-        core.run_component_tasks();
-        assert!(gestures.submit(ticket));
-        assert!(!gestures.eye(SensitiveState {
-            epoch: ticket.epoch,
-            shown: false,
-            ..SHOWN
-        }));
-        if main_first {
-            for task in core.take_main_thread_tasks() {
-                task.run();
-            }
-        }
-        assert!(core.component_event(submit, EventKind::Press, &press));
-        assert!(core.component_event(submit, EventKind::Press, &press));
-        core.run_component_tasks();
-        for task in core.take_main_thread_tasks() {
-            task.run();
-        }
-        assert_eq!(calls.0.take(), [("take", ticket)]);
-        core.run_component_tasks();
-        assert!(gestures.available());
-    }
-}
-
-#[test]
-fn a_lost_binding_cannot_revive_a_queued_show_or_complete_a_take() {
-    exercise(|editor| {
-        let owner = Arc::new(());
-        let authority = KeyBinding::detached(&owner);
-        editor.binding.replace(Some(authority.clone()));
-        let (submit, submissions) = async_channel::bounded(1);
-        editor.submissions.replace(Some(submissions));
-        let (press, intents) = async_channel::bounded(1);
-        let gestures = Gestures::<()> {
-            authority,
-            paste: async_channel::bounded(1).0,
-            intent: press,
-            shows: RefCell::default(),
-            submit,
-            pending: RefCell::default(),
-        };
-        let masked = SensitiveState {
-            epoch: 12,
-            shown: false,
-            ..SHOWN
-        };
-        editor.observe(masked);
-        let ticket = Ticket {
-            node: editor.field.node().unwrap(),
-            epoch: masked.epoch,
-        };
-        assert!(gestures.eye(masked));
-        assert!(gestures.submit(ticket));
-        let request = editor.accept_submit().unwrap();
-        assert_eq!(request.ticket, ticket);
-        editor.reveal(intents.try_recv().unwrap());
-        assert!(request.live());
-        drop(owner);
-        assert!(!request.live());
-        assert!(!editor.finish(&request, None));
-        assert!(!gestures.submit(ticket));
-        assert!(!gestures.eye(masked));
-        assert!(editor.accept_submit().is_none());
-    });
-}
-
-#[test]
-fn losing_the_binding_during_capture_never_publishes_either_receipt() {
-    let owner = Arc::new(());
-    let (paste, reads) = async_channel::bounded(1);
-    let (submit, submissions) = async_channel::bounded(1);
-    let gestures = Gestures {
-        authority: KeyBinding::detached(&owner),
-        paste,
-        intent: async_channel::bounded(1).0,
-        shows: RefCell::default(),
-        submit,
-        pending: RefCell::default(),
-    };
-    let selection = Arc::new(());
-    let ticket = Ticket { node: 7, epoch: 12 };
-    let captured = gestures.capture(ticket.epoch, Arc::downgrade(&selection), || {
-        assert!(!gestures.submit(ticket));
-        drop(owner);
-        Some(())
-    });
-    assert!(captured.is_none());
-    assert!(!gestures.available());
-    assert!(reads.is_empty() && submissions.is_empty());
-}
-
-#[test]
-fn initialization_retries_only_a_stale_bind_at_a_newer_epoch() {
-    let runtime = nsh_core::element::Runtime::default();
-    let _entered = runtime.enter();
-    let observed = signal(None);
-    let attempts = stored(Vec::new());
-    initialize(observed, move |after| {
-        attempts.with(|v| v.push((observed.get_untracked().unwrap().epoch, after)));
-    });
-    let publish = |epoch| {
-        observed.set(Some(SensitiveState {
-            epoch,
-            ..SensitiveState::default()
-        }));
-    };
-    let issued = || attempts.with(|v| v.iter().map(|a| a.0).collect::<Vec<_>>());
-    publish(1);
-    publish(2);
-    assert_eq!(issued(), [1]);
-    let after = attempts.with(|v| v[0].1);
-    after.set(Some(1));
-    assert_eq!(issued(), [1, 2]);
-    after.set(Some(2));
-    assert_eq!(issued(), [1, 2]);
-    publish(3);
-    publish(4);
-    assert_eq!(issued(), [1, 2, 3]);
-}
-
-#[test]
-fn a_replaced_editor_retires_the_take_even_if_it_reports_an_empty_draft() {
-    exercise(|editor| {
-        let request = editor.begin(None).unwrap();
-        let empty = SensitiveState {
-            epoch: 12,
-            visit: 2,
-            ..Default::default()
-        };
-        editor.observe(empty);
-        assert!(!request.live());
-        assert!(!editor.refused(&request, None, Text::AnthropicTryAgain));
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
-        assert!(!editor.ready.get_untracked());
-    });
-    exercise(|editor| {
-        let request = editor.begin(None).unwrap();
-        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
-        editor.observe(SensitiveState {
-            epoch: 12,
-            visit: 2,
-            ..Default::default()
-        });
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
-        assert!(!editor.ready.get_untracked());
-    });
-}
-
-#[test]
-fn escape_or_a_different_empty_epoch_supersedes_the_queued_take() {
-    exercise(|editor| {
-        let request = editor.begin(None).unwrap();
-        let empty = SensitiveState {
-            epoch: 12,
-            visit: SHOWN.visit,
-            ..SensitiveState::default()
-        };
-        editor.observe(empty);
-        assert!(!editor.refused(&request, None, Text::AnthropicTryAgain));
-        assert_eq!(editor.feedback.error.get_untracked(), None);
-        editor.observe(SensitiveState { epoch: 13, ..SHOWN });
-        let next = editor.begin(None).unwrap();
-        editor.observe(SensitiveState { epoch: 15, ..empty });
-        assert!(!editor.refused(
-            &next,
-            Some(SensitiveState { epoch: 14, ..empty }),
-            Text::AnthropicTryAgain
-        ));
-        assert_eq!(editor.feedback.error.get_untracked(), None);
-        assert_eq!(editor.observed.get_untracked().unwrap().epoch, 15);
-    });
-}
-
-#[test]
-fn only_show_is_unavailable_from_paste_acceptance_through_completion() {
-    exercise(|editor| {
-        let masked = SensitiveState {
-            epoch: 12,
-            shown: false,
-            ..SHOWN
-        };
-        editor.observe(masked);
-        let lease = Arc::new(());
-        let (tx, rx) = async_channel::bounded(1);
-        let (press, intent) = async_channel::bounded(1);
-        let gestures = Gestures {
-            authority: editor.binding.get().unwrap(),
-            paste: tx,
-            intent: press,
-            shows: RefCell::default(),
-            submit: async_channel::bounded(1).0,
-            pending: RefCell::default(),
-        };
-        let pending = gestures
-            .capture(12, Arc::downgrade(&lease), || Some(()))
-            .unwrap();
-        assert!(!gestures.eye(masked));
-        let (request, ()) = rx.try_recv().unwrap().start(editor).unwrap();
-        assert!(!gestures.eye(masked));
-        assert!(gestures.eye(SHOWN));
-        assert_eq!(intent.try_recv().unwrap().state, SHOWN);
-        assert!(editor.finish(&request, None));
-        assert_eq!(pending.strong_count(), 0);
-        assert!(gestures.eye(masked));
-        assert_eq!(intent.try_recv().unwrap().state, masked);
-    });
-}
-
-#[test]
-fn masked_draft_offers_no_enabled_show_during_a_read() {
-    let items = exercise(|editor| {
-        let lease = Arc::new(());
-        editor.observe(SensitiveState {
-            epoch: 12,
-            shown: false,
-            ..SHOWN
-        });
-        Paste::capture(12, Arc::downgrade(&lease), Instant::now(), || Some(()))
-            .unwrap()
-            .start(editor)
-            .unwrap();
-    });
-    let eye = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.state.pressed == Some(nsh_core::Checked::False)
-                    && props.accessibility.state.disabled =>
-            {
-                Some(*id)
-            }
+fn a_fresh_field_takes_the_keyboard_back_only_if_the_old_one_had_it() {
+    let created = |items: &[MountItem], field: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == field => Some(config.auto_focus),
             _ => None,
         })
-        .expect("disabled Show toggle");
-    let opacity = items.iter().find_map(|item| match item {
-        MountItem::ViewStyle { id, style } if *id == eye => Some(style.opacity),
-        _ => None,
-    });
-    assert_eq!(opacity, Some(0.5));
-}
+    };
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.focus(old, EventKind::Focus);
+    row.press(|editor| editor.submit());
+    let items = row.settle();
+    let [field, ..] = row.press(|_| {});
+    assert_eq!(created(&items, field), Some(true));
 
-#[test]
-fn queued_paste_keeps_the_gesture_stamp_deadline_and_selection() {
-    exercise(|editor| {
-        let board = Cell::new(7);
-        let selection = Arc::new(());
-        let expired = Instant::now().checked_sub(TIMEOUT).unwrap();
-        assert!(
-            Paste::<u32>::capture(11, Arc::downgrade(&selection), expired, || {
-                panic!("expired read")
-            })
-            .is_none()
-        );
-        let stale =
-            Paste::capture(10, Arc::downgrade(&selection), Instant::now(), || Some(7)).unwrap();
-        assert!(stale.start(editor).is_none());
-        let accepted = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
-        let receipt = Paste::capture(11, Arc::downgrade(&selection), accepted, || {
-            Some(board.get())
-        })
-        .unwrap();
-        let pending = Arc::downgrade(&receipt.pending);
-        board.set(8);
-        let (request, expected) = receipt.start(editor).unwrap();
-        assert_eq!(expected, 7);
-        assert_ne!(board.get(), expected);
-        assert_eq!(request.deadline, accepted + TIMEOUT);
-        assert!(request.live());
-        assert!(pending.ptr_eq(&request.current));
-        drop(selection);
-        assert!(!request.live());
-        let reentrant = Arc::new(());
-        assert!(
-            Paste::capture(11, Arc::downgrade(&reentrant), Instant::now(), || {
-                drop(reentrant);
-                Some(8)
-            })
-            .is_none()
-        );
-        assert!(
-            Paste::<u32>::capture(11, Weak::new(), Instant::now(), || panic!("stale read"))
-                .is_none()
-        );
-    });
-}
-
-#[test]
-fn a_bare_submit_after_a_queued_paste_loses_focus_cannot_take_the_old_draft() {
-    exercise(|editor| {
-        let selection = Arc::new(());
-        let receipt =
-            Paste::capture(11, Arc::downgrade(&selection), Instant::now(), || Some(())).unwrap();
-        drop(selection);
-        assert!(receipt.start(editor).is_none());
-        editor.observe(SensitiveState {
-            epoch: 12,
-            shown: false,
-            ..SHOWN
-        });
-        editor.submit();
-        assert!(editor.pending.with(|p| p.is_none()));
-    });
-}
-
-#[test]
-fn submit_spends_one_bound_ticket_and_cannot_cross_paste_or_a_successor_draft() {
-    exercise(|editor| {
-        let (paste, receipts) = async_channel::bounded(1);
-        let (submit, submissions) = async_channel::bounded(1);
-        editor.submissions.replace(Some(submissions));
-        let gestures = Gestures {
-            authority: editor.binding.get().unwrap(),
-            paste,
-            submit,
-            intent: async_channel::bounded(1).0,
-            shows: RefCell::default(),
-            pending: RefCell::default(),
-        };
-        let a = Ticket {
-            node: editor.field.node().unwrap(),
-            epoch: SHOWN.epoch,
-        };
-        let selection = Arc::new(());
-        gestures
-            .capture(a.epoch, Arc::downgrade(&selection), || {
-                assert!(!gestures.available());
-                assert!(!gestures.submit(a));
-                Some(())
-            })
-            .unwrap();
-        drop(selection);
-        assert!(!gestures.submit(a));
-        assert!(receipts.try_recv().unwrap().start(editor).is_none());
-        assert!(editor.accept_submit().is_none());
-        assert!(gestures.submit(a));
-        assert!(!gestures.submit(a));
-        let b = Ticket {
-            epoch: a.epoch + 1,
-            ..a
-        };
-        editor.observe(SensitiveState {
-            epoch: b.epoch,
-            ..SHOWN
-        });
-        assert!(editor.accept_submit().is_none());
-        assert!(gestures.submit(Ticket {
-            node: b.node + 1,
-            ..b
-        }));
-        assert!(editor.accept_submit().is_none());
-        assert!(gestures.submit(b));
-        let request = editor.accept_submit().unwrap();
-        assert_eq!(request.ticket, b);
-        assert!(editor.accept_submit().is_none());
-        assert!(!gestures.submit(b));
-        assert!(editor.finish(&request, None));
-        assert!(gestures.available());
-    });
-}
-
-#[test]
-fn pending_paste_disables_submit_and_enter_never_replays() {
-    let items = exercise(|editor| {
-        let lease = Arc::new(());
-        let (request, ()) = Paste::capture(11, Arc::downgrade(&lease), Instant::now(), || Some(()))
-            .unwrap()
-            .start(editor)
-            .unwrap();
-        editor.submit();
-        assert!(request.live());
-        assert!(editor.reading.get_untracked());
-    });
-    let disabled = items
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewProps { props, .. } if props.accessibility.state.disabled => {
-                Some(props.accessibility.state.pressed)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(disabled, [None]);
-}
-
-#[test]
-fn hide_cancels_the_held_read_and_its_late_completion() {
-    exercise(|editor| {
-        let lease = Arc::new(());
-        let (request, ()) = Paste::capture(11, Arc::downgrade(&lease), Instant::now(), || Some(()))
-            .unwrap()
-            .start(editor)
-            .unwrap();
-        editor.reveal(Eye {
-            state: SHOWN,
-            show: None,
-        });
-        assert!(!request.live());
-        assert!(!editor.reading.get_untracked());
-        assert!(!editor.finish(&request, Some(SensitiveState { epoch: 12, ..SHOWN })));
-        assert_eq!(editor.observed.get_untracked(), Some(SHOWN));
-        assert!(editor.pending.with(|p| p.is_some()));
-    });
-}
-
-#[test]
-fn a_refusal_timeout_or_late_empty_take_reports_only_on_the_original_draft() {
-    exercise(|editor| {
-        let request = editor.begin(None).unwrap();
-        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
-        editor.observe(SensitiveState { epoch: 12, ..SHOWN });
-        let mut request = editor.begin(None).unwrap();
-        request.deadline = Instant::now();
-        assert!(!request.live());
-        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
-        editor.observe(SensitiveState { epoch: 13, ..SHOWN });
-        let mut request = editor.begin(None).unwrap();
-        request.deadline = Instant::now();
-        let empty = SensitiveState {
-            epoch: 14,
-            visit: SHOWN.visit,
-            ..SensitiveState::default()
-        };
-        editor.observe(empty);
-        assert!(editor.refused(&request, Some(empty), Text::AnthropicTryAgain));
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
-        editor.observe(SensitiveState { epoch: 15, ..SHOWN });
-        let old = editor.begin(None).unwrap();
-        editor.observe(SensitiveState { epoch: 16, ..SHOWN });
-        assert!(!editor.refused(&old, None, Text::AnthropicTryAgain));
-        assert_eq!(editor.feedback.error.get_untracked(), None);
-    });
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    row.press(|editor| editor.submit());
+    let items = row.settle();
+    let [field, ..] = row.press(|_| {});
+    assert_eq!(created(&items, field), Some(false));
 }

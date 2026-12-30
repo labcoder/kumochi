@@ -22,7 +22,6 @@ use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
 use crate::platform::popout::visibility::Sight;
-use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
 mod focus;
@@ -95,21 +94,6 @@ fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFo
     })
 }
 
-fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
-    let claimed = CLAIMED.with_borrow(|claim| {
-        let (served, held) = claim.as_ref()?;
-        (*served == opening).then(|| held.load()).flatten()
-    });
-    claimed.as_deref() == Some(window)
-        && binding::panel(mtm).as_deref() == Some(window)
-        && window.isVisible()
-        && window.isKeyWindow()
-        && SERVING.with(|slot| {
-            serving::served(slot, opening)
-                .is_some_and(|s| s.claim == serving::Claim::FieldConfirmed && s.held.is_some())
-        })
-}
-
 /// What holds the keyboard as the panel's opening is checked.
 #[derive(Clone, Copy)]
 struct Keyboard {
@@ -152,45 +136,6 @@ fn fits(frame: NSRect, points: [f32; 4], primary: f64) -> bool {
 }
 
 impl crate::platform::Panels for super::Mac {
-    fn bind_key(
-        host: Host,
-        binding: KeyBinding,
-        ticket: nsh_core::sensitive::Ticket,
-        eye: (NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>),
-        submit: (
-            NodeId,
-            impl Fn() -> bool + 'static,
-            impl Fn(nsh_core::sensitive::Ticket) -> bool + 'static,
-        ),
-        paste: impl Fn(u64, std::sync::Weak<()>) -> Option<std::sync::Weak<()>> + 'static,
-        intent: impl Fn(nsh_core::sensitive::SensitiveState) -> bool + 'static,
-    ) -> bool {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return false;
-        };
-        if !binding.live() {
-            return false;
-        }
-        nsh_platform_macos::bind_sensitive(
-            mtm,
-            ticket,
-            (eye, submit),
-            (
-                move |window| match host {
-                    Host::Panel(opening) => key_panel(opening, window, mtm),
-                    Host::Welcome(_) | Host::Window(_) => {
-                        NSApplication::sharedApplication(mtm).isActive()
-                    }
-                },
-                matches!(host, Host::Welcome(_)),
-            ),
-            move || binding.live(),
-            paste,
-            intent,
-        )
-        .is_ok()
-    }
-
     fn popout_hidden() -> bool {
         #[cfg(test)]
         if let Some(seen) = POPOUT_SEEN.get() {

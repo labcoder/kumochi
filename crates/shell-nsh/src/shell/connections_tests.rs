@@ -791,7 +791,7 @@ fn bind_key(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::KeyBindi
         ),
         now,
     );
-    let (_, binding) = rx.try_recv().unwrap();
+    let binding = rx.try_recv().unwrap();
     binding
 }
 
@@ -835,8 +835,7 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     shell.apply(key_row(KeyView::Missing));
     shell.connections_settle(now);
     assert!(ask(&mut shell, Visit::default()).is_none());
-    let (host, binding) = ask(&mut shell, visit.clone()).expect("current host");
-    assert_eq!(host, PANEL);
+    let binding = ask(&mut shell, visit.clone()).expect("current host");
     assert!(binding.live());
     let original = shell.connections.admission().unwrap();
     shell.connections.set_session(None);
@@ -851,7 +850,7 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
         now,
     );
     assert!(rx.is_closed());
-    let (_, fresh) = ask(&mut shell, visit.clone()).expect("fresh grant");
+    let fresh = ask(&mut shell, visit.clone()).expect("fresh grant");
     assert!(!binding.live());
     assert!(fresh.live());
     drop(mount);

@@ -3823,54 +3823,51 @@ creation. One zero-height polite text stays mounted with the row and changes to 
 status or refusal, then **Verified** after a successful check or save, not on initial display. A recheck
 can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
 draft, pending replacement, uncertain save, removal or entry error hides the dots. The eye is a named
-toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
-completed press spends the original intent only if its observation is still current.
+toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus.
+
+The field is the system's password field (`secret_input`): `masked`, marked as a password for
+autofill, with spelling, correction and capitals off, and limited to 2,048 characters. Hidden, a
+screen reader hears a password and no value. Shown, it's an ordinary text field that the system
+still treats as a password, and a screen reader can read it, as in other apps. Typing, Paste,
+undo and the edit menu are the system's. Each change replaces the row's `Draft`
+([accounts](accounts.md#anthropic-api-key)); nothing of it goes into a signal, a log or a prop sent
+back to the platform.
+
+A field that held a key is never emptied in place: Submit, Escape and a lost loan mount a new
+native field, so the old one's text and undo history go with it. The new field takes the keyboard
+only if the old one had it, so Enter keeps the focus and a pressed Submit keeps its own.
+
+Show ends when the keyboard is on neither the field nor its eye, when the window loses the
+keyboard, hides or is minimized, at Submit, and when the draft is emptied. The check waits a turn
+after the keyboard leaves, because Tab passes between the two and the Mac swaps its native field
+to show or hide the text. Leaving the page or opening removal consent unmounts the editor. The
+eye cannot show while the window lacks the keyboard.
 
 The field starts read-only. The pump must admit the exact host, visit and projected session
-grant. A refused native bind can retry only on a newer empty observation of that still-live
-mount, with one bind in flight. A successful bind is final; edits never retry.
-Welcome keeps its Connections visit when minimized, but its editor follows the visibility
-of that window. Before reporting a hidden or minimized Welcome window, the Mac adapter
-retires its bound editor. Restoring focus before the engine processes the report cannot
-reopen that editor for typing or Paste. Restore mounts an empty read-only field that needs
-its own admission. Focus loss alone masks the draft without retiring the editor. Settings
-hosts do not opt into permanent retirement on hide because they may keep the same editor.
-Losing the link revokes that grant; reconnecting creates a new, empty native node even
-if the user stayed on the same page. A late binding cannot use the new grant. The Mac adapter also
-requires the app to be active, except for the nonactivating panel: the actual key window must
-be both the window captured when the panel took the keyboard and the one its marker identifies
-now, on the same still-confirmed opening. Other backends refuse binding by default.
+grant (`Input::BindKey`). A refusal is silent, so the row asks again when the field takes the
+keyboard, with one request in flight. Welcome keeps its Connections visit when minimized, but its
+editor follows the visibility of that window: restore mounts an empty read-only field that needs
+its own admission. Settings hosts may keep the same editor. Losing the link revokes that grant;
+reconnecting creates a new, empty native node even if the user stayed on the same page.
 
-At the accepted native Paste command, a private single-use receipt pins the clipboard owner,
-selection epoch and 30-second deadline. Only the bounded worker reads text. Moving the
-selection or losing admission revokes its permit immediately, even before event delivery.
-A complete single line can replace the selection; it cannot submit. The raw byte limit
-applies before wiping and trimming trailing line endings. Empty, multiline or unreadable
-text and overlong pastes show a reason without changing the draft. While waiting, Submit
-and Show are disabled, Return is ignored and Hide cancels the read. The gesture callback
-blocks Show even before the queued Paste reaches the view. Submit and a focused plain Return
-share one guarded take without a forced blur. Accepting Submit revokes the binding's earlier
-Show permits before either queue runs again. Only a revoked Show can yield its pending slot;
-its late reply cannot release the replacement. Hide does not depend on a Show permit.
-A refusal or timeout can clear and report only
-on the original epoch. A returned take can also report on its own empty epoch, never on an
-unrelated empty observation such as Escape. A different editor visit revokes the request.
-If a native clear retires the editor instead of emptying it, the row mounts a fresh field
-and asks the person to try again if a draft was lost. A refusal stays until the person
-edits, submits again or leaves, or a later status supersedes it. Opening and cancelling
-Disconnect keep it; checking, removal or losing admission replace it. Removal and
-retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
-and block entry until settled. Welcome points to Settings for the retry.
-Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
-The native take checks both the editor epoch and the loan's lifetime. A private one-shot
-channel returns that same frame; the ordinary input queue carries only a wake. A dropped
-return or expired loan cannot start a check. The pump schedules the owner's deadline and
-routes Escape to the submitting host. Quitting or covering that visit also cancels it.
+Submit and a focused plain Return make the field read-only and request the
+[one frame loan](accounts.md#saved-keys-and-verification). When the loan arrives, the draft's
+bytes move into its frame untrimmed and the draft is wiped; a draft longer than the frame goes
+back as too long and is refused as a wrong format. A loan whose visit or check ended on the way
+goes back unfilled. A private one-shot channel returns that same frame; the ordinary input queue
+carries only a wake. A dropped return or expired loan cannot start a check, and a loan that
+doesn't come within 30 seconds clears the draft and asks the person to try again.
+The pump schedules the owner's deadline and routes Escape to the submitting host: Escape in the
+field cancels a check in progress, and otherwise clears the draft. Quitting or covering that
+visit also cancels it.
+A refusal stays until the person types a new draft, submits again or leaves, or a later status
+supersedes it. Opening and cancelling Disconnect keep it; checking, removal or losing admission
+replace it. Removal and retry come from the model's `Removal`, not the heading or notice. Both
+hide saved dots and block entry until settled. Welcome points to Settings for the retry.
 Only losing the panel to another app leaves a retry notice for the next visit, and only
 before Commit. The notice is spent once; Disconnect and Delete everything discard it.
-A focused Submit stays in the tab order, unavailable until another draft.
-On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
-only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
+A focused Submit stays in the tab order, unavailable until another draft. A later refusal never
+asks for focus. An accepted Commit makes the
 old image recipient unknown until the new authority is confirmed. No staging fallback exists.
 
 **ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name

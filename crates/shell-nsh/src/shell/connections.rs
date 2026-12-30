@@ -70,7 +70,7 @@ pub(crate) enum Input {
         Visit,
         Admission,
         std::sync::Weak<()>,
-        async_channel::Sender<(Host, KeyBinding)>,
+        async_channel::Sender<KeyBinding>,
     ),
     LendKey(KeyBinding, async_channel::Sender<Loan>),
     KeyReturned,
@@ -341,15 +341,12 @@ impl Shell {
                     && self.connections.admission().as_ref() == Some(&generation)
                     && self.connections.last.admission.as_ref() == Some(&generation)
                 {
-                    drop(reply.try_send((
-                        host,
-                        KeyBinding {
-                            visit: token,
-                            session: session.clone(),
-                            generation,
-                            mount,
-                        },
-                    )));
+                    drop(reply.try_send(KeyBinding {
+                        visit: token,
+                        session: session.clone(),
+                        generation,
+                        mount,
+                    }));
                 }
             }
             Input::LendKey(binding, reply) if current(&binding.visit) && binding.live() => {

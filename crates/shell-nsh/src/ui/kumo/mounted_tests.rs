@@ -176,7 +176,8 @@ impl Component for Peek {
         }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
         let root = if WATCH_EYES.take() {
-            crate::ui::attention::watch(view(), reveal.panel_pointer).child(theme::secret_input())
+            crate::ui::attention::watch(view(), reveal.panel_pointer)
+                .child(theme::secret_input(true))
         } else {
             view()
         };
@@ -608,7 +609,7 @@ fn a_fixed_face_still_waiting_for_its_shader_closes_its_eyes_for_a_private_field
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             crate::ui::attention::watch_window(view())
-                .child(theme::secret_input())
+                .child(theme::secret_input(true))
                 .child(super::view::about_face(
                     || true,
                     signal(AppearanceSettings::default()),
