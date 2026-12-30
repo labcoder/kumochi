@@ -802,7 +802,7 @@ fn inline_code_sits_on_its_own_chip_with_room_at_each_side() {
     let room: Vec<(u32, Points)> = t.attachments.iter().map(|a| (a.index, a.width)).collect();
     assert_eq!(
         room,
-        [(at - 1, Points(4.0)), (at + 4, Points(4.0))],
-        "four points of room on each side of the code"
+        [(at - 2, Points(4.0)), (at + 5, Points(4.0))],
+        "four points of room on each side of the code, a word joiner between"
     );
 }

@@ -16,7 +16,6 @@ use nsh_core::element::{
     Accessible, Element as _, ElementRef, ElementTarget, IntoElement, ParentElement, SharedString,
     Signal, Styled, computed, element_ref, px, reduce_motion, signal, view, when,
 };
-use nsh_core::geometry::relative;
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 use time::macros::format_description;
 use time::{PrimitiveDateTime, UtcDateTime};
@@ -390,7 +389,7 @@ fn report(
         )
         .child(muted(help))
         .child(problem(move || failed.get(), Text::ReportMailFailed))
-        .child(body(SUPPORT_ADDRESS).max_w(relative(1.0)))
+        .child(body(SUPPORT_ADDRESS))
         .child(
             view()
                 .w_full()
