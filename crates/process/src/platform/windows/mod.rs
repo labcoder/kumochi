@@ -22,17 +22,18 @@ pub use job::{AttributeList, Helper, Job, size_u32};
 pub use logon::SameLogon;
 
 /// Below 0x280 so ordinary apps can refuse sign-out before the shell tells the brain to quit.
-pub enum ShutdownOrder {
-    /// The shell goes first to send Quit.
-    Shell = 0x27f,
-    /// The detached brain goes last to store the clear.
-    Brain = 0x27e,
-}
+#[derive(Debug)]
+pub struct ShutdownOrder(u32);
 
 impl ShutdownOrder {
+    /// The shell goes first to send Quit.
+    pub const SHELL: Self = Self(0x27f);
+    /// The detached brain goes last to store the clear.
+    pub const BRAIN: Self = Self(0x27e);
+
     /// Requests this process's place in Windows' shutdown order.
     pub fn apply(self) {
-        let level = self as u32;
+        let level = self.0;
         // SAFETY: only the current process is affected; both arguments are scalars.
         if unsafe { SetProcessShutdownParameters(level, 0) } == 0 {
             tracing::warn!(level, "Windows refused the shutdown order");
@@ -44,8 +45,8 @@ impl ShutdownOrder {
 
 #[test]
 fn ordinary_apps_can_refuse_before_the_shell_quits_and_the_brain_is_last() {
-    let shell = ShutdownOrder::Shell as u32;
-    let brain = ShutdownOrder::Brain as u32;
+    let shell = ShutdownOrder::SHELL.0;
+    let brain = ShutdownOrder::BRAIN.0;
     assert!(0x280 > shell && shell > brain);
 }
 

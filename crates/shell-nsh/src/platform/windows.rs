@@ -254,7 +254,7 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
             return Err(ExitCode::SUCCESS);
         }
     }
-    ShutdownOrder::Shell.apply();
+    ShutdownOrder::SHELL.apply();
     Ok((launch, held))
 }
 

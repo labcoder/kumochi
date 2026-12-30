@@ -8,7 +8,7 @@ pub(crate) use fonts::picture_fonts;
 
 pub(crate) fn order_detached_shutdown() {
     #[cfg(windows)]
-    kumochi_process::ShutdownOrder::Brain.apply();
+    kumochi_process::ShutdownOrder::BRAIN.apply();
 }
 
 pub(crate) fn admit_picture(_: crate::Picture) -> Result<(), std::process::ExitCode> {
