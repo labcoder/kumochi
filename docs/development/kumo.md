@@ -756,9 +756,10 @@ shows, so the dock's bar alone would keep a covered Chat drawing. `ui::kumo::vie
 therefore asks about the mount's own window: hidden, minimized or, on the Mac, wholly covered
 (`WindowState::covered`). Chat's, Welcome's and About's Kumo hold the still pose of the current
 state then and ask for no frame. A change of state is still drawn once, so he is right as soon as
-his window shows, and he moves on from that pose without a jump. Loading spinners rest by the same
-rule. The peek's Kumo doesn't: the dock's window stays above ordinary ones, so it is almost never
-covered.
+his window shows, and he moves on from that pose without a jump: a hop, glow or rain already under
+way keeps its own time and he eases into it, and a voice is followed from quiet. Loading spinners
+rest by the same rule. The peek's Kumo doesn't: the dock's window stays above ordinary ones, so it
+is almost never covered.
 
 macOS says that a window shows only after it is ordered in, and of some windows never, so one counts
 as covered only once it has been seen since. Windows doesn't say when a window is covered, so there

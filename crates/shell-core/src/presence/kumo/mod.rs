@@ -577,6 +577,10 @@ impl Presenter {
             // The still pose is the motion's first instant, so moving again starts without a jump.
             self.moved = Duration::ZERO;
         }
+        if full && self.motion == Motion::Reduced {
+            // An event's own motion goes on meanwhile, so he eases into it from the still pose.
+            self.changed_at = Some(now);
+        }
         self.moves = Moves::of(state, since, self.reply, motion);
         self.since = Some(since);
         self.motion = motion;
