@@ -1801,6 +1801,8 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
 
     use super::view::{HeaderKumo, header_face};
 
+    type Change = fn(&mut WindowState);
+
     const WORKS_AFTER: Duration = Duration::from_secs(5);
 
     struct Chat;
@@ -1855,7 +1857,7 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
 
     let size = Size::new(Points(584.0), Points(656.0));
     let bounds = Bounds::new(Point::new(Points(0.0), Points(0.0)), size);
-    let window = |update: fn(&mut WindowState)| {
+    let window = |update: Change| {
         let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
         update(&mut state);
         Environment {
@@ -1872,7 +1874,7 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
         core
     };
 
-    let unseen: [(&str, fn(&mut WindowState)); 3] = [
+    let unseen: [(&str, Change); 3] = [
         ("covered", |state| state.covered = true),
         ("minimized", |state| {
             state.minimized = true;
