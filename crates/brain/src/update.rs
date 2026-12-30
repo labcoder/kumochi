@@ -32,6 +32,7 @@ const MAX_REDIRECTS: usize = 5;
 /// is [`platform::UPDATE_FILE`] in a folder named by its SHA-256, so what is there is always
 /// part of the file the name says.
 pub(crate) const FOLDER: &str = constants::UPDATE_FOLDER;
+pub(crate) const REVIEWS_FOLDER: &str = "update-reviews";
 
 /// The file in [`FOLDER`] that holds the signed answer whose file is whole there. An install
 /// reads it again and trusts its signature: nothing else a profile keeps says what to run.
@@ -290,21 +291,26 @@ fn latest(folder: &Path, accepted: u64) -> Option<(usize, Answer)> {
         .max_by_key(|(_, answer)| answer.serial)
 }
 
-pub(crate) fn keep_reviews(folder: &Path, serial: u64, signed: &[u8]) -> Result<(), DownloadError> {
-    let slot = match latest(folder, 0) {
+pub(crate) fn keep_reviews(
+    profile: &Path,
+    serial: u64,
+    signed: &[u8],
+) -> Result<(), DownloadError> {
+    let folder = profile.join(REVIEWS_FOLDER);
+    let slot = match latest(&folder, 0) {
         Some((_, current)) if current.serial >= serial => return Ok(()),
         Some((slot, _)) => 1 - slot,
         None => 0,
     };
-    keep_whole(folder, REVIEWS[slot], signed)
+    keep_whole(&folder, REVIEWS[slot], signed)
 }
 
 /// The file can be newer than settings if a save was interrupted after publication.
 pub(crate) fn reviews(
-    folder: &Path,
+    profile: &Path,
     state: &mut crate::config::UpdateState,
 ) -> Option<Vec<String>> {
-    let (_, answer) = latest(folder, state.serial)?;
+    let (_, answer) = latest(&profile.join(REVIEWS_FOLDER), state.serial)?;
     if answer.serial > state.serial {
         state.serial = answer.serial;
         state.checked = None;
@@ -381,7 +387,7 @@ pub(crate) fn install(
     let Ok(_held) = hold(&folder) else {
         return false;
     };
-    drop(reviews(&folder, &mut state));
+    drop(reviews(profile.data_dir(), &mut state));
     let Some(answer) = signed_answer(&folder.join(OFFER), state.serial) else {
         return false;
     };

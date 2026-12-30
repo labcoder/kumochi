@@ -687,6 +687,12 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
 #[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
+    crate::update::keep_reviews(
+        &fixture.local,
+        1,
+        crate::update::tests::reviews(1, &[]).as_bytes(),
+    )
+    .expect("the signed review cache");
     for name in ["shell-panic.txt", "brain-panic.txt", "brain-panic.tmp"] {
         fs::write(fixture.local.join(LOGS_DIR).join(name), b"record").expect("panic file");
     }
