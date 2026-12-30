@@ -2741,8 +2741,8 @@ parent become views with it. `cargo test -p nsh-platform-macos --test link_focus
 window that never shows. The answer's `TextViewClasses` link class fills a focused link with
 `info`. Inline code follows its link's focus group so its own tint can't cover that fill.
 A modal that closes gives the focus back to the link it took it from. A batch that removes
-the focused link, or makes it or a focused view no stop, clears that focus and reports its
-`Blur` in the same batch, before anything reads the focus.
+the focused link, or makes it no stop, clears that focus and reports its `Blur` in the same
+batch, before anything reads the focus.
 
 #### Diagram pictures
 
@@ -5432,8 +5432,7 @@ a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. 
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
 The Windows UI dispatcher keeps work in an owned FIFO for each dispatcher window. Its messages
-carry only a wake, and callbacks run after the queue lock is released. The patch also ignores a
-wake that carries a nonzero parameter.
+carry only a wake, and callbacks run after the queue lock is released.
 
 The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
 one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
@@ -5452,8 +5451,9 @@ Welcome, both Settings columns, confirmation and erase recovery, and the drawing
 use the Rust-only `Scroll::keep_content_mounted`. The Settings section tabs scroll independently
 of the form so the selected tab and its focus ring can be revealed even at large text sizes.
 Confirmation bodies take a keyboard stop only while their copy overflows; Cancel still takes
-initial focus and both buttons stay outside the scroll. On Windows, a focused scroll view gets
-its scroll keys on its own axis before the pointer fallback; native text fields keep their keys.
+initial focus and both buttons stay outside the scroll. On Windows, scroll keys
+move the scroll view around the focus while it can move that way, then the one under the pointer;
+native text fields keep their keys.
 The scroll window still clips painting and hit testing, and hidden or disabled controls still
 take no Tab stop. The setting applies to one viewport: an outer culling walk doesn't enter
 a newly mounted retained scroll, and retaining an outer form doesn't keep an ordinary inner list.

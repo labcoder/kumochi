@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; wake-only UI dispatch (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; early animation slots (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -1299,17 +1299,6 @@ fn calls() -> MutexGuard<'static, HashMap<isize, VecDeque<Call>>> {
     CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The next closure for `hwnd`. A wake [`UiThread::invoke`] did not post, which carries something,
-/// takes none (Modified for Kumochi).
-fn take_call(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Call> {
-    if wparam.0 != 0 || lparam.0 != 0 {
-        return None;
-    }
-    calls()
-        .get_mut(&(hwnd.0 as isize))
-        .and_then(VecDeque::pop_front)
-}
-
 unsafe extern "system" fn dispatch_proc(
     hwnd: HWND,
     msg: u32,
@@ -1317,9 +1306,12 @@ unsafe extern "system" fn dispatch_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NSH_CALL {
+        let call = calls()
+            .get_mut(&(hwnd.0 as isize))
+            .and_then(VecDeque::pop_front);
         // The lock is released: the closure may invoke others. None waits
         // when the message is another process's.
-        if let Some(call) = take_call(hwnd, wparam, lparam) {
+        if let Some(call) = call {
             call();
         }
         return LRESULT(0);
@@ -4130,52 +4122,6 @@ mod tests {
         char_queued, drain_char, drain_messages, next_message, post_key, pump_for,
         translate_and_dispatch,
     };
-
-    #[test]
-    fn dispatcher_posts_only_wakes_and_runs_waiting_work_once_in_order() {
-        use std::sync::Mutex;
-
-        let ui = UiThread::current();
-        let hwnd = HWND(ui.0 as *mut _);
-        assert!(!hwnd.is_invalid());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let worker = Arc::clone(&seen);
-        std::thread::spawn(move || {
-            let first = Arc::clone(&worker);
-            ui.invoke(move || {
-                first.lock().unwrap().push(1);
-                ui.invoke(move || first.lock().unwrap().push(3));
-            });
-            ui.invoke(move || worker.lock().unwrap().push(2));
-        })
-        .join()
-        .unwrap();
-        assert!(seen.lock().unwrap().is_empty());
-        assert!(take_call(hwnd, WPARAM(1), LPARAM(0)).is_none());
-        assert!(take_call(hwnd, WPARAM(0), LPARAM(1)).is_none());
-
-        let next = || {
-            let mut msg = MSG::default();
-            // SAFETY: reads only this test thread's message-only dispatcher's wakes.
-            unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_NSH_CALL, WM_NSH_CALL, PM_REMOVE) }
-                .as_bool()
-                .then_some(msg)
-        };
-        let mut only_wakes = true;
-        for expected in 1..=3 {
-            let msg = next().expect("a wake posted by invoke");
-            only_wakes &= msg.wParam.0 == 0 && msg.lParam.0 == 0;
-            // SAFETY: this unchanged message was posted by invoke to this test's dispatcher.
-            unsafe { DispatchMessageW(&msg) };
-            assert_eq!(*seen.lock().unwrap(), (1..=expected).collect::<Vec<_>>());
-        }
-        assert!(next().is_none());
-        assert!(take_call(hwnd, WPARAM(0), LPARAM(0)).is_none());
-        assert!(
-            only_wakes,
-            "the dispatcher must not put work in a wake message"
-        );
-    }
 
     #[test]
     fn track_limits_survive_maximize() {

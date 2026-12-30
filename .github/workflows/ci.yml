@@ -296,7 +296,7 @@ jobs:
             render::tests::backdrop_placements_reuse \
             shader::host::tests:: surface::tests::compositor_ decor::tests::an_outline_takes_ native::video:: \
             app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_ \
-            window::tests::dispatcher_
+            window::tests::a_foreign_dispatch_
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
