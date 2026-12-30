@@ -33,6 +33,7 @@ fn facts() -> Facts<'static> {
         working: None,
         needs_you: &[A],
         to: CLOUD,
+        connected: Connected::Something,
     }
 }
 

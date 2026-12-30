@@ -315,6 +315,7 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 |---|---|
 | the editor isn't the slot's writer, a write to it is in flight, its source isn't current, or the slot isn't where the user is looking (the box: the intent's slot; a card: the overview, with its task under Needs you) | `Stale`: nothing changes, the words stay in the field |
 | no pair, or Kumo with no main thread | `Kept(Offline)` |
+| nothing is connected that could answer (`Facts::connected`), and no model on this computer is saved | `Kept(NoModel)` |
 | the slot holds an unsent item | `Kept(Held)`: restore it first |
 | the field still holds sent words its clear didn't reach | `Kept(Sent)` |
 | the words were for the model on this computer and `Facts::to` is a cloud model the user hasn't sent them on to | `Reminded(Reminder)`: nothing goes, the words stay, and the box says whose they were ("Words for the model on this computer") |
@@ -333,12 +334,19 @@ New, then confirm the still-visible card question), and a resume rechecks where 
 came, since it was made is `Kept(Changed)`, never sent as the other kind. `withdraw_slot` ends a
 field's waiting or asking press when its slot's image comes, goes or changes; a canned press stays.
 
+The line that says why shows only with the draft it was about (`BoxTold::Kept` names its slot), and an
+edit there ends it; each draft keeps its own. `Offline` and `NoModel` also end by themselves: the pump
+takes the line back (`BoxTold::Over`) once the pair is back or a model can answer. The words stay, and
+nothing is sent.
+
 **Canned presses.** Carry on and a repeat send a control's own words, not a field's: `press_canned(slot,
 facts)` decides them with no source, so no `addressed` check (the pump checks the control's own visit),
-and an unsent item or sent words in the slot's field don't hold them. They reach `Offline`, `Busy`,
+and an unsent item or sent words in the slot's field don't hold them. They reach `Offline`, `NoModel`, `Busy`,
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
-again by `resume_canned` with the ticket `heard(Ready)` returns.
+again by `resume_canned` with the ticket `heard(Ready)` returns. A refusal shows on its control, except
+`NoModel`: the box of the conversation that shows the control says it, since that line is read out and
+brings the card with **Open Connections** into view, and the box's draft stays.
 
 **Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
 that were for the local model, so they never follow a changed model to a cloud one by themselves:

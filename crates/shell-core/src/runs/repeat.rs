@@ -108,6 +108,12 @@ impl Runs {
         }
     }
 
+    /// The brain can be reached again, so no repeat says that it couldn't.
+    pub fn reached(&mut self) {
+        let offline = |r: &mut Repeating| matches!(r, Repeating::Refused { why, .. } if *why == RepeatRefusal::Offline);
+        self.repeating.take_if(offline);
+    }
+
     /// Drops the asked repeat, as the task question's Not now does.
     pub fn drop_repeat(&mut self) {
         self.repeating

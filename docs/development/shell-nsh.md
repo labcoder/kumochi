@@ -2369,7 +2369,8 @@ Under the list, right above the box, a card says why Kumo can't answer now
 (`chat_view/card.rs`). shell-core's `threads::chat::card` decides it once per projection:
 - **No model yet** ("I need a model to think with", Open Connections) while nothing connected
   could answer: `Connections::no_engine` (ChatGPT's, Claude Code's and the key's states have all
-  arrived and each reads not set up) and no catalog lists a model, which covers a local model.
+  arrived and each reads not set up), no catalog lists a model and no model on this computer is saved.
+  A saved one counts before its list arrives and while its server is stopped.
   An unknown, checking, failed or connected engine never shows it, so a signed-in user sees no
   flash while catalogs load. It wins over the other card.
 - **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)

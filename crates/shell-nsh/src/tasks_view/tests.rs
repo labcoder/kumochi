@@ -130,6 +130,13 @@ fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     );
 }
 
+/// The one notice the cards show.
+fn notice(state: TasksState) -> Option<(ThreadId, Text, Option<ErrorKey>)> {
+    let notices = state.notices.get_untracked();
+    assert!(notices.len() <= 1, "{notices:?}");
+    notices.first().copied()
+}
+
 struct Overview<const REFUSED: bool = false, const REASON: bool = false>;
 
 impl<const REFUSED: bool, const REASON: bool> Component for Overview<REFUSED, REASON> {
@@ -516,20 +523,21 @@ fn nothing_mounts_an_empty_line() {
             _ => None,
         })
         .collect();
-    // The page-turn failure's live line waits mounted and empty, so its failure is announced.
-    let [waiting] = empty[..] else {
-        panic!("only the failure's live line is empty: {texts:?}");
-    };
-    let region = parent_of(&items, waiting);
-    assert!(items.iter().any(|item| matches!(
-        item, MountItem::ViewProps { id, props }
-            if *id == region && props.accessibility.live_region == LiveRegion::Polite
-    )));
-    assert_eq!(
-        frame_of(&items, region).size.height,
-        Points(0.0),
-        "it takes no room"
-    );
+    // The page-turn failure's live line and the card's wait mounted and empty, so each is announced.
+    assert_eq!(empty.len(), 2, "only those are empty: {texts:?}");
+    for waiting in empty {
+        let region = parent_of(&items, waiting);
+        assert!(items.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if [region, waiting].contains(id)
+                    && props.accessibility.live_region == LiveRegion::Polite
+        )));
+        assert_eq!(
+            frame_of(&items, region).size.height,
+            Points(0.0),
+            "it takes no room"
+        );
+    }
     assert!(texts.contains(&"Trip to Lisbon".to_owned()));
 }
 
@@ -575,6 +583,7 @@ fn card_facts() -> Facts<'static> {
         main: Some(ThreadId(1)),
         turn: 1,
         working: None,
+        connected: kumochi_shell_core::threads::chat::Connected::Something,
         needs_you: &[ThreadId(2)],
         to: Reader::Unknown { local: false },
     }
@@ -722,7 +731,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     let shows = |state: TasksState| {
         (
             field.draft.get_untracked(),
-            state.notice.get_untracked(),
+            notice(state),
             state.answering.get_untracked(),
         )
     };
@@ -887,6 +896,13 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         EventKind::Press,
         &EventPayload::Press(nsh_core::PressEvent::default())
     ));
+    let focused = core.commit().map_or_default(|batch| batch.items);
+    assert!(
+        focused.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: nsh_core::Command::Focus } if *id == field
+        )),
+        "Send hands the focus back to the field"
+    );
     let replies = REPLIED.take();
     let [
         TasksInput::Card(
@@ -1008,6 +1024,84 @@ fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
         [(String::new(), 1)],
         "the empty draft replaces the refused edit"
     );
+}
+
+/// An open reply field is named for its task's title as it is now. Mutation: read the title once,
+/// as the field opens.
+#[test]
+fn a_renamed_tasks_open_reply_field_takes_the_new_name() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let field = reply_field(&core.commit().expect("the overview mounted").items);
+    let rename: CardStep = Box::new(|state| {
+        state.cards.update(|cards| {
+            let held = cards.groups.iter_mut().flat_map(|(_, held)| held);
+            held.filter(|card| card.id == ThreadId(2))
+                .for_each(|card| card.title = "canary".into());
+        });
+    });
+    let steps = CARD_STEPS.take().expect("mounted");
+    steps.try_send(rename).expect("the view runs steps");
+    core.run_component_tasks();
+    let items = core.commit().expect("the card changed").items;
+    let named = items.iter().find_map(|item| match item {
+        MountItem::AccessibilityLabel { id, label } if *id == field => label.clone(),
+        _ => None,
+    });
+    let hint = items.iter().find_map(|item| match item {
+        MountItem::Input { id, config } if *id == field => Some(config.placeholder.clone()),
+        _ => None,
+    });
+    assert_eq!(named.as_deref(), Some("Reply to canary"));
+    assert_eq!(hint.as_deref(), Some("Reply to canary"));
+}
+
+/// A platform reads out a text that changes, never a new one, so the first reason a reply gets fills
+/// a text its card already had. Mutation: mount the line with its reason.
+#[test]
+fn a_cards_first_refusal_fills_a_text_a_reader_already_knows() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let mounted = core.commit().expect("the overview mounted").items;
+    let steps = CARD_STEPS.take().expect("mounted");
+    let refuse: CardStep = Box::new(|state| {
+        state.told(BoxTold::Unsent {
+            thread: ThreadId(2),
+            text: Text::ChatNoModelTitle,
+            reason: None,
+        });
+    });
+    steps.try_send(refuse).expect("the view runs steps");
+    core.run_component_tasks();
+    let changed = core.commit().expect("the card says why").items;
+    let line = changed.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if text.text == "I need a model to think with" => {
+            Some(*id)
+        }
+        _ => None,
+    });
+    let line = line.expect("the card's line");
+    assert!(mounted.iter().any(|item| matches!(
+        item, MountItem::Text { id, text, .. } if *id == line && text.text.is_empty()
+    )));
+    assert!(mounted.iter().any(|item| matches!(
+        item, MountItem::ViewProps { id, props }
+            if *id == line && props.accessibility.live_region == LiveRegion::Polite
+    )));
+    let room = mounted.iter().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if *child == line => Some(*parent),
+        _ => None,
+    });
+    let room = core.measure(room.expect("the line's room"));
+    assert!(room.expect("it is laid out").frame.size.height > Points(0.0));
 }
 
 /// A card's reply field that left its task's slot still takes keys, since each is late words for
@@ -1760,7 +1854,7 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                let notice = tasks.notice.get().map(|(_, text, _)| text);
+                let notice = tasks.notices.get().first().map(|(_, text, _)| *text);
                 WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
@@ -2338,12 +2432,7 @@ fn an_unsent_reply_says_so_under_its_own_card() {
         text,
         reason: None,
     });
-    let shows = || {
-        (
-            state.notice.get_untracked(),
-            state.answering.get_untracked(),
-        )
-    };
+    let shows = || (notice(state), state.answering.get_untracked());
     assert_eq!(shows(), (Some((ThreadId(2), text, None)), None));
     state.toggle(ThreadId(5));
     assert_eq!(
@@ -2369,13 +2458,10 @@ fn a_notice_leaves_with_its_card() {
         reason: None,
     });
     state.show(shown());
-    assert_eq!(
-        state.notice.get_untracked(),
-        Some((ThreadId(2), text, None))
-    );
+    assert_eq!(notice(state), Some((ThreadId(2), text, None)));
     state.show(ready(Vec::new(), 0));
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), None);
+    assert_eq!(notice(state), None);
 }
 
 /// A card that leaves with the pair keeps the notice that pair's loss gave it: the list goes
@@ -2400,8 +2486,5 @@ fn a_notice_stays_while_the_list_is_not_ready() {
         });
     }
     state.show(shown());
-    assert_eq!(
-        state.notice.get_untracked(),
-        Some((ThreadId(2), text, None))
-    );
+    assert_eq!(notice(state), Some((ThreadId(2), text, None)));
 }

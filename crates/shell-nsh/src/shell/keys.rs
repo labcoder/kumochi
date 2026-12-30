@@ -142,6 +142,7 @@ impl Shell {
         }
         let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
             .voicing(self.voice_over)
+            .talking(self.prefs.hold_to_talk_notice(self.voice_models))
             .granting(self.grants.row(kumochi_shell_core::grants::Grant::Keys));
         if section != self.shortcut {
             if section.route != self.shortcut.route {

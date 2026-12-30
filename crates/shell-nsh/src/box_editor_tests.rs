@@ -9,6 +9,7 @@ use kumochi_shell_core::custody::{
     Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Reader, Shown, SlotKey, Told, Why,
 };
 use kumochi_shell_core::presence::typing::Admission;
+use kumochi_shell_core::threads::chat::Connected;
 use nsh_core::element::{Runtime, cleanup, create_root};
 
 use super::*;
@@ -26,6 +27,7 @@ fn facts(admission: Admission) -> Facts<'static> {
         working: None,
         needs_you: &[],
         to: CLOUD,
+        connected: Connected::Something,
     }
 }
 

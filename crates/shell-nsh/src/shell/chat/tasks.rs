@@ -352,6 +352,13 @@ pub(super) struct Pump {
 }
 
 impl Pump {
+    /// A refused Carry on can be pressed again once the view is told, so it is told even if the
+    /// refusal changed nothing the open task shows.
+    pub(super) fn offer_again(&mut self) {
+        self.told.open = Opened::Overview;
+        self.dirty = true;
+    }
+
     /// `thread`'s rename editor opened.
     pub(super) fn rename_started(&mut self, thread: ThreadId) {
         self.renaming = Some(thread);

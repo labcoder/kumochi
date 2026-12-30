@@ -7,6 +7,7 @@ use std::fmt;
 use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ThreadId, WorkingTask};
 
 use crate::presence::typing::Admission;
+use crate::threads::chat::Connected;
 
 mod claims;
 #[cfg(test)]
@@ -97,6 +98,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
     Offline,
+    /// Nothing is connected that could answer.
+    NoModel,
     Busy,
     /// The slot holds an unsent item; restore it first.
     Held,
@@ -117,6 +120,7 @@ pub struct Facts<'a> {
     pub working: Option<WorkingTask>,
     pub needs_you: &'a [ThreadId],
     pub to: Reader,
+    pub connected: Connected,
 }
 
 #[must_use]
@@ -891,6 +895,9 @@ impl Custody {
         else {
             return Pressed::Kept(Keep::Offline);
         };
+        if facts.connected == Connected::Nothing {
+            return Pressed::Kept(Keep::NoModel);
+        }
         let Some(slot) = self.slot(key) else {
             return Pressed::Stale;
         };

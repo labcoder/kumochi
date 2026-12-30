@@ -159,9 +159,10 @@ move made while another read was in flight is still owed at the next look.
 
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
 they were refused or lost. The same goes while the shortcut is off, because its keys refused it or
-the settings can't be read. Otherwise it also names the message box's talk chord. It reads `shortcut::heard_chord`, the live
-chord in the shortcut section the pump last published, so a newly saved shortcut or a loss after
-the greeting shows changes it in place.
+the settings can't be read, and while a hold would be refused: voice is off, or its speech input
+isn't ready or known yet. Otherwise it also names the message box's talk chord, as the box's keycaps
+do. Both read `shortcut::talk_chord`, from the shortcut section the pump last published, so a newly
+saved shortcut, a loss or a voice change after the greeting shows changes it in place.
 
 The greeting appears only for a confirmed empty history. An empty first page for a known
 thread and a committed Clear are confirmation; a failed read is not. Pass the pending

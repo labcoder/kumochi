@@ -174,7 +174,7 @@ impl Editors {
                 Some(write.editor)
             }
             BoxTold::Resume(_) => self.pressed.get(),
-            BoxTold::Kept { .. } => return Field::Box,
+            BoxTold::Kept { .. } | BoxTold::Over(_) => return Field::Box,
             BoxTold::Unsent { .. } => return Field::Card,
         };
         self.mounted.with(|all| {
@@ -182,6 +182,11 @@ impl Editors {
                 .find(|m| Some(m.id) == editor)
                 .map_or(Field::Box, |m| m.editor.field)
         })
+    }
+
+    /// The draft `editor` is on.
+    pub(crate) fn slot(self, editor: EditorId) -> Option<SlotKey> {
+        (self.find(editor)?.entered.get()).map(|(slot, _)| slot)
     }
 
     /// Whether `editor`'s field holds nothing.
@@ -228,6 +233,7 @@ impl Editors {
                 }
             }
             BoxTold::Kept { text, .. } | BoxTold::Unsent { text, .. } => return Some(text),
+            BoxTold::Over(_) => {}
         }
         None
     }

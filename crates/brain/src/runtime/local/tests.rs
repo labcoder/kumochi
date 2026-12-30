@@ -1327,12 +1327,15 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     assert_eq!(brain.config.local_server(), Some(without.clone()));
     told(&mut frames);
     brain.open(&mut link).expect("a shell connected");
+    let opened = told(&mut frames);
+    let mut first = (opened.iter()).take_while(|f| !matches!(f, ControlToShell::Connections(_)));
+    let saved = ControlToShell::LocalServer(Some(LocalServerView {
+        server: without,
+        state: LocalServerState::Checking,
+    }));
     assert!(
-        told(&mut frames).contains(&ControlToShell::LocalServer(Some(LocalServerView {
-            server: without,
-            state: LocalServerState::Checking,
-        }))),
-        "a new shell hears of the saved server"
+        first.any(|frame| *frame == saved),
+        "a new shell hears of the saved server before the accounts that may all be empty"
     );
     change(&mut brain, &mut link, SettingsOp::SetLocalServer(None)).await;
     assert_eq!(

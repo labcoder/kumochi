@@ -209,6 +209,7 @@ impl Dock {
             main: Some(ThreadId(1)),
             turn: 1,
             working: None,
+            connected: kumochi_shell_core::threads::chat::Connected::Something,
             needs_you: &[],
             to: Reader::Local,
         };
@@ -612,6 +613,29 @@ fn a_closed_card_fits_its_list_and_keeps_its_whole_name() {
         assert!(named.contains(&title), "at {height}: {named}");
         assert!(named.contains(&"word ".repeat(40)), "at {height}: {named}");
     }
+}
+
+/// Enter with no model shows the card a draft had put out of view, since that has the way out, and
+/// typing on goes back to the box. Mutation: start what the press says at the box, as a refusal
+/// over the card does.
+#[test]
+fn enter_with_no_model_shows_the_card_again_until_the_draft_is_typed_on() {
+    let case = "five lines";
+    let mut dock = Dock::open([1366, 768], 1, 2.25, None);
+    dock.step(Redock::ShowRecovery);
+    let field = dock.field();
+    dock.focus(None, field);
+    dock.type_in(FIVE);
+    assert!(!dock.card_shows(case), "the draft comes first");
+    dock.step(Redock::NeedModel);
+    assert!(dock.card_shows(case), "the press shows the card");
+    dock.type_in("one\ntwo\nthree\nfour\nfive\nsix");
+    let parts = dock.parts();
+    let (shown, clip) = (dock.frame(parts.composer), dock.frame(parts.footer));
+    assert!(
+        shown.bottom() <= clip.bottom() + px(0.5),
+        "the box {shown:?} is past {clip:?}"
+    );
 }
 
 /// Mutation: let the footer scroll to the box under a focused card.

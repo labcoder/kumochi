@@ -1194,9 +1194,10 @@ fn card_told(
             Owed::Next(Next::Compose(Told::Box(BoxTold::Write(write)))) if write.editor.0 > 100 => {
                 writes.push((ThreadId(write.editor.0 - 100), write));
             }
-            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, .. })))
-                if editor.0 > 100 =>
-            {
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept {
+                slot: Some(SlotKey::Task(_)),
+                ..
+            }))) => {
                 panic!("a card's refusal is told by its task, not its field");
             }
             Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text, .. }))) => {
@@ -3104,6 +3105,39 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
         origin: Some(RunOrigin::Typed { turn: 1 }),
     });
     assert_eq!(carry_on_told(&mut shell), (None, 0));
+}
+
+/// With no model, a stopped task's Carry on says so in the task's box and can be pressed again at
+/// once. Mutations: say it on the head; tell the view only what changed.
+#[test]
+fn carry_on_with_no_model_says_so_in_the_tasks_box_and_can_be_pressed_again() {
+    let (mut shell, visit, sent) = stopped_open();
+    shell
+        .chat
+        .set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+    shell.chat_settle(Instant::now());
+    shell.owed.clear();
+    for press in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+        shell.chat_settle(Instant::now());
+        let owed = std::mem::take(&mut shell.owed);
+        let said = owed.iter().any(|owed| {
+            matches!(
+                owed,
+                Owed::Next(Next::Compose(Told::Box(BoxTold::Kept {
+                    slot: Some(SlotKey::Task(ThreadId(3))),
+                    text: Text::ChatNoModelTitle,
+                })))
+            )
+        });
+        assert!(said, "press {press}");
+        let offered = (owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Tasks(_))));
+        assert!(offered, "press {press}: the head offers it again");
+    }
+    assert_eq!(typed(&sent), []);
 }
 
 /// A Carry on whose task the model on this computer answers says so, as a typed send does.

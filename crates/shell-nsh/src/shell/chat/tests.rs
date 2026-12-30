@@ -34,7 +34,7 @@ fn a_canned_send_leaves_the_drafts_dropped_screen_line() {
     let mut m = shell.chat.0.borrow_mut();
     m.compose.screen_gone = vec![SlotKey::Kumo];
     let to = Reader::Unknown { local: false };
-    let facts = m.runs.facts(Admission::Proceed, &[], to);
+    let facts = (m.runs).facts(Admission::Proceed, &[], to, m.connected);
     let pressed = (m.compose.boxes.custody).press_canned(SlotKey::Kumo, &facts);
     let Pressed::Send(permit) = pressed else {
         panic!("nothing keeps it: {pressed:?}");

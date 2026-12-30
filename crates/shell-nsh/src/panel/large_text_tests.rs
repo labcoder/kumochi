@@ -1861,6 +1861,62 @@ fn a_long_name_is_cut_beside_its_buttons_at_any_text_size() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// The empty chat, as the pump's settings and voice state leave it, offers holding the keys only
+/// while that would talk. They still open Chat, so they stay named for that. Mutations: ask only
+/// whether the keys are heard in the greeting, or in the box.
+#[test]
+fn the_empty_chat_offers_hold_to_talk_only_while_it_would_talk() {
+    use crate::platform::shell::tests::keys_when;
+    use crate::platform::shortcut::{Section as Keys, heard_chord};
+    use kumochi_protocol::message::{DockPosition, PartState};
+    use nsh_core::element::global;
+
+    let strings = catalog();
+    let caps = strings.with_keys(
+        Text::MessageTalkKeys,
+        kumochi_shell_core::input::shortcut::DEFAULT,
+    );
+    let hold = strings.with_keys(
+        Text::ChatGreetingHowto,
+        kumochi_shell_core::input::shortcut::DEFAULT,
+    );
+    let typing = strings.get(Text::ChatGreetingTyping);
+    for (hold_to_talk, speech_input, talks) in [
+        (true, PartState::Ready, true),
+        (false, PartState::Ready, false),
+        (true, PartState::NotInstalled, false),
+    ] {
+        let keys: Keys = keys_when(hold_to_talk, speech_input);
+        let page = scene(size(px(520.0), px(600.0)), 1.0, false, move || {
+            global::<Keys>().set(keys);
+            assert!(heard_chord().is_some(), "the keys still open Chat");
+            let chat = history(&[]);
+            let LinkEvent::Settings { mut view, .. } = settings_at(1, DockPosition::default())
+            else {
+                unreachable!()
+            };
+            view.main_thread = ThreadId(2);
+            chat.fixture_update(|threads, _| threads.set_settings(view));
+            let state = ViewState::with_chat(Conversation::new(chat), None);
+            state.composer(online(SlotKey::Kumo));
+            on(Tab::Chat, state)
+        });
+        let greeting = if talks { &hold } else { &typing };
+        assert!(
+            page.texts().iter().any(|(.., text)| text == greeting),
+            "on {hold_to_talk}, {speech_input:?}: the greeting"
+        );
+        assert_eq!(
+            page.items
+                .iter()
+                .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some(caps.as_str()))),
+            talks,
+            "on {hold_to_talk}, {speech_input:?}: the keycaps"
+        );
+    }
+}
+
 /// The dock on a small display, where an empty box shows its talk keys beside the model chip: the
 /// default chord, then a long one.
 #[test]

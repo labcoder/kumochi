@@ -39,6 +39,7 @@ use nsh_core::{
 use nsh_platform_windows::DWriteTextEngine;
 
 use super::{Chat, Conversation, Input, Moves, Visit, content};
+use crate::platform::Host as _;
 use crate::platform::shell::chat::Host;
 use crate::platform::surface_view::HostKind;
 use kumochi_shell_core::threads::chat::Connected;
@@ -186,6 +187,7 @@ impl Component for App {
             two_lists,
             connections,
         } = FIXTURE.take().expect("one mounted conversation");
+        crate::platform::shortcut::report_keys(crate::platform::Os::REPORT);
         let conversation = Conversation::new(chat);
         let field = element_ref();
         let (active, open) = (signal(true), signal(true));

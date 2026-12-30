@@ -1,14 +1,15 @@
 //! Carry on and a message's repeat: a control's own words, pressed through input custody as a
-//! canned press. A refusal shows on the control that pressed it, never in a box.
+//! canned press. A refusal shows on the control that pressed it. Only having no model is said in the
+//! box instead, whose line is read out and brings the card with the way out into view.
 
 use kumochi_protocol::message::{EventId, RepeatHow, RunId, ScreenRecipient, ThreadId};
-use kumochi_shell_core::custody::{Audience, Offer, Pressed, Reader, SlotKey, Ticket};
+use kumochi_shell_core::custody::{Audience, Keep, Offer, Pressed, Reader, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
-use super::boxed::{Route, kept, refusal};
+use super::boxed::{BoxTold, Route, kept, refusal};
 use super::compose::Question;
 use super::{Model, Visit};
 use crate::words::catalog;
@@ -66,7 +67,11 @@ impl super::Model {
     /// Says why a canned press won't go on the control that pressed it; a blank refusal says
     /// nothing. Shown on no other surface, and gone with that control.
     pub(super) fn refuse_canned(&mut self, issuer: Issuer, text: Option<Text>) {
+        if let Some(text) = text {
+            self.passes(text);
+        }
         if issuer.carries_on() {
+            self.overview.offer_again();
             self.compose.carried = text.map(|text| (issuer, text));
         } else {
             self.runs.refuse_asked_repeat(match text {
@@ -76,6 +81,25 @@ impl super::Model {
         }
         self.overview.dirty = true;
         self.refresh();
+    }
+
+    /// The same for a press custody kept in `slot`. Having no model is said by the box of the
+    /// conversation that shows the control.
+    fn keep_canned(&mut self, issuer: Issuer, slot: SlotKey, keep: Keep) {
+        let text = kept(keep);
+        if keep != Keep::NoModel {
+            return self.refuse_canned(issuer, Some(text));
+        }
+        self.runs.drop_repeat();
+        self.refuse_canned(issuer, None);
+        let slot = match issuer {
+            Issuer::Note(_) => SlotKey::Kumo,
+            Issuer::Repeat(_) | Issuer::Head(..) => slot,
+        };
+        self.tell(BoxTold::Kept {
+            slot: Some(slot),
+            text,
+        });
     }
 
     /// Custody's one pending intent is the waiting press's own: Esc, Stop, a clear, a box's press
@@ -293,7 +317,8 @@ impl Shell {
             // A new press replaces the open question, as its Not now would close it.
             m.close_question();
         }
-        let facts = m.runs.facts(admission, &[], Reader::unknown(&self.prefs));
+        let to = Reader::unknown(&self.prefs);
+        let facts = (m.runs).facts(admission, &[], to, m.connected);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press_canned(slot, &facts), None),
@@ -373,7 +398,7 @@ impl Shell {
                 }
             }
             Pressed::Waiting => m.compose.canned = Some(canned),
-            Pressed::Kept(keep) => m.refuse_canned(issuer, Some(kept(keep))),
+            Pressed::Kept(keep) => m.keep_canned(issuer, slot, keep),
             // Its words are the button's own, never the field's.
             Pressed::Reminded(_) | Pressed::Stale => m.refuse_canned(issuer, Some(Text::TurnBusy)),
         }

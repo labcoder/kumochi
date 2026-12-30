@@ -339,6 +339,11 @@ impl Settings {
         self.local.saved = saved;
     }
 
+    /// Whether a model on this computer is saved, whether or not its server answers.
+    pub fn saves_local_model(&self) -> bool {
+        self.local.saved.is_some()
+    }
+
     /// Keeps the list read at `address`, if it's the one still waited for. The brain answers a request
     /// before it sends its list and then drops any older one, so a list that comes sooner is older.
     pub fn set_local_models(

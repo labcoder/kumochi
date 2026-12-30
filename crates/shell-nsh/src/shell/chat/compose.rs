@@ -340,6 +340,8 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
+    /// Why presses sent nothing, for the reasons that end by themselves (`Model::kept_settle`).
+    pub(super) passing: Vec<Text>,
     /// Each conversation's attached images.
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
@@ -780,8 +782,10 @@ impl Shell {
                     if stopped {
                         m.compose.stopped = home.map(|slot| (slot, pictured.check));
                     } else {
-                        let (editor, text) = (pictured.editor, Text::TypedScreenFailed);
-                        m.tell(super::boxed::BoxTold::Kept { editor, text });
+                        m.tell(BoxTold::Kept {
+                            slot: home,
+                            text: Text::TypedScreenFailed,
+                        });
                     }
                 }
                 m.refresh();
@@ -820,6 +824,7 @@ impl Shell {
             m.compose.picker = None;
         }
         m.box_settle(self.session.as_ref().map(Session::generation));
+        m.kept_settle(self.open_session().as_ref().map(Session::generation));
         m.canned_settle();
     }
 

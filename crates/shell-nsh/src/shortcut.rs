@@ -52,7 +52,7 @@ pub(crate) fn report_keys(report: Report) {
     } else {
         KeysState::Unwired
     };
-    global::<Section>().set(Section::project(&Binding::default(), role));
+    global::<Section>().set(Section::project(&Binding::default(), role).talking(None));
 }
 
 #[cfg(test)]
@@ -67,6 +67,11 @@ pub(crate) fn arm_keys() {
 pub(crate) fn heard_chord() -> Option<ShortcutChord> {
     let section = global::<Section>().get();
     section.named.filter(|_| section.can_listen())
+}
+
+/// [`heard_chord`] while holding it would also talk: what a hint to speak names.
+pub(crate) fn talk_chord() -> Option<ShortcutChord> {
+    heard_chord().filter(|_| global::<Section>().get().talks)
 }
 
 #[cfg(test)]
@@ -100,7 +105,7 @@ pub(crate) fn lose_keys_now() {
 pub(crate) fn save_chord_now(chord: ShortcutChord) {
     let mut binding = Binding::default();
     binding.authoritative(1, ShortcutView::Custom(chord));
-    publish_now(Section::project(&binding, KeysState::Armed));
+    publish_now(Section::project(&binding, KeysState::Armed).talking(None));
 }
 
 #[cfg(test)]
@@ -207,6 +212,8 @@ pub(crate) struct Section {
     role: KeysState,
     /// `VoiceOver` is running, as the Mac reports it; never elsewhere.
     voice_over: bool,
+    /// Holding the keys would talk now: voice is on and its speech input is ready.
+    talks: bool,
     /// Input Monitoring's row, where the system gates the keys behind it.
     grant: Option<RowState>,
 }
@@ -544,6 +551,7 @@ impl Section {
             feedback: binding.feedback(),
             role,
             voice_over: false,
+            talks: false,
             grant: None,
         }
     }
@@ -555,6 +563,14 @@ impl Section {
     )]
     pub(super) fn voicing(self, voice_over: bool) -> Self {
         Self { voice_over, ..self }
+    }
+
+    /// The same section, told why a hold would be refused now, if it would.
+    pub(super) fn talking(self, refused: Option<Text>) -> Self {
+        Self {
+            talks: refused.is_none(),
+            ..self
+        }
     }
 
     /// The same section, with Input Monitoring's row as the pump last drew it.
@@ -1673,6 +1689,7 @@ pub(super) mod tests {
             feedback: None,
             role: KeysState::Armed,
             voice_over: false,
+            talks: true,
             grant: None,
         };
         assert_eq!(
