@@ -1,6 +1,7 @@
 # Kumochi
 
-A local-first desktop AI assistant for Windows and Mac. There's no download yet. [How to use it](docs/user/README.md).
+A local-first desktop AI assistant for Windows and Mac. Look for downloads on
+[GitHub Releases](https://github.com/labcoder/kumochi/releases), or see [how to use it](docs/user/README.md).
 
 ## License
 

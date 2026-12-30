@@ -119,8 +119,11 @@ the row says Claude Code is unavailable, restart Kumochi before trying again.
 
 ## Pictures with Claude Code
 
-Kumochi works with any version of Claude Code you have installed, and every Claude Code model it
-lists can take pictures. With **Kumo can see what you see** on in **Settings → Privacy**,
+On Windows, Kumochi uses Claude Code's native install at `%USERPROFILE%\.local\bin\claude.exe`.
+It doesn't search `PATH` or use an npm install. Kumochi needs to be able to read the installed
+version before it can use it.
+
+With **Kumo can see what you see** on in **Settings → Privacy**,
 releasing a screen hold sends a picture of the display under your pointer with your words to the
 Claude Code model you chose. If your version of Claude Code can't take it, that question fails;
 update Claude Code or try again.

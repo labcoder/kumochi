@@ -24,7 +24,11 @@ says what stays, what leaves and when it goes online.
   turned into text on this computer first.
 - **To your providers:** sign-ins, checks of saved accounts and of API keys you enter or saved, and
   requests for their model lists. A ChatGPT sign-in includes a random ID for this profile.
-- **To GitHub**, when you connect it and file an issue.
+- **To GitHub:** Kumochi signs in to the account you connect, checks it and refreshes its sign-in.
+  It lists where Kumochi App is installed and which repositories you can access through it.
+  To look for a match, it reads recently updated issues you opened in the selected repository
+  and compares their titles and bodies with the draft on your computer. It sends the draft's
+  title and body to GitHub only when you confirm filing.
 
 Kumochi uses only the connections you set up in it. It never reads the sign-ins or settings of
 other apps.
