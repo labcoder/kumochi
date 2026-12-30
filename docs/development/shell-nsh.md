@@ -2333,8 +2333,9 @@ stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent a
 add nothing: the delivery line says Not sent, or Not delivered when the provider refused it. When Claude
 Code failed the turn before any answer began, the row adds the live `RunState`'s reason in its error's
 own words, with Open Connections when that error carries `OpenSettings` (`Mine::reason`). The pump keeps
-it by run and conversation until the connection ends and history never saves it, so after a restart only
-the delivery line is left. `claude_code_state` tells these errors by their catalog id, so a new one needs
+it by run and conversation until the connection ends, or Claude Code's state becomes signed out (which
+keeps a signed-out reason) or ready, since old advice to disconnect would then remove a working sign-in.
+History never saves it, so after a restart only the delivery line is left. `claude_code_state` tells these errors by their catalog id, so a new one needs
 only its `error-claude-code-` line. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small

@@ -3,9 +3,11 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, GestureId, PageEvent,
+    Action, ClaudeVersion, ControlToBrain, DataToBrain, DataToShell, Deleted, DeliveryProof,
+    DockPosition, EventId, GestureId, HistoryFailure, HistoryFailureCause, PageEvent,
     PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, UserError,
+    WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::attach::{NoPick, Press};
@@ -14,6 +16,7 @@ use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
+use kumochi_shell_core::threads::chat::{Reason, Row};
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 
 use super::escape::{press, speak, speaker_stops, tick};
@@ -143,29 +146,20 @@ fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
     }
 }
 
-/// Mutations: drop the reason a `RunState` brings; show it whatever the run, the conversation, the
-/// connection or the answer already begun.
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one connection's runs and their rows"
-)]
-fn a_kept_message_says_why_claude_code_refused_that_run_alone() {
-    use kumochi_protocol::message::{
-        Action, DeliveryProof, HistoryFailure, HistoryFailureCause, UserError,
-    };
-    use kumochi_shell_core::threads::chat::{Reason, Row};
+fn refused_run(thread: ThreadId, run: u64, error: UserError) -> LinkEvent {
+    let mut state = run_state(thread.0, run, Phase::Failed);
+    if let LinkEvent::RunState { error: said, .. } = &mut state {
+        *said = Some(error);
+    }
+    state
+}
 
-    const TASK: ThreadId = ThreadId(9);
-    let failed = |thread, run, error: UserError| {
-        let mut state = run_state(thread, run, Phase::Failed);
-        if let LinkEvent::RunState { error: said, .. } = &mut state {
-            *said = Some(error);
-        }
-        state
-    };
-    let mended = |key| UserError::new(key, vec![], vec![Action::OpenSettings]).expect("one action");
-    let message = |run, kind| PageEvent {
+fn mended_in_connections(key: ErrorKey) -> UserError {
+    UserError::new(key, vec![], vec![Action::OpenSettings]).expect("one action")
+}
+
+fn message_of(run: u64, kind: PageEventKind) -> PageEvent {
+    PageEvent {
         id: EventId(run),
         created_ms: 0,
         run: Some(RunId(run)),
@@ -173,29 +167,100 @@ fn a_kept_message_says_why_claude_code_refused_that_run_alone() {
         text: "my words".into(),
         cut: false,
         written: true,
-    };
-    let not_sent = |run| {
-        message(
-            run,
-            PageEventKind::ConnectionFailed {
-                failure: HistoryFailure {
-                    cause: HistoryFailureCause::Refused,
-                    delivery: DeliveryProof::NotSent,
-                },
-                screen: None,
+    }
+}
+
+fn not_sent(run: u64) -> PageEvent {
+    message_of(
+        run,
+        PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause: HistoryFailureCause::Refused,
+                delivery: DeliveryProof::NotSent,
             },
-        )
+            screen: None,
+        },
+    )
+}
+
+/// Why each message shown was refused, oldest first.
+fn reasons(shell: &Shell) -> Vec<Option<Reason>> {
+    shell.chat.read(|_, rows, _| {
+        (rows.rows().iter())
+            .filter_map(|(_, row)| match row {
+                Row::Mine(mine) => Some(mine.reason),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// Mutations: keep every reason once Claude Code is signed out or ready; end one with a repeated state,
+/// or a signed-out one with the state it names.
+#[test]
+fn a_refusals_reason_goes_once_claude_codes_state_is_over() {
+    use kumochi_protocol::message::{ClaudeCodeView, ConnectionsView, KeyView};
+
+    let version = ClaudeVersion {
+        major: 2,
+        minor: 1,
+        patch: 306,
     };
-    let reasons = |shell: &Shell| {
-        shell.chat.read(|_, rows, _| {
-            (rows.rows().iter())
-                .filter_map(|(_, row)| match row {
-                    Row::Mine(mine) => Some(mine.reason),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
+    let mut opened = chat_open();
+    let now = |opened: &mut Opened, claude_code| {
+        let _ = opened.shell.apply(LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: KeyView::Missing,
+                anthropic_revision: None,
+                claude_code,
+            },
+        });
+        reasons(&opened.shell)
     };
+    let refuse = |opened: &mut Opened, run, key| {
+        let event = refused_run(ThreadId(1), run, mended_in_connections(key));
+        let _ = opened.shell.apply(event);
+    };
+    let reason = |key| {
+        let connections = true;
+        Some(Reason { key, connections })
+    };
+    let (cleanup, out, failed) = (
+        reason(ErrorKey::ClaudeCodeCleanupPending),
+        reason(ErrorKey::ClaudeCodeSignedOut),
+        reason(ErrorKey::ClaudeCodeFailed),
+    );
+
+    now(&mut opened, ClaudeCodeView::CleanupPending);
+    refuse(&mut opened, 7, ErrorKey::ClaudeCodeCleanupPending);
+    refuse(&mut opened, 8, ErrorKey::ClaudeCodeSignedOut);
+    opened.paged(vec![not_sent(9), not_sent(8), not_sent(7)]);
+    assert_eq!(
+        now(&mut opened, ClaudeCodeView::Disconnecting),
+        [cleanup, out, None]
+    );
+    assert_eq!(
+        now(&mut opened, ClaudeCodeView::SignedOut { version }),
+        [None, out, None],
+        "the folder is gone"
+    );
+    let ready = ClaudeCodeView::Ready { version };
+    assert_eq!(now(&mut opened, ready), [None; 3], "connected again");
+    refuse(&mut opened, 9, ErrorKey::ClaudeCodeFailed);
+    assert_eq!(
+        now(&mut opened, ready),
+        [None, None, failed],
+        "only the key's half changed"
+    );
+}
+
+/// Mutations: drop the reason a `RunState` brings; show it whatever the run, the conversation, the
+/// connection or the answer already begun.
+#[test]
+fn a_kept_message_says_why_claude_code_refused_that_run_alone() {
+    const TASK: ThreadId = ThreadId(9);
+    const KUMO: ThreadId = ThreadId(1);
     let task = |opened: &mut Opened, run| {
         opened.shell.chat.fixture_update(|threads, _| {
             threads.show_for(Some(TASK));
@@ -222,15 +287,19 @@ fn a_kept_message_says_why_claude_code_refused_that_run_alone() {
 
     let mut opened = chat_open();
     let _ = opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    let _ = opened.shell.apply(refused_run(
+        KUMO,
+        7,
+        mended_in_connections(ErrorKey::ClaudeCodeUnavailable),
+    ));
     let _ = opened
         .shell
-        .apply(failed(1, 7, mended(ErrorKey::ClaudeCodeUnavailable)));
-    let _ = opened
-        .shell
-        .apply(failed(1, 8, ErrorKey::ClaudeCodeFailed.into()));
-    let _ = opened
-        .shell
-        .apply(failed(1, 9, mended(ErrorKey::ModelUnavailable)));
+        .apply(refused_run(KUMO, 8, ErrorKey::ClaudeCodeFailed.into()));
+    let _ = opened.shell.apply(refused_run(
+        KUMO,
+        9,
+        mended_in_connections(ErrorKey::ModelUnavailable),
+    ));
     let _ = opened.shell.apply(run_state(1, 10, Phase::Answering));
     let _ = opened.shell.apply(LinkEvent::Data {
         generation: 1,
@@ -242,14 +311,16 @@ fn a_kept_message_says_why_claude_code_refused_that_run_alone() {
     });
     let _ = opened
         .shell
-        .apply(failed(1, 10, ErrorKey::ClaudeCodeFailed.into()));
-    let _ = opened
-        .shell
-        .apply(failed(TASK.0, 11, mended(ErrorKey::ClaudeCodeSignedOut)));
+        .apply(refused_run(KUMO, 10, ErrorKey::ClaudeCodeFailed.into()));
+    let _ = opened.shell.apply(refused_run(
+        TASK,
+        11,
+        mended_in_connections(ErrorKey::ClaudeCodeSignedOut),
+    ));
     opened.paged(vec![
-        message(10, PageEventKind::FailedUser),
+        message_of(10, PageEventKind::FailedUser),
         not_sent(9),
-        message(8, PageEventKind::FailedUser),
+        message_of(8, PageEventKind::FailedUser),
         not_sent(7),
     ]);
     let reason = |key, connections| Some(Reason { key, connections });

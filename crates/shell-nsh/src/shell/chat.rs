@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    Action, ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause,
-    ModelInfo, ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient,
-    SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    Action, ClaudeCodeView, ConnectionKind, DataToShell, DraftId, ErrorKey, EventId, GestureId,
+    HistoryFailureCause, ModelInfo, ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId,
+    ScreenRecipient, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -281,6 +281,8 @@ struct Model {
     slow: Option<RunId>,
     /// Why Claude Code refused each run it never answered on this connection, and whose it was.
     refused: BTreeMap<RunId, (ThreadId, Reason)>,
+    /// Claude Code's state as the brain last sent it, so a repeated one ends no reason.
+    claude: Option<ClaudeCodeView>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
     /// Browse's rows, while the conversation shows a task.
@@ -532,6 +534,7 @@ impl Model {
         self.phase = None;
         self.slow = None;
         self.refused.clear();
+        self.claude = None;
         self.handoff = None;
         self.retry_at = None;
         self.previews.disconnected();
@@ -579,6 +582,7 @@ impl Chat {
             phase: None,
             slow: None,
             refused: BTreeMap::new(),
+            claude: None,
             day_at,
             rows: ChatRows::default(),
             task_rows: ChatRows::default(),
@@ -1536,6 +1540,24 @@ impl Shell {
                 drop(m);
                 self.issue_heard(event);
                 return None;
+            }
+            LinkEvent::Connections { generation, view } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == *generation)?;
+                let now = view.claude_code;
+                if m.claude.replace(now) == Some(now) {
+                    return None;
+                }
+                // What the old state asked for is wrong now: Disconnect would remove a working sign-in.
+                match now {
+                    ClaudeCodeView::Ready { .. } => m.refused.clear(),
+                    ClaudeCodeView::SignedOut { .. } => {
+                        let out = ErrorKey::ClaudeCodeSignedOut;
+                        m.refused.retain(|_, (_, reason)| reason.key == out);
+                    }
+                    _ => return None,
+                }
             }
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
