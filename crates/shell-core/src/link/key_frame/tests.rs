@@ -8,6 +8,7 @@ impl LinkHandle {
         self.shared.erase_owed.owe(session.generation(), 1).unwrap();
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn write_test_submission(control: PipeClient) {
         use crate::link::{Attempt, Outbox, write_control};
         use std::sync::Arc;

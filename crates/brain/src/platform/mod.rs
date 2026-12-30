@@ -352,13 +352,6 @@ mod connected_shell;
 mod counter;
 mod erase_files;
 pub(crate) mod key_opener;
-#[cfg_attr(
-    not(any(windows, test, target_os = "macos")),
-    expect(
-        dead_code,
-        reason = "the Mac speech load policy is its first caller (G4)"
-    )
-)]
 mod library;
 #[cfg(target_os = "macos")]
 mod macos;

@@ -277,6 +277,7 @@ fn a_measure_prints_no_label_and_zeroes_its_copy() {
 /// Labels across the scripts, emoji and symbols the brain's charge has a range for, which the
 /// system measures no larger than the brain charges. Measured on macOS 26 and Windows 11: a failure
 /// after a runner or system upgrade is first a sign the system's fonts changed, not the measure.
+#[cfg(any(windows, target_os = "macos"))]
 const WITHIN_THE_CHARGE: [&str; 22] = [
     "The quick brown fox jumps over the lazy dog",
     "WWWWWWWW",
