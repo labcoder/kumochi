@@ -154,8 +154,28 @@ pub struct UpdateSource {
 
 /// Who updates this copy, fixed when it is built: itself, from this source, or with `None`
 /// not Kumochi. A copy with `None` holds no check, no download, no switch and no address.
-/// Pending (OSC-785): until the address is settled that is every copy.
-pub const UPDATE_SOURCE: Option<UpdateSource> = None;
+/// Only Kumochi itself has one, so a Dev or Gate build never asks the address.
+pub const UPDATE_SOURCE: Option<UpdateSource> =
+    if ProductIdentity::ACTIVE.is(ProductIdentity::RELEASE) {
+        Some(UpdateSource {
+            answer: "https://updates.kumochi.ai/update.answer",
+            page: "https://github.com/labcoder/kumochi/releases",
+            hosts: &[
+                "updates.kumochi.ai",
+                "raw.githubusercontent.com",
+                "github.com",
+                "release-assets.githubusercontent.com",
+            ],
+        })
+    } else {
+        None
+    };
+
+/// Kumochi's update keys: the main one, then the spare.
+const UPDATE_KEYS: [crate::update::PublicKey; 2] = [
+    update_key(b"cff8ce8a94394eab9c862f06cb7762b27153445a146723300fe1c9f19e2ba3db"),
+    update_key(b"efc3fee94e51acc4eb7e9ba8b8fcad00f5354e64aed87a59086d28f6ca386e5a"),
+];
 
 /// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
 /// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
@@ -194,8 +214,13 @@ macro_rules! identity {
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    /// Its update keys are pending (OSC-785): until they're here, no answer is Kumochi's.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi", &[]);
+    pub const RELEASE: Self = identity!(
+        "Kumochi",
+        "kumochi",
+        "ai.kumochi.shell",
+        "Kumochi",
+        &UPDATE_KEYS
+    );
 
     /// Isolated development namespaces.
     pub const DEV: Self = identity!(
@@ -937,9 +962,24 @@ mod identity_tests;
 mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
-        GenerationName, SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG, account_targets,
-        generation_name, generation_target,
+        GenerationName, ProductIdentity, REHEARSAL_UPDATE_KEYS, SCREEN_LOG, SHELL_LOG, SPEECH_LOG,
+        UPDATE_SOURCE, VOICE_LOG, account_targets, generation_name, generation_target,
     };
+
+    /// A Dev or Gate build with the source would ask Kumochi's real address, tests included.
+    #[test]
+    fn only_kumochi_itself_has_an_update_source() {
+        let kumochi = !cfg!(debug_assertions) && !cfg!(feature = "gate-identity");
+        assert_eq!(UPDATE_SOURCE.is_some(), kumochi);
+    }
+
+    /// One key twice would leave no spare, and a rehearsal key's secret half is published.
+    #[test]
+    fn kumochi_has_two_update_keys_of_its_own() {
+        let keys = ProductIdentity::RELEASE.update_keys;
+        assert!(matches!(keys, [main, spare] if main != spare));
+        assert!(keys.iter().all(|key| !REHEARSAL_UPDATE_KEYS.contains(key)));
+    }
 
     #[test]
     fn a_generation_name_parses_only_generation_targets_exact_shape() {

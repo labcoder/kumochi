@@ -5,6 +5,10 @@ const EDITION: ProductIdentity = ProductIdentity {
     update_keys: &KEYS,
     ..ProductIdentity::GATE
 };
+const UNKEYED: ProductIdentity = ProductIdentity {
+    update_keys: &[],
+    ..ProductIdentity::GATE
+};
 const HASH: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
 fn body(product: &str, serial: u64, version: &str, hash: &str) -> String {
@@ -77,7 +81,7 @@ fn nothing_is_read_until_one_of_the_editions_keys_has_signed() {
         Err(Refusal::Signature)
     );
     assert_eq!(
-        Answer::open(&file(&good), &ProductIdentity::RELEASE, 0, any_key),
+        Answer::open(&file(&good), &UNKEYED, 0, any_key),
         Err(Refusal::Signature),
         "an edition without keys has no answer"
     );

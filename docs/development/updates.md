@@ -1,11 +1,11 @@
 # Updates
 
-Kumochi will learn of a newer version from one signed file, the **update answer**, and install it
-only when the person restarts or at the next start. This page grows with each part. So far it has
-the answer's format, the rule for reading one, the daily check with its switch, the download of
-the version an answer offers, the install on Windows and on the Mac, and the task that makes
-and checks one. No address is compiled in and Kumochi has no update keys, so no copy asks
-anyone, no answer is Kumochi's, and no start looks for a download.
+Kumochi learns of a newer version from one signed file, the **update answer**, and installs it
+only when the person restarts or at the next start. This page has the answer's format, the rule
+for reading one, the daily check with its switch, the download of the version an answer offers,
+the install on Windows and on the Mac, and the task that makes and checks one. Kumochi itself
+has the address and its two keys compiled in. A Dev or Gate build has no address, so it asks
+no one.
 
 The code is `crates/protocol/src/update.rs` (the format and the rule),
 `crates/brain/src/update.rs` (the request and the download, which uses the voice models'
@@ -62,9 +62,10 @@ flowchart TD
 - **Nothing in the body is read before the signature passes.** A body that isn't JSON at all is
   refused as `Signature` when no key signed it.
 - **The keys are the edition's**, in `ProductIdentity::update_keys`: two, so a lost key strands no
-  copy, and either one signs. Kumochi's list is empty until its keys exist. Dev and Gate builds
-  trust two stand-in keys, the public keys of RFC 8032's first two Ed25519 test vectors. Their
-  secret halves are printed in that RFC, so they prove nothing outside a rehearsal.
+  copy, and either one signs. Kumochi's are in `constants.rs`, the main key first. Dev and
+  Gate builds trust two stand-in keys, the public keys of RFC 8032's first two Ed25519 test
+  vectors. Their secret halves are printed in that RFC, so they prove nothing outside a
+  rehearsal.
 - **A system is listed once.** A body that lists one twice is `Malformed`, so no two readers can
   differ on which file it names.
 - **A lower serial is a replay.** That is what keeps an old file from bringing back a model that
@@ -84,7 +85,12 @@ flowchart TD
 The brain asks, never the shell. `constants::UPDATE_SOURCE` says who updates a copy, fixed when
 it is built: the copy itself, from that source, or with `None` not Kumochi. A copy with `None`
 holds no check, no switch and no address: the brain asks nothing, tells the shell nothing, and
-refuses `SetAutoUpdate` and `CheckForUpdates`. Until the address is settled that is every copy.
+refuses `SetAutoUpdate` and `CheckForUpdates`. Only Kumochi itself has a source: every Dev and
+Gate build has `None`, so no build made for development or a test asks the address. An
+optimized build without the Gate feature is Kumochi, whoever made it: it checks for updates
+like any copy, and the switch turns that off. The address is
+`https://updates.kumochi.ai/update.answer`, which forwards once to the file `update.answer`
+on the repository's `updates` branch.
 
 ```mermaid
 flowchart TD
@@ -119,7 +125,12 @@ flowchart TD
   computer's internet address and the time, as any website does; `docs/user/privacy.md` says so.
 - **Where a request may go.** The answer's address and every redirect, at most five, must be
   HTTPS without credentials, on a host in the source's list and on the port the answer's address
-  uses. Anything else ends the check before a byte is sent there.
+  uses. Anything else ends the check before a byte is sent there. The list is
+  `updates.kumochi.ai`, `raw.githubusercontent.com`, `github.com` and
+  `release-assets.githubusercontent.com`: the address, where it forwards to, where an answer
+  names its files, and where GitHub sends a release file from. It is compiled into every copy,
+  so if GitHub sends release files from another host one day, installed copies refuse that
+  redirect, and a release then puts its files where they still go.
 - **Bounds.** The reply is read only up to 64 KiB, and the whole check, connecting included, ends
   after `[tuning.update] answer_s`. A closed port, a refusal, a reply cut short, a file no key
   signed and an answer older than the profile accepted each end the check with their own cause.
@@ -489,8 +500,7 @@ A workflow does the same in two steps, with the variable set only in the second,
 
 `public` prints the public half of that key, as `constants.rs` lists an update key. Either of
 Kumochi's keys signs, and the task doesn't know which is in use. An answer signed with any
-other key is refused before it is written, since no copy would take it; until Kumochi's keys
-are compiled in, that is every key.
+other key is refused before it is written, since no copy would take it.
 
 **What the task doesn't check** is the release workflow's. It makes no network call and
 doesn't look into a file. The workflow reads the published answer from the `updates` branch
