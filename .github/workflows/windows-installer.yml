@@ -118,7 +118,11 @@ jobs:
           # Windows' two entries for a copy. Their app ID is the one the shell gives its windows.
           $apps = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
           $start = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
-          $appId = (Select-String crates\protocol\src\constants.rs -Pattern 'RELEASE: Self = identity!\("Kumochi", "kumochi", "([^"]+)"').Matches[0].Groups[1].Value
+          $identities = Get-Content -Raw crates\protocol\src\constants.rs
+          if ($identities -cnotmatch '\bconst\s+RELEASE\s*:\s*Self\s*=\s*identity!\s*\(\s*"Kumochi"\s*,\s*"kumochi"\s*,\s*"([^"\r\n]+)"\s*,') {
+            throw 'Could not find the release app ID in crates/protocol/src/constants.rs.'
+          }
+          $appId = $Matches[1]
           $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           function Assert-Entries($when, $folder = $installed) {
             $entry = Get-ItemProperty "$apps\Kumochi"
