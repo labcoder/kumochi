@@ -791,13 +791,7 @@ fn only_the_held_runs_stored_turn_sends_its_receipt() {
     assert_eq!(receipts(&effects), [KEY]);
 
     let mut core = fresh();
-    let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "typed words".into(),
-        })
-        .unwrap();
+    let effects = core.handle(typed_turn(1, Some(T), "typed words")).unwrap();
     assert_eq!(receipts(&effects), []);
     let effects = core.handle(Input::TurnStored { run: R }).unwrap();
     assert_eq!(receipts(&effects), [], "a typed turn has no hold");
@@ -2358,12 +2352,7 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
 fn a_picture_sent_before_a_waiting_model_change_keeps_its_model() {
     let mut core = ready_for("captured");
     core.set_local_arrival(Some(super::availability::local_server()));
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "before".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, Some(T), "before")).unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
         request: 1,

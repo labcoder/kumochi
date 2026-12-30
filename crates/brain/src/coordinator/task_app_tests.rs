@@ -1,22 +1,14 @@
 //! The app a typed turn's new task is linked to: only that turn's store write carries it.
 
-use kumochi_protocol::message::{AppName, ThreadId};
+use kumochi_protocol::message::AppName;
 
-use super::{T, admit, fresh};
+use super::{T, admit, fresh, typed_turn};
 use crate::coordinator::{Coordinator, Effect, Input, StoreOp};
 
 const APP: &str = "zqxapp Notes";
 
 fn app(name: &str) -> AppName {
     AppName::new(name).expect("a name")
-}
-
-fn typed(turn: u32, thread: Option<ThreadId>, text: &str) -> Input {
-    Input::Turn {
-        turn,
-        thread,
-        text: text.into(),
-    }
 }
 
 fn local(turn: u32) -> Input {
@@ -58,13 +50,13 @@ fn begun_next(core: &mut Coordinator) -> Vec<Option<AppName>> {
         })
         .expect("current");
     }
-    begun(core, None, typed(2, None, "next"))
+    begun(core, None, typed_turn(2, None, "next"))
 }
 
 /// Mutation: write no name, or let a turn with no name keep the last one.
 #[test]
 fn a_new_task_takes_the_app_that_came_with_its_turn_and_no_later_one_does() {
-    for first in [typed(1, None, "hi"), local(1)] {
+    for first in [typed_turn(1, None, "hi"), local(1)] {
         let mut core = fresh();
         assert_eq!(begun(&mut core, Some(1), first), vec![Some(app(APP))]);
         assert_eq!(begun_next(&mut core), vec![None]);
@@ -82,10 +74,10 @@ fn an_app_whose_turn_starts_no_task_leaves_nothing_behind() {
         element: kumochi_scene::Handle::new(1, 0).expect("a handle"),
     };
     for (row, named, first, stored) in [
-        ("an open task", 1, typed(1, Some(T), "hi"), vec![None]),
-        ("a blank turn", 1, typed(1, None, " \n"), vec![]),
-        ("the next number", 2, typed(1, None, "hi"), vec![None]),
-        ("an older number", 0, typed(1, None, "hi"), vec![None]),
+        ("an open task", 1, typed_turn(1, Some(T), "hi"), vec![None]),
+        ("a blank turn", 1, typed_turn(1, None, " \n"), vec![]),
+        ("the next number", 2, typed_turn(1, None, "hi"), vec![None]),
+        ("an older number", 0, typed_turn(1, None, "hi"), vec![None]),
         ("an ask about a drawing", 1, ask, vec![]),
     ] {
         let mut core = fresh();
@@ -108,7 +100,7 @@ fn an_app_never_outlives_its_pair() {
         let mut core = fresh();
         core.name_app(Some((1, app(APP))));
         end(&mut core);
-        let effects = core.handle(typed(1, None, "hi")).expect("never stale");
+        let effects = core.handle(typed_turn(1, None, "hi")).expect("never stale");
         assert_eq!(apps(effects), vec![None]);
     }
 }
@@ -119,7 +111,7 @@ fn an_apps_name_is_never_in_debug() {
     core.name_app(Some((1, app(APP))));
     let shown = format!(
         "{:?}",
-        core.handle(typed(1, None, "hi")).expect("never stale")
+        core.handle(typed_turn(1, None, "hi")).expect("never stale")
     );
     crate::test_support::assert_no_preview(&shown, APP);
     assert!(shown.contains("AppName(len=12)"), "{shown}");

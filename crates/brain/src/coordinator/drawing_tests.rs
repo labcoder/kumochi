@@ -8,7 +8,7 @@ use kumochi_protocol::{
 use serde_json::json;
 
 use super::super::Notify;
-use super::{Coordinator, Effect, Input, R, StoreOp, T, started};
+use super::{Coordinator, Effect, Input, R, StoreOp, T, started, typed_turn};
 use crate::coordinator::Synthesized;
 use crate::{
     drawing::{self, Write},
@@ -771,12 +771,7 @@ fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
             language: Some(kumochi_protocol::message::SpokenLanguage::English),
         })
         .unwrap();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .unwrap();
+        core.handle(typed_turn(1, None, "hi")).unwrap();
         super::admit(&mut core, R);
         let mut line = "猫".repeat(341);
         line.push_str(suffix);
@@ -2166,12 +2161,8 @@ fn deleting_a_preparing_thread_preserves_another_threads_ending() {
         cuts: cuts.clone(),
     })
     .expect("stop preparing run");
-    core.handle(Input::Turn {
-        turn: 2,
-        thread: None,
-        text: "unrelated".into(),
-    })
-    .expect("other thread");
+    core.handle(typed_turn(2, None, "unrelated"))
+        .expect("other thread");
     let other = kumochi_protocol::message::RunId(R.0 + 1);
     let mut effects = core
         .handle(Input::StopScenes { run: other, cuts })
@@ -2676,12 +2667,8 @@ fn clearing_cut_debt_finishes_a_provider_completed_run_without_another_drawing_a
     core.handle(Input::RunStored { run: R })
         .expect("first outcome ack");
     let next = kumochi_protocol::message::RunId(11);
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "continue".into(),
-    })
-    .expect("next turn");
+    core.handle(typed_turn(1, Some(T), "continue"))
+        .expect("next turn");
     store
         .begin_turn(T, None, next, "continue")
         .expect("next turn stored");
@@ -3276,11 +3263,7 @@ fn a_lost_replacement_is_told_only_when_the_user_did_not_end_its_run() {
                 })
                 .expect("stop"),
             "replaced" => core
-                .handle(Input::Turn {
-                    turn: 2,
-                    thread: Some(T),
-                    text: "next".into(),
-                })
+                .handle(typed_turn(2, Some(T), "next"))
                 .expect("a turn is never stale"),
             "failed" => finish(
                 &mut core,

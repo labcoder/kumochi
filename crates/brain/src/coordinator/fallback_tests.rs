@@ -9,7 +9,7 @@ use kumochi_protocol::message::{
 
 use super::super::fallback::{Proof, why};
 use super::routes::jpeg;
-use super::{Coordinator, Effect, Input, R, SendKey, StoreOp, engine_key};
+use super::{Coordinator, Effect, Input, R, SendKey, StoreOp, engine_key, typed_turn};
 use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
 use crate::connections::local::{Failure as Local, endpoint::LoopbackEndpoint, named};
 use crate::connections::model::error::RejectionOrigin;
@@ -197,12 +197,8 @@ fn core() -> Coordinator {
 
 /// Run 10 typed in `thread`, stored, with its first build out.
 fn typed(core: &mut Coordinator, thread: Option<ThreadId>) {
-    core.handle(Input::Turn {
-        turn: 1,
-        thread,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, thread, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
 }
 
@@ -560,12 +556,8 @@ fn a_repeat_behind_a_task_moves_only_to_a_server_that_was_ready_as_it_came() {
         core.handle(ready(KEY, 5, info("sonnet", "Sonnet")))
             .expect("never stale");
         serve(&mut core, "m");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(ThreadId(2)),
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, Some(ThreadId(2)), "hi"))
+            .expect("a turn is never stale");
         core.handle(Input::TurnStored { run: other })
             .expect("current");
         if !was_ready {

@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{AssistantName, ControlToShell, DataToShell, Deleted, ThreadId};
 
-use super::{R, T, build_context, built, ends_failed, fresh, kept, request};
+use super::{R, T, build_context, built, ends_failed, fresh, kept, request, typed_turn};
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{
     BuildContext, BuildKey, ContextBuilt, Coordinator, Effect, Input, SendKey, Stale, StoreOp,
@@ -172,12 +172,8 @@ fn noted() -> Effect {
 /// Run 10 in Kumo's thread, its turn stored and its first build out.
 fn kumo_building() -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(MAIN),
-        text: "what happened?".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(MAIN), "what happened?"))
+        .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
         vec![kept(R), kumo_build(1, None)]
@@ -229,12 +225,8 @@ fn a_delete_answered_before_the_old_result_arrives_still_voids_it() {
 #[test]
 fn a_delete_pending_when_the_build_began_voids_it_even_once_answered() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(MAIN),
-        text: "first".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(MAIN), "first"))
+        .expect("a turn is never stale");
     core.handle(delete(B)).expect("accepted");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
@@ -325,12 +317,8 @@ fn a_build_too_large_fails_the_run_on_its_budget_and_a_failed_one_on_the_store()
         (Unbuilt::Failed, Failure::Store),
     ] {
         let mut core = fresh();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "hi"))
+            .expect("a turn is never stale");
         assert_eq!(
             core.handle(Input::TurnStored { run: R }).expect("current"),
             vec![kept(R), build_context(R, T, 1)]
@@ -347,12 +335,8 @@ fn a_build_too_large_fails_the_run_on_its_budget_and_a_failed_one_on_the_store()
 #[test]
 fn a_stopped_run_takes_no_build_result() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(Input::Stop {
         run: R,
@@ -366,10 +350,6 @@ fn a_stopped_run_takes_no_build_result() {
 /// which its request now carries, but no key results, which it never sends; the same build bound
 /// to `ChatGPT` gathers all three.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario: a drawn scene, pictures, a key result and the build"
-)]
 fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
     use std::sync::Arc;
 
@@ -427,12 +407,8 @@ fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
             ToolOutput::Text("seen".to_owned()),
         )];
         let run = RunId(R.0 + 1);
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "more".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, Some(T), "more"))
+            .expect("a turn is never stale");
         super::admit(&mut core, run);
         let current = core.current.live_mut().expect("running");
         current.snapshot = Some(RunSnapshot {

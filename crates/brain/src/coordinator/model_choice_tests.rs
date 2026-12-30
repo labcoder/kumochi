@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     ModelChoice, ModelSlug, SavedChoice, ThreadId, ThreadOp, WorkingTask,
 };
 
-use super::{R, T, ack, draw_step, fresh, started};
+use super::{R, T, ack, draw_step, fresh, started, typed_turn};
 use crate::coordinator::{Coordinator, Effect, Input, ModelRead, StoreOp};
 use crate::recall::control::READ_TIME;
 
@@ -130,11 +130,7 @@ fn a_committed_choice_or_default_tells_the_shell_its_chat_changed() {
 fn a_task_set_by_a_turn_that_waited_tells_the_shell_to_read_again() {
     let mut core = started();
     draw_step(&mut core, R, "one").expect("current");
-    let turn = core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "b".into(),
-    });
+    let turn = core.handle(typed_turn(1, Some(T), "b"));
     let begins = |effects: &[Effect]| {
         let begin = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::BeginTurn { .. }));
         effects.iter().filter(begin).count()
@@ -290,12 +286,7 @@ fn a_read_of_a_new_chat_waits_for_the_write_that_creates_its_row() {
 fn a_read_of_a_stored_chat_goes_at_once() {
     let mut core = started();
     draw_step(&mut core, R, "one").expect("current");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "b".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, Some(T), "b")).expect("turn");
     assert_eq!(sent(&core.handle(read(1, T)).expect("sent")).len(), 1);
 }
 

@@ -8,7 +8,7 @@ use kumochi_protocol::message::{ControlToShell, Deleted, ThreadId};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::{R, T, built, ends_failed, fresh};
+use super::{R, T, built, ends_failed, fresh, typed_turn};
 use crate::coordinator::{BuildKey, Coordinator, Effect, Input, LeaseId, SendKey, StoreOp};
 use crate::engines::claude_code::lane::Failure as LaneFailure;
 use crate::engines::claude_code::lane::tests::{self as lane_tests, Base};
@@ -35,12 +35,8 @@ struct Granted {
 impl Granted {
     async fn new(sources: &[ThreadId]) -> Self {
         let mut core = fresh();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "hi"))
+            .expect("a turn is never stale");
         core.handle(Input::TurnStored { run: R }).expect("current");
         core.handle(built(R, 1, sources)).expect("current");
         let key = SendKey::Build(BuildKey {

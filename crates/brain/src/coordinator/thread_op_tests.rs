@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     Phase, RunId, SavedChoice, ThreadId, ThreadOp, ThreadTitle,
 };
 
-use super::{R, T, fresh, state};
+use super::{R, T, fresh, state, typed_turn};
 use crate::coordinator::{Effect, Input, StoreOp};
 use crate::store::{Interruption, RunEnd, TitleSource};
 
@@ -146,12 +146,7 @@ fn model_results_echo_the_exact_write_and_refusals_have_an_answer() {
 #[test]
 fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(MAIN),
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, Some(MAIN), "hi")).expect("turn");
     core.handle(Input::TurnStored { run: R }).expect("stored");
     let delete = Input::Delete {
         thread: MAIN,
@@ -170,11 +165,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
     assert!(!core.deletes_pending());
     // No fence: the turn the shell sent before the delete still reaches the thread.
     let next = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: Some(MAIN),
-            text: "again".into(),
-        })
+        .handle(typed_turn(1, Some(MAIN), "again"))
         .expect("turn");
     assert_eq!(
         next,

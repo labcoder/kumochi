@@ -6,7 +6,7 @@ use kumochi_protocol::message::{Deleted, EffortSet, Phase, ThreadId};
 
 use super::{
     R, T, ack, committed, draw_call, end_run, ends_failed, engine, fresh, request, run_end,
-    started, state, text,
+    started, state, text, typed_turn,
 };
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
 use crate::coordinator::{
@@ -115,12 +115,8 @@ fn attempt(round: u32, attempt: u64) -> BuildKey {
 /// Run 10 in task 4, its first build rendered from `sources` and admitted.
 pub(super) fn probing(sources: &[ThreadId]) -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(offering(attempt(1, 1), sources))
         .expect("admitted");
@@ -383,12 +379,7 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
     };
     let mut core = fresh();
     core.handle(catalog(Effort::Low)).unwrap();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "words".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, None, "words")).unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let first = crate::coordinator::tests::engine_key(&core, R);
     let built = |key, snapshot, choice| {
@@ -598,11 +589,7 @@ fn a_tuned_wall_clock_arms_each_run_deadline() {
     let mut core = super::fresh();
     core.tuning.wall_clock = std::time::Duration::from_secs(30);
     let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
+        .handle(typed_turn(1, None, "hi"))
         .expect("a turn is never stale");
     assert_eq!(
         effects.last(),
@@ -1256,12 +1243,8 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
             }),
         ))
         .expect("never stale");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "words".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "words"))
+            .expect("a turn is never stale");
         core.handle(Input::TurnStored { run: R }).expect("current");
         let built = |key, snapshot, sources: Vec<ThreadId>| {
             Input::ContextBuilt(ContextBuilt {
@@ -1338,12 +1321,8 @@ fn admitted_key_round_with_effort(
         }),
     ))
     .expect("never stale");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "words".into(),
-    })
-    .expect("never stale");
+    core.handle(typed_turn(1, None, "words"))
+        .expect("never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     let first = Input::ContextBuilt(ContextBuilt {
         key: attempt(1, 1),

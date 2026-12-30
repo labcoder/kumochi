@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     RunOrigin, ThreadId, UserError, WorkingTask,
 };
 
-use super::{R, T, WALL_CLOCK, state};
+use super::{R, T, WALL_CLOCK, state, typed_turn};
 use crate::coordinator::{ClearMainKey, Coordinator, Effect, Input, StoreOp};
 use crate::store::{Interruption, RunEnd};
 
@@ -461,12 +461,8 @@ fn a_delete_of_the_repeats_thread_answers_its_stored_begin_and_never_builds_it()
 fn admitting_a_repeat_leaves_the_live_run_current_and_a_refused_turn_changes_nothing() {
     let main = ThreadId(1);
     let mut core = Coordinator::ready_for_tests(main, T, R, Vec::new());
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(main),
-        text: "kumo".into(),
-    })
-    .expect("a turn starts");
+    core.handle(typed_turn(1, Some(main), "kumo"))
+        .expect("a turn starts");
     let other = core.current_run().expect("a live run");
     let before = core.owner_generation();
     core.handle(Input::Repeat {
@@ -484,11 +480,7 @@ fn admitting_a_repeat_leaves_the_live_run_current_and_a_refused_turn_changes_not
     let admitted = core.owner_generation();
     // Only the repeat gate refuses this typed turn: Kumo's run needs no replacement consent.
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 3,
-            thread: Some(T),
-            text: "typed".into(),
-        }),
+        core.handle(typed_turn(3, Some(T), "typed")),
         Ok(vec![Effect::Control(ControlToShell::TurnRefused {
             turn: 3,
             thread: Some(T),
