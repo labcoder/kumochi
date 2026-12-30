@@ -21,8 +21,8 @@ fn worker_starts_are_deferred_during_sign_out_and_resume_on_cancel() {
         starts += 1;
         Ok(starts)
     };
-    assert!(start_worker(true, &mut spawn).is_err());
-    assert_eq!(start_worker(false, spawn).unwrap(), 1);
+    assert!(start_worker(|| true, &mut spawn).is_err());
+    assert_eq!(start_worker(|| false, spawn).unwrap(), 1);
 }
 
 /// A kind with small requests and string replies, never started.
