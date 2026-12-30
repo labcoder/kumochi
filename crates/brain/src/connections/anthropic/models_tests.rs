@@ -59,6 +59,47 @@ fn body(data: Vec<Value>) -> String {
         .to_string()
 }
 
+#[test]
+fn reviewed_models_require_a_deliberate_release_decision_for_every_builtin() {
+    const WITHDRAWN: &[&str] = &[];
+    let release = include_str!("../../../../../.github/release-models.txt");
+    let ids: Vec<_> = release.split_whitespace().collect();
+    assert_ne!(ids, Vec::<&str>::new());
+    for id in super::BUILT_INS {
+        assert_ne!(ids.contains(id), WITHDRAWN.contains(id), "{id}");
+    }
+}
+
+#[test]
+fn reviewed_models_need_active_adaptive_thinking_and_room_for_the_output() {
+    let mut next = model("claude-next", "Model");
+    next["lifecycle"] = json!("active");
+    next["max_input_tokens"] = json!(200_000);
+    next["max_tokens"] = json!(8192);
+    next["capabilities"] =
+        json!({"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}}});
+    for (field, value) in [
+        ("/lifecycle", json!("deprecated")),
+        ("/lifecycle", Value::Null),
+        ("/max_tokens", json!(8191)),
+        ("/max_tokens", json!("8192")),
+        ("/capabilities/thinking/supported", json!(false)),
+        (
+            "/capabilities/thinking/types/adaptive/supported",
+            json!("true"),
+        ),
+        ("/capabilities/thinking/types/adaptive", Value::Null),
+    ] {
+        let mut other = next.clone();
+        other["id"] = json!("claude-other");
+        *other.pointer_mut(field).unwrap() = value;
+        let data = body(vec![next.clone(), other]);
+        let rows = super::catalog(200, data.as_bytes()).unwrap();
+        assert_eq!(rows.len(), 1, "{field}");
+        assert_eq!(rows[0].info.slug.as_str(), "claude-next");
+    }
+}
+
 #[tokio::test]
 async fn complete_catalog_preserves_names_and_order_of_known_models() {
     let catalog = check(

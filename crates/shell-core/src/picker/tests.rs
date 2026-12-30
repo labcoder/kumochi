@@ -105,6 +105,16 @@ fn the_chip_shows_the_level_that_would_be_sent_without_changing_the_choice() {
 }
 
 #[test]
+fn withdrawal_of_the_last_key_model_is_not_a_catalog_still_loading() {
+    let mut settings = Settings::default();
+    let key = ConnectionKind::AnthropicKey;
+    let saved = choice("claude-next", High, key);
+    assert_eq!(chip(&settings, Some(&saved)), Chip::Unknown);
+    settings.set_models(key, vec![]);
+    assert_eq!(chip(&settings, Some(&saved)), Chip::PickAnother);
+}
+
+#[test]
 fn the_chip_names_an_offered_choice_and_asks_for_another_once_none_offers_it() {
     let mut settings = Settings::default();
     let luna = choice("gpt-a", High, ChatGpt);

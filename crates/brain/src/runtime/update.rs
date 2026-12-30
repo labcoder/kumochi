@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::connections::Connections;
 use super::settings::{BRAIN, Change, Queued};
 use super::{Brain, Full, Link};
 use crate::config::tuning::UpdateTuning;
@@ -116,7 +117,11 @@ impl Updates {
         mut state: UpdateState,
         clock: Arc<dyn Clock>,
         folder: PathBuf,
+        connections: &mut Connections,
     ) -> Self {
+        if source.is_some() {
+            connections.review(crate::update::reviews(&folder, &mut state));
+        }
         state.newer = state
             .newer
             .filter(|newer| newer.cmp_precedence(&running()).is_gt());
@@ -339,13 +344,19 @@ impl Brain {
                 // A check runs only while the switch is on, so the file may be fetched. With
                 // nothing newer, what the installed version's download left goes.
                 match offered {
-                    Some(file) => update.fetch(file, signed),
+                    Some(file) => update.fetch(file, signed.clone()),
                     None => drop(crate::update::clear_others(&update.folder, "")),
                 }
                 self.settings_ops.push_back(Queued {
-                    change: Change::Update(state),
+                    change: Change::Update(state, kumochi_protocol::Secret::new(signed)),
                     epoch: BRAIN,
                 });
+                if self.account.connections.review(answer.claude_models) {
+                    self.key_route_changed(link.as_deref_mut())?;
+                    if let Some(link) = link.as_deref_mut() {
+                        self.key_models(link)?;
+                    }
+                }
             }
             // A daily check that fails says nothing and waits for the next one.
             Err(error) => {

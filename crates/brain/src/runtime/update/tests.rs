@@ -15,7 +15,7 @@ use kumochi_protocol::update::{File, Version};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, timeout};
 
-use super::{Asked, Brain, Download, Event, NAP, Updates};
+use super::{Asked, Brain, Connections, Download, Event, NAP, Updates};
 use crate::config::UpdateState;
 use crate::config::tuning::UpdateTuning;
 use crate::connections::clock::{Clock, FixedClock};
@@ -58,6 +58,7 @@ fn updating(scratch: &Scratch, source: Source, first_check: Duration) -> Brain {
         state,
         Arc::new(FixedClock(NOW)),
         folder,
+        &mut brain.account.connections,
     );
     brain
 }
@@ -82,6 +83,7 @@ fn restart(brain: &mut Brain, now: u64) {
         state,
         Arc::new(FixedClock(now)),
         folder,
+        &mut brain.account.connections,
     );
 }
 
@@ -404,8 +406,53 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
     assert_eq!(brain.config.update_state(), kept(7, None));
     let reached = kept(7, Some(env!("CARGO_PKG_VERSION")));
     let clock = Arc::new(FixedClock(NOW));
-    let installed = Updates::new(None, brain.update.tuning, reached, clock, PathBuf::new());
+    let installed = Updates::new(
+        None,
+        brain.update.tuning,
+        reached,
+        clock,
+        PathBuf::new(),
+        &mut Connections::default(),
+    );
     assert_eq!(installed.state.newer, None, "this copy is that version now");
+    brain.close().await;
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
+async fn reviewed_models_survive_restart_with_checks_off_before_the_key_arrives() {
+    use crate::runtime::connections::verified_accounts;
+    use crate::update::tests::reviews;
+
+    let server = Server::start(vec![served(&reviews(7, &["claude-next"]))]);
+    let scratch = Scratch::trusted("update-before-key");
+    let mut brain = updating(&scratch, source(&server), DAY);
+    brain.check_for_updates(Asked::Pressed, None).unwrap();
+    let event = timeout(BOUND, brain.update.next(&brain.config))
+        .await
+        .unwrap();
+    brain.update_event(event, None).unwrap();
+    brain
+        .queue_settings(SettingsOp::SetAutoUpdate(false), None)
+        .unwrap();
+    brain.drain_settings().await;
+    brain.close().await;
+    let (account, _, _) = verified_accounts(&scratch).await;
+    let mut brain = test_support::brain_with(&scratch, "", account);
+    assert!(!brain.config.auto_update());
+    assert_eq!(brain.config.update_state().serial, 7);
+    brain.update.source = Some(source(&server));
+    restart(&mut brain, NOW);
+    let key = &mut brain.account.connections;
+    key.connected();
+    assert!(
+        key.models_unsent().unwrap().is_empty(),
+        "the signed list excludes the key's Haiku"
+    );
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
     brain.close().await;
 }
 
@@ -1197,7 +1244,14 @@ async fn a_day_that_passed_asleep_is_due_within_a_nap() {
     };
     let clock = Arc::new(Wall(AtomicU64::new(NOW)));
     let wall = Arc::clone(&clock);
-    let mut updates = Updates::new(Some(source), tuning, kept(1, None), clock, PathBuf::new());
+    let mut updates = Updates::new(
+        Some(source),
+        tuning,
+        kept(1, None),
+        clock,
+        PathBuf::new(),
+        &mut Connections::default(),
+    );
 
     let awake = timeout(NAP * 3, updates.next(&config)).await;
     assert!(awake.is_err(), "due before the day is over");

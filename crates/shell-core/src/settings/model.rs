@@ -12,7 +12,7 @@ impl Settings {
     pub fn set_models(&mut self, connection: ConnectionKind, models: Vec<ModelInfo>) {
         self.models.retain(|(kind, _)| *kind != connection);
         self.image_models.retain(|(kind, _)| *kind != connection);
-        if !models.is_empty() {
+        if !models.is_empty() || connection == ConnectionKind::AnthropicKey {
             self.models.push((connection, models));
             self.models.sort_unstable_by_key(|(kind, _)| match kind {
                 ConnectionKind::ChatGpt => 0,
@@ -21,6 +21,10 @@ impl Settings {
                 ConnectionKind::LocalChat => 3,
             });
         }
+    }
+
+    pub(crate) fn has_catalog(&self, connection: ConnectionKind) -> bool {
+        self.models.iter().any(|(kind, _)| *kind == connection)
     }
 
     /// Keeps which of `connection`'s models take an image, as the catalog just set said; `None`

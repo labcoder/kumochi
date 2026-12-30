@@ -149,10 +149,22 @@ current key's latest Check verified it. An inconclusive Check, a failed load, a 
 replaced key clears it, and only the next verifying Check of the current generation restores it,
 so meanwhile the key keeps text and omits pictures with the truthful `ModelCantSee` line.
 
-Only the documented models, `known` in `connections/anthropic/models.rs`, are offered, in the
-provider's order; any other stays hidden until a release adds it. To add one, read its Anthropic
-model page, check its request rules against anthropic-messages.md ("Models that refuse a changed
-history"), then add its exact id there and its row to that table.
+The key connection intersects its last verified catalog with the
+[signed reviews](updates.md#reviewed-claude-models). Built-ins come first, then additions, each
+in provider order with the key's display names. The brain keeps compatible candidates, not just
+the intersection, in memory. A new answer can therefore change the picker, picture support and
+send permission without another Check. A replacement takes only its own candidates and uses
+the list current at commit. A withdrawal keeps the saved choice and a reply already streaming,
+but blocks the next build or send grant, including tool continuations and jobs.
+
+An addition must also report `lifecycle: active`, `max_tokens` at least `request::MAX_TOKENS`
+(8,192), and literal support for both `capabilities.thinking` and its `types.adaptive`.
+Missing or ambiguous evidence excludes that row. Before signing an ID, check its documented
+input limits and [Messages rules](anthropic-messages.md#models-that-refuse-a-changed-history)
+against the encoder and offline fixtures: text, omitted thinking, signed prefixes, caching,
+streamed tools, pictures and effort. A 512 KiB JSON limit isn't a token count. The Models API
+can't certify these rules. The signed field must stay compatible with **every** copy that reads
+it; a different request format needs code and a different field, not a version or name guess.
 
 For each listed model, the picker receives only the
 levels whose `capabilities.effort.<level>.supported` is literally `true` under an effort object

@@ -158,7 +158,7 @@ flowchart TD
   for with how many times it was. The serial is what `Answer::open` is given next time, so a replay stays refused
   across restarts. The version keeps a copy that restarts from calling itself up to date; it
   is forgotten once the copy has reached it. A `checked` in the future, left by a clock that
-  was wrong, counts as no last answer and isn't shown. The answer itself isn't kept. Only an
+  was wrong, counts as no last answer and isn't shown. Only an
   answer moves `checked`: a check that got none taught nothing, so a copy that is restarted
   asks again five minutes after that start.
 - **What the shell is told.** `ControlToShell::Update(UpdateView)`, on connect and on every
@@ -170,7 +170,25 @@ flowchart TD
   the switch off it shows a link to that page and no check button. Only a check the person
   pressed says that it failed; the daily one tries again the next day. A check pressed while
   the daily one is asking joins it: there is one request, and its failure is said.
-- The reviewed Claude model list in the answer isn't used yet.
+
+### Reviewed Claude models
+
+`claude_models` is the complete list of exact IDs reviewed for this Messages request format.
+Omitting an ID withdraws it, including a built-in. **An empty list means no opinion**: use the
+seven built-ins, just as before any answer. The brain applies the list to the
+[current key catalog](accounts.md#anthropic-api-key) even if no download is offered. The switch
+stops new checks, not the use of a list already accepted.
+
+Before saving the serial, the same settings worker writes the signed answer whole in `updates/`.
+It alternates `reviews` and `reviews-2` so that replacing a file never unlinks the newest good
+copy. These are neither an install offer nor a download folder. Download cleanup leaves them
+alone, as does uninstall when keeping the profile. Delete everything removes them. A failed
+cache write is logged and doesn't prevent saving the replay floor.
+
+At startup the brain verifies both files again and takes the highest serial at least as high as
+the saved one. That serial also protects the next check and install if saving settings was
+interrupted. Without such a file, only built-ins qualify. Older copies that don't read the list
+ignore both files; if they advance the serial, a later copy won't use an older list.
 
 ## The download
 
@@ -480,7 +498,9 @@ refusal writes nothing.
 - `<serial>` is one above the serial of `--after <published-answer>`, the answer copies fetch
   now, which a key of Kumochi must have signed. With `--first` it is 1. A serial that went
   out can't be taken back, so the task never accepts another one.
-- `--models <file>` is always given. The file may be empty.
+- `--models <file>` is always given. Empty means built-ins only. The release uses
+  `.github/release-models.txt`. The brain's catalog test requires each built-in there unless
+  explicitly named in `WITHDRAWN` in `connections/anthropic/models_tests.rs`.
 - `<system>` is `windows-x86_64` or `macos-aarch64`, and the answer names a file for both or
   for neither, so a system that was forgotten isn't signed without a word.
 

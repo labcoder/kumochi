@@ -181,6 +181,8 @@ the catalog carries no per-model default); a level click, a double-click or Ente
 closes; Esc closes, keeping what was picked. `chip` uses the [same rule as admission](runs.md#availability)
 to show the effective level, Provider default for an omitted key effort, or no level on a local
 model. It says Pick another when the catalog can't supply the model or a required level.
+An empty Anthropic key catalog counts as received, so withdrawing the last row still shows
+Pick another rather than an unknown choice.
 
 Enter or blur validates with the protocol's name types and queues the change. An unchanged
 normalized name sends no operation, including inline renames. While saving, that field is readonly and says Saving…;

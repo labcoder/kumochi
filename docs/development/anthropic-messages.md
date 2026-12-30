@@ -328,8 +328,8 @@ Facts read 2026-12-22 from Anthropic's pages for [Fable 5.2](https://platform.cl
 | `claude-sonnet-5-6` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | medium | yes |
 
 The table is for readers. The picker's levels and the picture answer come from the key's own
-catalog, and no code holds the token limits: the 512 KiB body and the 8,192-token output cap are
-far under them.
+catalog. [Newly reviewed models](accounts.md#anthropic-api-key) must also report room for
+the 8,192-token output cap. The 512 KiB body bound doesn't change with the model.
 
 Fable 5.2, Opus 5.6 and the older Fable 5.1 also run only where the key's organization or workspace
 keeps data for 30 days, unless Anthropic exempts it
