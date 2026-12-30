@@ -768,7 +768,8 @@ fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
     };
     assert_eq!(still[38], 0);
     let phase = f32::from_bits(next[38]);
-    assert!(phase > 0.0 && phase < 0.01, "a small first step: {phase}");
+    let elapsed = (FRAME * 2).as_secs_f32();
+    assert!((phase - elapsed * std::f32::consts::TAU / 17.5).abs() < 1e-6);
 }
 
 #[test]
