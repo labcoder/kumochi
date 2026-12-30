@@ -11,6 +11,7 @@ const SPANISH: &str = include_str!("../../../locales/es/shell.ftl");
 mod catalog;
 pub use catalog::Catalog;
 mod claude;
+pub use claude::claude_code_state;
 #[cfg(test)]
 mod comparison;
 mod issues;

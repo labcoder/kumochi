@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, MAX_VISIBLE_SCENES,
+    DeliveryProof, DraftId, ErrorKey, EventId, HeldScreen, HistoryFailureCause, MAX_VISIBLE_SCENES,
     PageEvent, PageEventKind, RepeatHow, RunId, SceneId, ThreadId, Tool,
 };
 
@@ -75,6 +75,8 @@ pub struct Mine {
     /// in a way its delivery allows repeating.
     pub repeat: Option<RepeatHow>,
     pub asking: Asking,
+    /// Why Claude Code refused it, when history saved no cause that says so.
+    pub reason: Option<Reason>,
     /// Its words were for a model on this computer, and never reached the cloud model they were
     /// sent on to.
     pub for_local: bool,
@@ -91,10 +93,19 @@ pub enum Delivery {
     Failed(Option<DeliveryProof>),
 }
 
-/// Facts supplied by the repeat owner, independent of what the event says.
+/// Why Claude Code refused a message, as its live run said. History never saves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub key: ErrorKey,
+    /// Settings › Connections is where it's mended.
+    pub connections: bool,
+}
+
+/// Facts supplied by the run owner, independent of what the event says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MineFacts {
     pub asking: Asking,
+    pub reason: Option<Reason>,
 }
 
 /// The activity row: counted facts, never text.
@@ -258,7 +269,7 @@ impl ChatRows {
         threads: &Threads,
         preview: RunPreview<'_>,
         day_at: impl Fn(i64) -> Day,
-        facts: impl Fn(EventId) -> MineFacts,
+        facts: impl Fn(&PageEvent) -> MineFacts,
     ) -> Option<AnswerHandoff> {
         let same_history = self.revision == Some(threads.history_revision());
         let rows = project(threads, preview, day_at, facts);
@@ -490,7 +501,7 @@ fn project(
     threads: &Threads,
     run: RunPreview<'_>,
     day_at: impl Fn(i64) -> Day,
-    facts: impl Fn(EventId) -> MineFacts,
+    facts: impl Fn(&PageEvent) -> MineFacts,
 ) -> Vec<(RowKey, Row)> {
     let Some(window) = threads.chat_window() else {
         return vec![(RowKey::Notice(Notice::Unavailable, None), Row::Notice)];
@@ -784,7 +795,7 @@ fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
 fn project_event(
     event: &PageEvent,
     newest: Option<EventId>,
-    facts: &impl Fn(EventId) -> MineFacts,
+    facts: &impl Fn(&PageEvent) -> MineFacts,
 ) -> Option<(RowKey, Row)> {
     let (delivery, cause) = match event.kind {
         PageEventKind::User | PageEventKind::HeldTurn { .. } => (Delivery::Sent, None),
@@ -858,7 +869,7 @@ fn project_event(
         }
         _ => None,
     };
-    let MineFacts { asking } = facts(event.id);
+    let MineFacts { asking, reason } = facts(event);
     Some((
         RowKey::Event(event.id),
         Row::Mine(Mine {
@@ -871,6 +882,10 @@ fn project_event(
                 None
             },
             asking,
+            reason: reason.filter(|_| {
+                delivery != Delivery::Sent
+                    && matches!(cause, None | Some(HistoryFailureCause::Refused))
+            }),
             for_local: matches!(event.kind, PageEventKind::FailedLocal { .. }),
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
             written: event.written,

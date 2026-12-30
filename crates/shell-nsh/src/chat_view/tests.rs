@@ -6022,6 +6022,76 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
 }
 
 #[test]
+fn a_kept_message_claude_code_refused_says_why_and_opens_connections() {
+    use crate::platform::shell::Shell;
+    use kumochi_protocol::message::{Action, ErrorKey, Incarnation, UserError};
+    use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+
+    let run = RunId(7);
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.chat.fixture_update(|threads, runs| {
+        runs.settings(MAIN);
+        threads.show_for(Some(MAIN));
+    });
+    let reason = UserError::new(
+        ErrorKey::ClaudeCodeUnavailable,
+        vec![],
+        vec![Action::OpenSettings],
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run,
+        thread: MAIN,
+        phase: Phase::Failed,
+        error: Some(reason.expect("one action")),
+        origin: None,
+    });
+    shell.chat.fixture_input(&Input::Enter);
+    shell.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(1),
+                    created_ms: 0,
+                    run: Some(run),
+                    kind: PageEventKind::ConnectionFailed {
+                        failure: HistoryFailure {
+                            cause: HistoryFailureCause::Refused,
+                            delivery: DeliveryProof::NotSent,
+                        },
+                        screen: None,
+                    },
+                    text: MINE.into(),
+                    cut: false,
+                    written: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    });
+    let mut m = Mounted::from_chat::<false>(shell.chat.clone());
+    let mut expected = [
+        "Copy",
+        "Jan 1, 1970",
+        MINE,
+        "Not sent",
+        "Try again",
+        "Claude Code is unavailable. Restart Kumochi before trying again.",
+        "Open Connections",
+    ];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+    m.press("Open Connections");
+    assert_eq!(m.connections.get(), 1);
+    assert!(m.quiet(), "Open Connections asks the core for nothing");
+}
+
+#[test]
 fn a_temporary_refusal_offers_try_again() {
     let m = stored(&[(
         not_accepted(HistoryFailureCause::AnthropicRateLimited),

@@ -2330,8 +2330,12 @@ Not sent and Try again.
 Spending, billing and permission refusals point to the Claude Console rather than a key
 replacement. A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
-add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line says Not sent, or Not delivered when the provider refused it. Not sent and Not delivered go, with their cause, once
+add nothing: the delivery line says Not sent, or Not delivered when the provider refused it. When Claude
+Code failed the turn before any answer began, the row adds the live `RunState`'s reason in its error's
+own words, with Open Connections when that error carries `OpenSettings` (`Mine::reason`). The pump keeps
+it by run and conversation until the connection ends and history never saves it, so after a restart only
+the delivery line is left. `claude_code_state` tells these errors by their catalog id, so a new one needs
+only its `error-claude-code-` line. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
@@ -3806,7 +3810,8 @@ while Welcome stays visible. Loading a different Settings section doesn't list r
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control. While Claude
 Code can't be used, the row says why under its status (`Line::Claude`, in
-`Strings::claude_status`'s words); being only signed out is no reason of its own, and a request
+`Strings::claude_status`'s words). An unfinished Disconnect says to choose Disconnect again, in the
+same words Chat uses. Being only signed out is no reason of its own, and a request
 that couldn't be sent has its notice instead.
 
 A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
