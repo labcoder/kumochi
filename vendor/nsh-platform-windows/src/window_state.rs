@@ -1,4 +1,3 @@
-// Modified for Kumochi: a frameless window over a whole display opens at its size (docs/development/kumo.md).
 //! What the app reads of its windows and the displays (`WindowRef.state()`,
 //! `windowState()`, `displays()`) and the requests that move them
 //! (`setMode`, `setBounds`, `setPlacement`, `center`), for any top-level
@@ -841,13 +840,6 @@ pub(crate) fn opening_rect_in(
     let shown = |a: i32, b: i32| Points((a - b).max(0) as f32 / screen.scale);
     let (l, t) = (shown(extents.0, hidden.0), shown(extents.1, hidden.1));
     let (r, b) = (shown(extents.2, hidden.2), shown(extents.3, hidden.3));
-    // A frameless one asked for over a whole display is an overlay on it, the
-    // taskbar's strip too, and opens at just that (Modified for Kumochi).
-    if [l, t, r, b].iter().all(|side| side.0 == 0.0)
-        && origin.is_some_and(|at| screen.native_bounds(Bounds::new(at, content)) == screen.native)
-    {
-        return Some(outset(screen.native, extents));
-    }
     // An opening window stays inside its available area: one larger than it
     // is shrunk ([`fit_size`]) unless `keep_size` preserves the requested
     // size, and an origin that would put an edge off it moved in (the first
@@ -1081,54 +1073,6 @@ mod tests {
             small,
             "one that fits keeps its size"
         );
-    }
-
-    /// Opened short of the taskbar it was drawn whole twice, there and again
-    /// once moved.
-    #[test]
-    fn a_frameless_window_over_a_whole_display_opens_at_its_size() {
-        const NONE: Margins = (0, 0, 0, 0);
-        const FRAME: Margins = (8, 31, 8, 8);
-        let rect = |left, top, right, bottom| RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let screen = |left: i32, right: i32, primary| Screen {
-            monitor: Default::default(),
-            native: rect(left, 0, right, 1440),
-            work: rect(left, 0, right, 1392),
-            scale: 1.5,
-            display: Display::new(
-                DisplayId(right.unsigned_abs().into()),
-                Bounds::default(),
-                Bounds::default(),
-                primary,
-            ),
-        };
-        let screens = Screens::layout(vec![screen(0, 2560, true), screen(2560, 5120, false)]);
-        SCREENS.set(Some(screens));
-        let open = |left: f32, height: f32, frame| {
-            let content = size(px(2560.0 / 1.5), px(height / 1.5));
-            let at = point(px(left / 1.5), px(0.0));
-            opening_rect(
-                content,
-                Some(at),
-                None,
-                None,
-                WindowLevel::Normal,
-                false,
-                |_| (frame, NONE),
-            )
-            .unwrap()
-        };
-        assert_eq!(open(0.0, 1440.0, NONE), rect(0, 0, 2560, 1440));
-        assert_eq!(open(2560.0, 1440.0, NONE), rect(2560, 0, 5120, 1440));
-        // Any other stays inside the work area.
-        assert_eq!(open(0.0, 1410.0, NONE), rect(0, 0, 2560, 1392));
-        assert_eq!(open(0.0, 1440.0, FRAME), rect(0, 0, 2560, 1392));
-        SCREENS.set(None);
     }
 
     #[test]

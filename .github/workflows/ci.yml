@@ -281,8 +281,6 @@ jobs:
             input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
             input::tests::a_right_click_on_an_inline_link_opens_its_menu_not_the_paragraphs \
             keyboard::tests::menu_and_shift_f10_open_the_focused_links_menu \
-            keyboard::tests::return_and_menu_keys_reveal_a_scrolled_out_link_before_acting \
-            keyboard::tests::return_reveals_a_scrolled_out_linked_picture_too \
             keyboard::tests::tab_skips_a_link_past_the_ellipsis \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
@@ -295,9 +293,9 @@ jobs:
             text_input::tests::a_staged_ \
             text_input::tests::a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
-            render::tests::backdrop_placements_reuse render::tests::areas_close_ \
+            render::tests::backdrop_placements_reuse \
             shader::host::tests:: surface::tests::compositor_ decor::tests::an_outline_takes_ native::video:: \
-            window_state::tests::a_frameless_window_ app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_ \
+            app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_ \
             window::tests::dispatcher_
         env:
           TEMP: ${{ runner.temp }}

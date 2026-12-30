@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs, early window focus and links that scroll into view before they act (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a focus the batch made no stop leaves with it (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -915,17 +915,14 @@ fn focus_stop(
         crate::text_input::blur(&field);
     }
     clear(surface, window);
+    if activation == Activation::Request {
+        take_keyboard(surface, &target.view);
+    }
     surface
         .keyboard
         .focus
         .borrow_mut()
         .insert(window, target.clone());
-    // After the focus is held: the window hears that it has the keyboard at
-    // once, and would give the focus back to a closed modal's opener if it
-    // held none ([`crate::navigation::window_activated`]).
-    if activation == Activation::Request {
-        take_keyboard(surface, &target.view);
-    }
     match target.link {
         Some(link) => {
             crate::text::set_focused_link(&target.view, Some(link));
@@ -1901,7 +1898,7 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
 fn focused_pressable_link(
     surface: &Surface,
     window: NodeId,
-) -> Option<(NshView, NodeId, nsh_core::EventMask)> {
+) -> Option<(NodeId, nsh_core::EventMask)> {
     let (view, link_node) = focused_link_in(surface, window)?;
     if !crate::navigation::in_focus_scope(surface, &view) {
         return None;
@@ -1919,7 +1916,7 @@ fn focused_pressable_link(
             .find(|l| l.node == link_node && l.events.contains(EventKind::Press))?
             .events
     };
-    Some((view, link_node, events))
+    Some((link_node, events))
 }
 
 /// Whether `window` has a focused pressable custom control or inline link
@@ -1929,43 +1926,10 @@ pub(crate) fn has_focused_control(surface: &Surface, window: NodeId) -> bool {
         || focused_control_in(surface, window).is_some()
 }
 
-/// Whether some of link `link_node` of `view`'s text is in sight; when none
-/// is, its first stretch scrolls into view.
-fn link_ready(surface: &std::rc::Rc<Surface>, view: &NshView, link_node: NodeId) -> bool {
-    let Some(range) = link_range(view, link_node) else {
-        return true;
-    };
-    let mut rects = Vec::new();
-    crate::text::each_range_rect(&view.state(), range.start, range.end, |r| {
-        if !r.is_empty() {
-            rects.push(r);
-        }
-    });
-    let clip = view.link_bounds();
-    nsh_core::input::link_ready(
-        &rects,
-        |r| !clip.intersect(r).is_empty(),
-        |r| crate::scroll::reveal_rect(surface, view, r),
-    )
-}
-
-/// Scrolls `view` into sight when it is a link (a linked picture) with none
-/// of it there. True when it did.
-fn reveal_link_view(surface: &std::rc::Rc<Surface>, view: &NshView) -> bool {
-    if view.state().props.accessibility.role != nsh_core::AccessibilityRole::Link
-        || !view.link_bounds().is_empty()
-    {
-        return false;
-    }
-    crate::scroll::reveal(surface, view);
-    true
-}
-
-/// Return or Space press the focused control, and Return the focused inline
-/// link (Space scrolls there, as in browsers)
-/// ([`nsh_core::input::presses_focused_control`]), once the app's bindings
-/// and the view's own key listeners passed on them. A link out of sight
-/// scrolls into view first. True when handled.
+/// Return or Space press the focused control or inline link
+/// ([`nsh_core::input::presses_focused_control`]), as on the other
+/// platforms, once the app's bindings and the view's own key listeners
+/// passed on them. True when handled.
 pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     use nsh_core::keymap::{Key, Modifiers};
 
@@ -1987,11 +1951,8 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
         return false;
     }
     let window = surface.input_root().id();
-    if let Some((view, link_node, events)) = focused_pressable_link(surface, window) {
-        if key != Key::Enter {
-            return false;
-        }
-        if !event.repeat && link_ready(surface, &view, link_node) {
+    if let Some((link_node, events)) = focused_pressable_link(surface, window) {
+        if !event.repeat {
             for kind in [EventKind::PressDown, EventKind::PressUp, EventKind::Press] {
                 if events.contains(kind) {
                     surface.event(link_node, kind, EventPayload::None);
@@ -2005,10 +1966,7 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     };
     // A held key presses once: its auto-repeats stay the control's without
     // pressing it again, as on macOS and Linux.
-    if !event.repeat
-        && !reveal_link_view(surface, &view)
-        && activate_button(surface, &view, None) == Activation::Press
-    {
+    if !event.repeat && activate_button(surface, &view, None) == Activation::Press {
         surface.event(view.id(), EventKind::Press, EventPayload::None);
     }
     true
@@ -2019,8 +1977,8 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
 /// pointer, as a secondary click does: the focused link, the focused view or
 /// the nearest around it that listens to `onContextMenu`
 /// ([`crate::input::show_context_menu`]); a focused text field shows its edit
-/// menu at its bottom-start corner unless it listens itself. A link out of
-/// sight scrolls into view first. True when handled.
+/// menu at its bottom-start corner unless it listens itself.
+/// True when handled.
 pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     if !opens_context_menu(event) {
         return false;
@@ -2030,12 +1988,6 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
         if let Some(link_node) = stop.link
             && let Some(range) = link_range(&stop.view, link_node)
         {
-            if link_events(&stop.view, link_node)
-                .is_some_and(|e| e.contains(EventKind::ContextMenu))
-                && !link_ready(surface, &stop.view, link_node)
-            {
-                return true;
-            }
             return crate::input::show_context_menu_span(
                 surface,
                 &stop.view,
@@ -2043,8 +1995,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
                 range,
             );
         }
-        return reveal_link_view(surface, &stop.view)
-            || crate::input::show_context_menu(surface, &stop.view);
+        return crate::input::show_context_menu(surface, &stop.view);
     }
     let Some(field) = crate::text_input::focused_in(surface, window) else {
         return false;
@@ -5758,7 +5709,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_and_numpad_enter_activate_focused_link_and_dispatch_raw_keys() {
+    fn enter_numpad_enter_and_space_activate_focused_link_and_dispatch_raw_keys() {
         use std::sync::Arc;
 
         use nsh_core::{
@@ -5851,20 +5802,26 @@ mod tests {
             ]
         );
 
-        // Space is the page's on a link, and a held Return presses once.
+        // Space activates, and repeat Space is consumed without pressing again.
         let space = KeyEvent {
             scan: 0x39,
             ..key(0x20)
         };
-        assert!(!activate(&surface, &space));
-        assert!(activate(
+        assert!(crate::input::key(&surface, space));
+        assert!(crate::input::key(
             &surface,
-            &KeyEvent {
+            KeyEvent {
                 repeat: true,
-                ..enter
+                ..space
             }
         ));
-        assert_eq!(surface.take_events(), []);
+        let presses: Vec<_> = surface
+            .take_events()
+            .into_iter()
+            .filter(|(_, k, _)| *k == EventKind::Press)
+            .map(|(id, k, _)| (id, k))
+            .collect();
+        assert_eq!(presses, vec![(301, EventKind::Press)]);
 
         // KeyUp reaches `link_node` (301).
         assert!(!crate::input::key(&surface, key_up(space)));
@@ -6663,146 +6620,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn return_and_menu_keys_reveal_a_scrolled_out_link_before_acting() {
-        let surface = surface();
-        let scroll = NshView::new(3, ViewKind::Scroll);
-        scroll.state_mut().frame = rect(0.0, 0.0, 300.0, 60.0);
-        scroll.insert_before(&surface.root, None);
-        let words = "guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine";
-        let text = linked_text(&surface, 2, words, &[(0, 5, 10, true)]);
-        {
-            let mut state = text.state_mut();
-            let drawn = state.text.as_mut().unwrap();
-            std::sync::Arc::make_mut(&mut drawn.text).links[0]
-                .events
-                .set(EventKind::ContextMenu, true);
-        }
-        text.insert_before(&scroll, None);
-        let frame = rect(0.0, 0.0, 300.0, 180.0);
-        text.state_mut().frame = frame;
-        crate::scroll::content(&surface, &scroll, frame.size);
-        let link = crate::text::range_bounds(&text.state(), 0, 5).unwrap();
-        let visible = || text.visible_bounds().intersects(&link);
-        let settle = || surface.step_frame_clients_at(surface.clock() + 1.0);
-        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
-        assert!(!visible());
-        assert!(crate::input::key(&surface, key(0x09)));
-        settle();
-        assert!(visible(), "Tab reaches the link offscreen");
-        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
-        assert!(!visible());
-        surface.record_events();
-        let enter = || {
-            assert!(crate::input::key(&surface, key(0x0D)));
-            surface.take_events()
-        };
-        assert!(enter().is_empty(), "the first Return only reveals");
-        settle();
-        assert!(visible());
-        assert!(crate::input::key(
-            &surface,
-            KeyEvent {
-                repeat: true,
-                ..key(0x0D)
-            }
-        ));
-        assert!(
-            surface.take_events().is_empty(),
-            "holding Return never opens it"
-        );
-        let press = [(10, EventKind::Press, EventPayload::None)];
-        assert_eq!(enter(), press);
-        crate::scroll::scroll_by(&surface, &scroll, 0.0, link.size.height.0 / 2.0);
-        assert!(visible() && text.visible_bounds().top() > link.top());
-        assert_eq!(enter(), press, "a partly visible link opens at once");
-        let mut shift_f10 = key(0x79);
-        shift_f10.modifiers.shift = true;
-        for event in [key(crate::input::VK_APPS), shift_f10] {
-            crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
-            assert!(!visible());
-            assert!(crate::input::key(&surface, event));
-            assert!(
-                surface.take_events().is_empty(),
-                "the first menu key only reveals"
-            );
-            settle();
-            assert!(visible());
-            assert!(crate::input::key(&surface, event));
-            assert!(matches!(
-                surface.take_events().as_slice(),
-                [(10, EventKind::ContextMenu, _)]
-            ));
-        }
-        scroll
-            .state_mut()
-            .scroll
-            .as_mut()
-            .unwrap()
-            .behavior
-            .scrollbar_inset
-            .bottom = nsh_core::Points(24.0);
-        text.state_mut().frame.origin.y = nsh_core::Points(38.0);
-        for (event, kind) in [
-            (key(0x0D), EventKind::Press),
-            (key(crate::input::VK_APPS), EventKind::ContextMenu),
-            (shift_f10, EventKind::ContextMenu),
-        ] {
-            let y = scroll.state().scroll.as_ref().unwrap().origin().y.0;
-            crate::scroll::scroll_by(&surface, &scroll, 0.0, -y);
-            assert!(visible() && link.top().0 >= text.visible_bounds().bottom().0 - 24.0);
-            assert!(crate::input::key(&surface, event));
-            assert!(
-                surface.take_events().is_empty(),
-                "the link is under the bar"
-            );
-            settle();
-            assert!(link.bottom().0 <= text.visible_bounds().bottom().0 - 24.0);
-            assert!(crate::input::key(&surface, event));
-            assert!(matches!(surface.take_events().as_slice(), [(10, k, _)] if *k == kind));
-        }
-    }
-
-    #[test]
-    fn return_reveals_a_scrolled_out_linked_picture_too() {
-        let surface = surface();
-        let scroll = NshView::new(3, ViewKind::Scroll);
-        scroll.state_mut().frame = rect(0.0, 0.0, 300.0, 60.0);
-        scroll.insert_before(&surface.root, None);
-        let picture = focusable(&surface, 2);
-        picture.state_mut().props.accessibility.role = nsh_core::AccessibilityRole::Link;
-        picture.state_mut().events.set(EventKind::Press, true);
-        picture.insert_before(&scroll, None);
-        crate::scroll::content(&surface, &scroll, rect(0.0, 0.0, 300.0, 180.0).size);
-        assert!(crate::input::key(&surface, key(0x09)));
-        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
-        assert!(picture.visible_bounds().is_empty());
-        surface.record_events();
-        assert!(crate::input::key(&surface, key(0x0D)));
-        assert!(surface.take_events().is_empty(), "first reveal the picture");
-        surface.step_frame_clients_at(surface.clock() + 1.0);
-        assert!(!picture.visible_bounds().is_empty());
-        assert!(crate::input::key(&surface, key(0x0D)));
-        assert_eq!(
-            surface.take_events(),
-            [(2, EventKind::Press, EventPayload::None)]
-        );
-        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
-        assert!(picture.visible_bounds().is_empty());
-        assert!(crate::input::key(&surface, key(0x20)));
-        assert!(
-            surface.take_events().is_empty(),
-            "Space reveals the picture"
-        );
-        surface.step_frame_clients_at(surface.clock() + 1.0);
-        assert!(!picture.visible_bounds().is_empty());
-        assert!(crate::input::key(&surface, key(0x20)));
-        assert_eq!(
-            surface.take_events(),
-            [(2, EventKind::Press, EventPayload::None)]
-        );
-    }
-
     /// The batch that makes the focused link or view no stop reports its blur,
     /// before anything reads the focus; one that leaves it a stop keeps it.
     #[test]
@@ -6929,8 +6746,7 @@ mod tests {
         assert!(crate::input::tab(&surface, &back));
         assert_eq!(link(&surface), Some((3, 12)));
         surface.take_events();
-        // Space is the page's on a link; Return presses it, once.
-        assert!(!activate(&surface, &key(0x20)));
+        // Return presses a link, once.
         assert!(activate(&surface, &key(0x0D)));
         assert!(activate(
             &surface,

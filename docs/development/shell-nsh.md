@@ -2726,12 +2726,13 @@ the Windows backend announces a changed text, not a new one. Pictures and Copy c
 elements. A link inside the text is a span. Both desktops stop Tab at pressable spans in text
 order (`AttributedText::focus_links`). A linked picture has its own named stop, not another
 on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
-Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. If scrolling then
-hides every stretch of the link, Return (or on Windows, Menu or Shift+F10) only brings it back
-(`input::link_ready`). Any part in sight is enough to act. The visible area excludes bars like
-Latest, using the same insets as reveal (`scroll::clear_of_bars`). Return uses the same opener
-and scheme check as a click. Space scrolls the page on a text link, but works like Return on a
-linked picture. A screen reader's own press doesn't need a reveal.
+Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. On the Mac, if
+scrolling then hides every stretch of the link, Return only brings it back (`input::link_ready`).
+Any part in sight is enough to act. The visible area excludes bars like Latest, using the same
+insets as reveal (`scroll::clear_of_bars`). Return uses the same opener and scheme check as a
+click. There Space scrolls the page on a text link, but works like Return
+on a linked picture. On Windows NativeShell's own rule applies: Return, Space and the menu keys
+act at once, wherever the link is. A screen reader's own press doesn't need a reveal.
 In UI Automation each link is a Hyperlink element under the text's element, named by its
 words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
 focus to views only, so the text's view holds it and remembers which link it is on. A text with such
@@ -4871,7 +4872,7 @@ line under the row until the next press or Settings visit.
 - The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
   connections help each show a labelled link below the help text (`erase::Guide`). The controls
   expose the Link accessibility role and keep the shared button's Enter and Space activation.
-  If a focused guide link scrolls out of sight, the first Enter or Space reveals it
+  On the Mac, if a focused guide link scrolls out of sight, the first Enter or Space reveals it
   without opening it. Press again to open it.
   A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
   `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
@@ -5486,11 +5487,9 @@ scrolls, so the title and both buttons stay in view.
 
 A dialog that closes gives the focus back to the control it took it from. Escape closes one while
 its own window handles the key, but a button has the app remove it, in the main window's turn.
-NativeShell's Windows backend remembers the control by its own window. The patch waits before
-giving the focus back (OSC-1988): it returns once that window is the active one, no other dialog
-covers the control and nothing in that window took the focus meanwhile (`Nav::give_back`). The
-backend reports one focus for all the windows, so a dialog that closes behind another window neither moves the
-keyboard nor reports a focus until the person is back in its window.
+NativeShell's Windows backend does this itself, by the control's own window. For a button or a
+link in a window that isn't active it records the focus and leaves the keyboard where it is until
+that window has it again (`keyboard::restore_stop`).
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
@@ -6100,10 +6099,6 @@ rows (`scroll::tests::reader`, below), its file requests, the focus a closing di
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
-
-A window of the app's own draws areas that lie close together as one box, when that adds at most
-256 × 256 pixels (`BOXED` in `render.rs`). Direct2D clips to several areas through a layer, which
-costs more time than it saves in a nearly empty window such as Kumo's puffs'.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as

@@ -3960,10 +3960,9 @@ pub(crate) mod tests {
     }
 
     /// The app removes a dialog in the main window's turn, whichever window
-    /// the dialog was in. The button or the field it took the focus from gets
-    /// it back once its window is the active one. Until then nothing there
-    /// takes the keyboard or reports the focus, which another window may
-    /// have. A control the app focused meanwhile keeps the focus.
+    /// the dialog was in. The keyboard goes back to the button or the field
+    /// only in the window that has it: a dialog closed behind another window
+    /// takes nothing from there, nor from a control the app focused meanwhile.
     #[test]
     fn a_dialog_the_app_closes_gives_the_focus_back_in_its_own_window() {
         use nsh_core::{EventKind, EventMask, ModalAnimation, ModalConfig, MountItem, ViewProps};
@@ -4081,13 +4080,9 @@ pub(crate) mod tests {
             keyboard_to(hwnd);
             reported();
             close();
-            seen.push(("closed in front", opener, keyboard(), reported()));
-            expected.push((
-                "closed in front",
-                opener,
-                hwnd,
-                vec![(opener, EventKind::Focus)],
-            ));
+            seen.push(("closed in front", opener, keyboard()));
+            expected.push(("closed in front", opener, hwnd));
+            assert_eq!(reported(), [(opener, EventKind::Focus)]);
 
             // Closed behind the main window, where a control took the focus.
             open();
@@ -4095,37 +4090,9 @@ pub(crate) mod tests {
             focus(sibling);
             reported();
             close();
-            seen.push(("closed behind", opener, keyboard(), reported()));
-            expected.push(("closed behind", opener, main, vec![]));
-            keyboard_to(hwnd);
-            let mut back = reported();
-            back.retain(|(id, _)| *id == opener);
-            seen.push(("its window is back", opener, keyboard(), back));
-            expected.push((
-                "its window is back",
-                opener,
-                hwnd,
-                vec![(opener, EventKind::Focus)],
-            ));
+            seen.push(("closed behind", opener, keyboard()));
+            expected.push(("closed behind", opener, main));
         }
-
-        // A dialog that took both windows' focus.
-        focus(MAIN_FIELD);
-        focus(BUTTON);
-        open();
-        reported();
-        keyboard_to(hwnd);
-        close();
-        seen.push(("both", BUTTON, keyboard(), reported()));
-        expected.push(("both", BUTTON, hwnd, vec![(BUTTON, EventKind::Focus)]));
-        keyboard_to(main);
-        seen.push(("both", MAIN_FIELD, keyboard(), reported()));
-        expected.push((
-            "both",
-            MAIN_FIELD,
-            main,
-            vec![(MAIN_FIELD, EventKind::Focus)],
-        ));
 
         // The app focused another control before it closed the dialog.
         focus(BUTTON);
@@ -4134,25 +4101,9 @@ pub(crate) mod tests {
         focus(OTHER);
         reported();
         close();
-        seen.push(("another focused", OTHER, keyboard(), reported()));
-        expected.push(("another focused", OTHER, hwnd, vec![]));
+        seen.push(("another focused", OTHER, keyboard()));
+        expected.push(("another focused", OTHER, hwnd));
 
-        // The app focuses another control of a window whose opener waits:
-        // the window hears that it has the keyboard as the control takes it.
-        focus(FIELD);
-        open();
-        keyboard_to(main);
-        focus(MAIN_BUTTON);
-        close();
-        reported();
-        focus(OTHER);
-        seen.push(("another focused behind", OTHER, keyboard(), reported()));
-        expected.push((
-            "another focused behind",
-            OTHER,
-            hwnd,
-            vec![(OTHER, EventKind::Focus)],
-        ));
         let held = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
         let field = crate::text_input::focused(surface).map(|v| v.id());
 

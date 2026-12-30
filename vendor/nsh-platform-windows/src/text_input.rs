@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection; only a plain Escape is reported (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -5603,7 +5603,6 @@ pub(crate) fn window_focus_for(surface: &Rc<Surface>, window: NodeId, focused_wi
     }
     if focused_window {
         update_ime(surface);
-        crate::navigation::window_activated(surface);
     } else {
         // The IME takes no keys while another window is in front.
         cancel_custom_ime(surface);

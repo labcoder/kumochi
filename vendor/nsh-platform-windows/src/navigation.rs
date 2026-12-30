@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; a closed dialog gives the focus back in the opener's own window (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -74,7 +74,6 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::{
     geom::{Mat4, rect},
     input::{KeyEvent, Modifiers},
-    keyboard::FocusedStop,
     render::{DrawCx, rect_f},
     surface::{Next, Surface},
     view::{Hosted, NshView},
@@ -890,9 +889,6 @@ pub(crate) struct Nav {
     modals: FxHashMap<NodeId, ModalNav>,
     /// Presented modals, oldest first.
     order: Vec<NodeId>,
-    /// What closed modals took the focus from, by its window, until
-    /// [`Nav::give_back`] gives it back.
-    openers: FxHashMap<NodeId, FocusedStop>,
     /// Stacks whose screens changed in this batch.
     dirty: Vec<NodeId>,
     /// Modals presented in this batch.
@@ -1401,7 +1397,8 @@ impl Nav {
         let restore_focus = m.restore_focus.take();
         // Before its image is recorded for the way out.
         crate::text_input::sensitive::retire_within(surface, &view);
-        let host = m.host.take().unwrap_or_else(|| surface.root.clone());
+        let host_window = m.host.take();
+        let host = host_window.clone().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);
         let frame = view.state().frame;
@@ -1419,9 +1416,36 @@ impl Nav {
         view.unparent();
         set_shift(&view, (0.0, 0.0));
         set_fade(&view, 1.0);
-        self.remember(surface, restore.map(FocusedStop::view));
-        self.remember(surface, restore_focus);
-        self.give_back(surface);
+        let scope = self.focus_scope_in(surface, host_window);
+        let mut restored = false;
+        // A field hidden meanwhile (`display: none` around it) is not given
+        // the focus back, as a custom view that is no stop is not.
+        if let Some(field) = restore
+            && field.attached()
+            && crate::keyboard::seen(&field)
+            && crate::text_input::focused(surface).is_none()
+            && is_ancestor(&scope, &field)
+        {
+            // Not while another modal still covers it.
+            crate::text_input::focus(&field);
+            restored = true;
+        }
+        // A custom view or inline link that had the focus gets it back too, if
+        // it is still a shown, enabled stop of a window no modal covers; a
+        // removed, disabled, hidden or replaced stop restores nothing.
+        if !restored
+            && let Some(focus) = restore_focus
+            && focus.view.attached()
+            && crate::keyboard::is_valid_stop(&focus)
+            && crate::text_input::focused_in(
+                surface,
+                crate::app_window::window_of(surface, &focus.view),
+            )
+            .is_none()
+            && is_ancestor(&scope, &focus.view)
+        {
+            crate::keyboard::restore_stop(surface, &focus);
+        }
         match image {
             Some(picture) => {
                 let layer = layer_view();
@@ -1534,48 +1558,6 @@ impl Nav {
     fn input_window(surface: &Surface) -> Option<NshView> {
         let root = surface.input_root();
         (root != surface.root).then_some(root)
-    }
-
-    /// Keeps `opener`, which a closed modal took the focus from, for
-    /// [`Nav::give_back`].
-    fn remember(&mut self, surface: &Surface, opener: Option<FocusedStop>) {
-        if let Some(stop) = opener.filter(|stop| stop.view.attached()) {
-            let window = crate::app_window::window_of(surface, &stop.view);
-            self.openers.insert(window, stop);
-        }
-    }
-
-    /// Gives the focus back to the opener in the active window, whichever
-    /// window's input is handled: the app removes a modal in the main
-    /// window's turn. The surface reports one focus, so an opener in another
-    /// window waits until that window is active ([`window_activated`]), and
-    /// one a modal still covers until that modal closes. One that is gone,
-    /// hidden, disabled or no stop gets nothing, nor does one whose window
-    /// focused something else meanwhile.
-    fn give_back(&mut self, surface: &Rc<Surface>) {
-        use crate::app_window::{hwnd_showing, root_view, window_of};
-        self.openers.retain(|_, stop| stop.view.attached());
-        let ready = self
-            .openers
-            .iter()
-            .find_map(|(&window, FocusedStop { view, .. })| {
-                let scope = self.focus_scope_in(surface, root_view(surface, window));
-                (crate::window::is_active(hwnd_showing(surface, view)) && is_ancestor(&scope, view))
-                    .then_some(window)
-            });
-        let Some((window, stop)) = ready.and_then(|w| self.openers.remove_entry(&w)) else {
-            return;
-        };
-        if crate::keyboard::focused_in(surface, window).is_some()
-            || crate::text_input::focused(surface).is_some_and(|f| window_of(surface, &f) == window)
-        {
-            return;
-        }
-        if stop.view.kind() != ViewKind::Input {
-            crate::keyboard::restore_stop(surface, &stop);
-        } else if crate::keyboard::seen(&stop.view) {
-            crate::text_input::focus(&stop.view);
-        }
     }
 
     /// Where the keyboard focus may go: the newest modal of the window the
@@ -2022,19 +2004,28 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
         .modals
         .remove(&id)
         .map_or((None, None), |m| (m.restore, m.restore_focus));
+    drop(nav);
     view.unparent();
     set_fade(view, 1.0);
-    nav.remember(surface, restore.map(FocusedStop::view));
-    nav.remember(surface, restore_focus);
-    nav.give_back(surface);
-}
-
-/// A window of the surface got the keyboard: a modal the app closed while
-/// another window had it gives the focus back now.
-pub(crate) fn window_activated(surface: &Rc<Surface>) {
-    // Borrowed while a modal that opens or closes moves the keyboard itself.
-    if let Ok(mut nav) = surface.nav.try_borrow_mut() {
-        nav.give_back(surface);
+    if let Some(field) = restore
+        && field.attached()
+        && crate::keyboard::seen(&field)
+        && crate::text_input::focused(surface).is_none()
+    {
+        crate::text_input::focus(&field);
+    }
+    // As the field: a custom view or inline link of the window gets the
+    // keyboard focus back when the modal leaves for its own window.
+    if let Some(focus) = restore_focus
+        && focus.view.attached()
+        && crate::keyboard::is_valid_stop(&focus)
+        && crate::text_input::focused_in(
+            surface,
+            crate::app_window::window_of(surface, &focus.view),
+        )
+        .is_none()
+    {
+        crate::keyboard::restore_stop(surface, &focus);
     }
 }
 

@@ -1,4 +1,4 @@
-// Modified for Kumochi: shader views on visuals, sensitive inputs and visible links (docs/development/shell-nsh.md).
+// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
 //! `NshView`: the retained view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -1576,14 +1576,6 @@ impl NshView {
     /// ([`ScrollState::thumb_within`]), so its bar stays in view. Its own
     /// bounds when nothing clips it.
     pub(crate) fn visible_bounds(&self) -> Bounds<Points> {
-        self.clipped_bounds(false)
-    }
-
-    pub(crate) fn link_bounds(&self) -> Bounds<Points> {
-        self.clipped_bounds(true)
-    }
-
-    fn clipped_bounds(&self, clear_bars: bool) -> Bounds<Points> {
         let size = self.state().frame.size;
         let full = Bounds::new(Default::default(), size);
         let (mut left, mut top) = (0.0f32, 0.0f32);
@@ -1602,21 +1594,14 @@ impl NshView {
             }
             let clip = {
                 let p = parent.state();
-                p.clips().then(|| match &p.scroll {
-                    Some(s) if clear_bars => {
-                        nsh_core::scroll::clear_viewport(&s.behavior, p.frame.size)
-                    }
-                    _ => Bounds::new(Default::default(), p.frame.size),
-                })
+                p.clips()
+                    .then_some((p.frame.size.width.0, p.frame.size.height.0))
             };
-            if let Some(r) = clip {
-                if clear_bars && r.is_empty() {
-                    return Bounds::default();
-                }
+            if let Some((w, h)) = clip {
                 let mut min = (f32::MAX, f32::MAX);
                 let mut max = (f32::MIN, f32::MIN);
-                for c in [r.origin, r.top_right(), r.bottom_left(), r.bottom_right()] {
-                    let Some((x, y)) = m.unproject(c.x.0, c.y.0) else {
+                for (cx, cy) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+                    let Some((x, y)) = m.unproject(cx, cy) else {
                         return full;
                     };
                     min = (min.0.min(x), min.1.min(y));

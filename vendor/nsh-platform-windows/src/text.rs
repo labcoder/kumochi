@@ -7139,27 +7139,15 @@ pub(crate) fn range_rect(state: &ViewState, start: u32, end: u32) -> Option<(f32
 /// `start..end` of the text view with `state` cover (a selectable view's
 /// selection).
 pub(crate) fn range_bounds(state: &ViewState, start: u32, end: u32) -> Option<Bounds<Points>> {
+    let drawn = state.text.as_ref()?;
+    let layout = drawn.layout.downcast::<WinLayout>()?;
+    let (cx, cy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
     let mut out: Option<Bounds<Points>> = None;
-    each_range_rect(state, start, end, |line| {
+    layout.range_rects((start, end), |x, y, w, h| {
+        let line = crate::geom::rect(cx + x, cy + y, w, h);
         out = Some(out.map_or(line, |b| b.union(&line)));
     });
     out
-}
-
-pub(crate) fn each_range_rect(
-    state: &ViewState,
-    start: u32,
-    end: u32,
-    mut visit: impl FnMut(Bounds<Points>),
-) {
-    let Some(drawn) = &state.text else { return };
-    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
-        return;
-    };
-    let (cx, cy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
-    layout.range_rects((start, end), |x, y, w, h| {
-        visit(crate::geom::rect(cx + x, cy + y, w, h));
-    });
 }
 
 /// The UTF-16 offset of the character at `(x, y)` (view coordinates), if
