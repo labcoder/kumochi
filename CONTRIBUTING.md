@@ -2,6 +2,10 @@
 
 Kumochi is a local-first desktop AI presence: a shell and a headless brain. `AGENTS.md` holds the short rules every change follows, including the rules that protect users. This page holds the detail: where things live, what CI runs, how to fix a bug, how to test, and how to change the wire. How Kumochi works inside is in `docs/development/`, starting with `architecture.md`.
 
+## Changes from outside
+
+Changes from outside the project can't be accepted yet. They need a contributor agreement, and it isn't ready. Until it is, please don't open a pull request. You can still [report a problem](docs/user/troubleshooting.md#report-a-problem).
+
 ## Our bar
 
 Every design, change and review answers these seven questions, briefly:
@@ -34,7 +38,9 @@ xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi
 locales/en/, es/   every user-facing string in English and Spanish (Fluent, and NSIS for Setup)
-THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
+LICENSING.md       what the license allows, in everyday words
+BRANDING.md        what a released fork may keep of Kumochi's name and look
+THIRD-PARTY-NOTICES.md  Kumochi's required notice, and notices for incorporated third-party source
 ```
 
 The one source in another language is `crates/shell-core/src/platform/macos/clipboard.m`, the macOS key-paste shim: it catches AppKit's Objective-C exceptions before they reach a Rust frame, which `panic = "abort"` can't unwind. Don't add another without a review that rules on it.

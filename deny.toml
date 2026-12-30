@@ -33,7 +33,8 @@ exceptions = [
 ]
 
 [licenses.private]
-# Kumochi's own crates are AGPL-3.0-only, a license the list above keeps out of dependencies.
+# Kumochi's own crates are PolyForm-Noncommercial-1.0.0, a license the list above keeps out of
+# dependencies.
 ignore = true
 
 [bans]

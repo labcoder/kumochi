@@ -260,6 +260,21 @@ mod tests {
         );
     }
 
+    /// The license asks every copy to keep this line: the source carries it in the README, and the
+    /// installed app in the packaged notices.
+    #[test]
+    fn the_source_and_the_packaged_notices_carry_the_required_notice() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for file in ["README.md", "assets/licenses/third-party.txt"] {
+            let text = fs::read_to_string(root.join(file)).unwrap();
+            assert!(
+                text.lines().any(|line| line
+                    == "Required Notice: Copyright 2026 Oscar Sanchez (https://oscarsanchez.com)"),
+                "{file}"
+            );
+        }
+    }
+
     #[test]
     fn speech_credits_keep_the_full_notices_and_limit_exceptions_to_named_assets() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

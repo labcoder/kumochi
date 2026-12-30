@@ -153,4 +153,5 @@ or pictures in the anchor or the helper folder.
 - [GitHub and issues](github.md)
 - [Settings](settings.md), and [tuning](tuning.md) its built-in limits
 - [Privacy](privacy.md)
+- [What you can do with Kumochi](../../LICENSING.md): what's free, and what needs a commercial license
 - [When something goes wrong](troubleshooting.md), and where to report a problem
