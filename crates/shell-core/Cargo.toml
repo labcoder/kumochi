@@ -166,7 +166,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSString",
 ] }
 
-[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dev-dependencies]
 kumochi-brain = { path = "../brain", features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]
