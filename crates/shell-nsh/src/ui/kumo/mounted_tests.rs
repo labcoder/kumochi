@@ -755,12 +755,20 @@ fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
         lifecycle: Lifecycle::Background,
         ..Environment::default()
     });
-    peek.step();
+    let [Some(still)] = &layers(&peek.step())[..] else {
+        panic!("Working rests in the background");
+    };
     assert!(peek.step_by(Duration::from_secs(1)).is_empty());
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
     peek.core.set_environment(Environment::default());
-    assert!(matches!(*layers(&peek.step()), [Some(_)]));
+    assert!(layers(&peek.step()).is_empty(), "same pose on resume");
+    let [Some(next)] = &layers(&peek.step())[..] else {
+        panic!("Working must move on the next frame");
+    };
+    assert_eq!(still[38], 0);
+    let phase = f32::from_bits(next[38]);
+    assert!(phase > 0.0 && phase < 0.01, "a small first step: {phase}");
 }
 
 #[test]
