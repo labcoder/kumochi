@@ -159,15 +159,14 @@ async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_write
             approval: ApprovalRev(2),
             decision: Decision::File,
         };
-        let effects = brain
-            .issue_op(
-                brain.issue_session().unwrap(),
-                501,
-                &consent,
-                Some(brain.epoch),
-            )
-            .unwrap();
-        brain.apply(effects, None).unwrap();
+        let file = |brain: &mut Brain, request| {
+            let session = brain.issue_session().unwrap();
+            let effects = brain
+                .issue_op(session, request, &consent, Some(brain.epoch))
+                .unwrap();
+            brain.apply(effects, None).unwrap();
+        };
+        file(&mut brain, 501);
         timeout(PATIENCE, async {
             loop {
                 tokio::select! {
@@ -179,15 +178,7 @@ async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_write
         .await
         .unwrap();
         brain.filing.cancel();
-        let effects = brain
-            .issue_op(
-                brain.issue_session().unwrap(),
-                502,
-                &consent,
-                Some(brain.epoch),
-            )
-            .unwrap();
-        brain.apply(effects, None).unwrap();
+        file(&mut brain, 502);
         tokio::time::pause();
         let closing = async move {
             if quit {
