@@ -23,9 +23,9 @@ use crate::coordinator::{
 };
 use crate::engines::claude_code::install::FindError;
 use crate::engines::claude_code::lane::{Done, Failure, Lane, Outcome, Recheck, Work};
-use crate::engines::claude_code::launch::WARM;
 use crate::engines::claude_code::launch::{
-    self, Attempt, ClaudeQuestion, Clock, LaunchSnapshot, Note, Offer, Refresh, Report,
+    self, Attempt, ClaudeQuestion, Clock, LaunchSnapshot, Note, Offer, Refresh, Report, WARM,
+    open_settings,
 };
 use crate::engines::claude_code::policy::{self, ClaudeModel};
 use crate::engines::claude_code::supervisor::{
@@ -352,11 +352,14 @@ impl Claude {
         }
         let recheck = self.recheck.take();
         let automatic = recheck.is_some();
-        if automatic && !self.confirmed_sign_out(result) {
-            self.out = None;
-            return (false, None);
-        }
-        let question = recheck.and_then(StatusRecheck::finish);
+        let question = match recheck {
+            Some(check) if self.confirmed_sign_out(result) => check.finish(),
+            Some(_) if result != Err(Failure::Folders) => {
+                self.out = None;
+                return (false, None);
+            }
+            _ => None,
+        };
         // The Version and Status after a Cancel: unless the Status is signed in, or the lane
         // couldn't run the call (Busy, Refused), the sign-in may have left Claude Code's file in
         // Kumochi's folder, and only a Disconnect removes it.
@@ -534,6 +537,7 @@ impl Claude {
                 ErrorKey::ClaudeCodeSignedOut
             }
             ClaudeCodeView::Failed => ErrorKey::ClaudeCodeFailed,
+            ClaudeCodeView::FolderUnavailable => ErrorKey::ClaudeCodeFolder,
             ClaudeCodeView::CleanupPending | ClaudeCodeView::Disconnecting => {
                 ErrorKey::ClaudeCodeCleanupPending
             }
@@ -901,18 +905,19 @@ impl Claude {
             return false;
         };
         held.due = false;
-        if held.replaced {
+        if held.replaced || !matches!(self.view, ClaudeCodeView::Ready { .. }) {
             return false;
         }
-        match outcome {
+        self.view = match outcome {
             // A lane that refuses a launch is stuck or closing, whatever generation admitted it.
-            launch::Outcome::Refused if matches!(self.view, ClaudeCodeView::Ready { .. }) => {
-                self.view = ClaudeCodeView::Unavailable;
-                self.revoke_all();
-                true
+            launch::Outcome::Refused => ClaudeCodeView::Unavailable,
+            launch::Outcome::Folders if held.generation == self.generation => {
+                ClaudeCodeView::FolderUnavailable
             }
-            _ => false,
-        }
+            _ => return false,
+        };
+        self.revoke_all();
+        true
     }
 
     /// A fresh attempt for a round whose warm one expired; one it can't deliver is dropped,
@@ -1033,11 +1038,6 @@ fn busy() -> UserError {
         .expect("one action is within the limit")
 }
 
-fn open_settings(key: ErrorKey) -> UserError {
-    UserError::new(key, Vec::new(), vec![Action::OpenSettings])
-        .expect("one action is within the limit")
-}
-
 /// The view a failure leaves.
 fn failed(failure: Failure) -> ClaudeCodeView {
     match failure {
@@ -1047,9 +1047,9 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Cleanup => ClaudeCodeView::CleanupPending,
         Failure::Find(FindError::NotFound) => ClaudeCodeView::NotFound,
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
+        Failure::Folders => ClaudeCodeView::FolderUnavailable,
         Failure::Deadline
         | Failure::Version
-        | Failure::Folders
         | Failure::Spawn
         | Failure::TooLong
         | Failure::Pipe

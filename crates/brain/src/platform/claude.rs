@@ -70,11 +70,10 @@ pub(crate) fn lane_lock(path: &Path, live: &dyn Fn() -> bool) -> Option<Lock> {
 }
 
 pub(crate) fn hold_folders(
-    base: &Path,
+    mut held: Vec<File>,
     root: &Path,
     children: &[&Path],
 ) -> Result<Vec<File>, Untrusted> {
-    let mut held = hold_chain(base)?;
     #[cfg(not(target_os = "macos"))]
     let chain = held.len();
     held.push(super::owner_only_dir(root)?);

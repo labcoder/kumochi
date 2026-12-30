@@ -359,6 +359,48 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     assert_row(&model, now, provider, Status::Empty, &[]);
 }
 
+#[test]
+fn a_refused_claude_folder_can_be_checked_or_disconnected_but_not_twice() {
+    let now = Instant::now();
+    let mut model = opened();
+    let provider = Provider::ClaudePlan;
+    let refused = ClaudeCodeView::FolderUnavailable;
+    model.receive(&claude(CURRENT, refused, KeyView::Missing), now, unexpected);
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Failed,
+        &[ActionKind::Check, ActionKind::Disconnect],
+    );
+    assert_eq!(model.rows(now)[1].lines, [Line::Claude(refused)]);
+    let remove = action(&model, now, provider, ActionKind::Disconnect);
+    let mut sent = Vec::new();
+    assert!(model.check(
+        &action(&model, now, provider, ActionKind::Check),
+        recorded(&mut sent)
+    ));
+    model.receive(&claude(CURRENT, refused, KeyView::Ready), now, unexpected);
+    assert!(!model.disconnect_confirmed(&remove, unexpected));
+    assert!(model.disconnect_confirmed(
+        &action(&model, now, provider, ActionKind::Disconnect),
+        recorded(&mut sent),
+    ));
+    assert_eq!(
+        sent,
+        [
+            ControlToBrain::Connection(ConnectionOp::FindClaudeCode),
+            ControlToBrain::Connection(ConnectionOp::DisconnectClaudeCode),
+        ]
+    );
+    model.receive(
+        &claude(CURRENT, refused, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+}
+
 /// Mutations: keep the reason back while disconnected; give one while only signed out.
 #[test]
 fn an_unusable_claude_code_says_why_and_a_missing_one_offers_another_look() {

@@ -504,7 +504,8 @@ impl Coordinator {
         self.chatgpt_fenced = false;
     }
 
-    /// `kind` changed. A catalog-only change keeps the current run. Any other change ends a run
+    /// `kind` changed. A catalog-only change or a provider failure awaiting its terminal
+    /// keeps the current run. Any other change ends a run
     /// bound to that kind, and takes the kind out of an unbound run's arrival, which ends the run
     /// once no kind is left; a change to another kind touches neither.
     pub(super) fn available(
@@ -563,6 +564,9 @@ impl Coordinator {
         };
         if let Some(reason) = reason {
             let current = self.current.live_mut().expect("the run is current");
+            if current.provider_failed() {
+                return;
+            }
             let failure = if route.is_some_and(|route| route.kind == ConnectionKind::ChatGpt)
                 && super::history_failure::needs_chatgpt_sign_in(reason.key())
             {

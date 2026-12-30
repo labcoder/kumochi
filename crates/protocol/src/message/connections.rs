@@ -341,6 +341,8 @@ pub enum ClaudeCodeView {
     Busy,
     /// The lane admitted a Disconnect and has not returned its cleanup result.
     Disconnecting,
+    /// Kumochi couldn't make or use its Claude Code folder.
+    FolderUnavailable,
 }
 
 /// Why a found Claude Code isn't used.
@@ -585,6 +587,7 @@ mod tests {
             (ClaudeCodeView::Finding, 10),
             (ClaudeCodeView::Busy, 11),
             (ClaudeCodeView::Disconnecting, 12),
+            (ClaudeCodeView::FolderUnavailable, 13),
         ] {
             assert_eq!(
                 postcard::to_stdvec(&view).expect("encode"),

@@ -131,7 +131,7 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
-    /// Kumochi's folders couldn't be made or trusted.
+    /// The privacy check refused Kumochi's Claude Code folder.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
     Cleanup,
@@ -146,6 +146,15 @@ pub(crate) enum Failure {
     /// `--version` failed or printed no version.
     Version,
     Status(StatusFailure),
+}
+
+impl Failure {
+    pub(super) fn folder(error: platform::Untrusted) -> Self {
+        match error {
+            platform::Untrusted::Unsafe | platform::Untrusted::Reparse => Self::Folders,
+            _ => Self::Spawn,
+        }
+    }
 }
 
 /// A call's result, for the generation it was admitted under.
@@ -500,7 +509,7 @@ impl Worker {
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
     fn settle(&mut self, check: impl Fn(&Self) -> Result<(), Failure>) -> Result<(), Failure> {
-        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
+        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Spawn)?;
         self.hold(check)?;
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
@@ -562,7 +571,7 @@ impl Worker {
     /// lock, and Kumochi's folders made and held.
     fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold(|_| Ok(()))?;
-        owned_folders(&self.host.base).map_err(|_| Failure::Folders)
+        owned_folders(&self.host.base)
     }
 
     /// Runs one call to its end: its exit within its deadline, or sooner once a newer generation
@@ -672,7 +681,8 @@ struct Call<'a> {
 
 /// Kumochi's Claude Code folder and the folders in it, each owner-only and private, made if
 /// missing and held, under `base` held from the volume root.
-fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
+fn owned_folders(base: &Path) -> Result<Folders, Failure> {
+    let profile = claude::hold_chain(base).map_err(|_| Failure::Spawn)?;
     let root = base.join(CLAUDE_CODE_DIR);
     let paths = OwnedFolders {
         config: root.join("config"),
@@ -683,7 +693,7 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
         work: root.join("work"),
     };
     let held = claude::hold_folders(
-        base,
+        profile,
         &root,
         &[
             &paths.config,
@@ -693,7 +703,8 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
             &paths.tmp,
             &paths.work,
         ],
-    )?;
+    )
+    .map_err(Failure::folder)?;
     Ok(Folders { paths, held })
 }
 

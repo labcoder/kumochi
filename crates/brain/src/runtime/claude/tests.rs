@@ -432,6 +432,92 @@ fn release(brain: &mut Brain) {
     brain.claude_done(Wake::Lane(done), None).expect("no link");
 }
 
+#[tokio::test]
+async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
+    use crate::coordinator::Effect;
+    use crate::store::{Failure as RunFailure, RunEnd};
+    use kumochi_protocol::message::{HistoryFailure, HistoryFailureCause};
+
+    let scratch = Scratch::new("claude-recheck-folder");
+    let mut brain = test_support::brain(&scratch, "");
+    let (coordinator, key) = crate::coordinator::Coordinator::sent_claude_turn();
+    *brain.coordinator = coordinator;
+    brain.claude = status_out();
+    brain.claude.view = READY;
+    brain
+        .claude_done(Wake::Note(Note::ProviderObserved(key)), None)
+        .unwrap();
+    let (signed_out, mut answer) = oneshot::channel();
+    brain.claude.recheck = Some(StatusRecheck {
+        key: SendKey::Build(key),
+        guard: Recheck {
+            control: brain
+                .coordinator
+                .claude_recheck_control(SendKey::Build(key))
+                .unwrap(),
+            clock: Clock::default(),
+        },
+        signed_out,
+    });
+    brain
+        .claude_done(
+            Wake::Lane(Done {
+                generation: 1,
+                result: Err(Failure::Folders),
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(brain.claude.view(), ClaudeCodeView::FolderUnavailable);
+    assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert_eq!(brain.coordinator.current_run(), Some(key.run));
+    let effects = brain
+        .handle(Input::Engine {
+            key,
+            event: TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeProvider(
+                ErrorKey::ClaudeCodeBilling,
+            ))),
+        })
+        .unwrap();
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Store(StoreOp::EndRun {
+            run, end: RunEnd::Failed(RunFailure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::ClaudeCodeBilling, ..
+            })), ..
+        }) if *run == key.run
+    )));
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Control(ControlToShell::RunState { run, error: Some(error), .. })
+            if *run == key.run && error.key() == ErrorKey::ClaudeCodeBilling
+    )));
+    brain.handle(Input::RunStored { run: key.run }).unwrap();
+    brain.close().await;
+}
+
+#[test]
+fn a_superseded_launch_cannot_replace_a_new_finds_ready_view() {
+    let scratch = Scratch::new("claude-old-folder-report");
+    let mut brain = test_support::brain(&scratch, "");
+    brain.claude = status_out();
+    let (start, launch) = supervisor::admit(supervisor::tests::question(MAX_LAUNCH)).unwrap();
+    brain.claude.launches.push(Held {
+        thread: ThreadId(1),
+        id: launch.id(),
+        control: start.control(),
+        generation: 0,
+        due: true,
+        replaced: false,
+        bound: false,
+    });
+    release(&mut brain);
+    assert_eq!(brain.claude.view(), READY);
+    assert!(!brain.claude.wake(Wake::Note(Note::Ended {
+        id: launch.id(),
+        outcome: launch::Outcome::Folders,
+    })));
+    assert_eq!(brain.claude.view(), READY);
+}
+
 const BOTH_READY: ControlToShell = ControlToShell::Connections(ConnectionsView {
     anthropic: KeyView::Ready,
     anthropic_revision: Some(1),
