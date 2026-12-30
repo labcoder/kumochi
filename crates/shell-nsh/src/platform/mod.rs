@@ -240,6 +240,9 @@ pub(crate) trait Host {
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;
 
+    /// A backend that ends the engine without a quit request can still tell the brain.
+    fn on_session_end(_owner: std::rc::Rc<shell::Quit>) {}
+
     /// The shell declined Quit: a quit another app asked for and still waits on, as the Mac's
     /// Dock or System Settings do, is refused now.
     fn quit_declined() {}

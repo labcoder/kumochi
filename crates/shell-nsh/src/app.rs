@@ -391,6 +391,7 @@ impl Component for EmptyApp {
             quit_question.pending(),
         );
         hear_quits(asker(&owner));
+        Os::on_session_end(Rc::clone(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
             spawn(async move {

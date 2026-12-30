@@ -571,7 +571,7 @@ registers its own components under them in `Host::run`.
 | Trait | Functions | Thread |
 |---|---|---|
 | `Host` | `REPORT`, `Held`, `start`, `run(root)` | `main` |
-| | `link(events)`, `quit_requests()` | engine |
+| | `link(events)`, `quit_requests()`, `on_session_end(owner)` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
 | `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)`, `place_again()` | UI |
@@ -4734,6 +4734,21 @@ The OS closes the lock's file handle; nothing in `main` is dropped on that path.
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
 
+**Windows sign-out, restart and shutdown.** The shell lets `WM_QUERYENDSESSION` pass without
+a question or veto. Ordinary apps can refuse before Windows ends the shell, the brain or
+its screen and voice workers. A cancellation then leaves them running. An app later in the
+[shutdown order](processes.md) can still refuse after Kumochi has quit.
+On `WM_ENDSESSION(TRUE)` the engine stops. Its
+`on_app_quit` listener takes the same one Quit if it hasn't begun, without waiting on UI work.
+It gives the link worker only NativeShell's remaining 200 ms listener budget to
+[tell the brain and wait](processes.md). A sign-out just after tray Quit doesn't start a second
+wait, so Windows can end the shell before its first Quit reaches the brain.
+The brain stops running work and drains accepted writes; unsent words in the composer aren't
+saved. Already committed history stays. An answer or task still running when the shell leaves
+is interrupted. Claude Code can exit first, in which case its unfinished answer can fail instead.
+Recovery marks a run left active as failed. A drawing can return if its clear didn't commit.
+Forced shutdown wasn't measured and can skip the quit path altogether.
+
 ## Delete everything
 
 The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
@@ -4947,8 +4962,8 @@ machine stretches them.
   shell runs on.
 - An engine that hangs while a connection is open and no quit is in progress isn't caught with
   no flag; with a flag it is caught only at the deadline plus the grace.
-- A Windows session end (`WM_ENDSESSION` stops the surface directly), a killed process and exit
-  124 skip the ordered quit. A forced exit neither guarantees `Quitting` reaches the brain nor
+- A killed process and exit 124 skip the ordered quit.
+  A forced exit neither guarantees `Quitting` reaches the brain nor
   undoes one already sent, and a brain that survives may relaunch the shell.
 - A close press or a quit request that arrives before the root has registered its listeners isn't
   guaranteed to be intercepted: it can close the app without the ordered quit, and with

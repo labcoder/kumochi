@@ -134,8 +134,10 @@ async fn one_deadline_cancels_held_consent_or_posting_without_an_eof_or_http_han
 async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_writer() {
     for quit in [false, true] {
         let scratch = Scratch::new("github-filing-retained-factory");
+        let scenes = crate::runtime::tests::scenes::drawn(&scratch, &[&["step"]]);
         let server = Arc::new(FilingServer::default());
         let (mut brain, action) = reviewed_filing_owner(&scratch, &server).await;
+        let mut observed = brain.observe();
         let entered = Arc::new(Notify::new());
         let started = Arc::clone(&entered);
         let http = Arc::clone(&server);
@@ -157,15 +159,14 @@ async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_write
             approval: ApprovalRev(2),
             decision: Decision::File,
         };
-        let effects = brain
-            .issue_op(
-                brain.issue_session().unwrap(),
-                501,
-                &consent,
-                Some(brain.epoch),
-            )
-            .unwrap();
-        brain.apply(effects, None).unwrap();
+        let file = |brain: &mut Brain, request| {
+            let session = brain.issue_session().unwrap();
+            let effects = brain
+                .issue_op(session, request, &consent, Some(brain.epoch))
+                .unwrap();
+            brain.apply(effects, None).unwrap();
+        };
+        file(&mut brain, 501);
         timeout(PATIENCE, async {
             loop {
                 tokio::select! {
@@ -177,15 +178,7 @@ async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_write
         .await
         .unwrap();
         brain.filing.cancel();
-        let effects = brain
-            .issue_op(
-                brain.issue_session().unwrap(),
-                502,
-                &consent,
-                Some(brain.epoch),
-            )
-            .unwrap();
-        brain.apply(effects, None).unwrap();
+        file(&mut brain, 502);
         tokio::time::pause();
         let closing = async move {
             if quit {
@@ -208,8 +201,15 @@ async fn close_and_quit_join_a_canceled_constructor_before_closing_the_sql_write
         assert_eq!(server.gets.load(Ordering::SeqCst), 0);
         assert_eq!(server.posts.load(Ordering::SeqCst), 0);
         assert_eq!(tokio::spawn(async { 17 }).await.unwrap(), 17);
+        let queued = std::iter::from_fn(|| observed.try_recv().ok()).any(|event| {
+            matches!(event, Seen::StoreOpQueued(StoreOp::ClearScenes { scenes: ids }) if ids == scenes)
+        });
         release.send(()).unwrap();
         timeout(PATIENCE, closing).await.unwrap();
+        assert_eq!(
+            queued, quit,
+            "only Quit clears before the constructor returns"
+        );
         assert_eq!(
             Store::open(&scratch.db())
                 .unwrap()

@@ -121,6 +121,7 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
                     return Ended::Lost;
                 }
                 quit.set(Some(deadline));
+                tracing::debug!("accepted Quit");
                 return Ended::Quit { deadline };
             }
             Ok(Some(sized)) => {

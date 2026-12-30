@@ -31,7 +31,7 @@ const SCRIPT: &str = "0 text a\n0 step one\n5000 text never";
 
 /// Scenes drawn before the brain starts, each by its own thread's run from `labels`. A fifth
 /// evicts the oldest, as the brain does.
-fn drawn(scratch: &Scratch, scenes: &[&[&str]]) -> Vec<SceneId> {
+pub(super) fn drawn(scratch: &Scratch, scenes: &[&[&str]]) -> Vec<SceneId> {
     let mut store = Store::open(&scratch.db()).expect("store");
     let mut ids: Vec<SceneId> = Vec::new();
     for labels in scenes {

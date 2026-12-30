@@ -962,10 +962,19 @@ sequenceDiagram
 - **Accepting Quit.** The control reader latches the quit when it reads `Quitting`. If another
   pipe ended first, the same read carries on for up to 250 ms [guess], still applying the
   controls it forwards, so a `Quitting` already in the pipe, even one partly read, is accepted.
+- **Windows session end.** Windows ends processes from higher levels to lower, not in two
+  passes. `kumochi-process` puts the [shell](shell-nsh.md) at 0x27F and the detached brain
+  and its screen, speech and GPU voice workers at 0x27E. Ordinary applications (0x280)
+  can refuse before the shell quits or a voice loses its worker. Each process sets its
+  own level; refusal is logged, not fatal. The shell runs `finish_quit_by` off the engine
+  thread with a 200 ms deadline. This limits its wait; it doesn't extend the time Windows
+  gives the brain.
 - **One deadline.** Ending the run, draining the writes, the clear and closing the store all use
-  the same absolute deadline, and none restarts a budget. Only a committed clear is a complete
-  quit. A timeout or a failed write is logged, without content, as incomplete: the scenes come
-  back at the next start, as after a crash. The shell isn't relaunched either way.
+  the same absolute deadline, and none restarts a budget. Shell loss cancels issue filing;
+  Quit clears the drawings before joining that work, still before closing the store.
+  Only a committed clear is a complete quit. A timeout or a failed write is logged, without
+  content, as incomplete: the scenes come back at the next start, as after a crash. The shell
+  isn't relaunched either way.
 - **Typed work.** Quit drains in-flight typed lookups, steps and cuts even after their run
   ended. A failed cut has no reply to wait for: clear-all supersedes that debt and Quit waits
   for the resulting durable clear instead. A clear that is not acknowledged is incomplete.

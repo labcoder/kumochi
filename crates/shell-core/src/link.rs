@@ -1854,7 +1854,7 @@ impl LinkHandle {
     }
 
     /// [`Self::finish_quit`], waiting for the link to end only until `deadline`.
-    pub(crate) fn finish_quit_by(&self, deadline: Instant) {
+    pub fn finish_quit_by(&self, deadline: Instant) {
         let Some(worker) = &self.worker else {
             return;
         };
@@ -1881,11 +1881,7 @@ impl LinkHandle {
                 told = self.shared.tell_quit();
             }
             let poll = Duration::from_millis(10);
-            thread::sleep(if SCOPED_GATE {
-                poll.min(deadline.saturating_duration_since(Instant::now()))
-            } else {
-                poll
-            });
+            thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now())));
         }
         if !told && !self.shared.quit_sent.load(Ordering::Acquire) {
             tracing::warn!("couldn't tell the brain about Quit");

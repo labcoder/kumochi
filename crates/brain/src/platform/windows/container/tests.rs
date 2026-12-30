@@ -122,6 +122,7 @@ fn probe_in(jobs: &[&Job], container: Option<&Container>, mode: &str) -> Vec<Str
                 "RESOLVE ",
                 "CLIPBOARD ",
                 "FAILURES ",
+                "SHUTDOWN ",
             ]
             .iter()
             .any(|p| line.starts_with(p))
@@ -163,6 +164,16 @@ fn contained_probe() {
         Err(error) => format!("{:?} {:?}", error.kind(), error.raw_os_error()),
     };
     match (args[at + 1].as_str(), args[at + 2].as_str()) {
+        ("voice", _) => {
+            use windows_sys::Win32::System::Threading::GetProcessShutdownParameters;
+
+            crate::voice_gpu::serve().expect("the voice worker serves until EOF");
+            let (mut level, mut flags) = (0, 0);
+            // SAFETY: both outputs point to writable words in this process.
+            let read = unsafe { GetProcessShutdownParameters(&raw mut level, &raw mut flags) };
+            assert_ne!(read, 0);
+            writeln!(out, "SHUTDOWN {level}")
+        }
         ("failures", _) => {
             crate::platform::quiet_failures();
             // SAFETY: reads this process's error mode.
@@ -273,6 +284,19 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
         Err(io::ErrorKind::WouldBlock)
     );
     TcpStream::connect(address).expect("the brain's own connection");
+}
+
+#[test]
+fn a_contained_voice_worker_outlives_an_ordinary_app_that_refuses_sign_out() {
+    let profile = Profile::new();
+    profile.container.grant_file(&exe()).expect("granted");
+    let outer = Job::new().expect("helpers");
+    let voice = Job::limited(1).expect("voice");
+    let lines = probe_in(&[&outer, &voice], Some(&profile.container), "voice only");
+    let level: u32 = line(&lines, "SHUTDOWN ")["SHUTDOWN ".len()..]
+        .parse()
+        .expect("shutdown level");
+    assert!(level < 0x280, "worker still at {level:#x}");
 }
 
 /// Contained in a capped job, as the sealing and drawing workers are, a process can still ask not to
