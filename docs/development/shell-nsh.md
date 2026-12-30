@@ -645,7 +645,8 @@ Code names a token and never writes a raw colour, length or timing:
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
 - Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
-  on the opaque `selection`: at least 4.5:1 in both looks. Unset, RichEdit tints the system
+  on `selection`: at least 4.5:1 in both looks. It is one step under opaque, because NativeShell
+  draws a fully opaque selection as a 30% tint. Unset, RichEdit tints the system
   highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
   is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
   instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
