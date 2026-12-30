@@ -243,6 +243,62 @@ fn a_sync_root_blocks_starts_but_not_disconnect_or_its_retry() {
 }
 
 #[test]
+fn a_missing_profile_is_not_a_refusal_of_its_claude_folder() {
+    let base = Scratch::trusted("claude-no-profile");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = worker(&base, &runtime);
+    worker.host.base.push("missing");
+    assert_eq!(worker.run(0, Work::Version, None), Err(Failure::Spawn));
+}
+
+#[test]
+fn a_finder_file_refuses_discovery_but_disconnect_removes_only_the_claude_folder() {
+    use crate::runtime::claude::{Claude, SIGN_IN};
+    use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
+
+    let base = Scratch::trusted("claude-finder");
+    owner_only_dir(base.dir()).unwrap();
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    owner_only_dir(&root).unwrap();
+    let finder = root.join(".DS_Store");
+    fs::write(&finder, []).unwrap();
+    fs::set_permissions(&finder, fs::Permissions::from_mode(0o644)).unwrap();
+    let other = base.dir().join("other");
+    fs::write(&other, []).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut host = host(&base, &runtime);
+    host.find = Box::new(|| {
+        Ok(super::Program {
+            exe: std::env::current_exe().unwrap(),
+            prefix: Vec::new(),
+        })
+    });
+    let mut connection = Claude::start(super::Lane::start(host).unwrap(), SIGN_IN);
+    runtime.block_on(async {
+        let by = tokio::time::Instant::now() + super::DEADLINE;
+        let first = tokio::time::timeout_at(by, connection.next())
+            .await
+            .unwrap();
+        connection.wake(first);
+        assert_eq!(connection.view(), ClaudeCodeView::FolderUnavailable);
+        assert!(finder.exists());
+        connection.op(ConnectionOp::DisconnectClaudeCode);
+        let removal = tokio::time::timeout_at(by, connection.next())
+            .await
+            .unwrap();
+        assert!(!finder.exists());
+        assert!(other.exists());
+        connection.wake(removal);
+        assert!(connection.close(by).await);
+    });
+}
+
+#[test]
 fn a_nested_sign_in_file_must_be_private_before_another_call() {
     let base = Scratch::trusted("claude-private");
     owner_only_dir(base.dir()).unwrap();

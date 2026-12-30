@@ -1350,6 +1350,7 @@ error-claude-code-not-found = Claude Code no está instalado o no está donde Ku
 error-claude-code-unsupported = Kumochi aún no puede usar esta instalación de Claude Code.
 error-claude-code-signed-out = Claude Code no tiene la sesión iniciada. Conéctalo en Conexiones.
 error-claude-code-failed = Claude Code no se inició correctamente. Actualiza Claude Code o inténtalo de nuevo.
+error-claude-code-folder = Kumochi no puede usar su carpeta de Claude Code. Para eliminar solo esa carpeta, elige Desconectar en Ajustes → Conexiones.
 error-claude-billing = Claude Code no pudo cobrar a tu cuenta. Revisa la facturación en Claude.
 error-claude-auth = Claude Code no pudo usar tu inicio de sesión. Revisa Conexiones.
 error-claude-access = Tu cuenta no puede usar Claude Code aquí. Consulta con tu organización.

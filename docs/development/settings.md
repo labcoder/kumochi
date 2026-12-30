@@ -868,6 +868,10 @@ and sign-in flows are unchanged here.
 
 ## Claude Code
 
+If Kumochi can't use its Claude Code folder, **Look again** retries discovery. In Settings,
+**Disconnect** also offers to remove just that folder, with the usual confirmation. A busy
+lock or an unknown start failure doesn't offer this recovery.
+
 `[claude_code] enabled = false` in `config.toml` turns Claude Code's discovery off: the brain
 finds nothing and starts no `claude`, and the view is `TurnedOff`. A missing section or key
 leaves it on; any other value there, or a file that can't be read, turns it off, since it may

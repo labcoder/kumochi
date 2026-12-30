@@ -2125,6 +2125,10 @@ fn each_view_reports_its_own_reason_with_open_settings() {
         ),
         (ClaudeCodeView::Failed, ErrorKey::ClaudeCodeFailed),
         (
+            ClaudeCodeView::FolderUnavailable,
+            ErrorKey::ClaudeCodeFolder,
+        ),
+        (
             ClaudeCodeView::CleanupPending,
             ErrorKey::ClaudeCodeCleanupPending,
         ),
@@ -2253,6 +2257,49 @@ fn end_unless_stuck(job: &Job) -> io::Result<()> {
         return Err(io::ErrorKind::Other.into());
     }
     Job::terminate(job)
+}
+
+fn expose_config(rig: &Rig) {
+    crate::platform::set_dacl(&rig.base.owned().join("config"), |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x1200a9;;;WD)")
+    });
+}
+
+#[tokio::test]
+async fn a_folder_refused_on_recheck_updates_connections_without_claiming_sign_out() {
+    let mut rig = Rig::new("question-recheck-folder", &provider_failure()).await;
+    let question = rig.claude.take(&rig.snapshot()).unwrap();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    let failure = provider_failed(&mut rig).await;
+    expose_config(&rig);
+    rig.wake(Wake::Note(failure));
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+    );
+    assert_eq!(rig.claude.view(), ClaudeCodeView::FolderUnavailable);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_folder_refused_after_status_ends_the_question_before_any_input_and_offers_recovery() {
+    let mut rig = Rig::new("question-private-folder", &synthetic_signed_in()).await;
+    expose_config(&rig);
+    let question = rig.claude.take(&rig.snapshot()).unwrap();
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Claude(
+            open(ErrorKey::ClaudeCodeFolder)
+        )))]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Folders]);
+    assert!(!rig.started(1));
+    assert_eq!(rig.claude.view(), ClaudeCodeView::FolderUnavailable);
+    rig.close().await;
 }
 
 /// A lane a teardown left stuck refuses the next launch: that question fails with Claude Code's

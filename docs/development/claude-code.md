@@ -310,6 +310,13 @@ sequenceDiagram
   lock refusal also makes no folder, but the check runs after missing standard folders
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
+- **Folder refusal.** If a call or question can't prepare Kumochi's Claude Code folder,
+  Connections shows `FolderUnavailable`. A question that couldn't start gives
+  `ClaudeCodeFolder` with Open Settings. A late report from a superseded launch cannot
+  replace a newer discovery. A refusal during a provider recheck changes Connections, not
+  the question's provider error. A failure to open the profile itself doesn't offer
+  Disconnect. The Mac check includes every file, even a 0644 `.DS_Store`;
+  it neither skips the file nor changes its permissions.
 - **Signed in.** `auth status --json` must exit 0 or 1 and print a JSON object with a boolean
   `loggedIn` field, not a positional array. `configDirectory` must name exactly Kumochi's `config`
   folder, byte for byte: any other folder is `OtherFolder`, and a `null` or mistyped one is
@@ -369,6 +376,10 @@ stateDiagram-v2
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
     Finding --> Failed: discovery failed
+    Finding --> FolderUnavailable: folder refused
+    Ready --> FolderUnavailable: question's folder refused
+    FolderUnavailable --> Finding: Look again
+    FolderUnavailable --> Disconnecting: confirmed Disconnect
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect
     SigningIn --> Disconnecting: Cancel, then a Status not signed in or failing

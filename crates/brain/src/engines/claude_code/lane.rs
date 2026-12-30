@@ -131,7 +131,7 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
-    /// Kumochi's folders couldn't be made or trusted.
+    /// Kumochi's Claude Code folder couldn't be made or trusted.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
     Cleanup,
@@ -500,7 +500,7 @@ impl Worker {
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
     fn settle(&mut self, check: impl Fn(&Self) -> Result<(), Failure>) -> Result<(), Failure> {
-        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
+        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Spawn)?;
         self.hold(check)?;
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))

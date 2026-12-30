@@ -65,6 +65,7 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::ClaudeCodeNotFound, NotWorking),
         (ErrorKey::ClaudeCodeUnsupported, NotWorking),
         (ErrorKey::ClaudeCodeFailed, NotWorking),
+        (ErrorKey::ClaudeCodeFolder, NotWorking),
         (ErrorKey::ClaudeCodeUnavailable, NotWorking),
         (ErrorKey::ClaudeCodeAuth, NotWorking),
         (ErrorKey::ClaudeCodeAccess, NotWorking),

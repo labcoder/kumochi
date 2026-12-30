@@ -1356,8 +1356,9 @@ database row or a pending shell turn.
 - No key appears in an ordinary control message. Verified entry uses the
   [protected private frame](#private-submission-layout). The older route, which nothing in the
   app starts now, stages a pasted key in Credential Manager and sends its plan id. No Claude Code token or output crosses the pipe.
-- Every reason is a closed enum: a refused key's `KeyRejection`, an `Unsupported` install. A
-  launch that didn't start correctly is the one `ClaudeCodeView::Failed`, with no detail. A `ClaudeVersion` is three 16-bit numbers.
+- Every reason is a closed enum. A folder refusal has `ClaudeCodeView::FolderUnavailable`
+  (tag 13) and `ErrorKey::ClaudeCodeFolder` (94), never a path or a file name. Other start
+  failures still use `Failed`. A `ClaudeVersion` is three 16-bit numbers.
 - `Warm`, `Connections` and the fieldless connection ops are on the tap's
   content-free list. Staging ops and both paste replies redact their payloads.
 - A `ModelChoice` names its `ConnectionKind`; one saved before Claude existed reads as `ChatGpt`.
