@@ -86,7 +86,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
             "{scale}: {frame:?}"
         );
         let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
-        let drawn = sheet.place(home, perch.k[3], wide);
+        let drawn = sheet.place(home, wide);
         let at = floor(drawn, frame, wide);
         assert!(
             (at[0] - home.floor[0])
@@ -98,7 +98,6 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
             (drawn.k[2] - perch.k[2]).abs() < 1e-4,
             "the peek's own size"
         );
-        assert_eq!(drawn.k[3], perch.k[3], "the peek's shadow under him");
 
         let held = Body {
             floor: [900.3, 411.8],
@@ -106,7 +105,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
         };
         let away = sheet.frame(held);
         assert_eq!(away[2..], frame[2..], "it moves and never resizes");
-        let drawn = sheet.place(held, perch.k[3], wide);
+        let drawn = sheet.place(held, wide);
         let at = floor(drawn, away, wide);
         assert!(
             (at[0] - held.floor[0])

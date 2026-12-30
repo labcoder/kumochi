@@ -21,6 +21,7 @@ use nsh_core::{
 
 use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
+use crate::ui::kumo::palette::SKYLIGHT;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
 use crate::ui::written;
@@ -96,8 +97,7 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
         .accessibility_elements_hidden(true)
         .rounded_full()
         .style_with(|s| {
-            let t = theme();
-            let tint = t.color(Tone::KumoMid.token()).unwrap_or(t.primary);
+            let tint = SKYLIGHT.flat.adaptive();
             s.bg(tint).shadow([BoxShadow {
                 blur: px(5.0),
                 color: color(tint).into(),

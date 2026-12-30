@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
-use kumochi_protocol::message::{AppearanceSettings, KumoRate, KumoStyle};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
@@ -39,7 +39,6 @@ thread_local! {
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
-    static STYLES: Cell<Vec<(u64, KumoStyle)>> = const { Cell::new(Vec::new()) };
     /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
     /// peek mounts.
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
@@ -104,22 +103,8 @@ impl Component for Ground {
 /// The open peek on a placed dock, as the dock's view mounts it.
 struct Peek;
 
-thread_local! {
-    static QUIET_REPLY_FRAME: Cell<Option<u32>> = const { Cell::new(None) };
-}
-
 fn appearance_changes() -> nsh_core::element::Signal<AppearanceSettings> {
     let appearance = signal(AppearanceSettings::default());
-    for (after, style) in STYLES.take() {
-        if after == 0 {
-            appearance.update(|saved| saved.kumo_style = style);
-            continue;
-        }
-        spawn(async move {
-            timer(Duration::from_millis(after)).await;
-            appearance.update(|saved| saved.kumo_style = style);
-        });
-    }
     for (after, kumo_rate) in RATES.take() {
         spawn(async move {
             timer(Duration::from_millis(after)).await;
@@ -148,20 +133,6 @@ impl Component for Peek {
         }
         let live = signal(Told::only(Facts::READY));
         let appearance = appearance_changes();
-        if let Some(frame) = QUIET_REPLY_FRAME.take() {
-            let quiet = Facts {
-                voice: kumochi_shell_core::presence::kumo::Voice::Off,
-                ..Facts::READY
-            };
-            live.set(Told::only(quiet));
-            spawn(async move {
-                timer(FRAME * frame).await;
-                live.set(Told::only(Facts {
-                    reply_expression: Some(kumochi_protocol::message::ReplyMood::Excited),
-                    ..quiet
-                }));
-            });
-        }
         let heard = signal_with(VoiceLevel::default(), SignalEquals::Never);
         for (after, level) in HEARD.take() {
             if after == 0 {
@@ -205,8 +176,7 @@ impl Component for Peek {
         }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
         let root = if WATCH_EYES.take() {
-            crate::ui::attention::watch(view(), appearance, reveal.panel_pointer)
-                .child(theme::secret_input())
+            crate::ui::attention::watch(view(), reveal.panel_pointer).child(theme::secret_input())
         } else {
             view()
         };
@@ -518,63 +488,8 @@ impl Mounted {
 }
 
 #[test]
-fn a_still_peek_switches_all_six_programs_without_opening_it_again() {
-    let styles = [
-        KumoStyle::Relief,
-        KumoStyle::Solid,
-        KumoStyle::Cotton,
-        KumoStyle::CottonOutline,
-        KumoStyle::Skylight,
-        KumoStyle::Current,
-    ];
-    STYLES.set(
-        (1..)
-            .zip(styles)
-            .map(|(n, style)| (n * 500, style))
-            .collect(),
-    );
-    let (mut peek, first) = mount("ready:still", &[]);
-    let program = |items: &[MountItem]| {
-        items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::Shader {
-                    layer: Some(layer), ..
-                } => Some((layer.shader.hash(), layer.uniforms.len())),
-                _ => None,
-            })
-            .expect("new drawing")
-    };
-    let initial = program(&first);
-    peek.finish_still(&first);
-    let mut seen = vec![initial.0];
-    for style in styles {
-        let items = peek.step_by(Duration::from_millis(500));
-        let next = program(&items);
-        let first = layers(&items)
-            .into_iter()
-            .flatten()
-            .next()
-            .expect("first pose");
-        assert_eq!(
-            f32::from_bits(first[4]).abs() < 0.001,
-            style == KumoStyle::Skylight
-        );
-        if style == KumoStyle::Current {
-            assert_eq!(next, initial);
-        } else {
-            assert!(!seen.contains(&next.0), "{style:?}");
-            seen.push(next.0);
-            assert_eq!(next.1, initial.1);
-        }
-    }
-}
-
-#[test]
 fn a_cold_skylight_peek_uses_its_own_body_color_before_the_shader_arrives() {
     DRAWS.set(false);
-    STYLES.set(vec![(0, KumoStyle::Skylight)]);
     let (_peek, first) = mount("ready", &[]);
     let pieces = plain_pieces(&first, cloud_layer(&first).0);
     let colors = first.iter().filter_map(|item| match item {
@@ -596,16 +511,13 @@ fn a_fixed_face_looks_from_its_new_position_after_only_its_parent_moves() {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let appearance = signal(AppearanceSettings {
-                kumo_style: KumoStyle::Skylight,
-                ..AppearanceSettings::default()
-            });
+            let appearance = signal(AppearanceSettings::default());
             let left = signal(0.0);
             spawn(async move {
                 timer(Duration::from_secs(1)).await;
                 left.set(300.0);
             });
-            crate::ui::attention::watch_window(view(), appearance)
+            crate::ui::attention::watch_window(view())
                 .size_full()
                 .child(
                     view()
@@ -683,29 +595,7 @@ fn a_fixed_face_looks_from_its_new_position_after_only_its_parent_moves() {
 }
 
 #[test]
-fn a_new_drawing_can_load_after_the_device_refuses_the_previous_one() {
-    STYLES.set(vec![(500, KumoStyle::CottonOutline)]);
-    DRAWS.set(false);
-    let (mut peek, first) = mount("ready:still", &[]);
-    let (id, revision) = cloud_layer(&first);
-    let payload = peek
-        .core
-        .shader_pipeline_refused(id, revision)
-        .expect("refusal");
-    assert!(peek.core.component_event(id, EventKind::Error, &payload));
-    assert!(
-        peek.step()
-            .iter()
-            .any(|item| matches!(item, MountItem::Delete { id: old } if *old == id))
-    );
-    let next = peek.step_by(Duration::from_millis(500));
-    let (changed, _) = cloud_layer(&next);
-    assert_ne!(changed, id);
-}
-
-#[test]
-fn a_refused_skylight_draws_still_paths_and_stops_asking_for_frames() {
-    STYLES.set(vec![(0, KumoStyle::Skylight)]);
+fn a_refused_pipeline_draws_still_paths_for_the_rest_of_the_mount() {
     DRAWS.set(false);
     let (mut peek, first) = mount("working", &[]);
     let (id, revision) = cloud_layer(&first);
@@ -715,9 +605,7 @@ fn a_refused_skylight_draws_still_paths_and_stops_asking_for_frames() {
         .expect("refusal");
     assert!(peek.core.component_event(id, EventKind::Error, &payload));
     let still = peek.step();
-    assert!(still.iter().any(|item| matches!(item,
-        MountItem::Canvas { drawing, .. } if !drawing.ops.is_empty()
-    )));
+    assert!(still_drawing(&still));
     assert!(
         still
             .iter()
@@ -726,14 +614,16 @@ fn a_refused_skylight_draws_still_paths_and_stops_asking_for_frames() {
     peek.step_by(Duration::from_secs(1));
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
+    for _ in 0..120 {
+        assert!(layers(&peek.step()).is_empty(), "no shader mounts again");
+    }
 }
 
 #[test]
-fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
+fn a_moving_kumo_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
     use nsh_core::element::Environment;
     use nsh_core::platform::Lifecycle;
 
-    STYLES.set(vec![(20, KumoStyle::Skylight)]);
     let (mut peek, _) = mount("working", &[]);
     for _ in 0..120 {
         peek.step();
@@ -748,7 +638,7 @@ fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
             panic!("one changed shader layer");
         };
         assert_eq!(items.len(), 1);
-        assert_eq!(words.len(), 76);
+        assert_eq!(words.len(), WORDS);
         assert_ne!(last.replace(words[38]), Some(words[38]));
     }
     peek.core.set_environment(Environment {
@@ -773,11 +663,10 @@ fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
 }
 
 #[test]
-fn a_background_dock_suspends_the_cotton_timer_and_resumes_when_seen() {
+fn a_background_dock_suspends_the_drift_timer_and_resumes_when_seen() {
     use nsh_core::element::Environment;
     use nsh_core::platform::Lifecycle;
 
-    STYLES.set(vec![(20, KumoStyle::Cotton)]);
     let (mut peek, _) = mount("ready", &[]);
     for _ in 0..60 {
         peek.step();
@@ -809,7 +698,6 @@ fn the_docked_face_turns_inside_chat_and_shuts_its_eyes_even_when_still() {
     use nsh_core::element::{Environment, point};
     use nsh_core::{Bounds, EventPayload, MouseEvent, ViewKind};
 
-    STYLES.set(vec![(20, KumoStyle::Solid)]);
     WATCH_EYES.set(true);
     let panel = DockGeometry {
         panel: Some(1),
@@ -873,9 +761,8 @@ fn the_docked_face_turns_inside_chat_and_shuts_its_eyes_even_when_still() {
             .flatten()
             .last()
             .expect("eye pose");
-        for i in [7, 15] {
-            assert_eq!(f32::from_bits(sent[i]) < 0.02, closed);
-        }
+        assert_eq!(f32::from_bits(sent[7]) < 0.02, closed, "both eyes' height");
+        assert_eq!(f32::from_bits(sent[15]) > 0.5, closed, "their bend");
         assert_eq!(sent[36], 0.0_f32.to_bits());
         assert!(!peek.core.wants_frame());
     }
@@ -929,9 +816,11 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let mut updates = [0; 2];
     for frame in 1..=400 {
         let items = quiet.step_by(refresh);
-        for sent in layers(&items).into_iter().flatten() {
-            assert_eq!(sent[..40], still[..40], "only the trail moves");
-            assert_eq!(sent[52..], still[52..]);
+        for mut sent in layers(&items).into_iter().flatten() {
+            for word in [12, 13, 14, 38].into_iter().chain(40..52) {
+                sent[word] = still[word];
+            }
+            assert_eq!(sent, still, "only his lobes, his mist and the trail move");
             match frame {
                 144..=287 => updates[0] += 1,
                 380..=399 => updates[1] += 1,
@@ -986,6 +875,9 @@ fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_betwe
     assert_eq!(fine_held(), 0);
 }
 
+/// The numbers in one uniform buffer: `kumo.wgsl`'s `w`, the colours last.
+const WORDS: usize = 4 * (13 + 30);
+
 /// The uniform buffers the renderer was sent, one per shader item.
 fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
     items
@@ -997,32 +889,6 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
             _ => None,
         })
         .collect()
-}
-
-#[test]
-fn the_mounted_lid_reversal_adds_weight_on_the_peek_not_the_docked_header() {
-    let peek = open();
-    let panel = DockGeometry {
-        panel: Some(19),
-        ..peek
-    };
-    for (geometry, width, height) in [
-        (peek, 64.0_f32, 0x3ca2_a1a1),
-        (panel, 40.0_f32, 0x3c46_9b67),
-    ] {
-        QUIET_REPLY_FRAME.set(Some(150));
-        RATES.set(vec![(1, KumoRate::Uncapped)]);
-        let (mut mounted, _) = mount_placed("", vec![(0, Some(geometry))]);
-        for _ in 0..156 {
-            mounted.step();
-        }
-        let [Some(words)] = &layers(&mounted.step())[..] else {
-            panic!("one shader binding at the bend reversal");
-        };
-        assert_eq!(words[34], (width / 1.82).to_bits(), "placed width");
-        assert_eq!([words[11], words[19]], [0xb9e0_8087; 2], "same bend");
-        assert_eq!([words[7], words[15]], [height; 2], "{width} pt eye heights");
-    }
 }
 
 /// The full hint at rest, word by word as its row lays it out, then the glance row it carries.
@@ -1070,7 +936,7 @@ fn last_glow(peek: &mut Mounted, steps: usize) -> Option<[f32; 4]> {
     let mut glow = None;
     for _ in 0..steps {
         let words = layers(&peek.step()).into_iter().flatten();
-        for layer in words.filter(|layer| layer.len() == 4 * 19) {
+        for layer in words.filter(|layer| layer.len() == WORDS) {
             let word = layer[4 * 6..4 * 7].iter().map(|bits| f32::from_bits(*bits));
             glow = <[f32; 4]>::try_from(word.collect::<Vec<_>>()).ok();
         }
@@ -1086,24 +952,20 @@ fn a_mounted_listening_kumo_s_light_follows_the_root_s_level() {
     loud.hear_for_tests(&[i16::MAX; 64]);
     HEARD.set(vec![(0, loud), (2500, VoiceLevel::default())]);
     let (mut peek, _) = mount("listening", &[]);
-    // A second and a half on, the level has eased all the way in: the light's radius
-    // grows by a quarter of Listening's level glow, 1.1, and the rim by six tenths of it.
+    // A second and a half on, the level has eased all the way in: it widens the light by a quarter
+    // and lifts the rim by six tenths of Listening's level glow, 1.1.
     let opened = last_glow(&mut peek, 90).expect("Kumo drew on the open peek");
     let near = |got: f32, want: f32| (got - want).abs() < 1e-6;
-    assert!(
-        near(opened[2], 0.59 * 1.275) && near(opened[3], 1.66),
-        "{opened:?}"
-    );
+    assert!(near(opened[2], 0.45) && near(opened[3], 1.66), "{opened:?}");
     // Three seconds after the silent level came, it has eased all the way out.
     let silent = last_glow(&mut peek, 240).expect("Kumo kept drawing");
-    assert!(near(silent[2], 0.59) && near(silent[3], 1.0), "{silent:?}");
+    assert!(near(silent[2], 0.36) && near(silent[3], 1.0), "{silent:?}");
 }
 
-/// A pipeline the device refuses on Welcome swaps the cloud for the plain body and both eyes, as
-/// the peek's does. Mutation: drop Welcome's `on_error` wiring, or leave `refused` out of what its
-/// face reads.
+/// A pipeline the device refuses on Welcome swaps the cloud for the still drawing, as the peek's
+/// does. Mutation: drop Welcome's `on_error` wiring, or leave `refused` out of what its face reads.
 #[test]
-fn a_refused_pipeline_on_welcome_swaps_the_cloud_for_the_plain_body_and_both_eyes() {
+fn a_refused_pipeline_on_welcome_swaps_the_cloud_for_the_still_drawing() {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
@@ -1122,55 +984,35 @@ fn a_refused_pipeline_on_welcome_swaps_the_cloud_for_the_plain_body_and_both_eye
         "the cloud's shader view is deleted"
     );
     assert_eq!(layers(&next), Vec::<Option<Vec<u32>>>::new());
-    let fills: Vec<_> = next
+    assert!(
+        still_drawing(&next),
+        "mounted in the commit after the refusal"
+    );
+}
+
+/// Whether `items` paint the drawing that stands in for the shader.
+fn still_drawing(items: &[MountItem]) -> bool {
+    items
         .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
-                Some(style.background_color)
-            }
-            _ => None,
-        })
-        .collect();
-    let [body, rest @ .., left, right] = fills.as_slice() else {
-        panic!("the plain pose is mounted in the commit after the refusal");
-    };
-    assert_eq!(rest, [*body; 3]);
-    assert_eq!(left, right);
-    assert_ne!(body, left);
+        .any(|item| matches!(item, MountItem::Canvas { drawing, .. } if !drawing.ops.is_empty()))
 }
 
 #[test]
-fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
+fn shaders_turned_off_after_mount_show_the_still_drawing() {
     let (mut peek, first) = mount("ready", &[]);
     assert!(matches!(layers(&first).as_slice(), [Some(_)]));
     peek.core.set_environment(nsh_core::element::Environment {
         shaders: false,
         ..Default::default()
     });
-    let next = peek.step();
-    let fills: Vec<_> = next
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
-                assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits());
-                Some(style.background_color)
-            }
-            _ => None,
-        })
-        .collect();
-    let [body, rest @ .., left, right] = fills.as_slice() else {
-        panic!("the plain pose is mounted in the same commit as the refusal");
-    };
-    assert_eq!(rest, [*body; 3]);
-    assert_eq!(left, right);
-    assert_ne!(body, left);
+    assert!(still_drawing(&peek.step()), "mounted in the same commit");
 }
 
-/// The pop-out window's header Kumo is the shaded cloud, which sleeps at rest with no blink and
-/// moves when the state changes (OSC-1734). Mutation: mount the still plain Kumo, read the input
+/// The pop-out window's header Kumo is the shaded cloud, which only drifts at rest, with no blink,
+/// and moves when the state changes (OSC-1734). Mutation: mount the still plain Kumo, read the input
 /// in focus, or drop the facts from what it reads.
 #[test]
-fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
+fn the_window_header_s_kumo_is_shaded_only_drifts_at_rest_and_follows_the_state() {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let time = clock.enter();
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
@@ -1179,6 +1021,7 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     let first = core.commit().map_or_default(|batch| batch.items);
     let first = drawn(&mut core, first);
     cloud_layer(&first);
+    let rest = layers(&first).remove(0).expect("a resting face");
     let at = clock.now();
     let mut header = Mounted {
         core,
@@ -1188,13 +1031,25 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     };
     header.step_by(Duration::ZERO);
     assert!(!header.core.wants_frame());
-    assert_eq!(header.core.next_task_timer(), Some(at + THINKS_AFTER));
-    let resting: usize = (0..290).map(|_| layers(&header.step()).len()).sum();
-    assert_eq!(resting, 0, "a ready header draws nothing");
-    let thinking = (0..30)
-        .filter(|_| !layers(&header.step()).is_empty())
-        .count();
-    assert_eq!(thinking, 20, "thinking draws on each step after it starts");
+    let mut resting = 0;
+    for _ in 0..290 {
+        for sent in layers(&header.step()).into_iter().flatten() {
+            resting += 1;
+            assert_eq!(
+                sent[2..12],
+                rest[2..12],
+                "a ready header doesn't blink or lift"
+            );
+        }
+    }
+    assert!((50..=73).contains(&resting), "15 times a second: {resting}");
+    let thinking: Vec<_> = (0..30)
+        .map(|_| !layers(&header.step()).is_empty())
+        .collect();
+    assert!(
+        thinking[10..].iter().all(|&drew| drew),
+        "thinking draws on each step after it starts"
+    );
 }
 
 fn shading(shader: u32, items: &[MountItem]) -> f32 {
@@ -1497,7 +1352,8 @@ fn the_plain_body_and_both_eyes_lift_with_the_shader() {
     assert!(lift * unit > 1.0, "Needs you lifts Kumo by a visible pixel");
     let origin = peek.core.measure(id).expect("shader").page.y.0;
     let body = kumochi_shell_core::presence::geometry::peek::KUMO_SILHOUETTE;
-    let eyes = [4, 12].map(|i| std::array::from_fn(|j| f32::from_bits(words[i + j])));
+    let [x, y, width, height] = [4, 5, 6, 7].map(|i| f32::from_bits(words[i]));
+    let eyes = [-0.2, 0.2].map(|side| [side + x, 0.4 + y, width, height]);
     for (piece, [_, up, _, half_height]) in plain.into_iter().zip(body.into_iter().chain(eyes)) {
         let top = peek.core.measure(piece).expect("plain piece").page.y.0;
         let shaded = floor - (lift + up + half_height) * unit;
@@ -1568,50 +1424,10 @@ fn the_late_peek_keeps_its_place_and_blinks_and_drifts_once_shaded() {
         for words in layers(&items).into_iter().flatten() {
             assert_eq!(words[34], rest[34]);
             drifted |= words[40..52] != rest[40..52];
-            blinked |= words[7] < rest[7] && words[15] < rest[15];
+            blinked |= words[7] < rest[7];
         }
     }
     assert!(drifted && blinked);
-}
-
-/// A pipeline the device refuses swaps the cloud for the plain body and both eyes, still, for the
-/// rest of the mount. Mutation: drop `on_error`, or leave `refused` out of what the stage reads.
-#[test]
-fn a_refused_pipeline_shows_the_plain_body_and_both_eyes_for_the_rest_of_the_mount() {
-    DRAWS.set(false);
-    let (mut peek, first) = mount("working", &[]);
-    let (id, revision) = cloud_layer(&first);
-    let payload = peek
-        .core
-        .shader_pipeline_refused(id, revision)
-        .expect("the cloud listens for a refusal");
-    assert!(peek.core.component_event(id, EventKind::Error, &payload));
-    let next = peek.step();
-    assert!(
-        next.iter()
-            .any(|item| matches!(item, MountItem::Delete { id: gone } if *gone == id)),
-        "the cloud's shader view is deleted, so the fills below are the fallback, not the underlay"
-    );
-    let fills: Vec<_> = next
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
-                Some(style.background_color)
-            }
-            _ => None,
-        })
-        .collect();
-    let [body, rest @ .., left, right] = fills.as_slice() else {
-        panic!("the plain pose is mounted in the commit after the refusal");
-    };
-    assert_eq!(rest, [*body; 3]);
-    assert_eq!(left, right);
-    assert_ne!(body, left);
-    let later: Vec<usize> = (0..120)
-        .filter(|_| !layers(&peek.step()).is_empty())
-        .collect();
-    assert_eq!(later, Vec::<usize>::new(), "no shader mounts again");
-    assert!(!peek.core.wants_frame(), "the plain Kumo is still");
 }
 
 /// A dimmed plain Kumo fades toward the ground by its opacity and stays opaque, so the card's
@@ -1628,13 +1444,13 @@ fn the_dimmed_plain_kumo_fades_toward_the_ground_and_stays_opaque() {
     let near =
         |got: &[u8; 4], want: [f32; 3]| (0..3).all(|i| (f32::from(got[i]) - want[i]).abs() <= 1.0);
     let fills = |preset| {
+        DRAWS.set(false);
         let (_, items) = mount(preset, &[]);
-        let card = card_id(&items);
-        let lines = lines_subtree(&items);
+        let pieces = plain_pieces(&items, cloud_layer(&items).0);
         items
             .iter()
             .filter_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id != card && !lines.contains(id) => {
+                MountItem::ViewStyle { id, style } if pieces.contains(id) => {
                     assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "{preset}");
                     let fill = style.background_color.0.to_be_bytes();
                     (fill[3] != 0).then_some(fill)
@@ -1643,11 +1459,11 @@ fn the_dimmed_plain_kumo_fades_toward_the_ground_and_stays_opaque() {
             })
             .collect::<Vec<_>>()
     };
-    let ready = fills("ready:plain");
+    let ready = fills("ready:still");
     assert_eq!(ready.len(), 6);
-    assert_eq!(fills("listening:plain"), ready, "Listening keeps its ink");
-    let quiet = fills("quiet:plain");
-    let offline = fills("offline:plain");
+    assert_eq!(fills("listening:still"), ready, "Listening keeps its ink");
+    let quiet = fills("quiet:still");
+    let offline = fills("offline:still");
     assert_eq!(quiet.len(), 6);
     assert_eq!(offline.len(), 6);
     for ((ready, quiet), offline) in ready.iter().zip(&quiet).zip(&offline) {
@@ -1665,11 +1481,11 @@ fn the_dimmed_plain_kumo_fades_toward_the_ground_and_stays_opaque() {
             "Offline's eyes {offline:?}"
         );
     }
-    // theme.json's light `kumo-mid`, #C9C3FA, fully greyed by the shader's cool grey, then half
-    // over the ground.
+    // Skylight's flat body by Day, #BAD8ED, fully greyed by the cool grey, then half over the
+    // ground.
     for body in &offline[..4] {
         assert!(
-            near(body, [215.35, 214.85, 229.68]),
+            near(body, [214.37, 213.87, 228.57]),
             "Offline's body {body:?}"
         );
     }
@@ -1703,12 +1519,13 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     let [Some(sent)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
-    // `kumo.wgsl` reads 19 words of four numbers: the pose's eight, then `K`, `REACH` and the
-    // three of `PUFF`, then the palette's five and the ground. The peek's Kumo is 64 points wide.
+    // `kumo.wgsl`'s `w` is thirteen vectors: the pose's eight, then `K`, `TURN` and the three of
+    // `PUFF`. The peek's Kumo is 64 points wide, and at rest he neither turns nor drifts.
     let place = super::tests::place(open(), Some(64.0), 1.0, 0.0).expect("the peek holds Kumo");
     let [near, mid, far] = place.puffs;
-    let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
-    assert_eq!(sent.len(), 4 * 19);
+    let [x, y, unit] = place.k;
+    let placed = [[x, y, unit, 0.0], [0.0; 4], near, mid, far];
+    assert_eq!(sent.len(), WORDS);
     assert_eq!(
         sent[4 * 8..4 * 13],
         placed
@@ -2217,29 +2034,6 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
     assert_eq!(peek.core.next_task_timer(), None);
-}
-
-/// The peek's words, whose keycaps and dot are not Kumo's fills.
-fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
-    let open = catalog().with_app(Text::OpenApp);
-    let ids: std::collections::HashSet<u32> = items
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.role == AccessibilityRole::Group
-                    && props
-                        .accessibility
-                        .label
-                        .as_deref()
-                        .is_some_and(|label| label == open) =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ids.len(), 1, "one canvas holds the peek's lines");
-    subtree(items, ids)
 }
 
 /// The views under `ids`, by the inserts that mounted them.
@@ -2770,31 +2564,11 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
 
 /// The most a moving step of the core may allocate, frame, tasks and commit together: what it
 /// makes at this pin, 61 plus headroom. Each bound uniform is a binding the core resolves again
-/// when it changes, so this view binds one.
+/// when it changes, so the words are bound as one.
 const BUDGET: u64 = 63;
 
 #[test]
-fn the_moving_outline_stays_in_the_same_allocation_budget() {
-    STYLES.set(vec![(20, KumoStyle::CottonOutline)]);
-    let (mut peek, _) = mount("working", &[]);
-    for _ in 0..120 {
-        peek.step();
-    }
-    for step in 0..60 {
-        let before = counting::made();
-        let items = peek.step();
-        let made = counting::made() - before;
-        assert!(made <= BUDGET, "step {step} made {made}");
-        let [Some(words)] = &layers(&items)[..] else {
-            panic!("one changed shader layer");
-        };
-        assert_eq!(words.len(), 76);
-        assert!(f32::from_bits(words[38]) > 0.0, "fleece in motion");
-    }
-}
-
-#[test]
-fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
+fn a_moving_step_stays_in_its_allocation_budget_and_a_wait_between_drifts_allocates_nothing() {
     let (mut peek, _) = mount("working", &[]);
     // Past every first growth.
     for _ in 0..120 {
@@ -2821,7 +2595,10 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
     assert!(quiet.step().is_empty());
     assert_eq!(counting::made() - before, 0);
     assert!(!quiet.core.wants_frame());
-    assert_eq!(quiet.core.next_task_timer(), None);
+    assert!(
+        quiet.core.next_task_timer().is_some(),
+        "only the drift's timer"
+    );
 }
 
 #[test]

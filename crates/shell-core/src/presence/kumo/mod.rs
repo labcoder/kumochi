@@ -172,8 +172,6 @@ pub struct Presentation {
     /// A reply's eased changes to the underlying eye shape, already applied in `pose`.
     pub eye_scale: Vec2,
     pub extra_lid: f32,
-    /// Extra eye half-height during a bend reversal, in cloud units.
-    pub lid_support: f32,
 }
 
 impl Presentation {
@@ -197,7 +195,6 @@ struct Accent {
     smile: f32,
     droop: f32,
     lid_bend: f32,
-    lid_weight: f32,
     /// How much further the right lid comes down: Thinking's asymmetry.
     skew: f32,
     /// How much further both lids come down: a sad reply's heavy eyes.
@@ -220,7 +217,6 @@ impl Accent {
         smile: 0.0,
         droop: 0.0,
         lid_bend: 0.0,
-        lid_weight: 0.0,
         skew: 0.0,
         lid: 0.0,
         wide: 0.0,
@@ -235,7 +231,6 @@ impl Accent {
     const fn with_reply(self, mood: ReplyMood) -> Self {
         let expressive = Self {
             lid_bend: 0.0,
-            lid_weight: 0.0,
             ..self
         };
         match mood {
@@ -259,7 +254,6 @@ impl Accent {
                 } else {
                     0.0
                 },
-                lid_weight: self.lid_weight,
                 ..expressive
             },
         }
@@ -305,7 +299,6 @@ impl Accent {
             Mood::Quiet => Self {
                 opacity: 0.8,
                 lid_bend: QUIET_BEND,
-                lid_weight: QUIET_BEND,
                 ..plain
             },
         }
@@ -379,7 +372,6 @@ impl Accent {
             smile,
             droop,
             lid_bend,
-            lid_weight: math::mix(self.lid_weight, to.lid_weight, k),
             skew,
             lid,
             wide,
@@ -639,7 +631,6 @@ impl Presenter {
             next_wake,
             eye_scale,
             extra_lid: accent.lid,
-            lid_support: 0.25 * (0.5 * accent.lid_weight - accent.lid_bend.abs()).max(0.0),
         }
     }
 

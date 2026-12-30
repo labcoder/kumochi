@@ -43,25 +43,25 @@ fn connected() -> Settings {
 }
 
 #[test]
-fn a_kumo_style_pick_stays_confirmed_on_refusal_and_can_be_retried() {
+fn a_kumo_rate_pick_stays_confirmed_on_refusal_and_can_be_retried() {
     use super::AppearanceChange;
-    use kumochi_protocol::message::KumoStyle;
+    use kumochi_protocol::message::KumoRate;
 
     let mut state = connected();
     let mut saved = state.view().unwrap().clone();
-    let pick = AppearanceChange::KumoStyle(KumoStyle::Cotton);
-    let send = |op| op == SettingsOp::SetKumoStyle(KumoStyle::Cotton);
+    let pick = AppearanceChange::KumoRate(KumoRate::Uncapped);
+    let send = |op| op == SettingsOp::SetKumoRate(KumoRate::Uncapped);
     assert!(state.send_appearance(pick, send));
     assert_eq!(
         state.appearance_saving(),
         super::AppearanceFields {
-            kumo_style: true,
+            kumo_rate: true,
             ..Default::default()
         }
     );
     assert_eq!(
-        state.view().unwrap().appearance.kumo_style,
-        KumoStyle::Current
+        state.view().unwrap().appearance.kumo_rate,
+        KumoRate::Balanced
     );
     assert!(!state.send_appearance(pick, |_| panic!("duplicate send")));
 
@@ -74,25 +74,25 @@ fn a_kumo_style_pick_stays_confirmed_on_refusal_and_can_be_retried() {
     assert_eq!(
         state.appearance_not_saved(),
         super::AppearanceFields {
-            kumo_style: true,
+            kumo_rate: true,
             ..Default::default()
         }
     );
     assert_eq!(
-        state.view().unwrap().appearance.kumo_style,
-        KumoStyle::Current
+        state.view().unwrap().appearance.kumo_rate,
+        KumoRate::Balanced
     );
 
     assert!(state.send_appearance(pick, send));
-    saved.appearance.kumo_style = KumoStyle::Cotton;
+    saved.appearance.kumo_rate = KumoRate::Uncapped;
     state.set_view(saved, Update::Answer);
     assert_eq!(
         state.appearance_not_saved(),
         super::AppearanceFields::default()
     );
     assert_eq!(
-        state.view().unwrap().appearance.kumo_style,
-        KumoStyle::Cotton
+        state.view().unwrap().appearance.kumo_rate,
+        KumoRate::Uncapped
     );
 }
 

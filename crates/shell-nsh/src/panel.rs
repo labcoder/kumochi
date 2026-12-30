@@ -668,8 +668,8 @@ impl Panel {
         let escape = Rc::clone(self);
         let presentation = self.presentation;
         let root = match (self.settings, presentation) {
-            (Some(settings), Some((reveal, _))) => {
-                crate::ui::attention::watch(view(), settings.appearance.saved, reveal.panel_pointer)
+            (Some(_), Some((reveal, _))) => {
+                crate::ui::attention::watch(view(), reveal.panel_pointer)
             }
             _ => view(),
         };

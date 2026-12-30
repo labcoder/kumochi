@@ -2247,10 +2247,7 @@ fn plain_welcome_eyes(
     let dusk_edge = (look == Some(theme::Look::Dusk)).then(|| {
         let tokens = theme::tokens().expect("the product theme");
         let ground = tokens.color("background").expect("the Dusk ground").dark;
-        let flat = tokens
-            .color(theme::Tone::KumoMid.token())
-            .expect("the flat body color")
-            .dark;
+        let flat = crate::ui::kumo::palette::SKYLIGHT.flat.adaptive().dark;
         (ground, 0.75 * flat.contrast_ratio(ground))
     });
     let art = welcome_art(items).expect("the small plain art slot");
@@ -2543,13 +2540,17 @@ enum VoiceArt {
     ReducedWhileWaiting,
 }
 
-fn plain_voice_pieces(items: &[MountItem]) -> (usize, usize) {
+/// The plain body's pieces, its eyes, and the still drawings.
+fn voice_fallback(items: &[MountItem]) -> (usize, usize, usize) {
     let count = |color| {
         items.iter().filter(|item| {
             matches!(item, MountItem::ViewStyle { style, .. } if style.background_color.0 == color)
         }).count()
     };
-    (count(0xC9C3_FAFF), count(0x2B2A_4AFF))
+    let still = items.iter().filter(
+        |item| matches!(item, MountItem::Canvas { drawing, .. } if !drawing.ops.is_empty()),
+    );
+    (count(0xBAD8_EDFF), count(0x1B2B_39FF), still.count())
 }
 
 fn voice_first_frame(
@@ -2606,12 +2607,12 @@ fn reveal_voice_art(
     }
     core.run_component_tasks();
     let arrived = welcome_commit(core, animator);
-    let expected = if matches!(first_art, VoiceArt::Timeout | VoiceArt::Refused) {
-        (4, 2)
-    } else {
-        (0, 0)
+    let expected = match first_art {
+        VoiceArt::Timeout => (4, 2, 0),
+        VoiceArt::Refused => (0, 0, 1),
+        _ => (0, 0, 0),
     };
-    assert_eq!(plain_voice_pieces(&arrived), expected, "{first_art:?}");
+    assert_eq!(voice_fallback(&arrived), expected, "{first_art:?}");
 }
 
 fn replace_voice_fallback(
@@ -2685,14 +2686,14 @@ fn check_welcome_voice_arrival(first_art: VoiceArt) {
     if plain {
         let no_layers: [(nsh_core::NodeId, u64); 0] = [];
         assert_eq!(layers, no_layers);
-        assert_eq!(plain_voice_pieces(&first), (4, 2));
+        assert_eq!(voice_fallback(&first), (0, 0, 1));
     } else {
         let [layer] = layers[..] else {
             panic!("one shader layer in {first_art:?}");
         };
         assert_eq!(
-            plain_voice_pieces(&first),
-            (0, 0),
+            voice_fallback(&first),
+            (0, 0, 0),
             "do not flash an underlay on mount"
         );
         reveal_voice_art(&mut core, &mut animator, &clock, first_art, layer, at_ms);

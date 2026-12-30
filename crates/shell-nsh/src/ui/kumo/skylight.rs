@@ -22,7 +22,7 @@ fn bump(t: f32, start: f32, peak: f32, end: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Form {
     drift: [f32; 3],
     gather: [f32; 3],
@@ -53,6 +53,7 @@ impl Form {
         clippy::fn_params_excessive_bools,
         reason = "the resolved native dark flag"
     )]
+    /// The pose's words in the order `kumo.wgsl` indexes them, first in `w`.
     pub(super) fn packed(self, words: Words, header: f32, dusk: bool) -> [[f32; 4]; 8] {
         let [x, y, width, height] = words.eyes[0];
         let [left, smile, droop, bend] = words.lids[0];
@@ -256,10 +257,9 @@ impl Skylight {
             lid[0] = amount + shown.extra_lid;
             lid[3] = (lid[3] / (QUIET_BEND * super::RATIO)).clamp(-1.0, 1.0);
         }
-        words.pose[..2].fill(1.0);
         words.light = sample.light;
         words.glow[..3].copy_from_slice(&sample.glow[..3]);
-        words.skylight = Some(Form::new(elapsed, sample.gather, sample.glow[3]));
+        words.form = Form::new(elapsed, sample.gather, sample.glow[3]);
         if !full && shown.state == Mood::Speaking {
             words.fx[1] = 0.25 + 0.75 * 0.42;
         }

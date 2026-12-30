@@ -714,7 +714,7 @@ impl Popout {
 
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
-        let root = watch_window(view(), self.settings.appearance.saved);
+        let root = watch_window(view());
         let field = element_ref();
         let marker = element_ref();
         let landing = self

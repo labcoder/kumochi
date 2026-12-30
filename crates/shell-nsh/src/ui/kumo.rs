@@ -1,11 +1,11 @@
 //! The presenter in `kumochi_shell_core::presence::kumo` decides what Kumo shows and when.
-//! This stage places him, steps the presenter and turns its pose into the selected drawing's
-//! shader words or still art. How it works: docs/development/kumo.md.
+//! This stage places him, steps the presenter and turns its pose into the shader's words or still
+//! art. How it works: docs/development/kumo.md.
 
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{KumoRate, KumoStyle};
+use kumochi_protocol::message::{KumoRate, ReplyMood};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
@@ -21,11 +21,10 @@ use crate::ui::theme::{Backdrop, Look, Size};
 
 mod away;
 pub(crate) use away::Sheet;
-mod cloud;
-use cloud::{Cloud, Turn};
 mod fallback;
 #[cfg(all(test, windows))]
 mod mounted_tests;
+pub(crate) mod palette;
 mod puffs;
 mod skylight;
 pub(crate) use puffs::display_at;
@@ -35,6 +34,8 @@ mod smoke;
 use smoke::{Drift, Smoke};
 #[cfg(test)]
 mod tests;
+mod turn;
+use turn::Turn;
 pub(crate) mod view;
 
 /// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
@@ -49,13 +50,11 @@ const RATIO: f32 = 1.14;
 /// its half width and half height.
 const EYE: [f32; 4] = [0.2, 0.4, 0.052, 0.101];
 
-/// Where the presenter's resting light falls in the drawn body, and its radius.
-const LIGHT: [f32; 3] = [0.08, 0.62, 0.59];
-
 /// The presenter's pose as `kumo.wgsl`'s words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Words {
-    /// Stretch across and up, lift off the floor, and opacity: how far it stands out of the ground.
+    /// The mist's travel across and up, lift off the floor, and opacity: how far it stands out of
+    /// the ground.
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
@@ -67,30 +66,17 @@ pub(crate) struct Words {
     pub(crate) glow: [f32; 4],
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
-    lid_support: f32,
     drift: f32,
-    cloud: Cloud,
-    skylight: Option<skylight::Form>,
-    fallback: Option<fallback::Pose>,
-}
-
-impl Words {
-    /// The words in the order `kumo.wgsl` indexes them, first in its one uniform.
-    pub(crate) fn packed(self, peek_share: f32) -> [[f32; 4]; 8] {
-        let ([mut left, mut right], [left_lid, right_lid]) = (self.eyes, self.lids);
-        let support = self.lid_support * peek_share;
-        left[3] += support;
-        right[3] += support;
-        [
-            self.pose, left, left_lid, right, right_lid, self.light, self.glow, self.fx,
-        ]
-    }
+    /// The sines of his turn toward the pointer, across and down.
+    turn: [f32; 2],
+    form: skylight::Form,
+    fallback: fallback::Pose,
 }
 
 /// The words for `pose`. A place is its rest in the drawing plus the pose's offset from
 /// [`FrameState::IDLE`], and a size is its rest times the pose's ratio to it, so the idle pose
 /// is exactly the approved rest face. `blush` and each eye's `sparkle` have no word: the
-/// presenter never sets them.
+/// presenter never sets them. [`skylight::Skylight`] adds the light and the mist.
 pub(crate) fn words(pose: &FrameState) -> Words {
     let idle = FrameState::IDLE;
     let eyes = [0, 1].map(|i| {
@@ -102,31 +88,19 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             EYE[3] * (eye.half_h / rest.half_h),
         ]
     });
-    let [red, green, blue] = pose.glow_rgb();
     Words {
-        pose: [
-            pose.body_scale.x,
-            pose.body_scale.y,
-            pose.body_lift * RATIO,
-            pose.opacity,
-        ],
+        pose: [0.0, 0.0, pose.body_lift * RATIO, pose.opacity],
         eyes,
         lids: pose
             .eyes
             .map(|eye| [eye.lid, eye.smile, eye.droop, eye.lid_bend * RATIO]),
-        light: [red, green, blue, pose.glow_k],
-        glow: [
-            LIGHT[0] + (pose.glow_pos.x - idle.glow_pos.x) * RATIO,
-            LIGHT[1] + (pose.glow_pos.y - idle.glow_pos.y) * RATIO,
-            LIGHT[2] * (pose.glow_r / idle.glow_r),
-            pose.rim_k,
-        ],
+        light: [0.0; 4],
+        glow: [0.0, 0.0, 1.0, pose.rim_k],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
-        lid_support: 0.0,
         drift: 0.0,
-        cloud: Cloud::default(),
-        skylight: None,
-        fallback: None,
+        turn: [0.0; 2],
+        form: skylight::Form::default(),
+        fallback: fallback::Pose::new(Mood::Ready, ReplyMood::Neutral, false),
     }
 }
 
@@ -141,9 +115,8 @@ const HEAD: f32 = 1.23;
 const SPREAD: [f32; 2] = [0.93, 0.06];
 
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
-/// its rise and its drop. The light fades to nothing inside it.
-const BOX: [f32; 3] = [2.1, 2.4, 1.1];
-const CLOUD_BOX: [f32; 3] = [1.38, 1.79, 0.78];
+/// its rise and its drop. The highest hop and the rain fit inside it.
+const BOX: [f32; 3] = [1.38, 1.79, 0.78];
 const HEADER_UNIT: f32 = 40.0 / BODY;
 /// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
 /// Text size doesn't move him.
@@ -161,16 +134,12 @@ pub(crate) struct Place {
     /// The box the shader draws: left, top, width and height. Nothing where the window can't
     /// hold the whole body: then only the card's word shows.
     pub(crate) frame: [f32; 4],
-    /// In the box: the floor's centre, the points in a body unit, and the card's top above the
-    /// floor in units.
-    pub(crate) k: [f32; 4],
-    /// How far the box rises above the floor, in units.
-    pub(crate) reach: f32,
+    /// In the box: the floor's centre and the points in a body unit.
+    pub(crate) k: [f32; 3],
     /// The trail's three puffs, each a floor centre in the box, the points in its unit and alpha.
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
     pub(crate) card: [f32; 3],
-    peek_share: f32,
     header: f32,
 }
 
@@ -181,21 +150,16 @@ impl Place {
     }
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
-    fn packed(self, style: KumoStyle, pose: Words) -> [[f32; 4]; 5] {
+    fn packed(self, pose: Words) -> [[f32; 4]; 5] {
         let [near, mid, far] = smoke::sample(self.puffs, pose.drift);
-        let projection = match (style, pose.skylight) {
-            (KumoStyle::Current, _) => [self.reach, 0.0, 0.0, 0.0],
-            (KumoStyle::Skylight, Some(form)) => {
-                let [yaw, pitch, ..] = pose.cloud.packed();
-                [yaw, pitch, form.phase, form.overcast]
-            }
-            _ => pose.cloud.packed(),
-        };
-        [self.k, projection, near, mid, far]
+        let [x, y, unit] = self.k;
+        let [yaw, pitch] = pose.turn;
+        let turn = [yaw, pitch, pose.form.phase, pose.form.overcast];
+        [[x, y, unit, 0.0], turn, near, mid, far]
     }
 
     /// The same picture with the body at `body` instead of on its perch: the box moves with it at
-    /// its own size, its shadow and light leave the perch, and the trail fades.
+    /// its own size, and the trail fades.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
@@ -206,7 +170,7 @@ impl Place {
             return self;
         }
         let [left, top, width, height] = self.frame;
-        let [x, y, unit, perch] = self.k;
+        let [x, y, _] = self.k;
         let scale = f64::from(geometry.scale);
         let home = [left + x, top + y];
         let [across, down] = [0, 1].map(|i| {
@@ -218,7 +182,7 @@ impl Place {
         let trail = (1.0 - away / TRAIL_FADE).max(0.0);
         Self {
             frame: [left + across, top + down, width, height],
-            k: [x, y, held, (perch * unit - away) / held],
+            k: [x, y, held],
             puffs: self
                 .puffs
                 .map(|[x, y, unit, alpha]| [x - across, y - down, unit, alpha * trail]),
@@ -228,9 +192,9 @@ impl Place {
 
     /// The same picture with his body out of sight, for where he isn't drawn: the trail stays.
     fn vacated(self) -> Self {
-        let [_, y, unit, perch] = self.k;
+        let [_, y, unit] = self.k;
         Self {
-            k: [NOBODY, y, unit, perch],
+            k: [NOBODY, y, unit],
             ..self
         }
     }
@@ -265,7 +229,7 @@ pub(crate) fn bar_body(geometry: DockGeometry) -> Option<Body> {
 /// Kumo `travel` of the way from the bar to the peek.
 fn body_at(geometry: DockGeometry, travel: f32) -> Option<Body> {
     let step = (travel, 0.0);
-    let place = DockPlacement::new(geometry, None, false, BOX)?.at(KumoTravel {
+    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
         glass: step,
         body: step,
     });
@@ -297,12 +261,8 @@ impl DockPlacement {
         clippy::fn_params_excessive_bools,
         reason = "the layout's direction, as the platform gives it"
     )]
-    fn new(
-        geometry: DockGeometry,
-        width: Option<f32>,
-        rtl: bool,
-        [side, up, down]: [f32; 3],
-    ) -> Option<Self> {
+    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
+        let [side, up, down] = BOX;
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
         let width = width.unwrap_or(square_width);
@@ -387,11 +347,6 @@ impl DockPlacement {
         let unit = between(self.peek_unit * 0.35, settled_unit, travel);
         let x = between(bar_x, perch_x, body_travel);
         let y = between(bar_y, perch_y, body_travel);
-        let surface = between(
-            bar_y,
-            between(self.card[1], self.head[1], body_header),
-            body_travel,
-        );
         let near = std::array::from_fn(|i| {
             between(
                 self.bar[i],
@@ -403,11 +358,9 @@ impl DockPlacement {
             trail(near, self.bar, travel).map(|[x, y, unit, alpha]| [x - x0, y - y0, unit, alpha]);
         Place {
             frame: self.frame,
-            k: [x - x0, y - y0, unit, (y - surface) / unit],
-            reach: (BOX[1] * unit).min(y) / unit,
+            k: [x - x0, y - y0, unit],
             puffs,
             card: self.card,
-            peek_share: travel * (1.0 - header),
             header,
         }
     }
@@ -547,7 +500,6 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
-    style: KumoStyle,
     averted: bool,
     smoke: Smoke,
 }
@@ -565,7 +517,6 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
-            style: KumoStyle::Current,
             averted: false,
             smoke: Smoke::Off,
         }
@@ -624,17 +575,12 @@ impl Stage {
         let level = voice_level(facts.mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
         let mut words = words(&shown.pose);
-        words.lid_support = shown.lid_support * RATIO;
-        if input.style == KumoStyle::Skylight {
-            words.fallback = Some(fallback::Pose::new(
-                shown.state,
-                facts
-                    .reply_expression
-                    .unwrap_or(kumochi_protocol::message::ReplyMood::Neutral),
-                input.averted,
-            ));
-        }
-        if input.style == KumoStyle::Skylight && input.shader {
+        words.fallback = fallback::Pose::new(
+            shown.state,
+            facts.reply_expression.unwrap_or(ReplyMood::Neutral),
+            input.averted,
+        );
+        if input.shader {
             self.skylight.draw(now, facts, &shown, motion, &mut words);
         } else {
             self.skylight.hide();

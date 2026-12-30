@@ -41,9 +41,6 @@ fn label_room(size: f64) -> [f64; 3] {
 /// How far his head is above his floor, in widths.
 const HEAD: f64 = 0.68;
 
-/// The surface under him where there is none: too far below to take his shadow, in body units.
-const NOWHERE: f32 = -1e3;
-
 /// The window in physical pixels: its size, where in it the centre of his floor stands, and the
 /// box his picture draws in: its left, top and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,22 +103,19 @@ impl Sheet {
         [x, y, width, height]
     }
 
-    /// `body` in this window, `scale` of whose pixels make a point, over a `surface` that many body
-    /// units above his floor.
+    /// `body` in this window, `scale` of whose pixels make a point.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred points"
     )]
-    fn place(self, body: Body, surface: f32, scale: f64) -> Place {
+    fn place(self, body: Body, scale: f64) -> Place {
         let [left, top, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
         let [x, y] = self.foot.map(|side| (side / scale) as f32);
         let unit = (body.width / scale) as f32 / BODY;
         Place {
             frame: [left, top, width, height],
-            k: [x - left, y - top, unit, surface],
-            reach: (y - top) / unit,
-            peek_share: 1.0,
+            k: [x - left, y - top, unit],
             ..Place::default()
         }
     }
@@ -131,8 +125,6 @@ impl Sheet {
 #[derive(Clone)]
 pub(super) struct Picture {
     pub(super) program: Program,
-    /// Him as the peek places him, off it or not.
-    pub(super) perch: Memo<Option<Place>>,
     pub(super) words: Signal<Words>,
     pub(super) drawn: Memo<bool>,
 }
@@ -255,7 +247,7 @@ fn content(
     // Seated, he hides with the window he sits on, and the peek doesn't take him for that.
     let seated = computed(move || off.with(|off| off.seat.is_some()));
     effect(move || live.set((on_screen.get() || seated.get()) && ready.get() && placed.get()));
-    let (perch, drawn) = (picture.perch, picture.drawn);
+    let drawn = picture.drawn;
     // How many pixels make a point in this window, from its own width: its state says so only once a
     // move settles, and he may be carried across displays without a pause.
     let points = signal(0.0);
@@ -268,16 +260,7 @@ fn content(
         }
     });
     let place = computed(move || {
-        let Off { body, seat, .. } = off.get();
-        let surface = match seat {
-            Some(seat) => -fall(body, seat.body),
-            None => perch.with(|perch| {
-                perch
-                    .filter(|perch| perch.drawn())
-                    .map_or(NOWHERE, |perch| perch.k[3])
-            }),
-        };
-        let place = sheet.place(body, surface, here.get());
+        let place = sheet.place(off.with(|off| off.body), here.get());
         Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
@@ -368,17 +351,6 @@ fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Si
         }
     });
     placed
-}
-
-/// How far `body` is from `seat`, in his own body units.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::as_conversions,
-    reason = "a distance on the desktop fits an f32"
-)]
-fn fall(body: Body, seat: Body) -> f32 {
-    let [across, down] = [0, 1].map(|i| body.floor[i] - seat.floor[i]);
-    (across.hypot(down) / body.width) as f32 * BODY
 }
 
 /// Where the label is in his window around `body`: its left, top and size in points of that window,
