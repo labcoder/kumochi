@@ -3,8 +3,25 @@ use std::io::{self, PipeReader, PipeWriter};
 use std::path::Path;
 
 use super::Untrusted;
-#[cfg(target_os = "macos")]
-use crate::engines::claude_code::install::FindError;
+
+/// Why no usable install was found. It carries no path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FindError {
+    /// None of the paths holds a file.
+    NotFound,
+    /// A path isn't an admitted native install.
+    #[cfg_attr(
+        not(any(test, windows, target_os = "macos")),
+        expect(dead_code, reason = "no native Claude Code discovery")
+    )]
+    Shim,
+    /// The native image couldn't be verified against the vendor.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only Mac discovery verifies a vendor signature")
+    )]
+    Untrusted,
+}
 
 #[cfg(windows)]
 mod job;
