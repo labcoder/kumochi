@@ -8,10 +8,12 @@ Kumochi never adds a `[tuning]` table itself. Settings saves keep the table Kumo
 
 ## How to change a limit
 
-1. Choose **Quit Kumochi** in the tray menu. A Settings save can overwrite edits you make while Kumochi runs.
-2. Open `%APPDATA%\Kumochi\config.toml` in a text editor. A debug build uses the `Kumochi Dev`
-   folder instead. If the file is missing, create the folder if needed and save a plain text file
-   there. Make sure its full name is `config.toml`, not `config.toml.txt`.
+1. Choose **Quit Kumochi** from the tray on Windows or the menu bar on a Mac. A Settings save can
+   overwrite edits you make while Kumochi runs.
+2. Open `config.toml` in a text editor. On Windows it's in `%APPDATA%\Kumochi`; on a Mac it's in
+   `~/Library/Application Support/Kumochi`. A debug build uses the `Kumochi Dev` folder instead.
+   If the file is missing, create the folder if needed and save a plain text file there. Make sure
+   its full name is `config.toml`, not `config.toml.txt`.
 3. Add your override and save the file. The example below sets a limit of four tool calls per
    answer. If `[tuning.runs]` is already in your file, add or update only the `calls_count` line
    under that heading.
@@ -23,8 +25,8 @@ Kumochi never adds a `[tuning]` table itself. Settings saves keep the table Kumo
 calls_count = 4
 ```
 
-Look for warnings in `%LOCALAPPDATA%\Kumochi\logs` (`Kumochi Dev` for debug builds). If a value
-isn't a non-negative whole number, Kumochi uses its default. If it is outside the allowed range,
+Look for warnings in `logs`, inside the folder [**Open folder** shows](privacy.md#logs-and-crash-records).
+If a value isn't a non-negative whole number, Kumochi uses its default. If it is outside the allowed range,
 Kumochi uses the nearer end of the range. If a group's values don't fit together, Kumochi uses
 that group's defaults. Warnings don't include the values you entered. Don't put secrets or
 anything personal in this table.

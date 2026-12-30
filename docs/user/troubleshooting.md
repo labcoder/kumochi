@@ -41,9 +41,10 @@ choose **Open Kumochi** from the tray menu.
 
 ## Settings won't save
 
-If Kumochi says your settings file can't be read, repair or delete `config.toml` in
-`%APPDATA%\Kumochi`, then restart. Keep a copy first: deleting it loses your settings and Kumochi's
-list of downloaded voice models. While it can't be read, **Delete everything** can't keep those
+If Kumochi says your settings file can't be read, quit it, then repair or delete
+[`config.toml`](tuning.md#how-to-change-a-limit) and reopen Kumochi. Keep a copy first: deleting it
+loses your settings and Kumochi's list of downloaded voice models. While it can't be read,
+**Delete everything** can't keep those
 models: check **Also remove downloaded voice models**.
 
 ## Report a problem

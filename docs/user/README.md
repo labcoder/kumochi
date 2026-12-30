@@ -1,13 +1,13 @@
 # Using Kumochi
 
 Kumochi is a desktop assistant. Its character, Kumo, waits in a short line at the edge of your
-screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, through Claude
-Code, with an Anthropic API key, or with a model on your own computer.
+screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, with an Anthropic
+API key, or with a model on your own computer. On Windows, you can also connect Claude Code.
 
 ## Install on Windows
 
-**There's no download yet.** When there is, it will be one file, `Kumochi-Setup.exe`. Until then you
-can [build it from source](../../CONTRIBUTING.md#checks-and-ci).
+Look for `Kumochi-Setup.exe` in [GitHub Releases](https://github.com/labcoder/kumochi/releases).
+If no download is listed, you can [build it from source](../../CONTRIBUTING.md#checks-and-ci).
 
 1. Run `Kumochi-Setup.exe`. It isn't signed yet. It installs for your Windows account, without
    administrator rights, under `%LOCALAPPDATA%\Programs` unless you choose another folder.
@@ -25,8 +25,9 @@ The first time you start Kumochi, Welcome opens in its own window.
 It starts with **Language**, which says whether Kumochi is in English or
 [Spanish](settings.md#general), then Kumo's greeting and **Your name**. Both
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
-sign in with ChatGPT or Claude Code, add an Anthropic API key, or continue without one; a sign-in you start there keeps
-running when you continue; **Finish later** cancels it only while the page is still **Connect**.
+sign in with ChatGPT, connect Claude Code on Windows, add an Anthropic API key, or continue without
+one. A sign-in you start there keeps running when you continue; **Finish later** cancels it only
+while the page is still **Connect**.
 On Mac, **Permissions** shows whether the microphone, Input Monitoring and Screen Recording are
 allowed: Input Monitoring so the talk shortcut can work while you're in another app, Screen
 Recording so a hold or a message can include a screenshot. You can **Continue** without allowing
@@ -52,8 +53,8 @@ done, and once you've finished it doesn't open again.
 
 To bring Kumochi back, open it again from Start on Windows or Finder on a Mac.
 
-To see Welcome again from the start, set `onboarded = false` and delete any `onboarding_from`
-line in `config.toml`, in the `Kumochi` folder under `%APPDATA%`, then restart Kumochi.
+To see Welcome again from the start, quit Kumochi, set `onboarded = false` and delete any
+`onboarding_from` line in [`config.toml`](tuning.md#how-to-change-a-limit), then reopen Kumochi.
 
 ## Update or repair
 
@@ -100,14 +101,17 @@ If something gets in the way:
 
 Kumochi requires macOS 14 or later on Apple silicon.
 
-**There's no Mac download yet**, and a build you make yourself runs only when
-[signed for your Mac](../development/mac-dev-bundle.md). Where these pages differ on a Mac:
+Look for `Kumochi-arm64.dmg` in [GitHub Releases](https://github.com/labcoder/kumochi/releases).
+Open the disk image, drag Kumochi to Applications, then open it from Applications. If no download
+is listed, a build you make yourself runs only when [signed for your Mac](../development/mac-dev-bundle.md).
+
+Where these pages differ on a Mac:
 
 - Kumochi's menu is on its menu bar icon.
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Holding to talk works once you allow the microphone.
+- To hold to talk, allow the microphone and [set up speech input](voice.md#install-the-voices).
 - A build you make yourself hears you, and speaks Spanish, French and Portuguese, only when it's
   made with the [speech libraries](../development/mac-dev-bundle.md#speech-libraries-and-the-speech-leaf-check).
 - Not yet: Claude Code.
