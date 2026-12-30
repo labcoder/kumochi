@@ -5262,6 +5262,11 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+`nsh-core` validates each shader with Naga and reads its uniform layout, inputs and use of time
+before returning it. The patch keeps Naga's module and validation data only with the `glsl`
+feature: the GLSL writer needs both later. Windows and macOS build pipelines from the saved WGSL,
+including after device loss. Neither needs the compiler's copy of the program.
+
 The engine's patch also makes the shader device's request smaller on Direct3D 12
 (`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
 process's private bytes in full, however little the heap holds, so two of the request's sizes cost
