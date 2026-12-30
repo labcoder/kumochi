@@ -16,6 +16,7 @@
 # Kept byte for byte as published, so its recorded diff applies on every checkout.
 /vendor/markdown/** -text
 /vendor/wgpu-core/** -text
+/vendor/wgpu-hal/** -text
 /vendor/nsh-core/** -text
 /vendor/nsh-engine/** -text
 /vendor/nsh-gpu/** -text
