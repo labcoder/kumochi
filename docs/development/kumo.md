@@ -749,6 +749,21 @@ passes that run as playing and tells Speaking until a read finds the lease gone.
 `Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
 it as `Told.then`.
 
+## Out of sight
+
+NativeShell drives all of a Mac app's windows from one display link, which runs while any of them
+shows, so the dock's bar alone would keep a covered Chat drawing. `ui::kumo::view::out_of_sight`
+therefore asks about the mount's own window: hidden, minimized or, on the Mac, wholly covered
+(`WindowState::covered`). Chat's, Welcome's and About's Kumo hold the still pose of the current
+state then and ask for no frame. A change of state is still drawn once, so he is right as soon as
+his window shows, and he moves on from that pose without a jump. Loading spinners rest by the same
+rule. The peek's Kumo doesn't: the dock's window stays above ordinary ones, so it is almost never
+covered.
+
+macOS says that a window shows only after it is ordered in, and of some windows never, so one counts
+as covered only once it has been seen since. Windows doesn't say when a window is covered, so there
+he still draws under other windows.
+
 ## About's Kumo
 
 About's Kumo (`ui::kumo::view::about_face`) is the same presenter and shader, 127 points wide where

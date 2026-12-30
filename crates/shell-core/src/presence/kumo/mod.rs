@@ -573,6 +573,10 @@ impl Presenter {
         if let Some(counted) = self.moved_until.replace(now) {
             self.moved += self.moves.within(counted, now);
         }
+        if !full {
+            // The still pose is the motion's first instant, so moving again starts without a jump.
+            self.moved = Duration::ZERO;
+        }
         self.moves = Moves::of(state, since, self.reply, motion);
         self.since = Some(since);
         self.motion = motion;

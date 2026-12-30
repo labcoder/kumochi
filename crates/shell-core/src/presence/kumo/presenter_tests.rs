@@ -735,6 +735,40 @@ fn reduced_motion_shows_a_reply_mood_as_its_still_pose_at_once() {
     assert_eq!(later, shown, "no hop under reduced motion");
 }
 
+/// A Kumo who rested out of sight moves on from the pose he is seen in. Mutation: keep the motion
+/// clock through the rest.
+#[test]
+fn motion_begins_again_from_the_still_pose() {
+    let working = run(Run::Working);
+    let listening = Facts {
+        listening: true,
+        ..Facts::READY
+    };
+    let thinking = run(Run::Thinking);
+    for facts in [working, listening, thinking] {
+        let told = Told::only(facts);
+        let start = Instant::now();
+        let mut presenter = Presenter::new(facts.mood(start), 1);
+        presenter.present(told, start, Motion::Full, 0.0);
+        let hid = start + Duration::from_millis(5300);
+        let last = presenter.present(told, hid, Motion::Full, 0.0);
+        let still = presenter.present(told, hid, Motion::Reduced, 0.0);
+        let furthest = |a: &Presentation, b: &Presentation| {
+            channels(&a.pose)
+                .into_iter()
+                .zip(channels(&b.pose))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max)
+        };
+        assert!(furthest(&last, &still) > 0.005, "he was moving");
+        let seen = hid + Duration::from_secs(3);
+        let back = presenter.present(told, seen, Motion::Full, 0.0);
+        assert!(furthest(&still, &back) < 1e-5, "no jump");
+        let later = presenter.present(told, seen + FRAME_48 * 12, Motion::Full, 0.0);
+        assert!(furthest(&back, &later) > 0.005, "and he moves");
+    }
+}
+
 #[test]
 fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
     let at = Instant::now();

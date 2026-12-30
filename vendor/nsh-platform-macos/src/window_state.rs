@@ -1,4 +1,4 @@
-// Modified for Kumochi: hidden() for the window module (docs/development/shell-nsh.md).
+// Modified for Kumochi: hidden() for the window module; whether other windows cover one (docs/development/shell-nsh.md).
 //! A window's state (`WindowRef.state()`, the main window's in the
 //! environment's `window_state`), the displays (`displays()`) and the
 //! requests that change the mode and the bounds, on AppKit.
@@ -46,7 +46,7 @@ use objc2_app_kit::{
     NSWindowDidDeminiaturizeNotification, NSWindowDidEndLiveResizeNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowDidMiniaturizeNotification, NSWindowDidMoveNotification,
-    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
+    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, NSWindowOcclusionState,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
 use objc2_core_graphics::{
@@ -96,6 +96,8 @@ pub(crate) struct Watch {
     full_screen_on_show: Cell<bool>,
     /// Counts moves and resizes, so only the last one of a burst reports.
     settle: Cell<u64>,
+    /// AppKit has said some of it shows since it was last ordered in.
+    seen: Cell<bool>,
 }
 
 impl Watch {
@@ -111,6 +113,15 @@ impl Watch {
     /// The window observed, while there is one.
     fn window(&self) -> Option<Retained<NSWindow>> {
         self.window.borrow().as_ref().and_then(Weak::load)
+    }
+
+    /// Whether other windows cover all of a window that is `visible`, while
+    /// AppKit says some of it is `showing` or not. AppKit says so late after
+    /// a window is ordered in, and of some never (#3505), so only a window
+    /// seen since then counts as covered.
+    fn covered(&self, visible: bool, showing: bool) -> bool {
+        self.seen.set(visible && (showing || self.seen.get()));
+        self.seen.get() && !showing
     }
 
     /// `event` applied to the window's [`FullScreenHide`]: what to do now.
@@ -644,6 +655,10 @@ pub(crate) fn read_window(watch: &Watch, window: &NSWindow) -> WindowState {
     let mut state = WindowState::new(bounds, placement);
     state.minimized = minimized;
     state.visible = !hidden && !minimized;
+    let showing = window
+        .occlusionState()
+        .contains(NSWindowOcclusionState::Visible);
+    state.covered = watch.covered(state.visible, showing);
     state.focused = crate::window::is_key(window);
     state.content_bounds = to_bounds(window.contentRectForFrameRect(frame), primary);
     state.display = window
@@ -942,6 +957,19 @@ mod tests {
         assert_eq!(m.entered(), Step::Wait);
         assert_eq!(m.will_leave(), Step::Wait);
         assert_eq!(m.left(), Step::Wait);
+    }
+
+    /// A window counts as covered only between AppKit saying some of it shows
+    /// and saying so again, never before the first (#3505) nor while hidden.
+    #[test]
+    fn a_window_is_covered_only_once_seen_since_it_was_ordered_in() {
+        let watch = Watch::default();
+        assert!(!watch.covered(true, false), "not told yet, or never");
+        assert!(!watch.covered(true, true));
+        assert!(watch.covered(true, false));
+        assert!(!watch.covered(true, true));
+        assert!(!watch.covered(false, false), "hidden, not covered");
+        assert!(!watch.covered(true, false), "ordered in again");
     }
 
     #[test]
