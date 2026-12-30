@@ -78,6 +78,9 @@ flowchart TD
   makes no version higher, as SemVer says: `1.0.0+2` isn't offered to `1.0.0`.
 - There is no expiry date. A withheld answer can hide a newer version but can't install anything,
   and an expiry would silence every copy if a signing date were missed.
+- A version that was taken back can still be offered to a copy that hasn't read the withdrawal:
+  the old answer stays signed, so whoever controls the address or one of its hosts can serve it
+  to a fresh profile, or to one that last read that answer or an earlier one.
 - 64 KiB is the format's own bound, which the task keeps too, so it isn't a tuning key.
 
 ## The check
@@ -110,11 +113,11 @@ flowchart TD
   Q --> D
 ```
 
-- **Nothing runs at start.** Until the first check is due there is no client, no task and no
-  file read beyond `config.toml`, which the brain has read anyway. The first check is five
-  minutes after the brain starts at the earliest, and a day after the last answer. While a
-  newer version is known and not installed the day isn't waited out: the check five minutes
-  after a start is what goes on with its download.
+- **No automatic network check starts during start-up.** Until the first check is due there is
+  no client and no task. The first check is five minutes after the brain starts at the
+  earliest, and a day after the last answer. While a newer version is known and not installed
+  the day isn't waited out: the check five minutes after a start is what goes on with its
+  download.
 - **The day is counted on the wall clock too.** A timer stands still while a Mac sleeps, so a
   day on it can be a week on a laptop. The wait wakes at least every 15 minutes and asks the
   clock, and the check is due once either says so.
@@ -128,9 +131,11 @@ flowchart TD
   uses. Anything else ends the check before a byte is sent there. The list is
   `updates.kumochi.ai`, `raw.githubusercontent.com`, `github.com` and
   `release-assets.githubusercontent.com`: the address, where it forwards to, where an answer
-  names its files, and where GitHub sends a release file from. It is compiled into every copy,
-  so if GitHub sends release files from another host one day, installed copies refuse that
-  redirect, and a release then puts its files where they still go.
+  names its files, and where GitHub sends a release file from. It is compiled into every copy
+  that updates itself, so if GitHub sends release files from another host one day, installed
+  copies refuse that redirect, and a release then puts its files where they still go. The
+  list allows whole hosts, not only this repository's paths on them: what is used from there
+  is decided by the signature and by the size and SHA-256 it covers.
 - **Bounds.** The reply is read only up to 64 KiB, and the whole check, connecting included, ends
   after `[tuning.update] answer_s`. A closed port, a refusal, a reply cut short, a file no key
   signed and an answer older than the profile accepted each end the check with their own cause.
@@ -383,8 +388,10 @@ sequenceDiagram
   left in the update folder, so a one-shot that was ended while it unpacked leaves only that
   folder, which nothing else reads.
 - **Unpacked from the handle that was hashed.** `ditto` reads the open file as its input
-  (`/dev/fd/0`), never a path, so what is unpacked is what had the offer's size and SHA-256.
-  The archive must hold one folder and nothing beside it.
+  (`/dev/fd/0`), never a path, so no other file can take its place between the hash and the
+  unpacking. On the Mac an open handle doesn't keep a program of the same account from
+  changing that file's bytes in that moment; the seal that is checked next keeps other code
+  out. The archive must hold one folder and nothing beside it.
 - **What may take the app's place.** The unpacked app must be sealed, nested code and every
   architecture included, by the team and the kind of certificate that signed the running
   brain, under the shell's identifier (`AppleSigner::sealed_as_own`, asked without the

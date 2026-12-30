@@ -157,19 +157,22 @@ pub struct UpdateSource {
 /// Only Kumochi itself has one, so a Dev or Gate build never asks the address.
 pub const UPDATE_SOURCE: Option<UpdateSource> =
     if ProductIdentity::ACTIVE.is(ProductIdentity::RELEASE) {
-        Some(UpdateSource {
-            answer: "https://updates.kumochi.ai/update.answer",
-            page: "https://github.com/labcoder/kumochi/releases",
-            hosts: &[
-                "updates.kumochi.ai",
-                "raw.githubusercontent.com",
-                "github.com",
-                "release-assets.githubusercontent.com",
-            ],
-        })
+        Some(KUMOCHI_UPDATE_SOURCE)
     } else {
         None
     };
+
+/// Kumochi's own source. A copy that is out keeps asking this address, so it never changes.
+const KUMOCHI_UPDATE_SOURCE: UpdateSource = UpdateSource {
+    answer: "https://updates.kumochi.ai/update.answer",
+    page: "https://github.com/labcoder/kumochi/releases",
+    hosts: &[
+        "updates.kumochi.ai",
+        "raw.githubusercontent.com",
+        "github.com",
+        "release-assets.githubusercontent.com",
+    ],
+};
 
 /// Kumochi's update keys: the main one, then the spare.
 const UPDATE_KEYS: [crate::update::PublicKey; 2] = [
@@ -962,9 +965,27 @@ mod identity_tests;
 mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
-        GenerationName, ProductIdentity, REHEARSAL_UPDATE_KEYS, SCREEN_LOG, SHELL_LOG, SPEECH_LOG,
-        UPDATE_SOURCE, VOICE_LOG, account_targets, generation_name, generation_target,
+        GenerationName, KUMOCHI_UPDATE_SOURCE, ProductIdentity, REHEARSAL_UPDATE_KEYS, SCREEN_LOG,
+        SHELL_LOG, SPEECH_LOG, UPDATE_SOURCE, VOICE_LOG, account_targets, generation_name,
+        generation_target,
     };
+
+    /// Tests run as Dev, which has no source, so Kumochi's own is read here. A check off HTTPS
+    /// or on a host outside the list is refused before it is sent, and the page stays on a
+    /// host the copies already use.
+    #[test]
+    fn kumochis_update_source_is_https_on_its_own_hosts() {
+        let source = KUMOCHI_UPDATE_SOURCE;
+        for address in [source.answer, source.page] {
+            let host = address
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split('/').next());
+            assert!(
+                host.is_some_and(|host| source.hosts.contains(&host)),
+                "{address}"
+            );
+        }
+    }
 
     /// A Dev or Gate build with the source would ask Kumochi's real address, tests included.
     #[test]
