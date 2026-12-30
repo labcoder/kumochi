@@ -87,7 +87,7 @@ fn arch(q: vec2f, limit: vec2f, radius: f32) -> f32 {
 fn face(cam: Camera, p: vec2f, aa: f32) -> f32 {
   let eye = uniforms.w[EYE_L];
   let lids = uniforms.w[LID_L];
-  let bend = uniforms.w[GLOW].w;
+  let bend = uniforms.w[DRIFT].w;
   var ink = 0.0;
   for (var i = 0; i < 2; i++) {
     let side = f32(i)*2.0 - 1.0;
@@ -349,7 +349,7 @@ fn shade(uv: vec2f) -> vec4f {
   let pose = uniforms.w[POSE];
   let turn = uniforms.w[TURN];
   let fx = uniforms.w[FX];
-  let dusk = uniforms.w[DRIFT].w > 0.5;
+  let dusk = uniforms.w[GATHER].w < 0.0;
   var acc = vec4f(0.0);
   for (var i = 0; i < 3; i++) {
     let puff = uniforms.w[PUFF + i];

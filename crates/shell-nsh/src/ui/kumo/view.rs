@@ -18,10 +18,10 @@ use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
-    Interactive, IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch,
-    blocking, cleanup, color, computed, dark, dynamic, effect, element_ref, font_scale, idiom,
-    layout_rtl, lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal,
-    spawn, timer, timer_until, untracked, view, when,
+    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
+    cleanup, color, computed, dark, dynamic, effect, element_ref, font_scale, idiom, layout_rtl,
+    lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal, spawn, timer,
+    timer_until, untracked, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::platform::Lifecycle;
@@ -106,11 +106,17 @@ fn shader_source(style: KumoStyle) -> String {
 
 pub(super) type Program = Memo<Option<(KumoStyle, Shader)>>;
 
-fn program(appearance: Signal<AppearanceSettings>) -> Program {
+fn program(appearance: Signal<AppearanceSettings>, needed: impl Fn() -> bool + 'static) -> Program {
     static SKY: std::sync::OnceLock<Option<Shader>> = std::sync::OnceLock::new();
-    let style = computed(move || appearance.with(|saved| saved.kumo_style));
+    let last = Cell::new(None);
+    let style = computed(move || {
+        if needed() {
+            last.set(Some(appearance.with(|saved| saved.kumo_style)));
+        }
+        last.get()
+    });
     computed(move || {
-        let style = style.get();
+        let style = style.get()?;
         let compile = || Shader::compile(&shader_source(style)).ok();
         let selected = if style == KumoStyle::Skylight {
             SKY.get_or_init(compile).clone()
@@ -224,7 +230,6 @@ pub(crate) fn on_peek(
     });
     pulls.watch_away(&told);
     cleanup(move || drop(told));
-    let program = program(appearance);
     // The surface opens its GPU device off the UI thread when a shader mounts and it holds none
     // (it releases one that nothing has used for one to two minutes). The chord's
     // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
@@ -242,9 +247,13 @@ pub(crate) fn on_peek(
             warming.set(false);
         });
     });
+    let warm =
+        computed(move || warming.get() && geometry.with(Option::is_some) && shaders_available());
+    let show = computed(move || place.with(Option::is_some) || away.get());
+    let program = program(appearance, move || warm.get() || show.get());
     [
         when(
-            move || warming.get() && geometry.with(Option::is_some) && shaders_available(),
+            move || warm.get(),
             move || {
                 program.get().map_or_else(
                     || view().into_element(),
@@ -257,7 +266,7 @@ pub(crate) fn on_peek(
         )
         .into_element(),
         when(
-            move || place.with(Option::is_some) || away.get(),
+            move || show.get(),
             move || {
                 mounted(
                     facts,
@@ -1061,13 +1070,13 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let place = computed(move || Some(place));
-    let program = program(appearance);
+    let program = program(appearance, || true);
     let refused = signal(false);
     let shader =
         computed(move || program.with(Option::is_some) && !refused.get() && shaders_available());
     let input = input(shader);
     let frame = element_ref();
-    let origin = signal(None::<[f32; 2]>);
+    let face = view().size_full().element_ref(&frame);
     let screen = window_on_screen();
     let read = move || {
         let mut next = input();
@@ -1076,40 +1085,36 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         }
         next
     };
-    let (words, _) = staged(
-        read,
-        now(),
-        appearance,
-        voices,
-        move |attention| {
-            let Some([left, top]) = origin.get() else {
-                return [0.0; 2];
-            };
+    let target = signal([0.0; 2]);
+    if let Some(attention) = Attention::current() {
+        effect(move || {
+            let point = attention.get();
+            if !matches!(point, AttentionInput::Pointer(_))
+                || !shader.get()
+                || read().motion != Motion::Full
+            {
+                target.set([0.0; 2]);
+                return;
+            }
             let [x, y, unit, _] = place.get().unwrap_or_default().k;
-            attention
-                .get()
-                .direction([left + x, top + y - super::EYE[1] * unit])
-        },
-        None,
-    );
-    let drawn = computed(move || read().shader);
-    view()
-        .size_full()
-        .element_ref(&frame)
-        .on_layout(move |_: &nsh_core::Bounds<nsh_core::Points>| {
             let measure = frame.measure();
             spawn(async move {
-                origin.set(measure.await.map(|m| [m.page.x.0, m.page.y.0]));
+                target.set(measure.await.map_or([0.0; 2], |m| {
+                    point.direction([m.page.x.0 + x, m.page.y.0 + y - super::EYE[1] * unit])
+                }));
             });
-        })
-        .child(cloud(
-            program,
-            place,
-            words,
-            (drawn, refused),
-            LateFrame::Fixed(signal(false)),
-            art_ready,
-        ))
+        });
+    }
+    let (words, _) = staged(read, now(), appearance, voices, move |_| target.get(), None);
+    let drawn = computed(move || read().shader);
+    face.child(cloud(
+        program,
+        place,
+        words,
+        (drawn, refused),
+        LateFrame::Fixed(signal(false)),
+        art_ready,
+    ))
 }
 
 /// What Welcome's Kumo reads: ready, or listening while the check does.
@@ -1301,6 +1306,11 @@ fn tint(tone: Tone) -> AdaptiveColor {
 // contract decides it: a fade that knew the real ground would show the card's edge through Kumo.
 // Revisit if a desk look over a busy desktop reads wrong.
 fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
+    let tint = if tone == Tone::KumoMid && words.fallback.is_some() {
+        AdaptiveColor::rgb(0x00ba_d8ed, 0x00bc_daee)
+    } else {
+        tint
+    };
     let opacity = words.pose[3];
     let grey = if tone == Tone::KumoEye {
         0.0

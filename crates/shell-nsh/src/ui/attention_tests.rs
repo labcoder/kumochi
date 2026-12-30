@@ -47,16 +47,34 @@ impl Component for Window {
     }
 }
 
-fn mount(
-    style: KumoStyle,
-    removed: Receiver<()>,
-) -> (Core<ApproxTextEngine>, NodeId, NodeId, WindowState) {
+fn focused_window() -> (Core<ApproxTextEngine>, WindowState) {
     let size = Size::new(Points(320.0), Points(240.0));
     let bounds = Bounds::new(point(Points(800.0), Points(200.0)), size);
     let mut shown = WindowState::new(bounds, WindowPlacement::default());
     shown.focused = true;
     let mut core = Core::new(ApproxTextEngine, size);
     report(&mut core, shown);
+    (core, shown)
+}
+
+fn private_input(items: &[MountItem]) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: ViewKind::Input,
+            } => Some(*id),
+            _ => None,
+        })
+        .expect("the private field mounts")
+}
+
+fn mount(
+    style: KumoStyle,
+    removed: Receiver<()>,
+) -> (Core<ApproxTextEngine>, NodeId, NodeId, WindowState) {
+    let (mut core, shown) = focused_window();
     FIXTURE.set(Some((style, removed)));
     core.mount_root(&Root::new::<Window>(|| ()));
     let items = core.commit().expect("the window mounts").items;
@@ -67,16 +85,7 @@ fn mount(
             _ => None,
         })
         .expect("the existing root hears movement");
-    let field = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Create {
-                id,
-                kind: ViewKind::Input,
-            } => Some(*id),
-            _ => None,
-        })
-        .expect("the private field mounts");
+    let field = private_input(&items);
     assert!(items.iter().any(|item| {
         matches!(item, MountItem::Events { id, events } if *id == field
             && events.contains(EventKind::Focus)
@@ -226,4 +235,78 @@ fn dock_converts_only_open_peek_points_into_overlay_coordinates() {
     geometry.visibility = Some(Visibility::Rest);
     dock_move(&geometry, [x + 20, y + 16]);
     assert_eq!(sample.get(), None);
+}
+
+#[test]
+fn the_mounted_dock_discards_pointer_moves_during_private_focus() {
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+    use nsh_core::Point;
+
+    use super::{dock_move, watch_dock};
+    use crate::platform::shell::DockGeometry;
+
+    thread_local! {
+        static OBSERVED: Cell<(AttentionInput, Option<Point<Points>>)> =
+            const { Cell::new((AttentionInput::Rest, None)) };
+    }
+
+    struct Dock;
+
+    impl Component for Dock {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            watch_dock(signal(AppearanceSettings {
+                kumo_style: KumoStyle::Skylight,
+                ..AppearanceSettings::default()
+            }));
+            let attention = Attention::current().expect("the dock provides attention");
+            effect(move || OBSERVED.set((attention.get(), attention.pointer.get())));
+            view().child(secret_input())
+        }
+    }
+
+    let (mut core, _) = focused_window();
+    core.mount_root(&Root::new::<Dock>(|| ()));
+    let items = core.commit().expect("the dock mounts").items;
+    let field = private_input(&items);
+    for task in core.take_main_thread_tasks() {
+        task.run();
+    }
+
+    let geometry = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 1920, 1080],
+        2.0,
+        Some(Visibility::Open),
+    )
+    .expect("a placed peek");
+    let [x, y, _, _] = geometry.envelope;
+    let move_to = |core: &mut Core<ApproxTextEngine>, dx, dy| {
+        dock_move(&geometry, [x + dx, y + dy]);
+        core.run_component_tasks();
+        drop(core.commit());
+    };
+    let seen = |x, y| {
+        let at = point(Points(x), Points(y));
+        (AttentionInput::Pointer(at), Some(at))
+    };
+
+    move_to(&mut core, 20, 16);
+    assert_eq!(OBSERVED.get(), seen(10.0, 8.0));
+
+    focus_event(&mut core, field, EventKind::Focus);
+    assert_eq!(OBSERVED.get(), (AttentionInput::Averted, None));
+    move_to(&mut core, 40, 24);
+    assert_eq!(OBSERVED.get(), (AttentionInput::Averted, None));
+
+    dock_move(&geometry, [x + 48, y + 32]);
+    focus_event(&mut core, field, EventKind::Blur);
+    core.run_component_tasks();
+    drop(core.commit());
+    assert_eq!(OBSERVED.get(), (AttentionInput::Rest, None));
+
+    move_to(&mut core, 60, 40);
+    assert_eq!(OBSERVED.get(), seen(30.0, 20.0));
 }

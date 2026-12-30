@@ -226,6 +226,8 @@ fn only_fleece_adds_a_rest_deadline_and_never_in_a_still_drawing() {
         assert_eq!(still.wake, Wake::None);
         assert_eq!(still, stage.step(input, later + Duration::from_secs(20)));
         input.motion = Motion::Full;
+        let back = later + Duration::from_secs(21);
+        assert_eq!(stage.step(input, back).words.cloud, rest.words.cloud);
         input.shader = false;
         assert_eq!(still, stage.step(input, later + Duration::from_secs(21)));
     }
@@ -958,6 +960,37 @@ fn skylight_fits_the_turned_gather_and_rain_at_every_dock_edge() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn private_focus_closes_the_eyes_before_the_head_has_turned_back() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    for style in [
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
+    ] {
+        let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+        let mut input = live(Facts::READY);
+        input.style = style;
+        stage.step(input, now);
+        stage.turn.look([0.9, 0.0], now);
+        let held = now + Duration::from_secs(1);
+        let turned = stage.step(input, held).words.cloud.packed()[0];
+        assert!(turned > 0.2);
+        input.averted = true;
+        let first = stage.step(input, held);
+        assert!(first.words.eyes.iter().all(|eye| eye[3] < 0.02));
+        assert!((first.words.cloud.packed()[0] - turned).abs() < 1e-6);
+        let mid = stage.step(input, held + Duration::from_millis(70));
+        assert!((0.01..turned).contains(&mid.words.cloud.packed()[0]));
+        let end = stage.step(input, held + Duration::from_secs(1));
+        assert!(end.words.cloud.packed()[0].abs() < 1e-6);
     }
 }
 

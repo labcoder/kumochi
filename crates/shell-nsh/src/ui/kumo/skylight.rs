@@ -1,3 +1,5 @@
+//! Skylight's lobe weights, eyes and light for the presenter's current state.
+
 use std::f32::consts::PI;
 
 use kumochi_shell_core::presence::kumo::{Presentation, QUIET_BEND, eased};
@@ -66,10 +68,10 @@ impl Form {
             pose,
             [x + 0.2, y - 0.4, width, height],
             [left, words.lids[1][0], droop, smile],
-            [first, second, third, f32::from(dusk)],
-            [rise, puff, fold, header],
+            [first, second, third, bend],
+            [rise, puff, fold, if dusk { -1.0 } else { header }],
             words.light,
-            [words.glow[0], words.glow[1], words.glow[2], bend],
+            words.glow,
             words.fx,
         ]
     }
@@ -157,7 +159,11 @@ impl Sample {
         sample
     }
 
-    fn blend(&mut self, from: Self, age: f32) {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "an ongoing Gather eases back in only after a rest"
+    )]
+    fn blend(&mut self, from: Self, age: f32, resuming: bool) {
         fn mix<const N: usize>(a: [f32; N], b: &mut [f32; N], t: f32) {
             for (start, end) in a.into_iter().zip(b) {
                 *end = between(start, *end, t);
@@ -168,7 +174,7 @@ impl Sample {
         mix(from.lids, &mut self.lids, k);
         mix(from.light, &mut self.light, k);
         mix(from.glow, &mut self.glow, k);
-        if from.gather.iter().any(|&amount| amount > 0.0) {
+        if resuming || from.gather.iter().any(|&amount| amount > 0.0) {
             mix(from.gather, &mut self.gather, smooth(age / 0.62));
         }
     }
@@ -177,7 +183,8 @@ impl Sample {
 #[derive(Debug)]
 pub(super) struct Skylight {
     start: Instant,
-    from: Option<Sample>,
+    drift: Option<Instant>,
+    from: Option<(Instant, Sample)>,
     shown: Option<(Mood, Instant, Sample)>,
 }
 
@@ -185,6 +192,7 @@ impl Skylight {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             start: now,
+            drift: Some(now),
             from: None,
             shown: None,
         }
@@ -206,20 +214,22 @@ impl Skylight {
         let full = motion == Motion::Full;
         let entered = shown.face_since.unwrap_or(self.start);
         if let Some((state, at, mut last)) = self.shown
-            && state != shown.state
+            && (state != shown.state || self.drift.is_none())
         {
             if state == Mood::Done && entered.saturating_duration_since(at) >= DONE {
                 last.light[3] = 0.0;
             }
-            self.from = Some(last);
+            let since = if self.drift.is_none() { now } else { entered };
+            self.from = Some((since, last));
         }
         let event = match (shown.state, facts.run) {
             (Mood::Done, Run::Done(at)) | (Mood::NeedsYou, Run::NeedsYou(at)) => at,
             _ => entered,
         };
         let elapsed = if full {
-            now.saturating_duration_since(self.start)
+            now.saturating_duration_since(*self.drift.get_or_insert(now))
         } else {
+            self.drift = None;
             Duration::ZERO
         };
         let t = if full {
@@ -228,12 +238,12 @@ impl Skylight {
             0.0
         };
         let mut sample = Sample::target(shown.state, t, shown.pose.voice_level, motion);
-        let age = now.saturating_duration_since(entered).as_secs_f32();
         if full
+            && let Some((since, from)) = self.from
+            && let age = now.saturating_duration_since(since).as_secs_f32()
             && age < 1.0
-            && let Some(from) = self.from
         {
-            sample.blend(from, age);
+            sample.blend(from, age, since > entered);
         } else {
             self.from = None;
         }
@@ -248,7 +258,7 @@ impl Skylight {
         }
         words.pose[..2].fill(1.0);
         words.light = sample.light;
-        words.glow = sample.glow;
+        words.glow[..3].copy_from_slice(&sample.glow[..3]);
         words.skylight = Some(Form::new(elapsed, sample.gather, sample.glow[3]));
         if !full && shown.state == Mood::Speaking {
             words.fx[1] = 0.25 + 0.75 * 0.42;

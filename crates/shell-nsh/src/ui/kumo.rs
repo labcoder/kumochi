@@ -1,7 +1,6 @@
-//! Kumo on the dock's peek. The presenter in `kumochi_shell_core::presence::kumo` decides what Kumo
-//! shows and when; this turns its pose into the words `kumo.wgsl` draws, finds Kumo's place on the
-//! peek and steps the presenter for the view. Nothing here models Kumo a second time. How it
-//! works: docs/development/kumo.md.
+//! The presenter in `kumochi_shell_core::presence::kumo` decides what Kumo shows and when.
+//! This stage places him, steps the presenter and turns its pose into the selected drawing's
+//! shader words or still art. How it works: docs/development/kumo.md.
 
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};

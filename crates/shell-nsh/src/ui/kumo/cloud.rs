@@ -1,3 +1,5 @@
+//! Pointer-driven gaze and turn for the five responsive looks, and Cotton's breeze.
+
 use std::f32::consts::TAU;
 
 use super::{Duration, Input, Instant, KumoStyle, Motion, Wake, Words};
@@ -92,10 +94,8 @@ impl Turn {
             };
             words.lids = [[0.0, 0.0, 0.0, bend]; 2];
             words.lid_support = 0.0;
-            self.moving = None;
-            self.target = [0.0; 2];
+            self.look([0.0; 2], now);
             self.eyes = [0.0; 2];
-            self.body = [0.0; 2];
         }
         if input.motion == Motion::Reduced || !input.shader {
             *self = Self::default();

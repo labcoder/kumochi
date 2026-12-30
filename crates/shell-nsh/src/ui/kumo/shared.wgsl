@@ -1,7 +1,7 @@
 // Kumo as the round-3 design draws it: three circles and a base joined with a smooth minimum on a
 // flat floor, a dome normal, one key light, the top-to-floor ramp, pill eyes, the inner light, its
 // halo and the light and shadow it throws on its perch, rain, and the trail's three puffs. No
-// textures or clock: every word is the presenter's pose (kumo.rs), so a still pose is
+// noise, no textures and no clock: every word is the presenter's pose (kumo.rs), so a still pose is
 // drawn once. Points are the view box's, y down; body units put the floor at 0 with y up.
 
 struct Uniforms {
@@ -19,6 +19,7 @@ const GLOW: i32 = 6;   // its centre x, y and radius; the rim's strength
 const FX: i32 = 7;     // grey mix, mouth, rain, the rain's seconds
 // The placement's, as `Place::packed` orders them.
 const K: i32 = 8;      // floor centre x, y in the box; points per body unit; the perch's top above the floor
+const REACH: i32 = 9;  // x: how far the box rises above the floor, body units
 const PUFF: i32 = 10;  // the trail's three puffs, each: floor centre x, y; points per unit; alpha
 // The palette, from the theme.
 const TOP: i32 = 13;
@@ -79,5 +80,5 @@ fn lit(p: vec2f, d0: f32, strength: f32) -> vec3f {
   let off = p - glow.xy;
   let spot = exp(-dot(off, off) / max(glow.z * glow.z, 0.0001));
   c = mix(c, mix(uniforms.w[LIGHT].rgb, vec3f(1.0), 0.22 * h), clamp(strength * spot * (0.22 + 0.5 * h), 0.0, 1.0));
-    return greyed(clamp(c, vec3f(0.0), vec3f(1.0)));
+  return greyed(clamp(c, vec3f(0.0), vec3f(1.0)));
 }

@@ -25,9 +25,9 @@ Changes apply without a restart. If one can't be saved, the row says **Not saved
 **Blurred** or **Solid**, as your system supports) and **Panel width** (**Small**, **Medium** or
 **Large**). Use **Kumo** to choose **Current**, **Relief**, **Solid**, **Cotton**,
 **Cotton with outline** or **Skylight**. Current is the default. The other styles turn toward your
-pointer inside Kumochi and close their eyes when you enter a key. Both Cotton styles keep moving at
-the edges. With reduced motion, Kumo holds still but still changes expression. Text follows
-Windows' text size; on a Mac, use **Zoom** or **Larger Text** in System Settings.
+pointer inside Kumochi and close their eyes when you enter a key. The edges of both Cotton styles
+keep moving, and Skylight drifts gently. With reduced motion, Kumo holds still but still changes
+expression. Text follows Windows' text size; on a Mac, use **Zoom** or **Larger Text** in System Settings.
 
 ## Connections, Models, Voice and Shortcut
 

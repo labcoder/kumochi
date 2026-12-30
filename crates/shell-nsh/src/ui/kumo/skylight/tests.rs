@@ -108,6 +108,79 @@ fn a_held_thought_does_not_gather_again_after_a_change_of_style() {
 }
 
 #[test]
+fn uncovering_starts_at_rest_without_restarting_a_thought_or_the_light_cycle() {
+    let start = Instant::now();
+    for run in [Run::None, Run::Thinking, Run::Working] {
+        let (mut stage, mut input) = at(
+            Facts {
+                run,
+                ..Facts::READY
+            },
+            start,
+        );
+        let moving = stage.step(input, start + Duration::from_millis(1460));
+        if run == Run::Thinking {
+            assert!(moving.words.skylight.unwrap().gather[1] > 0.99);
+        }
+        input.motion = Motion::Reduced;
+        let rest = stage.step(input, start + Duration::from_secs(2));
+        assert_eq!(rest.wake, Wake::None);
+        let back = start + Duration::from_millis(6250);
+        input.motion = Motion::Full;
+        let first = stage.step(input, back).words;
+        assert_eq!(first.skylight, rest.words.skylight);
+        assert_eq!(first.light, rest.words.light);
+        assert_eq!(first.glow, rest.words.glow);
+        let later = stage.step(input, back + Duration::from_millis(1460)).words;
+        assert_eq!(
+            later.skylight.unwrap().drift,
+            moving.words.skylight.unwrap().drift
+        );
+        assert_eq!(later.skylight.unwrap().gather, [0.0; 3]);
+        if run == Run::Working {
+            let expected = Sample::target(Mood::Working, 7.71, 0.0, Motion::Full);
+            assert!((later.light[3] - expected.light[3]).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn a_private_field_bends_the_eyes_without_changing_the_trails_rim() {
+    let now = Instant::now();
+    let (mut stage, mut input) = at(Facts::READY, now);
+    let before = stage.step(input, now).words;
+    input.averted = true;
+    let after = stage.step(input, now).words;
+    assert_ne!(before.lids, after.lids);
+    for words in [before, after] {
+        let packed = words.skylight.unwrap().packed(words, 0.0, false);
+        assert!((packed[6][3] - 1.0).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn a_gather_in_progress_eases_from_still_but_finishes_on_time() {
+    let start = Instant::now();
+    let (mut stage, mut input) = at(
+        Facts {
+            run: Run::Thinking,
+            ..Facts::READY
+        },
+        start,
+    );
+    input.motion = Motion::Reduced;
+    let still = stage.step(input, start + Duration::from_millis(500));
+    input.motion = Motion::Full;
+    let back = start + Duration::from_secs(1);
+    let first = stage.step(input, back);
+    assert_eq!(first.words.skylight, still.words.skylight);
+    let mid = stage.step(input, back + Duration::from_millis(310));
+    assert!((0.4..0.5).contains(&mid.words.skylight.unwrap().gather[1]));
+    let end = stage.step(input, start + Duration::from_millis(3840));
+    assert_eq!(end.words.skylight.unwrap().gather, [0.0; 3]);
+}
+
+#[test]
 fn a_reply_eases_over_the_pose_but_a_private_field_closes_both_eyes_at_once() {
     let now = Instant::now();
     let (mut stage, mut input) = at(Facts::READY, now);

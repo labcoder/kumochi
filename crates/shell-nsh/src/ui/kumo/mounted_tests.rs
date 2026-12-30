@@ -518,12 +518,13 @@ impl Mounted {
 }
 
 #[test]
-fn a_still_peek_switches_all_five_programs_without_opening_it_again() {
+fn a_still_peek_switches_all_six_programs_without_opening_it_again() {
     let styles = [
         KumoStyle::Relief,
         KumoStyle::Solid,
         KumoStyle::Cotton,
         KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
         KumoStyle::Current,
     ];
     STYLES.set(
@@ -551,6 +552,15 @@ fn a_still_peek_switches_all_five_programs_without_opening_it_again() {
     for style in styles {
         let items = peek.step_by(Duration::from_millis(500));
         let next = program(&items);
+        let first = layers(&items)
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("first pose");
+        assert_eq!(
+            f32::from_bits(first[4]).abs() < 0.001,
+            style == KumoStyle::Skylight
+        );
         if style == KumoStyle::Current {
             assert_eq!(next, initial);
         } else {
@@ -559,6 +569,117 @@ fn a_still_peek_switches_all_five_programs_without_opening_it_again() {
             assert_eq!(next.1, initial.1);
         }
     }
+}
+
+#[test]
+fn a_cold_skylight_peek_uses_its_own_body_color_before_the_shader_arrives() {
+    DRAWS.set(false);
+    STYLES.set(vec![(0, KumoStyle::Skylight)]);
+    let (_peek, first) = mount("ready", &[]);
+    let pieces = plain_pieces(&first, cloud_layer(&first).0);
+    let colors = first.iter().filter_map(|item| match item {
+        MountItem::ViewStyle { id, style } if pieces.contains(id) => Some(style.background_color.0),
+        _ => None,
+    });
+    assert_eq!(colors.filter(|&color| color == 0xbad8_edff).count(), 4);
+}
+
+#[test]
+fn a_fixed_face_looks_from_its_new_position_after_only_its_parent_moves() {
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::{Environment, JsEvent, Styled, point, px};
+    use nsh_core::{Bounds, EventPayload, MouseEvent};
+
+    struct Moved;
+    impl Component for Moved {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let appearance = signal(AppearanceSettings {
+                kumo_style: KumoStyle::Skylight,
+                ..AppearanceSettings::default()
+            });
+            let left = signal(0.0);
+            spawn(async move {
+                timer(Duration::from_secs(1)).await;
+                left.set(300.0);
+            });
+            crate::ui::attention::watch_window(view(), appearance)
+                .size_full()
+                .child(
+                    view()
+                        .absolute()
+                        .w(px(180.0))
+                        .style_with(move |s| s.left(px(left.get())))
+                        .child(super::view::about_face(
+                            || true,
+                            appearance,
+                            signal_with(VoiceLevel::default(), SignalEquals::Never),
+                        )),
+                )
+        }
+    }
+
+    let size = Size::new(Points(540.0), Points(400.0));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, size);
+    let mut window = WindowState::new(
+        Bounds::new(point(Points(0.0), Points(0.0)), size),
+        WindowPlacement::default(),
+    );
+    window.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(window),
+        ..Environment::default()
+    });
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.mount_root(&Root::new::<Moved>(|| ()));
+    let first = core.commit().expect("mount").items;
+    let first = drawn(&mut core, first);
+    let mut events = Vec::new();
+    core.take_events(&mut events);
+    for event in events {
+        if let JsEvent::Event(id, EventKind::Layout, payload) = event {
+            core.component_event(id, EventKind::Layout, &payload);
+        }
+    }
+    let root = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::MouseMove) => Some(*id),
+            _ => None,
+        })
+        .expect("root hears movement");
+    let id = cloud_layer(&first).0;
+    let mut face = Mounted {
+        core,
+        at: clock.now(),
+        clock,
+        _time: time,
+    };
+    let aim = |face: &mut Mounted, x| {
+        let mut mouse = MouseEvent::default();
+        mouse.page_position = point(Points(x), Points(82.0));
+        assert!(
+            face.core
+                .component_event(root, EventKind::MouseMove, &EventPayload::Mouse(mouse))
+        );
+        let pose = (0..36)
+            .flat_map(|_| layers(&face.step()))
+            .flatten()
+            .last()
+            .expect("look");
+        f32::from_bits(pose[36])
+    };
+    let before = face.core.measure(id).expect("first position");
+    assert!(aim(&mut face, 235.0) > 0.2);
+    face.step_by(Duration::from_millis(600));
+    let after = face.core.measure(id).expect("same mounted face");
+    assert_eq!(after.frame, before.frame);
+    assert!(after.page.x.0 > before.page.x.0 + 290.0);
+    assert!(aim(&mut face, 245.0) < -0.2);
 }
 
 #[test]
