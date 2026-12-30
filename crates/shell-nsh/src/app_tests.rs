@@ -1090,6 +1090,42 @@ thread_local! {
     static WELCOME_KEY_FIELD: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Connect with nothing signed in, and the key field when `WELCOME_KEY_FIELD` asks for it.
+fn connect_rows() -> crate::platform::shell::connections::Projection {
+    use crate::platform::shell::connections::{Inline, KeyAccess, Projection};
+    use kumochi_protocol::message::{AccountView, KeyView};
+    use kumochi_shell_core::connections::{Connections, Surface};
+    use kumochi_shell_core::key_paste::Removal;
+    use kumochi_shell_core::link::LinkEvent;
+
+    let now = std::time::Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.open(Surface::Welcome, |_| false);
+    model.receive(
+        &LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedOut {
+                revocation_unconfirmed: false,
+            },
+        },
+        now,
+        |_| false,
+    );
+    Projection {
+        rows: model.rows(now),
+        inline: WELCOME_KEY_FIELD.take().then_some(Inline {
+            access: KeyAccess::Editable,
+            view: KeyView::Ready,
+            revision: None,
+            removal: Removal::None,
+            failure: None,
+            attempt: None,
+        }),
+        ..Projection::default()
+    }
+}
+
 impl Component for WelcomeArtPage {
     type Props = ();
     type Event = NoEvent;
@@ -1137,38 +1173,7 @@ impl Component for WelcomeArtPage {
         };
         let settings = Settings::new(super::super::shortcut_section);
         if step == Welcome::Connect {
-            use crate::platform::shell::connections::{Inline, KeyAccess, Projection};
-            use kumochi_protocol::message::{AccountView, KeyView};
-            use kumochi_shell_core::connections::{Connections, Surface};
-            use kumochi_shell_core::key_paste::Removal;
-            use kumochi_shell_core::link::LinkEvent;
-
-            let now = std::time::Instant::now();
-            let mut model = Connections::default();
-            model.set_session(Some(1));
-            model.open(Surface::Welcome, |_| false);
-            model.receive(
-                &LinkEvent::Account {
-                    generation: 1,
-                    view: AccountView::SignedOut {
-                        revocation_unconfirmed: false,
-                    },
-                },
-                now,
-                |_| false,
-            );
-            settings.connections.set(Projection {
-                rows: model.rows(now),
-                inline: WELCOME_KEY_FIELD.take().then_some(Inline {
-                    access: KeyAccess::Editable,
-                    view: KeyView::Ready,
-                    revision: None,
-                    removal: Removal::None,
-                    failure: None,
-                    attempt: None,
-                }),
-                ..Projection::default()
-            });
+            settings.connections.set(connect_rows());
         }
         settings.screen.set(Screen {
             assistant: "Kumo".to_owned(),
@@ -2276,6 +2281,15 @@ fn guide_eyes(items: &[MountItem]) -> Vec<(f32, bool)> {
     eyes.into_values().collect()
 }
 
+fn focused_window(size: Size<Points>) -> nsh_core::desktop::WindowState {
+    let mut window = nsh_core::desktop::WindowState::new(
+        nsh_core::Bounds::new(nsh_core::Point::default(), size),
+        nsh_core::desktop::WindowPlacement::default(),
+    );
+    window.focused = true;
+    window
+}
+
 /// The small guide above a key field covers his eyes while someone types in it, as he does
 /// everywhere else. Mutation: leave the guide out of the window's attention.
 #[test]
@@ -2287,14 +2301,9 @@ fn the_welcome_guide_closes_his_eyes_while_the_key_field_has_focus() {
         let size = Size::new(Points(440.0), Points(620.0));
         let mut core = Core::new(nsh_core::ApproxTextEngine, size);
         core.set_tokens(theme::tokens().expect("the product theme"));
-        let mut window = nsh_core::desktop::WindowState::new(
-            nsh_core::Bounds::new(nsh_core::Point::default(), size),
-            nsh_core::desktop::WindowPlacement::default(),
-        );
-        window.focused = true;
         core.set_environment(Environment {
             reduce_motion,
-            window_state: Some(window),
+            window_state: Some(focused_window(size)),
             ..Environment::default()
         });
         WELCOME_ART_STEP.set(Welcome::Connect);
@@ -2774,6 +2783,35 @@ fn voice_looks(
     looks
 }
 
+/// The plain body can't turn, so he faces front until his first shaded frame and eases from there.
+fn check_first_look(
+    core: &mut Core<nsh_core::ApproxTextEngine>,
+    animator: &mut Animator,
+    clock: &nsh_core::time::Clock,
+    mounted: &[MountItem],
+    (art, layer): (nsh_core::NodeId, (nsh_core::NodeId, u64)),
+) {
+    voice_pointer(core, mounted);
+    let waiting = voice_looks(core, animator, clock);
+    assert!(!waiting.is_empty(), "he drifts while he waits");
+    assert!(
+        waiting.iter().flatten().all(|word| word.abs() < 1e-6),
+        "he faces front until his first shaded frame: {:?}",
+        waiting.last()
+    );
+    replace_voice_fallback(core, animator, art, layer);
+    let looks = voice_looks(core, animator, clock);
+    let turns: Vec<_> = looks.iter().map(|[.., down]| *down).collect();
+    let [first, .., last] = turns[..] else {
+        panic!("he turns once he is shaded");
+    };
+    assert!(
+        first < 0.5 * last && last > 0.2,
+        "he eases to it: {turns:?}"
+    );
+    assert!(turns.is_sorted(), "{turns:?}");
+}
+
 fn check_welcome_voice_arrival(first_art: VoiceArt) {
     use std::time::SystemTime;
 
@@ -2783,27 +2821,13 @@ fn check_welcome_voice_arrival(first_art: VoiceArt) {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
     let start = clock.now();
-    let mut core = Core::new(
-        nsh_core::ApproxTextEngine,
-        Size::new(Points(440.0), Points(620.0)),
-    );
+    let size = Size::new(Points(440.0), Points(620.0));
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
     core.set_tokens(theme::tokens().expect("the product theme"));
     core.set_appearance(theme::appearance(theme::Look::Day));
-    let window = (first_art == VoiceArt::Timeout).then(|| {
-        let bounds = nsh_core::Bounds::new(
-            nsh_core::Point::default(),
-            Size::new(Points(440.0), Points(620.0)),
-        );
-        let mut window = nsh_core::desktop::WindowState::new(
-            bounds,
-            nsh_core::desktop::WindowPlacement::default(),
-        );
-        window.focused = true;
-        window
-    });
     core.set_environment(Environment {
         shaders: first_art != VoiceArt::Plain,
-        window_state: window,
+        window_state: (first_art == VoiceArt::Timeout).then(|| focused_window(size)),
         ..Environment::default()
     });
     WELCOME_ART_STEP.set(Welcome::Voice);
@@ -2876,25 +2900,7 @@ fn check_welcome_voice_arrival(first_art: VoiceArt) {
     assert!((0.9..1.0).contains(&welcome_scale(&mut animator, art)));
     if first_art == VoiceArt::Timeout {
         clock.advance_to(start + Duration::from_millis(at_ms + 120));
-        voice_pointer(&mut core, &first);
-        let waiting = voice_looks(&mut core, &mut animator, &clock);
-        assert!(!waiting.is_empty(), "he drifts while he waits");
-        assert!(
-            waiting.iter().flatten().all(|word| word.abs() < 1e-6),
-            "he faces front until his first shaded frame: {:?}",
-            waiting.last()
-        );
-        replace_voice_fallback(&mut core, &mut animator, art, layers[0]);
-        let looks = voice_looks(&mut core, &mut animator, &clock);
-        let turns: Vec<_> = looks.iter().map(|[.., down]| *down).collect();
-        let [first, .., last] = turns[..] else {
-            panic!("he turns once he is shaded");
-        };
-        assert!(
-            first < 0.5 * last && last > 0.2,
-            "he eases to it: {turns:?}"
-        );
-        assert!(turns.is_sorted(), "{turns:?}");
+        check_first_look(&mut core, &mut animator, &clock, &first, (art, layers[0]));
     }
     animator.tick(at + 0.239);
     assert!(animator.animating());

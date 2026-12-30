@@ -569,9 +569,9 @@ pub(super) fn cloud(
             None => cloud,
         };
         let ready = match late_frame {
-            LateFrame::Fixed(_, shaded) => {
-                shaded.set(false);
-                shaded
+            LateFrame::Fixed(_, arrived) => {
+                arrived.set(false);
+                arrived
             }
             _ => signal(false),
         };
@@ -761,7 +761,7 @@ fn plain_welcome_art(
             )
         }))
         .children([0, 1].map(|eye| {
-            let (across, down, blink) = (across.clone(), down.clone(), blink.clone());
+            let [across, down, blink] = [*across, *down, *blink];
             dynamic(move || {
                 if averted.get() {
                     return plain_eye(place, covered, eye);
@@ -1016,14 +1016,14 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         next
     };
     // The plain body can't turn its head, so he faces front until the shader draws him.
-    let shaded = signal(false);
+    let arrived = signal(false);
     let target = signal([0.0; 2]);
     if let Some(attention) = Attention::current() {
         effect(move || {
             let point = attention.get();
             if !matches!(point, AttentionInput::Pointer(_))
                 || !shader.get()
-                || !shaded.get()
+                || !arrived.get()
                 || read().motion != Motion::Full
             {
                 target.set([0.0; 2]);
@@ -1045,7 +1045,7 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         place,
         words,
         (drawn, refused),
-        LateFrame::Fixed(signal(false), shaded),
+        LateFrame::Fixed(signal(false), arrived),
         art_ready,
     ))
 }
