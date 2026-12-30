@@ -422,7 +422,7 @@ pub trait Editors {
     }
 }
 
-thread_local! {
+crate::pooled_thread_local! {
     static EDITORS: RefCell<Option<Rc<dyn Editors>>> = const { RefCell::new(None) };
 }
 

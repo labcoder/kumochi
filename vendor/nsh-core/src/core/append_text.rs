@@ -78,8 +78,9 @@ impl<M: TextEngine> Core<M> {
         }
         let Ok(key) = self.key(id) else { return false };
         let node = &mut self.nodes[key as usize];
-        let old = std::mem::replace(&mut node.retain_text, retain);
+        let old = node.rare().retain_text;
         if old != retain {
+            node.set_rare(retain, |r| &mut r.retain_text);
             self.mark_text_block(key);
         }
         old
@@ -93,7 +94,7 @@ impl<M: TextEngine> Core<M> {
     ) -> bool {
         let Ok(key) = self.key(id) else { return false };
         let raw = &mut self.nodes[key as usize];
-        if raw.kind != super::Kind::RawText || !raw.retain_text || raw.text.len() != expected_len {
+        if raw.kind != super::Kind::RawText || !raw.rare().retain_text || raw.text.len() != expected_len {
             return false;
         }
         if !suffix.is_empty() {

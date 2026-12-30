@@ -1847,7 +1847,8 @@ fn disposing_owner_skips_reused_slot_of_independently_disposed_child() {
                 let s = graph().owned_signal(1, Equals::Default);
                 dispose_owner(Test, s);
                 let (other, ()) = with_root(Test, || ());
-                assert_eq!(other, s);
+                // Modified for Kumochi: let go during a run, the signal keeps its slot.
+                assert_ne!(other, s);
                 u.set(other);
                 None
             }),

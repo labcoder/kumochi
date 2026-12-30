@@ -112,6 +112,7 @@ impl Uploads {
             .buffer
             .slice(..)
             .get_mapped_range_mut()
+            .expect("a mapped upload buffer maps its whole range")
             .copy_from_slice(&self.bytes);
         upload.buffer.unmap();
         encoder.map_buffer_on_submit(&upload.buffer, wgpu::MapMode::Write, .., upload.on_mapped());
@@ -1126,7 +1127,7 @@ impl FrameTarget {
                 let (texture, view) = visual.current.take().expect("an acquired texture");
                 drop(view);
                 queue.submit([encoder.finish()]);
-                texture.present();
+                queue.present(texture);
                 visual.token = false;
                 visual.presented = true;
                 visual.shown = true;

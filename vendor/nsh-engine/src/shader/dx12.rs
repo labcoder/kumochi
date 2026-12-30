@@ -404,7 +404,10 @@ pub(super) fn executed(renderer: &Renderer) -> bool {
     {
         return false;
     }
-    let copied = &*dst.slice(..).get_mapped_range() == PATTERN;
+    let copied = dst
+        .slice(..)
+        .get_mapped_range()
+        .is_ok_and(|b| &*b == PATTERN);
     dst.unmap();
     copied
 }

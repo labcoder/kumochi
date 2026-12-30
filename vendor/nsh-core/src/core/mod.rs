@@ -1067,8 +1067,6 @@ struct Node {
     props: Option<Box<ViewProps>>,
     /// Raw text content.
     text: String,
-    /// This raw child belongs to an explicit append binding.
-    retain_text: bool,
     scroll: Option<Box<ScrollState>>,
     list: Option<Box<ListState>>,
     input: Option<Box<InputState>>,
@@ -1228,6 +1226,8 @@ struct Rare {
     /// It stands clear of the software keyboard: `env(keyboard-inset-height)`
     /// reads 0 in it and in its subtree (`Prop::ClearsKeyboard`).
     clears_keyboard: bool,
+    /// This raw child belongs to an explicit append binding.
+    retain_text: bool,
     /// Animated values driven by gestures on the view.
     gestures: GestureValues,
     /// The area descendants cover outside the bounds, as last mounted
@@ -1315,6 +1315,7 @@ impl Default for Rare {
             key_parent: None,
             copy_text: None,
             clears_keyboard: false,
+            retain_text: false,
             gestures: GestureValues::default(),
             overflow: None,
             elevation: Points::ZERO,
@@ -1702,7 +1703,6 @@ impl Node {
             has_logical: false,
             props: None,
             text: String::new(),
-            retain_text: false,
             scroll: matches!(kind, Kind::Scroll | Kind::List).then(Box::default),
             list: matches!(kind, Kind::List).then(|| Box::new(ListState::new())),
             input: matches!(kind, Kind::Input).then(Box::default),

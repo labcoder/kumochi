@@ -461,7 +461,7 @@ impl<M: TextEngine> Core<M> {
             && self.folded_text(key).is_none()
         {
             match block.children.as_slice() {
-                [raw] | [raw, _] if self.nodes[*raw as usize].retain_text => {
+                [raw] | [raw, _] if self.nodes[*raw as usize].rare().retain_text => {
                     let node = &self.nodes[*raw as usize];
                     (block.children.len() == 1 + text.attachments.len())
                         .then_some((*raw, node.text.len()))

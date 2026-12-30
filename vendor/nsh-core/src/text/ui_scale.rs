@@ -1,3 +1,4 @@
+// Modified for Kumochi: an append reaches the engine with its previous preparation (docs/development/shell-nsh.md).
 //! Text at the surface's UI scale ([`crate::Core::set_ui_scale`]).
 //!
 //! The core lays out in the app's points; the platform draws in its own,
@@ -200,6 +201,22 @@ impl<M: TextEngine> TextEngine for UiScaled<M> {
             ),
             None => self.inner.prepare_with(text, alignments, options),
         }
+    }
+
+    fn prepare_append(
+        &self,
+        previous: Option<Self::Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &AttachmentAlignments,
+        options: &TextOptions,
+        unchanged_utf8: usize,
+    ) -> Self::Prepared {
+        // shortcut: a scaled text starts its chain again at every append, until an app that streams text sets a UI scale.
+        if self.stopping() || self.scaled().is_some() {
+            return self.prepare_with(text, alignments, options);
+        }
+        self.inner
+            .prepare_append(previous, text, alignments, options, unchanged_utf8)
     }
 
     fn prepare_batch(&self, texts: &[PrepareRequest<'_>]) -> Vec<Self::Prepared> {

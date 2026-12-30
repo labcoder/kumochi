@@ -4994,12 +4994,13 @@ mod tests {
         // The last row shrinks by 20 pt and the platform's clamp of the
         // offset past the new end has not reported yet.
         l.measured(99, 30.0);
-        assert_eq!(l.anchor_end(0.0), 0.0);
-        // A new row arrives at its estimate: the offset sits past `was`,
-        // and the list still follows the end back (not lagging a row).
+        // Modified for Kumochi: the list follows the shrunken end itself.
+        assert_eq!(l.anchor_end(0.0), -20.0);
+        // A new row arrives at its estimate: the list still follows the end
+        // (not lagging a row).
         l.set_count(101);
         l.measured(100, 50.0);
-        assert_eq!(l.anchor_end(0.0), 30.0);
+        assert_eq!(l.anchor_end(0.0), 50.0);
         assert_eq!(l.offset, l.own_end());
     }
 
@@ -5067,9 +5068,11 @@ mod tests {
         assert_eq!(l.ownership, ScrollOwnership::Idle);
         l.set_follow_end(Some(80.0), false);
         l.measured(99, 90.0);
-        l.anchor_end(0.0); // records the end it reopened on
+        // Modified for Kumochi: turned on in a laid-out list, it follows from
+        // the end it had then.
+        assert_eq!(l.anchor_end(0.0), 40.0);
         l.measured(99, 130.0);
-        assert_eq!(l.anchor_end(0.0), 80.0, "follows again at once");
+        assert_eq!(l.anchor_end(0.0), 40.0, "follows again at once");
         // Same for `alignment` Bottom → Top and `inverted` turning on.
         let mut b = list(100, 50.0, 400.0);
         b.set_alignment(ListAlignment::Bottom);

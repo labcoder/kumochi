@@ -1052,8 +1052,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
 
     // Growing row 0 by 200 pt shifts rows 17..20 onto y = 1000..1200 and
     // unbinds rows 21..24 whose mounted frames sit at y = 1050..1250.
-    // Even though 1050 >= render_window.1 (800), those unbound cells overlap
-    // the folded-overscan cells just placed there and must hide.
+    // Modified for Kumochi: those unbound cells move with their rows, clear
+    // of the folded-overscan cells just placed there, and are left behind.
     apply(
         &mut c,
         vec![style_op(cells[0], &[("height", Number(250.0))])],
@@ -1062,8 +1062,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
     for &cell in &cells[21..24] {
         assert_eq!(
             hidden_in(&batch, cell),
-            (Some(true), Some(true)),
-            "unbound cell {cell} overlapping folded overscan should hide"
+            (None, Some(true)),
+            "unbound cell {cell} keeps its row's place, left behind"
         );
     }
 
@@ -1077,7 +1077,7 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
     for &cell in &cells[21..24] {
         assert_eq!(
             hidden_in(&restored, cell),
-            (Some(false), Some(false)),
+            (None, Some(false)),
             "reclaimed cell {cell} should show again"
         );
     }

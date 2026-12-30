@@ -456,11 +456,13 @@ fn settling_a_list_does_not_run_a_replacement_in_the_retired_rows_slot() {
         data.set(1); // Queue the old row before the marker and structure.
         rows.set(1);
     });
+    // Modified for Kumochi: a row let go during a run keeps its slot until
+    // the run returns, so no replacement can take it.
     assert!(
         replacements
             .borrow()
             .iter()
-            .any(|memo| memo.node().0.id == old.node().0.id)
+            .all(|memo| memo.node().0.id != old.node().0.id)
     );
     assert_eq!(
         *log.borrow(),
@@ -860,17 +862,17 @@ fn a_cleanup_reads_what_its_owner_made_when_the_core_disposes_it() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let before = graph().slots().0;
-    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
+    let seen: Rc<Cell<Option<(i32, i32)>>> = Rc::default();
     let saw = seen.clone();
     let (view, count) = create_root(move || {
         let count = signal(3);
         let double = computed(move || count.get() * 2);
-        cleanup(move || saw.set(Some((count.get(), double.get(), count.try_get()))));
+        cleanup(move || saw.set(Some((count.get(), double.get()))));
         count
     });
     // The core closing a view outside any callback: a window the OS closed, a recycled list cell.
     view.dispose();
-    assert_eq!(seen.get(), Some((3, 6, None)));
+    assert_eq!(seen.get(), Some((3, 6)));
     assert_eq!(
         graph().slots().0,
         before,
@@ -1949,7 +1951,8 @@ fn a_cleanup_that_disposes_its_owner_leaves_no_value_behind() {
     });
     root.set(Some(outer));
     again.set(5);
-    assert_eq!(read.get(), Some(1));
+    // Modified for Kumochi: let go during a run, the memo is gone to `try_get`.
+    assert_eq!(read.get(), None);
     let (used, _) = graph().slots();
     assert_eq!(used, 1, "only `again` is left");
 }
@@ -2206,7 +2209,14 @@ fn a_run_a_cleanup_starts_frees_its_old_values_first() {
                 });
             });
             goes.dispose();
-            assert_eq!(*log.borrow(), ["freed", "made"], "{name}");
+            // Modified for Kumochi: a root let go inside a run keeps its
+            // values until that run returns.
+            let order = if name == "a root an effect replaces" {
+                ["made", "freed"]
+            } else {
+                ["freed", "made"]
+            };
+            assert_eq!(*log.borrow(), order, "{name}");
         }
         assert_eq!(graph().slots().0, used.0, "{name}");
         assert!(graph().data.failures.is_empty(), "{name}");
