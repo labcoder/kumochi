@@ -5,12 +5,12 @@ use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, RepoChoices, Row};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
-use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, Memo, ParentElement, SharedString, Signal, Styled, cleanup,
-    computed, dynamic, each, effect, element_ref, open_url, px, signal, spawn, untracked, view,
-    when,
+    Accessible, Element, IntoElement, Memo, ParentElement, SharedString, Signal, Styled,
+    after_render, cleanup, computed, dynamic, each, effect, element_ref, open_url, px, signal,
+    spawn, untracked, view, when,
 };
+use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
@@ -141,7 +141,7 @@ impl Mount {
                                 )
                                 .into_element();
                             }
-                            provider_row(row, mode, press).into_element()
+                            provider_row(row, mode, settings, exposed, press).into_element()
                         })
                     }),
             )
@@ -149,7 +149,7 @@ impl Mount {
                 dynamic(move || {
                     let send = choose.clone();
                     let rendered = self.visit.get();
-                    github_details(settings, move |choices, repo| {
+                    github_repository(settings, move |choices, repo| {
                         if active()
                             && let Some(visit) = &rendered
                             && self.visit.get_untracked().as_ref() == Some(visit)
@@ -220,6 +220,8 @@ impl Mount {
 fn provider_row(
     row: Memo<Row>,
     mode: Mode,
+    settings: Settings,
+    exposed: Memo<bool>,
     press: impl Fn(Provider, Action) + Clone + 'static,
 ) -> impl IntoElement {
     let provider = row.with_untracked(|row| row.provider);
@@ -235,6 +237,12 @@ fn provider_row(
         let mut offered = row.with(|row| row.actions.clone());
         offered.retain(|action| mode == Mode::Settings || action.kind() != ActionKind::Disconnect);
         offered
+    };
+    let actions = actions(provider, offered, press).into_element();
+    let actions = if provider == Provider::GitHub {
+        github_sign_in(settings, exposed, actions).into_element()
+    } else {
+        actions
     };
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
@@ -271,7 +279,7 @@ fn provider_row(
                         )
                 })),
         )
-        .child(actions(provider, offered, press))
+        .child(actions)
 }
 
 /// A row's buttons. Each stays, and so keeps the focus, while the row offers the same thing under the
@@ -354,80 +362,103 @@ fn is_check(action: &Action) -> bool {
     action.kind() == ActionKind::Check
 }
 
-fn github_details(
+fn github_sign_in(
     settings: Settings,
-    choose: impl Fn(RepoChoices, RepoName) + 'static,
+    exposed: Memo<bool>,
+    actions: impl IntoElement,
 ) -> impl IntoElement {
-    let strings = catalog();
-    let (choices, challenge) = settings
-        .connections
-        .with(|p| (p.repo_choices.clone(), p.challenge.clone()));
-    let link_failed = signal(false);
+    let challenge = computed(move || settings.connections.with(|p| p.challenge.clone()));
+    let controls = element_ref();
+    effect(move || {
+        if exposed.get() && challenge.with(Option::is_some) {
+            after_render(move || {
+                controls.reveal(
+                    RevealOptions::default()
+                        .vertical(ScrollAlignment::Nearest)
+                        .animated(false),
+                );
+            });
+        }
+    });
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
-        .children(challenge.map(|challenge| {
-            let verify = strings.get(Text::GitHubVerification);
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(body(challenge.code.as_str().to_owned()))
-                .child(
-                    action(
-                        verify.clone(),
-                        Kind::Link,
-                        || false,
-                        move || {
-                            link_failed.set(false);
-                            let opened = open_url(VERIFICATION_URI);
-                            drop(spawn(async move {
-                                if !opened.await {
-                                    link_failed.set(true);
-                                }
-                            }));
-                        },
+        .element_ref(&controls)
+        .child(actions)
+        .child(dynamic(move || {
+            let challenge = challenge.get()?;
+            let verify = catalog().get(Text::GitHubVerification);
+            let link_failed = signal(false);
+            Some(
+                view()
+                    .gap(|| px(length(Size::GapCard, 6.0)))
+                    .child(body(challenge.code.as_str().to_owned()))
+                    .child(
+                        action(
+                            verify.clone(),
+                            Kind::Link,
+                            || false,
+                            move || {
+                                link_failed.set(false);
+                                let opened = open_url(VERIFICATION_URI);
+                                drop(spawn(async move {
+                                    if !opened.await {
+                                        link_failed.set(true);
+                                    }
+                                }));
+                            },
+                        )
+                        .accessibility_label(verify),
                     )
-                    .accessibility_label(verify),
-                )
-                .child(
-                    view()
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .child(when(
-                            move || settings.copy_failed.get() == Some(challenge.expires),
-                            || muted(catalog().get(Text::ConnectionCopyFailed)),
-                        ))
-                        .child(when(
-                            move || link_failed.get(),
-                            || muted(catalog().get(Text::AboutOpenFailed)),
-                        )),
-                )
+                    .child(
+                        view()
+                            .accessibility_live_region(|| LiveRegion::Polite)
+                            .child(when(
+                                move || settings.copy_failed.get() == Some(challenge.expires),
+                                || muted(catalog().get(Text::ConnectionCopyFailed)),
+                            ))
+                            .child(when(
+                                move || link_failed.get(),
+                                || muted(catalog().get(Text::AboutOpenFailed)),
+                            )),
+                    ),
+            )
         }))
-        .children(choices.map(|choices| {
-            let titles = choices
-                .repos
-                .iter()
-                .map(|repo| repo.as_str().to_owned())
-                .collect();
-            let chosen = choices
-                .default
-                .as_ref()
-                .and_then(|default| choices.repos.iter().position(|repo| repo == default));
-            let busy = choices.busy;
-            let label = strings.get(Text::GitHubDefaultRepository);
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(body(label.clone()))
-                .child(fitting_dropdown(
-                    label,
-                    titles,
-                    Some(strings.get(Text::GitHubChooseRepository)),
-                    move || chosen,
-                    move || busy,
-                    move |place| {
-                        if let Some(repo) = choices.repos.get(place) {
-                            choose(choices.clone(), repo.clone());
-                        }
-                    },
-                ))
-        }))
+}
+
+fn github_repository(
+    settings: Settings,
+    choose: impl Fn(RepoChoices, RepoName) + 'static,
+) -> Option<impl IntoElement> {
+    let strings = catalog();
+    let choices = settings.connections.with(|p| p.repo_choices.clone());
+    choices.map(|choices| {
+        let titles = choices
+            .repos
+            .iter()
+            .map(|repo| repo.as_str().to_owned())
+            .collect();
+        let chosen = choices
+            .default
+            .as_ref()
+            .and_then(|default| choices.repos.iter().position(|repo| repo == default));
+        let busy = choices.busy;
+        let label = strings.get(Text::GitHubDefaultRepository);
+        view()
+            .gap(|| px(length(Size::GapCard, 6.0)))
+            .child(body(label.clone()))
+            .child(fitting_dropdown(
+                label,
+                titles,
+                Some(strings.get(Text::GitHubChooseRepository)),
+                move || chosen,
+                move || busy,
+                move |place| {
+                    if let Some(repo) = choices.repos.get(place) {
+                        choose(choices.clone(), repo.clone());
+                    }
+                },
+            ))
+    })
 }
 
 /// Asks before the row's `label` control, in the words for what its request does.
