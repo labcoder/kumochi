@@ -334,7 +334,8 @@ fn a_queued_character_never_enters_the_field_and_still_enters_an_ordinary_one() 
     post(t.hwnd, WM_CHAR, 0xDE00, 0);
     post(t.hwnd, WM_CHAR, usize::from(b'a'), 0);
     drain_messages(t.hwnd);
-    assert_eq!(plain.text(), "\u{FFFD}a");
+    // Half a character on its own is dropped.
+    assert_eq!(plain.text(), "a");
 }
 
 #[test]

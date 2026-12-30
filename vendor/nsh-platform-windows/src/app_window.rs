@@ -232,13 +232,19 @@ pub(super) fn selection_fixture_window(surface: &Surface, id: NodeId) -> Rc<AppW
         false,
         None,
     ));
+    mark_shown(&w);
+    surface.windows.borrow_mut().push(w.clone());
+    w
+}
+
+/// Counts window `w` as open and on screen, with nothing shown.
+#[cfg(test)]
+pub(super) fn mark_shown(w: &AppWindow) {
     w.show_state.set(ShowState::Opened);
     w.state.set(Some(WindowState::new(
         Default::default(),
         Default::default(),
     )));
-    surface.windows.borrow_mut().push(w.clone());
-    w
 }
 
 /// The window showing dialog root `id`.
@@ -3962,7 +3968,8 @@ pub(crate) mod tests {
     /// The app removes a dialog in the main window's turn, whichever window
     /// the dialog was in. The keyboard goes back to the button or the field
     /// only in the window that has it: a dialog closed behind another window
-    /// takes nothing from there, nor from a control the app focused meanwhile.
+    /// takes nothing from there, nor from a control the app focuses in the
+    /// batch that closes it.
     #[test]
     fn a_dialog_the_app_closes_gives_the_focus_back_in_its_own_window() {
         use nsh_core::{EventKind, EventMask, ModalAnimation, ModalConfig, MountItem, ViewProps};
@@ -4094,13 +4101,19 @@ pub(crate) mod tests {
             expected.push(("closed behind", opener, main));
         }
 
-        // The app focused another control before it closed the dialog.
+        // The app closes the dialog and focuses another control in one batch.
         focus(BUTTON);
         open();
         keyboard_to(hwnd);
-        focus(OTHER);
         reported();
-        close();
+        apply(vec![
+            MountItem::Remove { id: DIALOG },
+            MountItem::Delete { id: DIALOG },
+            MountItem::Command {
+                id: OTHER,
+                command: nsh_core::Command::Focus,
+            },
+        ]);
         seen.push(("another focused", OTHER, keyboard()));
         expected.push(("another focused", OTHER, hwnd));
 
@@ -5814,8 +5827,8 @@ pub(crate) mod tests {
             window.positioned.set(true);
             window.pixels.set((200, 140));
             window.view.state_mut().frame = bounds(0.0, 0.0, 200.0, 140.0);
-            let composition = Composition::new(hwnd).unwrap();
-            *window.web.borrow_mut() = Rc::downgrade(&composition);
+            // The window may have one already: a second on it is refused.
+            let (_, composition) = compose(&surface, 96).unwrap();
             let probe = Rc::new(Probe {
                 draws: Cell::new(0),
                 visual: None,

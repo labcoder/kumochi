@@ -4658,6 +4658,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "svg")]
     fn wait_for_image_size(view: &NshView, expected: (u32, u32)) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -4682,6 +4683,7 @@ mod tests {
         panic!("timed out waiting for SVG pixel size {expected:?}, got {actual:?}");
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_image_re_rasterizes_on_dpi_scale_up_and_down() {
         use nsh_core::{Bounds, MountItem, ViewKind, geometry::point};
@@ -4753,6 +4755,7 @@ mod tests {
         .expect("svg dpi rescale thread panicked");
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_image_uses_owning_app_window_scale() {
         use nsh_core::{Bounds, MountItem, ViewKind, geometry::point};
@@ -5087,6 +5090,10 @@ mod tests {
             assert!(gif_v2.state().image.as_ref().unwrap().playback.is_some());
             assert!(gif_v2.state().image.as_ref().unwrap().fade.is_none());
             assert!(gif_v2.state().image.as_ref().unwrap().refresh.is_none());
+
+            if cfg!(not(feature = "svg")) {
+                return;
+            }
 
             // 3. Cached local SVG overwritten before a DPI scale change:
             //    `scale_changed_to` serves the cached 2x picture immediately

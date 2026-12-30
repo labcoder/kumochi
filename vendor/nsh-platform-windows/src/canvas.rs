@@ -1,3 +1,4 @@
+// Modified for Kumochi: SVG behind the svg feature (docs/development/shell-nsh.md).
 //! Canvas views: a recorded [`Drawing`] replayed with Direct2D.
 //!
 //! The replay is recorded into an `ID2D1CommandList` when the drawing,
@@ -5164,6 +5165,7 @@ mod tests {
         assert!(!destructive(Composite::DestinationOut) && !destructive(Composite::Multiply));
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn canvas_svg_bitmap_re_rasterizes_on_dpi_scale_change() {
         use std::time::{Duration, Instant};
