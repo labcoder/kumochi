@@ -151,22 +151,22 @@ fn fixture(state: ActionState) -> Fixture {
             .receive(Some(1), 1, connected(), Instant::now())
     );
     let (mut browse, mut chat) = Threads::pair();
-    for model in [&mut browse, &mut chat] {
+    for (model, count) in [(&mut browse, 2), (&mut chat, 1)] {
         model.connected();
         model.show_for(Some(ThreadId(1)));
-        assert_eq!(model.requests().len(), 2);
+        assert_eq!(model.requests().len(), count);
     }
     browse.apply_for_tests(page(2));
     assert_eq!(
         browse.requests(),
         [DataToBrain::IssueCardsRequest {
-            request: 5,
+            request: 4,
             drafts: Bounded::new(vec![DraftId(9)]).unwrap(),
         }]
     );
-    chat.apply_for_tests(page(4));
+    chat.apply_for_tests(page(3));
     browse.apply_for_tests(DataToShell::IssueCardRead {
-        request: 5,
+        request: 4,
         card: IssueCard {
             draft: DraftId(9),
             thread: ThreadId(1),
@@ -181,7 +181,7 @@ fn fixture(state: ActionState) -> Fixture {
         },
     });
     browse.apply_for_tests(DataToShell::IssueCardsDone {
-        request: 5,
+        request: 4,
         status: IssueCardsStatus::Complete,
     });
     Fixture {

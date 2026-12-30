@@ -26,8 +26,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
     chat.connected();
     chat.show_for(Some(main));
     let requested = chat.requests();
-    chat.apply(reply(request_id(&requested[0]), &[2, 3], None));
-    chat.apply(issue_page(request_id(&requested[1]), main.0));
+    chat.apply(issue_page(request_id(&requested[0]), main.0));
     let cards = request_id(&chat.requests()[0]);
     chat.apply(issue_card(cards, main, DraftId(9)));
     let live = Rc::new(Cell::new(true));
@@ -79,7 +78,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
     assert_eq!(
         chat.requests(),
         [DataToBrain::PageRequest {
-            request: 7,
+            request: 6,
             page: PageOf::Events {
                 thread: main,
                 before: None
@@ -89,7 +88,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
     assert_eq!(chat.receive(issue_page(stale, main.0), 39), 39);
     assert!(!chat.owns_request(stale));
     assert_eq!(chat.events.len(), 0);
-    assert!(chat.owns_request(7));
+    assert!(chat.owns_request(6));
     chat.apply(DataToShell::IssueCardsDone {
         request: cards,
         status: IssueCardsStatus::Complete,
@@ -124,13 +123,14 @@ fn clearing_card_content_holds_read_capacity_until_the_cards_terminal() {
     chat.connected();
     chat.show_for(Some(main));
     let requested = chat.requests();
-    chat.apply(issue_page(request_id(&requested[1]), main.0));
+    chat.apply(issue_page(request_id(&requested[0]), main.0));
     let main_cards = request_id(&chat.requests()[0]);
     chat.apply(issue_card(main_cards, main, main_draft));
+    tasks.refresh();
     tasks.events_changed(task);
     assert_eq!(
         tasks.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [7]
+        [6, 7]
     );
 
     chat.invalidate_main_history(main, UnconfirmedClear);
@@ -207,6 +207,7 @@ fn a_retired_main_page_holds_read_capacity_until_a_matching_terminal() {
         let main = ThreadId(2);
         chat.connected();
         chat.show_for(Some(main));
+        chat.events.push(super::stopped_task_note());
         let requested = chat.requests();
         let stale = request_id(&requested[1]);
         tasks.connected();
