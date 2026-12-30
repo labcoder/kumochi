@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]

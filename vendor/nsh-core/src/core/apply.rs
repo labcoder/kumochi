@@ -1,3 +1,4 @@
+// Modified for Kumochi: a sensitive input takes no inserted text (docs/development/shell-nsh.md).
 //! Applying batches of operations from JS and Rust.
 
 use super::*;

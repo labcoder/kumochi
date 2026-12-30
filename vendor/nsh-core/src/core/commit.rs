@@ -1,3 +1,4 @@
+// Modified for Kumochi: a focus nothing claimed falls back; a sensitive input takes no queued text; a culled view gets its settings before a command; a kept list place is no scroll command (docs/development/shell-nsh.md).
 //! Committing a batch: rounds, work counts and tree order tracking.
 
 use super::*;

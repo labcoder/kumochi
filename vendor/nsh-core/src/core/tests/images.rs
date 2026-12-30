@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's cases for sensitive inputs (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]

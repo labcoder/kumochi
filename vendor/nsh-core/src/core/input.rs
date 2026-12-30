@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! Native input text changes and composition.
 
 use super::*;

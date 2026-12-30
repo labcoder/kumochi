@@ -1,3 +1,4 @@
+// Modified for Kumochi: retained appended text; a padded span stays with the characters its text would not break from (docs/development/shell-nsh.md).
 //! Text inheritance, rebuilding and attachments.
 
 use super::*;
@@ -424,8 +425,25 @@ impl<M: TextEngine> Core<M> {
             alignments: crate::AttachmentAlignments::default(),
             spacers: Vec::new(),
             in_line: in_line.iter(),
+            joins: Vec::new(),
+            pads: 0,
         };
+        let unfilled = text.clone();
         self.collect_text(key, base, &mut text, &mut parts, false);
+        // A padded span against a character its text would not break from is
+        // collected again, with glue on that side too (Modified for Kumochi).
+        let joins = padding_joins::outer_joins(&text.text, &parts.spacers);
+        if !joins.is_empty() {
+            text = unfilled;
+            parts = TextAttachments {
+                alignments: crate::AttachmentAlignments::default(),
+                spacers: Vec::new(),
+                in_line: in_line.iter(),
+                joins,
+                pads: 0,
+            };
+            self.collect_text(key, base, &mut text, &mut parts, false);
+        }
         // Kept for as long as the block shows it: no room past its runs.
         text.spans.shrink_to_fit();
         let TextAttachments {
@@ -685,27 +703,31 @@ impl<M: TextEngine> Core<M> {
                     // synthetic: offsets for the app skip them.
                     let (first, last) = span_padding(child, out.rtl);
                     let pad =
-                        |out: &mut AttributedText, spacers: &mut Vec<u32>, w: f32, start: bool| {
+                        |out: &mut AttributedText, parts: &mut TextAttachments<'_>, w: f32, start: bool| {
                             if w <= 0.0 {
                                 return;
                             }
+                            // Glue on its outer side too (`padding_joins`).
+                            let outer = parts.joins.get(parts.pads).copied().unwrap_or(false);
+                            parts.pads += 1;
+                            let spacers = &mut parts.spacers;
                             let glue = |out: &mut AttributedText, spacers: &mut Vec<u32>| {
                                 spacers.push(out.len_utf16());
                                 let mut buf = [0; 4];
                                 out.push(crate::text::PADDING_GLUE.encode_utf8(&mut buf), inner);
                             };
-                            if !start {
+                            if !start || outer {
                                 glue(out, spacers);
                             }
                             spacers.push(out.len_utf16());
                             out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
-                            if start {
+                            if start || outer {
                                 glue(out, spacers);
                             }
                         };
-                    pad(out, &mut parts.spacers, first, true);
+                    pad(out, parts, first, true);
                     self.collect_text(c, inner, out, parts, in_press || press);
-                    pad(out, &mut parts.spacers, last, false);
+                    pad(out, parts, last, false);
                     // A link with a hint (its URL) hears the pointer come
                     // over its characters and leave them. A span that takes
                     // no presses (a `RichEditor`'s link mark: the editor's

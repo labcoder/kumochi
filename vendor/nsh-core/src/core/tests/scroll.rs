@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's case for a row that grew while its cell was spare (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]

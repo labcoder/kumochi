@@ -1,3 +1,4 @@
+// Modified for Kumochi: an append-bound text is typeset as a chain of its own (docs/development/shell-nsh.md).
 //! Frame geometry, rounding and text measurement helpers.
 
 use super::*;

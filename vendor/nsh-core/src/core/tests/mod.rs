@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's cases for following a list's end, retained scroll content, focus rings in a clipped scroll view, keyboard cues and culled focus (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use any_engine::AnyEngine;
@@ -4481,6 +4482,73 @@ fn focus_ring_in_clip(classes: &str, padding: f32) -> Core<FakeEngine> {
     c
 }
 
+/// Where the system hides keyboard cues until a key (Windows, and the Mac
+/// backend, which says so too), the app's first focus (an `autoFocus` at
+/// launch) comes after no input: no `focus-visible:` and no hint, as WinUI
+/// shows none for a focus the user did not move.
+#[test]
+fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
+    use crate::tailwind::state::FOCUSED;
+    for os in [crate::platform::Os::Windows, crate::platform::Os::MacOs] {
+        let mut c = core();
+        c.set_environment(crate::element::Environment {
+            os,
+            idiom: crate::platform::Idiom::Desktop,
+            keyboard_cues: Some(false),
+            ..crate::element::Environment::default()
+        });
+        add(
+            &mut c,
+            2,
+            Tag::View,
+            ROOT_ID,
+            &[("height", StyleValue::Number(40.0))],
+        );
+        give_tooltip(&mut c, 2, 4, "Saves it");
+        c.commit();
+        c.set_states(2, FOCUSED);
+        c.commit();
+        assert!(!focus_visible(&c, 2), "{os:?}");
+        assert!(!tooltip_shown(&c, 2), "{os:?}");
+    }
+}
+
+/// Windows' "Underline access keys" draws focus rectangles at all times: the
+/// first focus shows its ring, and so does a focus placed after a press (a
+/// window the click opened). The user moved neither with the keyboard, so no
+/// hint.
+#[test]
+fn with_keyboard_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
+    use StyleValue::Number;
+
+    use crate::{platform::InputModality, tailwind::state::FOCUSED};
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::Windows,
+        idiom: crate::platform::Idiom::Desktop,
+        keyboard_cues: Some(true),
+        ..crate::element::Environment::default()
+    });
+    add(&mut c, 2, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    add(&mut c, 8, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    give_tooltip(&mut c, 2, 4, "Saves it");
+    c.commit();
+    c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
+    c.set_input_modality(InputModality::Pointer);
+    c.set_states(8, FOCUSED);
+    c.set_states(2, 0);
+    c.commit();
+    assert!(focus_visible(&c, 8));
+    c.set_states(2, FOCUSED);
+    c.set_states(8, 0);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
+}
+
 /// The panel around the scroll view clips only what shows in it, however far down its content the
 /// focus is.
 #[test]
@@ -4521,6 +4589,65 @@ fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
             let style = view_style_of(&c.commit().unwrap(), id).unwrap();
             assert_eq!(style.outline.offset, px(offset), "{id}, padding {padding}");
         }
+    }
+}
+
+/// A panel that cuts the viewport itself cuts a ring scrolled to that edge, so the ring of a view
+/// past the panel goes inside.
+#[test]
+fn a_focus_ring_in_a_viewport_its_panel_cuts_goes_inside_past_the_panel() {
+    use crate::tailwind::state::FOCUSED;
+    let mut c = core();
+    let panel = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("overflow", StyleValue::Str("hidden")),
+    ];
+    add(&mut c, 2, Tag::View, ROOT_ID, &panel);
+    let scroll = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("marginTop", StyleValue::Number(-20.0)),
+    ];
+    add(&mut c, 3, Tag::Scroll, 2, &scroll);
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 4,
+                tag: Tag::View,
+            },
+            class_op(4, "h-60 w-full"),
+            Op::Insert {
+                parent: 3,
+                child: 4,
+                before: None,
+            },
+        ],
+    );
+    for (id, class) in [
+        (5, "absolute top-10 left-2 w-20 h-5 focus:outline-2"),
+        (6, "absolute top-35 left-2 w-20 h-5 focus:outline-2"),
+    ] {
+        apply(
+            &mut c,
+            vec![
+                Op::Create { id, tag: Tag::View },
+                class_op(id, class),
+                Op::Insert {
+                    parent: 4,
+                    child: id,
+                    before: None,
+                },
+            ],
+        );
+    }
+    c.commit().unwrap();
+    c.set_scroll_offset(3, point(px(0.0), px(120.0)), u32::MAX);
+    for (id, offset) in [(5, 0.0), (6, -2.0)] {
+        c.set_states(id, FOCUSED);
+        let style = view_style_of(&c.commit().unwrap(), id).unwrap();
+        assert_eq!(style.outline.offset, px(offset), "{id}");
     }
 }
 

@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's cases for input writes and owned dialogs, in files of their own (docs/development/shell-nsh.md).
 use serde_json::json;
 
 use super::*;

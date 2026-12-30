@@ -1,3 +1,4 @@
+// Modified for Kumochi: list cells move with their rows and are left behind, not hidden (docs/development/shell-nsh.md).
 use super::*;
 
 /// A list of fixed-box texts whose strings move to another row each tick

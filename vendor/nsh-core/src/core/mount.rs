@@ -1,3 +1,4 @@
+// Modified for Kumochi: an input mounts with the stamp of its value (docs/development/shell-nsh.md).
 //! Mounting and dirty marks.
 
 use super::*;

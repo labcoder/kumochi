@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's cases for an opening window's lifetime, in a file of their own (docs/development/shell-nsh.md).
 use std::cell::RefCell;
 
 use super::*;

@@ -1,3 +1,4 @@
+// Modified for Kumochi: a closed window lets its picker go (docs/development/shell-nsh.md).
 //! Window commands, placement and sizing.
 
 use super::*;

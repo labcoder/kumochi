@@ -1,3 +1,4 @@
+// Modified for Kumochi: an append-bound text keeps its typesetting (docs/development/shell-nsh.md).
 //! Layout, origins and headers.
 
 use super::*;

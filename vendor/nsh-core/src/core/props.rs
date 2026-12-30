@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps; reader scroll scope; sensitive inputs (docs/development/shell-nsh.md).
 //! Props: set_prop, canvas images, menus, web permissions and shaders.
 
 use super::*;

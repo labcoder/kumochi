@@ -1,3 +1,4 @@
+// Modified for Kumochi: a video's open file; glue on the outer side of a padded span (docs/development/shell-nsh.md).
 //! Free helpers for props, styles, events and mounting.
 
 use super::*;
@@ -647,6 +648,10 @@ pub(super) struct TextAttachments<'a> {
     pub(super) alignments: crate::AttachmentAlignments,
     /// The empty attachments standing for spans' horizontal padding.
     pub(super) spacers: Vec<u32>,
+    /// Which of those spacers, in order, get glue on their outer side too
+    /// (`padding_joins`), and how many were met. Modified for Kumochi.
+    pub(super) joins: Vec<bool>,
+    pub(super) pads: usize,
     /// How those not met yet stand in their line, in the order they are met
     /// ([`Core::attachments_of`]).
     pub(super) in_line: std::slice::Iter<'a, InLine>,

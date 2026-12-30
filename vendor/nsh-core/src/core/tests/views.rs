@@ -1,3 +1,4 @@
+// Modified for Kumochi: Kumochi's cases for offscreen Tab stops and the focus fallback (docs/development/shell-nsh.md).
 use std::{cell::Cell, rc::Rc};
 
 use serde_json::json;

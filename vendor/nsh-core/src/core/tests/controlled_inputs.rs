@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! A Rust view's input follows its bound `value`: an edit whose handler
 //! leaves the value as it was goes back to it, as does one the source is
 //! written the same value for later; an edit no one writes for stays. The

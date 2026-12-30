@@ -1,3 +1,4 @@
+// Modified for Kumochi: window resize anchoring (docs/development/shell-nsh.md).
 //! Construction, configuration and service injection.
 
 use super::*;

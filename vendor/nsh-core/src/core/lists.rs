@@ -1,3 +1,4 @@
+// Modified for Kumochi: offscreen Tab stops move with their rows; a passage kept in place when a row above it changes height (docs/development/shell-nsh.md).
 //! List content sizes and list updates.
 
 use super::*;
