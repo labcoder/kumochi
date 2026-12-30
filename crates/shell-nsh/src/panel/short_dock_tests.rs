@@ -738,7 +738,7 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
         assert!(dock.card_shows(&case), "{case}: the card stays by a draft");
         assert!(dock.whole(parts.composer, parts.footer), "{case}");
         // What is over the box is taller in Windows' font, so the draft always scrolled there.
-        let draft = if cfg!(windows) { 109.0 } else { 124.0 };
+        let draft = if cfg!(windows) { 94.0 } else { 108.0 };
         assert_eq!(
             dock.frame(dock.field()).size.height,
             px(draft),

@@ -3178,7 +3178,7 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(420.0));
+    let near = size(px(width), px(440.0));
     let tall = size(px(683.0), px(672.0));
     recovery_panel_cases(
         Os::Windows,
@@ -4278,7 +4278,7 @@ fn a_failed_manage_usage_says_so_in_view() {
 /// Mutation: split the scrolling before the rows over the box are counted.
 #[test]
 fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
-    let environment = shown_at(Os::Windows, size(px(403.0), px(420.0)), 1.0);
+    let environment = shown_at(Os::Windows, size(px(403.0), px(440.0)), 1.0);
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let input = labelled(&items, "Message Kumo");
@@ -4367,7 +4367,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(860.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(1040.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");

@@ -6134,7 +6134,9 @@ fn with_nothing_connected_the_card_asks_for_a_model_and_opens_connections() {
     m.change(Change::Publish);
     let words = m.words();
     assert!(words.contains(&"I need a model to think with"));
-    assert!(words.contains(&"Connect a plan or a key and I’m good to go."));
+    assert!(words.contains(
+        &"Connect a plan or a key, or set up a model on this computer in Settings → Models."
+    ));
     m.press("Open Connections");
     assert_eq!(m.connections.get(), 1);
     assert!(m.quiet(), "Open Connections asks the core for nothing");
