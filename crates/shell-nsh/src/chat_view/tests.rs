@@ -10,11 +10,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
-    DataToBrain, DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure,
+    DataToBrain, DataToShell, DeliveryProof, DockPosition, EventId, HeldScreen, HistoryFailure,
     HistoryFailureCause, PageEvent, PageEventKind, PageOf, Phase, RunId, ScreenClass, ThreadId,
     ThreadKind, ThreadRow,
 };
+use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
+use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::threads::{
     HistoryAnchor, MainHistoryInvalidation, Threads,
     chat::{Answer, Edges, Reading},
@@ -41,10 +43,22 @@ use nsh_platform_windows::DWriteTextEngine;
 use super::{Chat, Conversation, Input, Moves, Visit, content};
 use crate::platform::Host as _;
 use crate::platform::shell::chat::Host;
+use crate::platform::shell::tests::settings_at;
 use crate::platform::surface_view::HostKind;
 use kumochi_shell_core::threads::chat::Connected;
 
 const MAIN: ThreadId = ThreadId(2);
+
+fn open_main(threads: &mut Threads, runs: &mut Runs) {
+    let LinkEvent::Settings { mut view, .. } = settings_at(1, DockPosition::default()) else {
+        unreachable!("settings_at gives settings");
+    };
+    view.main_thread = MAIN;
+    runs.settings(MAIN);
+    threads.connected();
+    threads.set_settings(view);
+    threads.show_for(Some(MAIN));
+}
 /// The edges of the list a look found in view.
 const INSIDE: Edges = Edges {
     older: false,
@@ -374,9 +388,7 @@ impl Mounted {
     fn mount<const TWO_LISTS: bool>(pages: u64, newest: u64) -> Self {
         let chat = Chat::default();
         chat.fixture_update(|threads, runs| {
-            runs.settings(MAIN);
-            threads.connected();
-            threads.show_for(Some(MAIN));
+            open_main(threads, runs);
             for i in 0..pages {
                 let first = newest - 49 - 50 * i;
                 if i != 0 {
@@ -2188,9 +2200,7 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
 
     m.chat.disconnected();
     m.chat.fixture_update(|threads, runs| {
-        runs.settings(MAIN);
-        threads.connected();
-        threads.show_for(Some(MAIN));
+        open_main(threads, runs);
         reply(threads, &older(None), 201..=250, None);
     });
     m.change(Change::Publish);
@@ -5674,11 +5684,7 @@ fn stored(events: &[(PageEventKind, &str)]) -> Mounted {
 /// A chat whose page shows these stored events, oldest first, for a host mounted elsewhere.
 pub(crate) fn stored_chat(events: &[(PageEventKind, &str)]) -> Chat {
     let chat = Chat::default();
-    chat.fixture_update(|threads, runs| {
-        runs.settings(MAIN);
-        threads.connected();
-        threads.show_for(Some(MAIN));
-    });
+    chat.fixture_update(open_main);
     chat.fixture_input(&Input::Enter);
     chat.fixture_update(|threads, _| page(threads, events));
     chat

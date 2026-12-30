@@ -1105,24 +1105,6 @@ impl Threads {
         }
     }
 
-    /// Marks requests in flight before handing them to the nonblocking sender. A failed send
-    /// disconnects this state; changing a query or selection never frees an unanswered slot.
-    pub fn requests(&mut self) -> Vec<DataToBrain> {
-        if !self.connected || !self.shown || self.cards_broken() {
-            return Vec::new();
-        }
-        if self.reads.borrow_mut().cards.take_refresh(self.view)
-            && self.open.is_some()
-            && !matches!(self.event_needed, Some(Read::First | Read::Refresh))
-        {
-            self.event_needed = Some(Read::Repair);
-        }
-        let mut requests: Vec<_> = self.list_request().into_iter().collect();
-        requests.extend(self.request_event_page());
-        requests.extend(self.card_requests());
-        requests
-    }
-
     /// The displayed issue cards still to read, a batch per free read slot.
     fn card_requests(&mut self) -> Vec<DataToBrain> {
         let mut requests = Vec::new();
@@ -1140,26 +1122,16 @@ impl Threads {
         requests
     }
 
-    /// Admits only the conversation page.
-    pub(crate) fn main_history_request(&mut self) -> Option<DataToBrain> {
-        if self.connected && self.shown {
-            self.request_event_page()
-        } else {
-            None
-        }
-    }
-
     /// A pump's reads: Browse's list, then the open thread's page, its displayed issue cards, then
-    /// the stored drawing it asked for.
-    pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
-        let lists = (self.view == View::Browse || self.names_stopped_tasks())
-            && self.connected
-            && self.shown;
+    /// the stored drawing it asked for. A failed send disconnects this state; changing a
+    /// query or selection never frees an unanswered slot.
+    pub fn requests(&mut self) -> Vec<DataToBrain> {
+        if !self.connected || !self.shown || self.cards_broken() {
+            return Vec::new();
+        }
+        let lists = self.view == View::Browse || self.names_stopped_tasks();
         let list = lists.then(|| self.list_request()).flatten();
-        let mut requests: Vec<_> = list
-            .into_iter()
-            .chain(self.main_history_request())
-            .collect();
+        let mut requests: Vec<_> = list.into_iter().chain(self.request_event_page()).collect();
         requests.extend(self.card_requests());
         requests.extend(self.preview_request());
         requests
@@ -1224,6 +1196,12 @@ impl Threads {
     }
 
     fn request_event_page(&mut self) -> Option<DataToBrain> {
+        if self.reads.borrow_mut().cards.take_refresh(self.view)
+            && self.open.is_some()
+            && !matches!(self.event_needed, Some(Read::First | Read::Refresh))
+        {
+            self.event_needed = Some(Read::Repair);
+        }
         if self.event_pending.is_some() {
             return None;
         }

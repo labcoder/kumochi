@@ -2850,12 +2850,13 @@ some of the live answer waits for the saved one, since the live answer can't be 
 An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
 finished one whose conversation is opened again is: the model tells the reopened history that the
 answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
-Each history member's `pump_requests` reads the
+Each history member's `Threads::requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
 current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
-app's one review route live in the chat model's `Issues`.
+app's one review route live in the chat model's `Issues`. A notice for an unknown draft marks
+the open pages for a reread through the same history pump; it does not fetch the draft by id.
 
 `Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
 title, details with the literal body (no Markdown) and read-only line, the duplicate warning and

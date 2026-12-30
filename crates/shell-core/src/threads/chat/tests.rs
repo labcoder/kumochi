@@ -16,6 +16,10 @@ const DAY_MS: i64 = 86_400_000;
 fn open() -> Threads {
     let (_, mut chat) = Threads::bounded_pair();
     chat.connected();
+    chat.set_settings(kumochi_protocol::message::SettingsView {
+        main_thread: MAIN,
+        ..crate::threads::tests::settings("Kumo")
+    });
     chat.show_for(Some(MAIN));
     chat
 }
@@ -360,21 +364,7 @@ fn loading_failure_retry_empty_and_unavailable_are_distinct() {
     assert_eq!(chat.rows(), [failed]);
 
     threads.refresh();
-    let requests = threads.requests();
-    let [
-        DataToBrain::PageRequest {
-            request: list_request,
-            page: PageOf::Threads { .. },
-        },
-    ] = requests.as_slice()
-    else {
-        panic!("one task-list refresh");
-    };
-    threads.apply(DataToShell::ThreadList {
-        request: *list_request,
-        threads: vec![],
-        next: None,
-    });
+    assert_eq!(threads.requests(), [], "list refresh does not retry Chat");
     update(&mut chat, &threads);
     assert_eq!(chat.rows(), [failed]);
     threads.retry_chat_history();
