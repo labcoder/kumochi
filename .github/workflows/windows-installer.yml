@@ -88,6 +88,7 @@ jobs:
           $package = "$env:RUNNER_TEMP\$env:PACKAGE_DIR"
           $installed = "$env:RUNNER_TEMP\Installed Kumochi"
           $userData = "$env:LOCALAPPDATA\Kumochi"
+          $shellLock = "$userData\kumochi-shell-$([Diagnostics.Process]::GetCurrentProcess().SessionId).lock"
           $run = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
 
           # Every claim is checked before the job fails, so one run shows all that's wrong.
@@ -97,6 +98,25 @@ jobs:
           }
           function Exit-Code($file, $arguments) {
             (Start-Process $file $arguments -Wait -PassThru).ExitCode
+          }
+          # Windows can keep a stopped program's file or byte-range lock past its process.
+          function Wait-FileFree($path, [switch]$byteLock) {
+            $share = if ($byteLock) { 'ReadWrite, Delete' } else { 'None' }
+            for ($try = 0; $try -lt 60; $try++) {
+              try {
+                $file = [IO.File]::Open($path, 'Open', 'ReadWrite', $share)
+                try {
+                  if ($byteLock) { $file.Lock(0, 1); $file.Unlock(0, 1) }
+                } finally { $file.Dispose() }
+                return
+              } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+                if ($byteLock) { return }
+                throw
+              } catch [IO.IOException] {
+                if ($try -eq 59) { throw "failed: $path was still busy: $_" }
+                Start-Sleep -Milliseconds 500
+              }
+            }
           }
           # NSIS takes the rest of the line as the folder, so its space needs no quotes.
           function Install($folder = $installed) { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$folder" }
@@ -539,6 +559,7 @@ jobs:
           Assert ((Get-Process kumochi -ErrorAction SilentlyContinue).Path -eq "$installed\kumochi.exe") 'Finish opens the installed app'
           Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
           Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Wait-FileFree $shellLock -ByteLock
 
           # Kumochi updating itself: its brain starts Setup like this once a download has passed its
           # check, with the install's lock handed on as Setup's input. Setup then opens Kumochi again
@@ -576,10 +597,8 @@ jobs:
               Assert (-not (Locked)) "and the install's lock is free while that Kumochi runs"
               Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
               Wait-Process -Name kumochi, kumochid -Timeout 15 -ErrorAction SilentlyContinue
-              # Windows can keep a stopped program's file a moment longer than its process.
-              for ($try = 0; $try -lt 60; $try++) {
-                try { [IO.File]::Open("$installed\kumochi.exe", 'Open', 'ReadWrite', 'None').Dispose(); break } catch { Start-Sleep -Milliseconds 500 }
-              }
+              Wait-FileFree "$installed\kumochi.exe"
+              Wait-FileFree $shellLock -ByteLock
             }
             $code = 0
             $null = [Ui]::GetExitCodeProcess($started.Process, [ref]$code)
@@ -589,12 +608,13 @@ jobs:
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           $store = "$userData\history.db"
+          if (-not (Test-Path $store -PathType Leaf)) { throw 'failed: Kumochi did not create history.db' }
           Assert (-not (Test-Path "$store-wal")) 'Kumochi closed its store whole'
           foreach ($program in 'kumochi.exe', 'kumochid.exe') {
             Assert ((Exit-Code "$installed\$program" '--check') -eq 82) "$program answers Setup's check"
           }
           $log = Get-Item "$store-wal" -ErrorAction SilentlyContinue
-          Assert (-not $log -or $log.Length -eq 0) "the check wrote nothing into the store (its log: $($log.Length) bytes)"
+          Assert ((Test-Path $store -PathType Leaf) -and (-not $log -or $log.Length -eq 0)) "the check wrote nothing into the store (its log: $($log.Length) bytes)"
           Set-Startup $other
           Remove-Item "$start\Kumochi.lnk"
           Set-ItemProperty "$apps\Kumochi" DisplayVersion '0.0.1'
@@ -734,6 +754,7 @@ jobs:
             $whole = Test-Path "$installed\kumochi.exe"
             Assert ($whole -and (Test-Path "$installed\kumochid.exe")) 'and removes nothing'
             if ($whole) {
+              Wait-FileFree $shellLock -ByteLock
               $again = Start-Process "$installed\kumochi.exe" -PassThru
               $quiet = $again.WaitForExit(15000) -and $again.ExitCode -eq 0
               Assert $quiet 'Kumochi started again while Setup works ends at once'
@@ -759,6 +780,7 @@ jobs:
             $setup.Kill()
             $setup.WaitForExit()
             Assert ((Asked) -and -not (Locked)) "the install's lock is free once Setup has ended, though that program still runs"
+            Wait-FileFree $shellLock -ByteLock
             $again = Start-Process "$installed\kumochi.exe" -PassThru
             Assert (-not $again.WaitForExit(10000)) 'and Kumochi opens'
             Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
