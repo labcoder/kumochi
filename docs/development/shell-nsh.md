@@ -1828,6 +1828,18 @@ The second row reports voice configuration
 and the saved default model only when known. A failed shortcut or connection has its own
 wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
 
+`ui::attention` gives the four turning shader styles the latest native pointer point inside their
+own window. Welcome, the panel's About and the pop-out (Chat header and About) observe their
+existing content root. The click-through dock uses only moves the confirmed native peek proxy
+already owns. Transparent or unowned areas and the Mac's hover-only approach strip supply no point.
+Current and reduced motion publish no pointer position. Exit, blur of a focusable window,
+hide or disposal drops the point; a later native move is required to set another one.
+
+The sealed Connections input reports only focus. Any mounted turning shader can avert while it
+holds focus, including in a different Kumochi window. Pointer samples are discarded during aversion
+and are never logged, sent over the link or saved. The dock wakes on native moves with a one-slot
+notification, not a cursor poll. No new input target, focus stop, or accessibility element is added.
+
 One 150 ms path moves the card between the pill and its settled bounds. Growth uses
 NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
 the edge on the way out and back. For the docked panel, `Reveal` gives Kumo about 100 ms to

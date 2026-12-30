@@ -29,6 +29,7 @@ use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{FieldLanding, Header, Mount, ViewPress, ViewState};
 use crate::platform::{ADOPTED, Dock as _, Os, Panels as _, WINDOW_MARKER};
+use crate::ui::attention::watch_window;
 use crate::ui::kumo::view::HeaderKumo;
 
 #[path = "popout/visibility.rs"]
@@ -713,6 +714,7 @@ impl Popout {
 
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
+        let root = watch_window(view(), self.settings.appearance.saved);
         let field = element_ref();
         let marker = element_ref();
         let landing = self
@@ -771,8 +773,7 @@ impl Popout {
             move || field.escape()
         });
         let keys = Rc::clone(self);
-        view()
-            .size_full()
+        root.size_full()
             .bg(|| theme().background)
             .on_key_down(move |event: &nsh_core::KeyEvent| keys.escape_sample(event))
             .child(

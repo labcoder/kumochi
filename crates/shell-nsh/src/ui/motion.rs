@@ -347,6 +347,7 @@ pub(crate) struct Reveal {
     motion: Memo<Motion>,
     pub(crate) preparing: Option<Signal<Option<u64>>>,
     pub(crate) panel_hover: Signal<Option<u64>>,
+    pub(crate) panel_pointer: super::attention::Pointer,
     pub(crate) bounds: Memo<Option<[f32; 5]>>,
 }
 
@@ -435,6 +436,7 @@ impl Reveal {
             motion,
             preparing,
             panel_hover: signal(None),
+            panel_pointer: signal(None),
             bounds,
         }
     }

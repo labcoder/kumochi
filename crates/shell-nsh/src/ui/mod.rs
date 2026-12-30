@@ -1,6 +1,7 @@
 //! The app's own design layer: the theme's tokens and the springs, which views name instead of
 //! writing raw colours, lengths or timings, and Kumo.
 
+pub(crate) mod attention;
 pub(crate) mod button;
 pub(crate) mod card;
 pub(crate) mod control;
