@@ -7,13 +7,9 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextAnalyzer1;
 
 use super::*;
 
-/// A native preparation, optionally with an append-owned, fixed-width prefix.
-pub struct Prepared {
-    native: OnceCell<NativePrepared>,
-    append: Option<Append>,
-}
-
-struct Append {
+/// What an append chain keeps with the [`Prepared`] of its newest text: that is the tail after
+/// `prefix`, or the whole text while nothing is settled.
+pub(super) struct Append {
     text: Arc<AttributedText>,
     body: usize,
     style: ResolvedTextStyle,
@@ -21,7 +17,8 @@ struct Append {
     prefix: Option<Prefix>,
     /// Tail lines below which no cut is tried, after one failed its check.
     wait: usize,
-    tail: OnceCell<NativePrepared>,
+    /// The whole text, for a width other than the one `prefix` settled at.
+    whole: OnceCell<Box<Prepared>>,
     next: RefCell<Option<Next>>,
 }
 
@@ -38,195 +35,112 @@ struct Settled {
     constraint: Points,
     bytes: usize,
     utf16: u32,
-    width: Points,
-    height: Points,
+    width: f32,
+    height: f32,
     runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
 }
 
-struct Prefix {
+pub(super) struct Prefix {
     constraint: Points,
     bytes: usize,
     utf16: u32,
-    width: Points,
-    height: Points,
+    pub(super) width: f32,
+    pub(super) height: f32,
     /// Each layout shares these: a frame adds no copy that grows with the text.
     settled: Arc<[Arc<Segment>]>,
 }
 
+/// `text`, which keeps the first `unchanged_utf8` bytes of `previous`'s, prepared as the next
+/// of its chain.
+pub(super) fn prepare(
+    engine: &DWriteTextEngine,
+    previous: Option<Prepared>,
+    text: &Arc<AttributedText>,
+    alignments: &AttachmentAlignments,
+    options: &TextOptions,
+    unchanged_utf8: usize,
+) -> Prepared {
+    let fallback = || engine.prepare_options(text, alignments, options.indent);
+    let Some((body, style)) = eligible(text, alignments, options) else {
+        return fallback();
+    };
+    let generation = font_generation();
+    let previous = previous.and_then(|p| p.append).map(|a| *a).filter(|old| {
+        old.generation == generation
+            && old.style == style
+            && old.text.paragraph_strut == text.paragraph_strut
+            && old.text.align == text.align
+            && old.text.writing_direction == text.writing_direction
+            && old.text.locale == text.locale
+            && matches!(
+                (old.text.attachments.first(), text.attachments.first()),
+                (None, None) | (Some(_), Some(_))
+            )
+            && old
+                .text
+                .attachments
+                .first()
+                .zip(text.attachments.first())
+                .is_none_or(|(a, b)| a.width == b.width && a.height == b.height)
+            && unchanged_utf8 == old.body
+            && body > old.body
+            && text
+                .text
+                .as_bytes()
+                .starts_with(&old.text.text.as_bytes()[..old.body])
+    });
+    let start = previous.as_ref().map_or(0, |old| old.body);
+    if !text.text[start..body].chars().all(retainable) {
+        return fallback();
+    }
+    let (prefix, wait) = previous.map_or((None, 0), |old| match old.next.into_inner() {
+        Some(Next::Settled(settled)) => (settled.onto(old.prefix), 0),
+        Some(Next::Wait(lines)) => (old.prefix, lines),
+        None => (old.prefix, old.wait),
+    });
+    let append = Append {
+        text: Arc::clone(text),
+        body,
+        style,
+        generation,
+        prefix,
+        wait,
+        whole: OnceCell::new(),
+        next: RefCell::new(None),
+    };
+    let from = append.prefix.as_ref().map_or(0, |p| p.bytes);
+    let mut prepared = if from == 0 {
+        engine.prepare_alone(text, alignments, None)
+    } else {
+        append.prepare(engine, from, text.text.len())
+    };
+    prepared.append = Some(Box::new(append));
+    prepared
+}
+
 impl Prepared {
-    pub(super) fn plain(native: NativePrepared) -> Self {
-        Self {
-            native: OnceCell::from(native),
-            append: None,
-        }
-    }
-
-    pub(super) fn append(
-        previous: Option<Self>,
-        text: &Arc<AttributedText>,
-        alignments: &AttachmentAlignments,
-        options: &TextOptions,
-        unchanged_utf8: usize,
-        engine: &DWriteTextEngine,
-    ) -> Self {
-        let fallback = || Self::plain(engine.prepare_options(text, alignments, options.indent));
-        let Some((body, style)) = eligible(text, alignments, options) else {
-            return fallback();
-        };
-        let generation = font_generation();
-        let previous = previous.and_then(|p| p.append).filter(|old| {
-            old.generation == generation
-                && old.style == style
-                && old.text.paragraph_strut == text.paragraph_strut
-                && old.text.align == text.align
-                && old.text.writing_direction == text.writing_direction
-                && matches!(
-                    (old.text.attachments.first(), text.attachments.first()),
-                    (None, None) | (Some(_), Some(_))
-                )
-                && old
-                    .text
-                    .attachments
-                    .first()
-                    .zip(text.attachments.first())
-                    .is_none_or(|(a, b)| a.width == b.width && a.height == b.height)
-                && unchanged_utf8 == old.body
-                && body > old.body
-                && text
-                    .text
-                    .as_bytes()
-                    .starts_with(&old.text.text.as_bytes()[..old.body])
-        });
-        let start = previous.as_ref().map_or(0, |old| old.body);
-        if !text.text[start..body].chars().all(retainable) {
-            return fallback();
-        }
-        let (prefix, wait) = previous.map_or((None, 0), |old| match old.next.into_inner() {
-            Some(Next::Settled(settled)) => (settled.onto(old.prefix), 0),
-            Some(Next::Wait(lines)) => (old.prefix, lines),
-            None => (old.prefix, old.wait),
-        });
-        Self {
-            native: OnceCell::new(),
-            append: Some(Append {
-                text: Arc::clone(text),
-                body,
-                style,
-                generation,
-                prefix,
-                wait,
-                tail: OnceCell::new(),
-                next: RefCell::new(None),
-            }),
-        }
-    }
-
-    pub(super) fn native(&self, engine: &DWriteTextEngine) -> &NativePrepared {
-        self.native.get_or_init(|| {
-            let append = self
-                .append
-                .as_ref()
-                .expect("lazy preparation has an append owner");
-            engine.prepare_options(&append.text, &AttachmentAlignments::default(), None)
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_dwrite(&self) -> bool {
-        self.native.get().is_some_and(NativePrepared::has_dwrite)
-    }
-
-    #[cfg(test)]
-    pub(super) fn lines_capacity(&self) -> usize {
-        self.native.get().map_or(0, NativePrepared::lines_capacity)
-    }
-
-    fn at_width(
+    /// What sets this text at `width`: the tail after a chain's settled lines, or, without any
+    /// at that width, the whole text.
+    pub(super) fn at_width(
         &self,
         engine: &DWriteTextEngine,
         width: Option<Points>,
-    ) -> (&NativePrepared, Option<&Prefix>) {
-        let Some((append, prefix)) = self.append.as_ref().and_then(|a| {
-            a.prefix
-                .as_ref()
-                .filter(|p| width == Some(p.constraint) && a.generation == font_generation())
-                .map(|p| (a, p))
-        }) else {
-            return (self.native(engine), None);
+    ) -> (&Self, Option<&Prefix>) {
+        let Some((append, prefix)) = self
+            .append
+            .as_ref()
+            .and_then(|a| a.prefix.as_ref().map(|p| (a, p)))
+        else {
+            return (self, None);
         };
-        let tail = append.tail.get_or_init(|| {
-            engine.prepare_options(
-                &append.piece(prefix.bytes, append.text.text.len()),
-                &AttachmentAlignments::default(),
-                None,
-            )
+        if width == Some(prefix.constraint) && append.generation == font_generation() {
+            return (self, Some(prefix));
+        }
+        let whole = append.whole.get_or_init(|| {
+            Box::new(engine.prepare_alone(&append.text, &AttachmentAlignments::default(), None))
         });
-        (tail, Some(prefix))
-    }
-
-    pub(super) fn measure(&self, engine: &DWriteTextEngine, width: Option<Points>) -> Size<Points> {
-        let (native, prefix) = self.at_width(engine, width);
-        let mut size = engine.measure_native(native, width, prefix.map_or(px(0.0), |p| p.height));
-        if let Some(prefix) = prefix {
-            size.width = size.width.max(prefix.width);
-        }
-        size
-    }
-
-    pub(super) fn layout(
-        &self,
-        engine: &DWriteTextEngine,
-        width: Points,
-        policy: ReleasePolicy,
-    ) -> WinLayout {
-        let (native, prefix) = self.at_width(engine, Some(width));
-        // An append chain reads the native line metrics after layout (`promote`).
-        let policy = if self.append.is_some() {
-            ReleasePolicy::Keep
-        } else {
-            policy
-        };
-        let mut suffix = engine.layout_native(native, width, policy);
-        if let Some(prefix) = prefix {
-            prefix.shift(native, &mut suffix);
-        }
-        if let Some(append) = &self.append {
-            if width.0 > 0.0 && width.0.is_finite() && append.generation == font_generation() {
-                append.promote(engine, native, &suffix, prefix, width);
-            }
-        }
-        suffix.settled = prefix.map(|p| Arc::clone(&p.settled));
-        suffix
-    }
-}
-
-impl Prefix {
-    fn shift(&self, native: &NativePrepared, suffix: &mut WinLayout) {
-        let mut y = self.height;
-        for line in &mut suffix.lines {
-            let baseline = y.0 + line.info.ascender.0;
-            for run in &mut suffix.runs[line.runs.clone()] {
-                let run = Arc::get_mut(run).expect("a new native layout owns its runs");
-                run.baseline = baseline;
-                for index in &mut *run.indices {
-                    *index += self.utf16;
-                }
-            }
-            if let [attachment] = &native.attachments[..]
-                && (line.info.start..line.info.end).contains(&attachment.index)
-                && let [Some((_, top))] = &mut suffix.attachments[..]
-            {
-                *top = baseline - attachment.top;
-            }
-            line.info.start += self.utf16;
-            line.info.end += self.utf16;
-            line.info.y = y;
-            y += line.info.height;
-        }
-        for inline in &mut suffix.inline {
-            inline.index += self.utf16;
-        }
+        (whole, None)
     }
 }
 
@@ -243,6 +157,7 @@ fn eligible(
         || style.hidden
         || style.italic
         || style.letter_spacing.0 != 0.0
+        || style.baseline_shift.0 != 0.0
         || style.font_variant.0 != 0
         || style.line_height.0 <= 0.0
         || style.line_height.0.fract() != 0.0
@@ -297,8 +212,8 @@ impl Settled {
                 constraint: self.constraint,
                 bytes: 0,
                 utf16: 0,
-                width: px(0.0),
-                height: px(0.0),
+                width: 0.0,
+                height: 0.0,
                 settled: Arc::new([]),
             },
         };
@@ -322,6 +237,7 @@ impl Append {
             paragraph_strut: self.text.paragraph_strut,
             align: self.text.align,
             writing_direction: Some(false),
+            locale: self.text.locale,
             ..Default::default()
         };
         if text.ends_with(ATTACHMENT_CHAR)
@@ -335,10 +251,37 @@ impl Append {
         piece
     }
 
+    fn prepare(&self, engine: &DWriteTextEngine, from: usize, to: usize) -> Prepared {
+        engine.prepare_alone(
+            &self.piece(from, to),
+            &AttachmentAlignments::default(),
+            None,
+        )
+    }
+
+    /// The layout of `p`, this chain's newest text, `size` wide.
+    pub(super) fn layout(
+        &self,
+        engine: &DWriteTextEngine,
+        p: &Prepared,
+        size: Size<Points>,
+    ) -> WinLayout {
+        let width = size.width;
+        let (native, prefix) = p.at_width(engine, Some(width));
+        let from = prefix.map_or((0, 0.0), |p| (p.utf16, p.height));
+        // `promote` reads the native line metrics after the layout.
+        let mut out = engine.lay_out(native, size, ReleasePolicy::Keep, from);
+        if width.0 > 0.0 && width.0.is_finite() && self.generation == font_generation() {
+            self.promote(engine, native, &out, prefix, width);
+        }
+        out.settled = prefix.map(|p| Arc::clone(&p.settled));
+        out
+    }
+
     fn promote(
         &self,
         engine: &DWriteTextEngine,
-        native: &NativePrepared,
+        native: &Prepared,
         suffix: &WinLayout,
         prefix: Option<&Prefix>,
         width: Points,
@@ -383,12 +326,8 @@ impl Append {
                 let start = prefix.map_or(0, |p| p.bytes);
                 let delta = utf8_at(&self.text.text[start..self.body], end);
                 if let Some(delta) = delta {
-                    let native_prefix = engine.prepare_options(
-                        &self.piece(start, start + delta),
-                        &AttachmentAlignments::default(),
-                        None,
-                    );
-                    let size = engine.measure_native(&native_prefix, Some(width), px(0.0));
+                    let native_prefix = self.prepare(engine, start, start + delta);
+                    let size = engine.measure_exact(&native_prefix, Some(width));
                     let checked = native_prefix.transient.lines.borrow();
                     let count = i + 1;
                     if checked.len() == count + usize::from(hard)
@@ -403,8 +342,8 @@ impl Append {
                             constraint: width,
                             bytes: delta,
                             utf16: end,
-                            width: size.width,
-                            height: suffix.lines[count].info.y,
+                            width: size.width.0,
+                            height: suffix.lines[count].info.y.0,
                             runs: suffix.runs[..suffix.lines[i].runs.end].to_vec(),
                             lines: suffix.lines[..count].to_vec(),
                         })));
@@ -539,9 +478,7 @@ mod tests {
 
     #[test]
     fn append_reuses_native_soft_lines_and_keeps_full_geometry() {
-        let _fonts = crate::text::tests::REGISTERING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _fonts = hold_fonts();
         let engine = DWriteTextEngine::default();
         let style = ResolvedTextStyle {
             font_size: px(14.0),

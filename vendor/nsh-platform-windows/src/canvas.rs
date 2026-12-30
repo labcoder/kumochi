@@ -12,7 +12,9 @@
 //! `source-over` in effect or set in it, a `clearRect`) is recorded whole
 //! with its head. Command lists are vector: redrawing the window is cheap and
 //! stays sharp at any scale, and effects (shadows, composite operations)
-//! are rendered at the resolution they are played back at.
+//! are rendered at the resolution they are played back at. Partial frames
+//! that keep crossing a dense static background can reuse its pixels at
+//! exactly the same resolution and pixel alignment ([`raster`]).
 //!
 //! Direct2D has no current path and no clip state, so the replay keeps
 //! canvas' model itself: the current path is kept in the view's
@@ -45,6 +47,8 @@
 //! device).
 
 mod offscreen;
+mod raster;
+mod tiles;
 
 use std::{cell::RefCell, f64::consts::TAU, rc::Rc, sync::Arc};
 
@@ -104,7 +108,7 @@ use windows::{
             DWRITE_MEASURING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_STRIKETHROUGH,
             DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_UNDERLINE, DWRITE_WORD_WRAPPING_NO_WRAP,
             IDWriteInlineObject, IDWritePixelSnapping_Impl, IDWriteRenderingParams,
-            IDWriteTextLayout, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
+            IDWriteTextFormat1, IDWriteTextLayout, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
         },
     },
     core::{HSTRING, Interface},
@@ -144,6 +148,10 @@ pub(crate) struct CanvasState {
     /// The images the drawing names, by URI: `None` while loading (or
     /// when they failed to load).
     images: FxHashMap<Arc<str>, Option<CanvasBitmap>>,
+    /// The display scale vector canvas images were last requested at.
+    image_scale: f32,
+    /// Bumped when display scale changes so stale vector loads are ignored.
+    image_epoch: u64,
     /// What was recorded (made while drawing, which only sees the state).
     cache: RefCell<Cache>,
     /// Where the operations reading changed slots paint ([`DamageScan`]):
@@ -159,6 +167,8 @@ pub(crate) struct CanvasState {
     /// would only pay for an index it cannot reuse.
     seen: Option<u64>,
     serial: u64,
+    /// The drawing shown as tiles, when it is panned as a whole ([`tiles`]).
+    tiled: RefCell<Option<Box<tiles::Tiled>>>,
 }
 
 /// A canvas' recording and the device resources it draws with.
@@ -179,8 +189,23 @@ struct Cache {
     text_params: Option<IDWriteRenderingParams>,
     /// Also invalidates recordings using system defaults (no custom params).
     text_params_generation: u64,
+    /// Registered fonts used by both layouts and recorded commands.
+    font_generation: u64,
     /// DirectWrite layouts of `fillText` / `strokeText`.
     text: TextCache,
+    /// A dense background's promotion history and bitmap, tied to this list.
+    raster: Option<Box<raster::Raster>>,
+}
+
+impl Cache {
+    fn refresh_fonts(&mut self, generation: u64) {
+        if self.font_generation != generation {
+            self.font_generation = generation;
+            self.text = TextCache::default();
+            self.list = None;
+            self.head = None;
+        }
+    }
 }
 
 impl CanvasState {
@@ -189,6 +214,7 @@ impl CanvasState {
         let cache = self.cache.get_mut();
         cache.list = None;
         cache.head = None;
+        cache.raster = None;
     }
 
     /// An animated value changed: records the tail again on the next draw.
@@ -237,32 +263,87 @@ pub(crate) fn create(view: &NshView) {
 
 /// A new drawing: loads the images it names that are new.
 pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, drawing: Arc<Drawing>) {
+    // An SVG is rasterized for the window it shows in.
+    let scale = crate::app_window::window_showing(surface, view).1;
     let mut load = Vec::new();
-    {
+    let epoch = {
         let mut state = view.state_mut();
+        let id = state.id;
         let Some(c) = state.canvas.as_mut() else {
             return;
         };
+        let rescaled = c.image_scale > 0.0 && (c.image_scale - scale).abs() > f32::EPSILON;
+        if rescaled {
+            c.image_epoch = c.image_epoch.wrapping_add(1);
+        }
+        c.image_scale = scale;
         // Images no longer drawn are let go.
         c.images
             .retain(|uri, _| drawing.images().any(|i| &i.uri == uri));
         for image in drawing.images() {
-            if !c.images.contains_key(&image.uri) {
-                c.images.insert(image.uri.clone(), None);
-                load.push(image.uri.clone());
+            match c.images.get(&image.uri) {
+                None => {
+                    c.images.insert(image.uri.clone(), None);
+                    load.push(image.uri.clone());
+                }
+                Some(None) if rescaled => {
+                    load.push(image.uri.clone());
+                }
+                Some(Some(bitmap)) if rescaled && bitmap.vector => {
+                    load.push(image.uri.clone());
+                }
+                _ => {}
             }
         }
         c.cache.get_mut().text.trim();
+        tiles::set(c, &drawing, Rc::downgrade(surface), id);
         c.drawing = Some(drawing);
         // A new drawing, a new index.
         c.index = None;
         c.seen = None;
         c.serial = c.serial.wrapping_add(1);
         c.stale();
-    }
-    let id = view.id();
-    // An SVG is rasterized for the screen it shows on.
-    let scale = surface.scale();
+        c.image_epoch
+    };
+    load_images(surface, view.id(), scale, epoch, load);
+    view.changed();
+}
+
+/// The window showing `view` changed display DPI: re-rasterizes vector (SVG)
+/// canvas images at `scale` while keeping the previous bitmaps until ready.
+pub(crate) fn scale_changed(surface: &Rc<Surface>, view: &NshView, scale: f32) {
+    let (epoch, load) = {
+        let mut state = view.state_mut();
+        let Some(c) = state.canvas.as_mut() else {
+            return;
+        };
+        if c.images.is_empty() || (c.image_scale - scale).abs() <= f32::EPSILON {
+            c.image_scale = scale;
+            return;
+        }
+        c.image_scale = scale;
+        c.image_epoch = c.image_epoch.wrapping_add(1);
+        let load: Vec<Arc<str>> = c
+            .images
+            .iter()
+            .filter_map(|(uri, bitmap)| match bitmap {
+                None => Some(uri.clone()),
+                Some(b) if b.vector => Some(uri.clone()),
+                Some(_) => None,
+            })
+            .collect();
+        (c.image_epoch, load)
+    };
+    load_images(surface, view.id(), scale, epoch, load);
+}
+
+fn load_images(
+    surface: &Rc<Surface>,
+    id: nsh_core::NodeId,
+    scale: f32,
+    epoch: u64,
+    load: Vec<Arc<str>>,
+) {
     for uri in load {
         let weak = Rc::downgrade(surface);
         let key = uri.clone();
@@ -282,16 +363,19 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, drawing: Arc<Drawing>) 
                 let Some(c) = state.canvas.as_mut() else {
                     return;
                 };
+                if c.image_epoch != epoch {
+                    return;
+                }
                 let Some(slot) = c.images.get_mut(&key) else {
                     return;
                 };
                 *slot = Some(frame);
                 c.stale();
+                tiles::images_changed(c);
             }
             view.changed();
         });
     }
-    view.changed();
 }
 
 /// Animated value slots changed (`(slot, value)`, every bound slot on each
@@ -304,6 +388,10 @@ pub(crate) fn set_args(view: &NshView, values: &[(u16, AnimationValue)]) -> Dama
     let Some(canvas) = state.canvas.as_mut() else {
         return Damage::None;
     };
+    // A tiled drawing only moves its tiles: nothing is recorded again.
+    if let Some(changed) = tiles::set_args(canvas, values) {
+        return if changed { Damage::All } else { Damage::None };
+    }
     canvas.changed.clear();
     for &(k, value) in values {
         let i = k as usize;
@@ -896,9 +984,13 @@ fn draw_canvas(cx: &mut DrawCx<'_>, state: &ViewState) {
     if drawing.ops.is_empty() || w <= 0.0 || h <= 0.0 {
         return;
     }
+    if tiles::draw(cx, canvas, drawing, (w, h)) {
+        return;
+    }
     let mut cache = canvas.cache.borrow_mut();
     let generation = gfx::generation();
     let text_params_generation = crate::text::rendering_params_generation();
+    cache.refresh_fonts(crate::text::font_generation());
     if cache.generation != generation
         || cache.text_params != cx.text_params
         || cache.text_params_generation != text_params_generation
@@ -931,6 +1023,7 @@ fn draw_canvas(cx: &mut DrawCx<'_>, state: &ViewState) {
         cache.list = None;
     }
     if cache.list.is_none() {
+        cache.raster = None;
         let recorded = record_with_params(
             cx.gfx,
             &drawing.ops,
@@ -944,6 +1037,12 @@ fn draw_canvas(cx: &mut DrawCx<'_>, state: &ViewState) {
             .map_err(|e| log::warn!("canvas: not recorded: {e}"))
             .ok();
         cache.list = Some(list);
+    }
+    if cache.split == 0
+        && let Some(Some(list)) = &cache.list
+        && raster::draw(cx, drawing, list, (w, h), &mut cache.raster)
+    {
+        return;
     }
     for list in [&cache.head, &cache.list].into_iter().flatten().flatten() {
         // SAFETY: a COM call between BeginDraw and EndDraw; the list is
@@ -975,12 +1074,19 @@ thread_local! {
     static POOL: RefCell<Pool> = RefCell::new(Pool::default());
 }
 
+/// Drops the bitmaps kept for the next tiles of a panned drawing.
+pub(crate) fn clear_spare_tiles() {
+    tiles::clear_spares();
+}
+
 pub(crate) fn clear_thread_cache() {
     let _ = POOL.try_with(|p| *p.borrow_mut() = Pool::default());
+    clear_spare_tiles();
 }
 
 /// Replays `ops` into a new command list; the ones before `from` only set
 /// the state (they are painted by another list).
+#[cfg(test)]
 fn record(
     gfx: &Gfx,
     ops: &[CanvasOp],
@@ -989,7 +1095,8 @@ fn record(
     images: &FxHashMap<Arc<str>, Option<CanvasBitmap>>,
     text: &mut TextCache,
 ) -> windows::core::Result<ID2D1CommandList> {
-    let text_params = crate::text::rendering_params(windows::Win32::Foundation::HWND::default());
+    let text_params =
+        crate::text::rendering_params(windows::Win32::Foundation::HWND::default(), 1.0);
     record_with_params(gfx, ops, from, args, images, text, text_params.as_ref())
 }
 
@@ -1041,6 +1148,124 @@ fn record_with_params(
     let list = replay.end_main();
     POOL.with(|p| *p.borrow_mut() = pool);
     result.and(list)
+}
+
+/// Records tile `wanted` of `ops`, panned by `pz`: every operation that sets
+/// the state, the transform `tile` (content points to the tile's pixels,
+/// [`nsh_core::canvas::tiles::tile_transform`]) in place of the pan and the
+/// zoom, and only the paints in `wanted` (in order). `blocks` ([`blocks`])
+/// lets it pass over a `save … restore` holding none of them at once.
+#[allow(clippy::too_many_arguments)]
+fn record_tile(
+    gfx: &Gfx,
+    ops: &[CanvasOp],
+    pz: &nsh_core::canvas::tiles::PanZoom,
+    tile: [f64; 6],
+    wanted: &[usize],
+    blocks: &[u32],
+    args: &[Option<AnimationValue>],
+    images: &FxHashMap<Arc<str>, Option<CanvasBitmap>>,
+    text: &mut TextCache,
+    text_params: Option<&IDWriteRenderingParams>,
+) -> windows::core::Result<ID2D1CommandList> {
+    let generation = gfx::generation();
+    let mut pool = POOL.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if pool.generation != generation {
+        pool = Pool {
+            generation,
+            ..Pool::default()
+        };
+    }
+    let mut replay = Replay {
+        gfx,
+        pool: &mut pool,
+        depth: 0,
+        main: None,
+        args,
+        images,
+        text,
+        text_params,
+        state: State::default(),
+        stack: Vec::new(),
+        path: PathBuf::default(),
+        clips: Vec::new(),
+    };
+    let mut result = replay.begin_main(None);
+    if result.is_ok() {
+        // What comes before the pan only sets the state (`pan_zoom`).
+        for op in &ops[..pz.index] {
+            if let Err(e) = replay.op(op) {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    if result.is_ok() {
+        let [a, b, c, d, e, f] = tile;
+        replay.concat(Affine { a, b, c, d, e, f });
+        let start = pz.index + 1 + usize::from(pz.zoom.is_some());
+        let mut wanted = wanted.iter().copied().peekable();
+        let mut i = start;
+        while let Some(op) = ops.get(i) {
+            // A block that paints nothing here leaves the state as it found
+            // it: passed over whole.
+            if let Some(&end) = blocks.get(i)
+                && end != u32::MAX
+            {
+                while wanted.next_if(|&j| j < i).is_some() {}
+                if wanted.peek().is_none_or(|&j| j > end as usize) {
+                    i = end as usize + 1;
+                    continue;
+                }
+            }
+            if op.paints() {
+                while wanted.next_if(|&j| j < i).is_some() {}
+                if wanted.next_if_eq(&i).is_none() {
+                    i += 1;
+                    continue;
+                }
+            }
+            if let Err(e) = replay.op(op) {
+                result = Err(e);
+                break;
+            }
+            i += 1;
+        }
+    }
+    let list = replay.end_main();
+    POOL.with(|p| *p.borrow_mut() = pool);
+    result.and(list)
+}
+
+/// For each `save` of `ops`, the index of its `restore` when nothing between
+/// them touches the current path (which `restore` does not bring back);
+/// `u32::MAX` for every other operation. A tile passes over such a block
+/// when none of its paints is the tile's ([`record_tile`]).
+fn blocks(ops: &[CanvasOp]) -> Vec<u32> {
+    let mut out = vec![u32::MAX; ops.len()];
+    // Open saves, and whether a path operation was seen inside each.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            CanvasOp::Save => open.push((i, false)),
+            CanvasOp::Restore => {
+                if let Some((at, path)) = open.pop() {
+                    if !path {
+                        out[at] = i as u32;
+                    } else if let Some(outer) = open.last_mut() {
+                        outer.1 = true;
+                    }
+                }
+            }
+            CanvasOp::BeginPath | CanvasOp::Path(_) => {
+                if let Some(inner) = open.last_mut() {
+                    inner.1 = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Applies the recording's text settings to a pooled context.
@@ -2346,12 +2571,18 @@ impl<'a> Replay<'a> {
                     dc.SetTransform(&r.state.transform.then(&place).d2d());
                     // Gradients run in user space.
                     if let Some(Brush::Plain(brush)) = r.brush(&dc, &paint, alpha, &to_layout)? {
-                        dc.DrawTextLayout(
-                            Vector2 { X: 0.0, Y: 0.0 },
-                            &layout,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                        );
+                        let draw = || {
+                            dc.DrawTextLayout(
+                                Vector2 { X: 0.0, Y: 0.0 },
+                                &layout,
+                                &brush,
+                                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                            )
+                        };
+                        match r.color(&paint) {
+                            Some(c) => crate::text::with_text_color(&dc, &color_f(c), draw),
+                            None => draw(),
+                        }
                     }
                 }
                 Ok(())
@@ -2475,25 +2706,40 @@ unsafe fn stop_collection(
 
 /// Canvas gradient stops as Direct2D's: reversed (offset 1 - t) when
 /// `reversed`, then moved into `inner..1`; stops at one offset are kept
-/// apart by a hair so hard stops stay hard (in order).
+/// apart by a hair so hard stops stay hard (in order) while remaining
+/// within `0..=1` so `D2D1_EXTEND_MODE_CLAMP` preserves the end color.
 fn gradient_stops(
     stops: &[(Percentage, Color)],
     reversed: bool,
     inner: f64,
 ) -> Vec<D2D1_GRADIENT_STOP> {
-    let inner = inner as f32;
     let mut out: Vec<(f32, Color)> = if reversed {
-        stops.iter().rev().map(|&(o, c)| (1.0 - o.0, c)).collect()
+        stops
+            .iter()
+            .rev()
+            .map(|&(o, c)| ((inner + (1.0 - f64::from(o.0)) * (1.0 - inner)) as f32, c))
+            .collect()
     } else {
-        stops.iter().map(|&(o, c)| (o.0, c)).collect()
+        stops
+            .iter()
+            .map(|&(o, c)| ((inner + f64::from(o.0) * (1.0 - inner)) as f32, c))
+            .collect()
     };
     let mut last = f32::NEG_INFINITY;
     for (o, _) in &mut out {
-        *o = inner + *o * (1.0 - inner);
         if *o <= last {
             *o = last + 1e-5;
         }
         last = *o;
+    }
+    if out.last().is_some_and(|(o, _)| *o > 1.0) {
+        let mut next = 1.0_f32;
+        for (o, _) in out.iter_mut().rev() {
+            if *o > next {
+                *o = next.max(0.0);
+            }
+            next = (*o - 1e-5).max(0.0);
+        }
     }
     out.into_iter()
         .map(|(position, c)| D2D1_GRADIENT_STOP {
@@ -2769,8 +3015,8 @@ struct Radial {
     /// The outer circle.
     center: Pt,
     radius: f64,
-    /// From the center to the gradient's origin (the inner circle's
-    /// center).
+    /// From the outer center to the gradient's origin (the external homothetic
+    /// center of the two circles when strictly nested).
     offset: Pt,
     /// Where the inner circle falls (0..1 of the radius): stops move into
     /// `inner..1`.
@@ -2780,29 +3026,62 @@ struct Radial {
     reversed: bool,
 }
 
-/// Canvas `createRadialGradient(x0, y0, r0, x1, y1, r1)` as close as
-/// Direct2D allows: exact when the inner circle is a point or the circles
-/// are concentric; otherwise the inner circle's center is the origin and
-/// its radius moves the stops. `None` when it paints nothing.
+/// Canvas `createRadialGradient(x0, y0, r0, x1, y1, r1)` as Direct2D's
+/// single-ellipse radial brush: exact for every strictly nested pair of
+/// circles (`hypot(dx, dy) + r_in < r_out`) by placing the gradient origin at
+/// their external homothetic center so every interpolated circle matches
+/// Canvas 2D; tangent or non-nested circles clamp the origin inside the outer
+/// circle. `None` when it paints nothing.
 fn radial([x0, y0, r0, x1, y1, r1]: [f32; 6]) -> Option<Radial> {
+    if ![x0, y0, r0, x1, y1, r1].into_iter().all(f32::is_finite) {
+        return None;
+    }
     let (mut inner, mut outer) = (
-        (x0 as f64, y0 as f64, r0 as f64),
-        (x1 as f64, y1 as f64, r1 as f64),
+        (f64::from(x0), f64::from(y0), f64::from(r0)),
+        (f64::from(x1), f64::from(y1), f64::from(r1)),
     );
     let reversed = inner.2 > outer.2;
     if reversed {
         std::mem::swap(&mut inner, &mut outer);
     }
-    if outer.2 <= 0.0 || inner.2 < 0.0 || !outer.2.is_finite() {
+    if outer.2 <= 0.0 || inner.2 < 0.0 {
         return None;
     }
-    let mut offset = (inner.0 - outer.0, inner.1 - outer.1);
-    // Direct2D's origin must stay inside the ellipse.
-    let len = offset.0.hypot(offset.1);
-    let max = outer.2 * 0.999;
-    if len > max {
-        offset = (offset.0 * max / len, offset.1 * max / len);
-    }
+    let (dx, dy) = (inner.0 - outer.0, inner.1 - outer.1);
+    let dr = outer.2 - inner.2;
+    let offset = if dx == 0.0 && dy == 0.0 {
+        if dr == 0.0 {
+            // Identical circles paint nothing per Canvas 2D.
+            return None;
+        }
+        (0.0, 0.0)
+    } else {
+        let len = dx.hypot(dy);
+        // Direct2D requires the gradient origin to stay strictly inside the
+        // outer ellipse (`|offset| < radius` in `f32`).
+        let max = outer.2 * 0.999;
+        let clamped = || ((dx / len) * max, (dy / len) * max);
+        if len < dr {
+            // Strictly nested (`d + r_in < r_out`): the homothetic center
+            // `outer + (inner - outer) / (1 - r_in / r_out)` places every
+            // Direct2D level set `s = inner + (1 - inner) * t` on the exact
+            // Canvas 2D circle `(1 - t) * c_in + t * c_out` with radius
+            // `(1 - t) * r_in + t * r_out`.
+            let o = if inner.2 == 0.0 {
+                (dx, dy)
+            } else {
+                ((dx * outer.2) / dr, (dy * outer.2) / dr)
+            };
+            let (fx, fy) = (o.0 as f32 / outer.2 as f32, o.1 as f32 / outer.2 as f32);
+            if fx * fx + fy * fy < 1.0 {
+                o
+            } else {
+                clamped()
+            }
+        } else {
+            clamped()
+        }
+    };
     Some(Radial {
         center: (outer.0, outer.1),
         radius: outer.2,
@@ -2966,11 +3245,16 @@ struct TextEntry {
     height: f64,
 }
 
+/// A canvas font's family, weight and italic.
+type FamilyKey = (Option<Arc<str>>, u16, bool);
+
 /// DirectWrite layouts of a canvas' text, by text and font.
 #[derive(Default)]
 struct TextCache {
-    /// The system font's family (fonts without a family), once asked.
-    ui_family: Option<Arc<str>>,
+    /// Each `fontFamily` list resolved the way the text engine resolves
+    /// it (app-registered fonts, aliases, fallback list), by family,
+    /// weight and italic.
+    families: FxHashMap<FamilyKey, Rc<crate::text::ResolvedFamily>>,
     layouts: FxHashMap<(Arc<str>, FontKey), TextEntry>,
 }
 
@@ -3002,6 +3286,9 @@ impl TextCache {
         if self.layouts.len() > MAX_LAYOUTS {
             self.layouts.clear();
         }
+        if self.families.len() > 64 {
+            self.families.clear();
+        }
     }
 
     fn layout(&mut self, text: &Arc<str>, font: &CanvasFont) -> Option<TextEntry> {
@@ -3010,14 +3297,19 @@ impl TextCache {
             return Some(entry.clone());
         }
         // The family the text engine resolves (`measureText` measures
-        // there).
-        let family = match &font.text_style().font_family {
-            Some(f) => f.name(),
-            None => self
-                .ui_family
-                .get_or_insert_with(crate::text::ui_family)
-                .clone(),
-        };
+        // there): registered fonts come from their own collection, the
+        // rest of a list is the fallback.
+        let family = self
+            .families
+            .entry((font.family.clone(), font.weight, font.italic))
+            .or_insert_with(|| {
+                Rc::new(crate::text::resolve_family(
+                    font.family.as_deref(),
+                    font.weight,
+                    font.italic,
+                ))
+            })
+            .clone();
         let entry = match make_layout(text, font, &family) {
             Ok(entry) => entry,
             Err(e) => {
@@ -3031,15 +3323,19 @@ impl TextCache {
 }
 
 /// `text` on one line in `font` of `family`.
-fn make_layout(text: &str, font: &CanvasFont, family: &str) -> windows::core::Result<TextEntry> {
+fn make_layout(
+    text: &str,
+    font: &CanvasFont,
+    family: &crate::text::ResolvedFamily,
+) -> windows::core::Result<TextEntry> {
     let factory = gfx::dwrite();
     let wide: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: COM calls on the shared factory with valid strings and
     // ranges; out values are locals.
     unsafe {
         let format = factory.CreateTextFormat(
-            &HSTRING::from(family),
-            None,
+            &family.name,
+            family.collection.as_ref(),
             DWRITE_FONT_WEIGHT(font.weight as i32),
             if font.italic {
                 DWRITE_FONT_STYLE_ITALIC
@@ -3050,8 +3346,14 @@ fn make_layout(text: &str, font: &CanvasFont, family: &str) -> windows::core::Re
             font.size.0.max(0.1),
             &HSTRING::new(),
         )?;
+        if let Some(fallback) = &family.fallback
+            && let Ok(format1) = format.cast::<IDWriteTextFormat1>()
+        {
+            let _ = format1.SetFontFallback(fallback);
+        }
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let layout = factory.CreateTextLayout(&wide, &format, f32::MAX / 4.0, f32::MAX / 4.0)?;
+        family.apply_canvas_presentation(&layout, &wide, font);
         // `fontVariantNumeric` (tabular figures in charts...).
         if font.variant.0 != 0 {
             let typography = factory.CreateTypography()?;
@@ -3226,6 +3528,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canvas_text_expires_when_registered_fonts_change() {
+        let mut cache = Cache::default();
+        let text = Arc::from("Today ⚽");
+        let font = CanvasFont::default();
+        let first = cache.text.layout(&text, &font).unwrap().layout;
+        cache.refresh_fonts(0);
+        assert_eq!(cache.text.layout(&text, &font).unwrap().layout, first);
+
+        cache.refresh_fonts(1);
+        assert!(cache.text.families.is_empty());
+        assert_ne!(cache.text.layout(&text, &font).unwrap().layout, first);
+    }
+
+    #[test]
     fn a_damage_area_stays_within_the_canvas() {
         let area = Bounds {
             origin: point(Points(-10.0), Points(-5.0)),
@@ -3264,7 +3580,12 @@ mod tests {
     }
 
     /// What `lists` draw on a transparent 100 × 60 bitmap, as BGRA bytes.
-    fn pixels(gfx: &Gfx, lists: &[&ID2D1CommandList]) -> Vec<u8> {
+    pub(super) fn pixels(gfx: &Gfx, lists: &[&ID2D1CommandList]) -> Vec<u8> {
+        pixels_sized(gfx, lists, (100, 60))
+    }
+
+    /// What `lists` draw on a transparent `w` × `h` bitmap, as BGRA bytes.
+    fn pixels_sized(gfx: &Gfx, lists: &[&ID2D1CommandList], (w, h): (u32, u32)) -> Vec<u8> {
         use windows::Win32::Graphics::{
             Direct2D::{
                 Common::{
@@ -3276,7 +3597,6 @@ mod tests {
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         };
-        let (w, h) = (100, 60);
         let props = |options: D2D1_BITMAP_OPTIONS| D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -3343,12 +3663,26 @@ mod tests {
         }
     }
 
-    /// Records `ops` with `args` on a transparent bitmap.
+    /// Records `ops` with `args` on a transparent 100 × 60 bitmap.
     fn recorded(gfx: &Gfx, ops: &[CanvasOp], args: &[Option<AnimationValue>]) -> Vec<u8> {
+        recorded_sized(gfx, ops, args, (100, 60))
+    }
+
+    /// Records `ops` with `args` on a transparent `size` bitmap.
+    fn recorded_sized(
+        gfx: &Gfx,
+        ops: &[CanvasOp],
+        args: &[Option<AnimationValue>],
+        size: (u32, u32),
+    ) -> Vec<u8> {
         let images = FxHashMap::default();
         let mut text = TextCache::default();
         let list = record(gfx, ops, 0, args, &images, &mut text).unwrap();
-        pixels(gfx, &[&list])
+        pixels_sized(gfx, &[&list], size)
+    }
+
+    fn pixel_at(data: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        data[(y * width + x) * 4..][..4].try_into().unwrap()
     }
 
     fn alpha_at(data: &[u8], x: usize, y: usize) -> u8 {
@@ -3995,22 +4329,81 @@ mod tests {
         assert_eq!(r.center, (20.0, 10.0));
         assert_eq!(r.offset, (-10.0, 0.0));
         assert_eq!((r.radius, r.inner, r.reversed), (30.0, 0.0, false));
-        // Concentric circles move the stops.
+        // Zero end radius reverses and keeps the exact offset.
+        let r = radial([60.0, 50.0, 40.0, 40.0, 50.0, 0.0]).unwrap();
+        assert_eq!(r.center, (60.0, 50.0));
+        assert_eq!(r.offset, (-20.0, 0.0));
+        assert_eq!((r.radius, r.inner, r.reversed), (40.0, 0.0, true));
+        // Concentric circles move the stops with zero offset.
         let r = radial([0.0, 0.0, 10.0, 0.0, 0.0, 40.0]).unwrap();
+        assert_eq!(r.offset, (0.0, 0.0));
         assert_eq!(r.inner, 0.25);
+        assert!(!r.reversed);
         // A larger first circle runs backwards.
         let r = radial([0.0, 0.0, 40.0, 0.0, 0.0, 10.0]).unwrap();
-        assert!(r.reversed && r.radius == 40.0 && r.inner == 0.25);
-        // The origin stays inside.
+        assert!(r.reversed && r.radius == 40.0 && r.inner == 0.25 && r.offset == (0.0, 0.0));
+        // Strictly nested off-center circles use the external homothetic
+        // center so every level set s = inner + (1 - inner) * t matches
+        // Canvas 2D's circle `(1 - t) * c_in + t * c_out`.
+        let r = radial([40.0, 50.0, 10.0, 60.0, 50.0, 40.0]).unwrap();
+        assert_eq!(r.center, (60.0, 50.0));
+        assert_eq!((r.radius, r.inner, r.reversed), (40.0, 0.25, false));
+        assert!(close(r.offset, (-80.0 / 3.0, 0.0)));
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let s = r.inner + (1.0 - r.inner) * t;
+            let level_center = (
+                r.center.0 + (1.0 - s) * r.offset.0,
+                r.center.1 + (1.0 - s) * r.offset.1,
+            );
+            let want_center = (40.0 + 20.0 * t, 50.0);
+            assert!(close(level_center, want_center), "t={t}: {level_center:?}");
+            assert!((s * r.radius - (10.0 + 30.0 * t)).abs() < 1e-12);
+        }
+        // Reversed off-center circles share the same homothetic center.
+        let r = radial([60.0, 50.0, 40.0, 40.0, 50.0, 10.0]).unwrap();
+        assert_eq!(r.center, (60.0, 50.0));
+        assert_eq!((r.radius, r.inner, r.reversed), (40.0, 0.25, true));
+        assert!(close(r.offset, (-80.0 / 3.0, 0.0)));
+        // Diagonal off-center nested circles.
+        let r = radial([38.0, 34.0, 10.0, 50.0, 50.0, 40.0]).unwrap();
+        assert!(close(r.offset, (-16.0, -64.0 / 3.0)));
+        assert!(r.offset.0.hypot(r.offset.1) < r.radius);
+        // Strictly nested circles very close to tangent are not clamped.
+        let r = radial([30.015625, 50.0, 10.0, 60.0, 50.0, 40.0]).unwrap();
+        assert!(close(r.offset, (-29.984375 * 40.0 / 30.0, 0.0)));
+        assert!(r.offset.0.abs() > r.radius * 0.999 && r.offset.0.abs() < r.radius);
+        // Tangent, non-nested and non-concentric equal-radius circles clamp
+        // the origin strictly inside the outer circle without NaN/Inf.
         let r = radial([100.0, 0.0, 0.0, 0.0, 0.0, 10.0]).unwrap();
         assert!(r.offset.0 < 10.0 && r.offset.0 > 9.9);
+        for circles in [
+            [30.0, 50.0, 10.0, 60.0, 50.0, 40.0],
+            [10.0, 50.0, 15.0, 60.0, 50.0, 40.0],
+            [30.0, 50.0, 20.0, 70.0, 50.0, 20.0],
+        ] {
+            let r = radial(circles).unwrap();
+            assert!(r.offset.0.is_finite() && r.offset.1.is_finite());
+            let len = r.offset.0.hypot(r.offset.1);
+            assert!(
+                len < r.radius && len > r.radius * 0.99,
+                "{circles:?}: {r:?}"
+            );
+        }
+        // Degenerate zero, identical, negative and non-finite circles paint nothing.
         assert_eq!(radial([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), None);
+        assert_eq!(radial([40.0, 50.0, 0.0, 60.0, 50.0, 0.0]), None);
+        assert_eq!(radial([50.0, 50.0, 20.0, 50.0, 50.0, 20.0]), None);
+        assert_eq!(radial([40.0, 50.0, -5.0, 60.0, 50.0, 40.0]), None);
+        assert_eq!(radial([f32::NAN, 50.0, 10.0, 60.0, 50.0, 40.0]), None);
+        assert_eq!(radial([40.0, 50.0, 10.0, 60.0, 50.0, f32::INFINITY]), None);
     }
 
     #[test]
     fn gradient_stops_convert() {
         let red = Color(0xff0000ff);
+        let green = Color(0x00ff00ff);
         let blue = Color(0x0000ffff);
+        let yellow = Color(0xffff00ff);
         let stops =
             [(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)].map(|(o, c)| (Percentage(o), c));
         let s = gradient_stops(&stops, false, 0.0);
@@ -4029,6 +4422,271 @@ mod tests {
         assert_eq!(s[0].color.b, 1.0);
         assert_eq!(s[1].position, 1.0);
         assert_eq!(s[1].color.r, 1.0);
+        // Reversed hard stops (including boundary duplicates) stay strictly
+        // ordered inside 0..=1 so outer clamping preserves the start stop.
+        let stops = [
+            (0.0, yellow),
+            (0.0, red),
+            (0.5, red),
+            (0.5, green),
+            (1.0, green),
+            (1.0, blue),
+        ]
+        .map(|(o, c)| (Percentage(o), c));
+        let s = gradient_stops(&stops, true, 0.25);
+        assert_eq!(s.len(), 6);
+        assert!(s.windows(2).all(|w| w[0].position < w[1].position));
+        assert!(s[0].position == 0.25 && s[0].color.b == 1.0);
+        assert!(s[5].position == 1.0 && s[5].color.r == 1.0 && s[5].color.g == 1.0);
+    }
+
+    /// Exact Canvas 2D parameter `t` for a two-circle radial gradient at `p`.
+    fn canvas_radial_t([x0, y0, r0, x1, y1, r1]: [f64; 6], (px, py): Pt) -> Option<f64> {
+        let (cdx, cdy, dr) = (x1 - x0, y1 - y0, r1 - r0);
+        let (pdx, pdy) = (px - x0, py - y0);
+        let a = cdx * cdx + cdy * cdy - dr * dr;
+        let b = pdx * cdx + pdy * cdy + r0 * dr;
+        let c = pdx * pdx + pdy * pdy - r0 * r0;
+        let ok = |t: f64| r0 + t * dr >= 0.0;
+        if a.abs() < 1e-9 {
+            if b.abs() < 1e-12 {
+                return None;
+            }
+            let t = c / (2.0 * b);
+            return ok(t).then_some(t);
+        }
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let s = disc.sqrt();
+        let (t1, t2) = ((b + s) / a, (b - s) / a);
+        let (hi, lo) = if t1 > t2 { (t1, t2) } else { (t2, t1) };
+        if ok(hi) {
+            Some(hi)
+        } else if ok(lo) {
+            Some(lo)
+        } else {
+            None
+        }
+    }
+
+    fn radial_gradient([x0, y0, r0, x1, y1, r1]: [f32; 6], stops: &[(f32, u32)]) -> CanvasGradient {
+        stops.iter().fold(
+            CanvasGradient::radial(
+                point(Points(x0), Points(y0)),
+                Points(r0),
+                point(Points(x1), Points(y1)),
+                Points(r1),
+            ),
+            |g, &(o, c)| g.add_color_stop(Percentage(o), Color(c)),
+        )
+    }
+
+    fn render_radial(
+        gfx: &Gfx,
+        circles: [f32; 6],
+        stops: &[(f32, u32)],
+        size: (u32, u32),
+    ) -> Vec<u8> {
+        let g = radial_gradient(circles, stops);
+        let ops = [
+            CanvasOp::FillStyle(Paint::Gradient(Arc::new(g))),
+            CanvasOp::FillRect([0.0, 0.0, size.0 as f32, size.1 as f32].map(Num::Const)),
+        ];
+        recorded_sized(gfx, &ops, &[], size)
+    }
+
+    /// Asserts that a red-to-blue radial gradient rendered by Direct2D matches
+    /// Canvas 2D's analytical `t` across every sampled pixel of `100 x 100`.
+    fn assert_radial_matches_canvas(gfx: &Gfx, circles: [f32; 6]) {
+        const RED: u32 = 0xff0000ff;
+        const BLUE: u32 = 0x0000ffff;
+        let data = render_radial(gfx, circles, &[(0.0, RED), (1.0, BLUE)], (100, 100));
+        let c64 = circles.map(f64::from);
+        for y in (2..100).step_by(3) {
+            for x in (2..100).step_by(3) {
+                let t = canvas_radial_t(c64, (x as f64 + 0.5, y as f64 + 0.5))
+                    .unwrap()
+                    .clamp(0.0, 1.0);
+                let want_b = (t * 255.0).round() as u8;
+                let want_r = ((1.0 - t) * 255.0).round() as u8;
+                let px = pixel_at(&data, 100, x, y);
+                assert_eq!(px[1], 0, "{circles:?} at ({x},{y}): {px:?}");
+                assert_eq!(px[3], 255, "{circles:?} at ({x},{y}): {px:?}");
+                assert!(
+                    px[0].abs_diff(want_b) <= 3 && px[2].abs_diff(want_r) <= 3,
+                    "{circles:?} at ({x},{y}): got {px:?}, want B={want_b} R={want_r} (t={t:.4})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn off_center_radial_gradients_match_canvas_pixels() {
+        let Ok(gfx) = gfx::get() else {
+            // No Direct3D device, not even WARP.
+            return;
+        };
+        const RED: [u8; 4] = [0, 0, 255, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        const BLUE: [u8; 4] = [255, 0, 0, 255];
+        const YELLOW: [u8; 4] = [0, 255, 255, 255];
+
+        // Smooth gradients across every nested configuration: off-center,
+        // reversed, diagonal, concentric, zero start radius, zero end radius.
+        for circles in [
+            [40.0, 50.0, 10.0, 60.0, 50.0, 40.0],
+            [60.0, 50.0, 40.0, 40.0, 50.0, 10.0],
+            [38.0, 34.0, 10.0, 50.0, 50.0, 40.0],
+            [50.0, 50.0, 15.0, 50.0, 50.0, 40.0],
+            [40.0, 50.0, 0.0, 60.0, 50.0, 40.0],
+            [60.0, 50.0, 40.0, 40.0, 50.0, 0.0],
+        ] {
+            assert_radial_matches_canvas(&gfx, circles);
+        }
+
+        // Hard-stop ring verification for `(40, 50, 10, 60, 50, 40)`:
+        // inner circle at `(40, 50) r=10` (NOT `(45, 50)`), intermediate ring
+        // at `(50, 50) r=25`, outer circle at `(60, 50) r=40`.
+        let forward_stops = [
+            (0.0, 0xff0000ff),
+            (0.0, 0x00ff00ff),
+            (0.5, 0x00ff00ff),
+            (0.5, 0x0000ffff),
+            (1.0, 0x0000ffff),
+            (1.0, 0xffff00ff),
+        ];
+        let forward = render_radial(
+            &gfx,
+            [40.0, 50.0, 10.0, 60.0, 50.0, 40.0],
+            &forward_stops,
+            (100, 100),
+        );
+        for (x, y) in [(40, 50), (32, 50), (48, 50), (40, 42), (40, 58)] {
+            assert_eq!(pixel_at(&forward, 100, x, y), RED, "inner ({x},{y})");
+        }
+        for (x, y) in [
+            (27, 50),
+            (52, 50),
+            (72, 50),
+            (40, 38),
+            (40, 62),
+            (50, 27),
+            (50, 72),
+        ] {
+            assert_eq!(pixel_at(&forward, 100, x, y), GREEN, "mid-in ({x},{y})");
+        }
+        for (x, y) in [(23, 50), (77, 50), (95, 50), (50, 22), (50, 77)] {
+            assert_eq!(pixel_at(&forward, 100, x, y), BLUE, "mid-out ({x},{y})");
+        }
+        for (x, y) in [(15, 50), (60, 5), (60, 95)] {
+            assert_eq!(pixel_at(&forward, 100, x, y), YELLOW, "outer ({x},{y})");
+        }
+
+        // Reversed `(60, 50, 40, 40, 50, 10)`: inner circle gets end-stop
+        // color, exterior gets start-stop color, and hard stops match the
+        // exact same circles in reverse order.
+        let reversed_stops = [
+            (0.0, 0xffff00ff),
+            (0.0, 0xff0000ff),
+            (0.5, 0xff0000ff),
+            (0.5, 0x00ff00ff),
+            (1.0, 0x00ff00ff),
+            (1.0, 0x0000ffff),
+        ];
+        let reversed = render_radial(
+            &gfx,
+            [60.0, 50.0, 40.0, 40.0, 50.0, 10.0],
+            &reversed_stops,
+            (100, 100),
+        );
+        for (x, y) in [(40, 50), (32, 50), (48, 50), (40, 42), (40, 58)] {
+            assert_eq!(pixel_at(&reversed, 100, x, y), BLUE, "rev inner ({x},{y})");
+        }
+        for (x, y) in [(27, 50), (52, 50), (72, 50), (50, 27), (50, 72)] {
+            assert_eq!(
+                pixel_at(&reversed, 100, x, y),
+                GREEN,
+                "rev mid-in ({x},{y})"
+            );
+        }
+        for (x, y) in [(23, 50), (77, 50), (95, 50), (50, 22), (50, 77)] {
+            assert_eq!(pixel_at(&reversed, 100, x, y), RED, "rev mid-out ({x},{y})");
+        }
+        for (x, y) in [(15, 50), (60, 5), (60, 95)] {
+            assert_eq!(
+                pixel_at(&reversed, 100, x, y),
+                YELLOW,
+                "rev outer ({x},{y})"
+            );
+        }
+
+        // Stroke path uses the same brush geometry.
+        let c = Num::Const;
+        let stroke_ops = [
+            CanvasOp::StrokeStyle(Paint::Gradient(Arc::new(radial_gradient(
+                [40.0, 50.0, 10.0, 60.0, 50.0, 40.0],
+                &forward_stops,
+            )))),
+            CanvasOp::LineWidth(c(10.0)),
+            CanvasOp::BeginPath,
+            CanvasOp::Path(PathOp::MoveTo(c(10.0), c(50.0))),
+            CanvasOp::Path(PathOp::LineTo(c(90.0), c(50.0))),
+            CanvasOp::Stroke(None),
+        ];
+        let stroked = recorded_sized(&gfx, &stroke_ops, &[], (100, 100));
+        assert_eq!(pixel_at(&stroked, 100, 32, 50), RED);
+        assert_eq!(pixel_at(&stroked, 100, 52, 50), GREEN);
+        assert_eq!(pixel_at(&stroked, 100, 77, 50), BLUE);
+        assert_eq!(pixel_at(&stroked, 100, 15, 50), YELLOW);
+
+        // Degenerate zero-radius and identical-circle gradients paint nothing
+        // consistently across `paints_nothing` and `brush`.
+        for degenerate in [
+            [40.0, 50.0, 0.0, 60.0, 50.0, 0.0],
+            [50.0, 50.0, 0.0, 50.0, 50.0, 0.0],
+            [50.0, 50.0, 20.0, 50.0, 50.0, 20.0],
+        ] {
+            let paint = Paint::Gradient(Arc::new(radial_gradient(
+                degenerate,
+                &[(0.0, 0xff0000ff), (1.0, 0x0000ffff)],
+            )));
+            assert!(paints_nothing(&State::default(), &[], Some(&paint)));
+            let ops = [
+                CanvasOp::FillStyle(paint),
+                CanvasOp::FillRect([0.0, 0.0, 100.0, 100.0].map(Num::Const)),
+            ];
+            assert!(
+                recorded_sized(&gfx, &ops, &[], (100, 100))
+                    .iter()
+                    .all(|&b| b == 0),
+                "elided {degenerate:?}"
+            );
+            SKIP_PAINTS.with(|skip| skip.set(false));
+            let unelided = recorded_sized(&gfx, &ops, &[], (100, 100));
+            SKIP_PAINTS.with(|skip| skip.set(true));
+            assert!(unelided.iter().all(|&b| b == 0), "brush {degenerate:?}");
+        }
+
+        // Tangent, non-nested, and non-concentric equal-radius gradients clamp
+        // cleanly and fill every pixel opaquely without Direct2D errors.
+        for clamped in [
+            [30.0, 50.0, 10.0, 60.0, 50.0, 40.0],
+            [10.0, 50.0, 15.0, 60.0, 50.0, 40.0],
+            [30.0, 50.0, 20.0, 70.0, 50.0, 20.0],
+        ] {
+            let data = render_radial(
+                &gfx,
+                clamped,
+                &[(0.0, 0xff0000ff), (1.0, 0x0000ffff)],
+                (100, 100),
+            );
+            assert!(
+                data.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+                "clamped {clamped:?}"
+            );
+        }
     }
 
     #[test]
@@ -4504,5 +5162,101 @@ mod tests {
         );
         assert!(destructive(Composite::Copy) && destructive(Composite::SourceIn));
         assert!(!destructive(Composite::DestinationOut) && !destructive(Composite::Multiply));
+    }
+
+    #[test]
+    fn canvas_svg_bitmap_re_rasterizes_on_dpi_scale_change() {
+        use std::time::{Duration, Instant};
+
+        use nsh_core::{MountItem, ViewKind, canvas::CanvasImage};
+
+        std::thread::spawn(|| {
+            let surface = Surface::new(Default::default());
+            surface.resized((800, 600), 1.0);
+            {
+                let mut m = surface.mounter.borrow_mut();
+                m.apply(
+                    &surface,
+                    &MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::Canvas,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Insert {
+                        parent: nsh_core::ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                );
+            }
+            let view = surface.view(2).unwrap();
+            let uri: Arc<str> = Arc::from(
+                "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%23000%22%2F%3E%3C%2Fsvg%3E",
+            );
+            let drawing = Arc::new(Drawing {
+                ops: vec![CanvasOp::DrawImage {
+                    image: CanvasImage { uri: uri.clone() },
+                    source: None,
+                    dest: [Num::Const(0.0), Num::Const(0.0), Num::Const(24.0), Num::Const(24.0)],
+                }],
+                ..Default::default()
+            });
+            set(&surface, &view, drawing);
+
+            let wait_for_size = |expected: (u32, u32)| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if view
+                        .state()
+                        .canvas
+                        .as_ref()
+                        .and_then(|c| c.images.get(&uri))
+                        .and_then(|b| b.as_ref())
+                        .is_some_and(|b| b.frame.size() == expected)
+                    {
+                        return;
+                    }
+                    let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+                    // SAFETY: dispatching messages on this isolated test thread.
+                    unsafe {
+                        while windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                            &mut msg,
+                            None,
+                            0,
+                            0,
+                            windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+                        )
+                        .as_bool()
+                        {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+                            windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let actual = view
+                    .state()
+                    .canvas
+                    .as_ref()
+                    .and_then(|c| c.images.get(&uri))
+                    .and_then(|b| b.as_ref())
+                    .map(|b| b.frame.size());
+                panic!("timed out waiting for canvas SVG size {expected:?}, got {actual:?}");
+            };
+
+            let bucket = |scale: f32| {
+                let side = nsh_core::image::bucket(8192, (24.0_f32 * scale).ceil() as u32);
+                (side, side)
+            };
+            wait_for_size(bucket(1.0));
+            surface.resized((1600, 1200), 2.0);
+            wait_for_size(bucket(2.0));
+            surface.resized((1200, 900), 1.5);
+            wait_for_size(bucket(1.5));
+        })
+        .join()
+        .expect("canvas svg dpi rescale thread panicked");
     }
 }

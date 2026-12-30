@@ -20,13 +20,18 @@ use crate::{surface::Surface, window::WM_NSH_KEYDOWN};
 pub(crate) fn pump_for(ms: u64) {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
     let mut msg = MSG::default();
-    while std::time::Instant::now() < until {
+    loop {
+        // Read before the queue: a timer due while a busy machine sleeps still has to run.
+        let last = std::time::Instant::now() >= until;
         // SAFETY: the test thread's own queue.
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+        if last {
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }

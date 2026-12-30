@@ -343,6 +343,7 @@ pub(crate) fn run(surface: &Rc<Surface>, turn: Turn) -> Option<(u32, WPARAM, LPA
             if ime {
                 crate::text_input::notify_composition(
                     surface,
+                    &crate::text_input::receiving(surface).unwrap_or_else(|| surface.input_root()),
                     windows::Win32::UI::Input::Ime::CPS_CANCEL,
                 );
             }
@@ -468,7 +469,7 @@ fn field_key(vk: u16, num_lock: bool) -> FieldKey {
     match vk {
         0x2D => FieldKey::Named(Named::Insert),
         0x79 => FieldKey::Named(Named::F10),
-        _ if crate::keyboard::named_key(vk) => FieldKey::Named(Named::Other),
+        _ if crate::keyboard::never_types(vk) => FieldKey::Named(Named::Other),
         // Keypad keys with Num Lock off are navigation.
         0x60..=0x69 | 0x6E if !num_lock => FieldKey::Named(Named::Other),
         _ => FieldKey::Other(match nsh_core::keymap::Key::from_virtual_key(vk) {

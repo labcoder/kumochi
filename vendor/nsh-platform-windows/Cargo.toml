@@ -102,6 +102,8 @@ test-support = [
     "windows/Graphics_DirectX_Direct3D11",
     "windows/Win32_System_WinRT_Direct3D11",
     "windows/Win32_System_WinRT_Graphics_Capture",
+    "windows/Win32_UI_TextServices",
+    "dep:nsh-gpu",
 ]
 updater = [
     "nsh-core/updater",
@@ -208,6 +210,12 @@ version = "2.5"
 version = "0.39"
 optional = true
 
+[target."cfg(windows)".dependencies.nsh-gpu]
+git = "https://github.com/longbridge/nsh"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
+optional = true
+
 [target."cfg(windows)".dependencies.windows]
 version = "0.62"
 features = [
@@ -275,9 +283,6 @@ version = "0.62"
 
 [target."cfg(windows)".dependencies.windows-numerics]
 version = "0.3"
-
-[target."cfg(windows)".dev-dependencies.nsh-gpu]
-version = "=0.12.0"
 
 [target."cfg(windows)".dev-dependencies.windows]
 version = "0.62"

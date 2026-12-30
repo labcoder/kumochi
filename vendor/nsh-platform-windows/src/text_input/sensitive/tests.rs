@@ -111,7 +111,9 @@ fn a_fill_expiring_in_the_main_queue_leaves_the_native_draft_alone() {
                         sensitive::fill(current, SensitiveText::new("late".into()), deadline);
                     advance.await.unwrap();
                     let late = late.await.unwrap();
-                    let original = run_on_main_thread(move || WindowsEditors.take(current)).await.unwrap();
+                    let original = run_on_main_thread(move || WindowsEditors.take(current))
+                        .await
+                        .unwrap();
                     *DONE.lock().unwrap() = Some(
                         late == Err(Refused::Stale)
                             && original.is_ok_and(|(draft, _)| draft.as_str() == MARKER),
@@ -1224,7 +1226,16 @@ fn focused_return_masks_before_submit_and_retires_the_reveal_ticket() {
     let events = s.take_events();
     let [
         (147, EventKind::SensitiveChange, state),
-        (147, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
+        (
+            147,
+            EventKind::SubmitEditing,
+            EventPayload::Text {
+                text,
+                count: 0,
+                stamp: 0,
+                splice: None,
+            },
+        ),
     ] = events.as_slice()
     else {
         panic!("expected a masked ticket followed by a single submit");
@@ -1342,7 +1353,16 @@ fn local_paste_and_return_precede_shortcuts_without_repeating() {
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::SensitiveChange, state),
-        (143, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
+        (
+            143,
+            EventKind::SubmitEditing,
+            EventPayload::Text {
+                text,
+                count: 0,
+                stamp: 0,
+                splice: None,
+            },
+        ),
     ] = events.as_slice()
     else {
         panic!("expected two paste requests and one masked submit");
@@ -1988,16 +2008,31 @@ fn typeahead_never_reads_an_editors_queued_character() {
         translated: true,
         ..key(0x41, true)
     };
+    let focus = |editing| {
+        let mut focus = nsh_core::keymap::KeyFocus::default();
+        focus.editing = editing;
+        focus
+    };
     assert_eq!(
-        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, false, || Some(
-            "a".into()
-        )),
+        crate::keymap::typed(
+            &s,
+            &table,
+            &event,
+            nsh_core::ROOT_ID,
+            focus(false),
+            || Some("a".into())
+        ),
         KeyMatch::Fire(42)
     );
     assert_eq!(
-        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, true, || panic!(
-            "read an excluded character"
-        )),
+        crate::keymap::typed(
+            &s,
+            &table,
+            &event,
+            nsh_core::ROOT_ID,
+            focus(true),
+            || panic!("read an excluded character")
+        ),
         KeyMatch::None
     );
 }

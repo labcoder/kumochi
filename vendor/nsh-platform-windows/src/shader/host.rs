@@ -35,7 +35,7 @@ use windows::{
 
 use super::ShaderState;
 use crate::{
-    compose::{Placement, Portal},
+    compose::{Placement, Portal, RoundedClip},
     render::DrawCx,
     surface::Surface,
     view::{Hosted, NshView, ViewState},
@@ -142,10 +142,10 @@ impl Hosted for HostedShader {
         Some(self.portal.visual().clone())
     }
 
-    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>) -> bool {
+    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>, clips: &[RoundedClip]) -> bool {
         match at {
             Some(at) => {
-                self.portal.place(at);
+                self.portal.place(at, clips);
                 true
             }
             None => {
@@ -203,7 +203,7 @@ pub(super) fn fill(
         offscreen(cx, state, shader, draw);
         return;
     }
-    let at = cx.placement(cx.transform, size, state.radii());
+    let at = cx.placement(cx.transform, size, state.radii(), false);
     let hostable = at.filter(|at| eligible(cx, view, state, shader, at));
     let serial = shader.view.frame().serial;
     let last = shader.settle.get();
@@ -583,6 +583,7 @@ mod tests {
             size: (32, 24),
             clip: Default::default(),
             radii: [0.0; 4],
+            continuous: false,
             alpha: 1.0,
         })
     }
@@ -647,7 +648,10 @@ mod tests {
         for blink in 0..9 {
             assert!(!draws(SETTLED * 3, 20), "blink {blink}: 190 ms of drawing");
         }
-        assert!(!draws(Duration::from_millis(90), 41), "400 ms: 100 is a pause");
+        assert!(
+            !draws(Duration::from_millis(90), 41),
+            "400 ms: 100 is a pause"
+        );
         assert!(draws(Duration::from_millis(89), 2), "509 ms: 99 is not");
     }
 }

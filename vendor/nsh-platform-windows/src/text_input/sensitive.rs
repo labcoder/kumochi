@@ -15,7 +15,7 @@ use nsh_core::{
 use windows::Win32::UI::{
     Controls::{
         EM_EMPTYUNDOBUFFER,
-        RichEdit::{EM_SETEDITSTYLE, EM_SETUNDOLIMIT, SES_USECTF},
+        RichEdit::{EM_SETEDITSTYLE, EM_SETUNDOLIMIT, SES_USECTF, TXTBIT_MAXLENGTHCHANGE},
     },
     Input::Ime::CPS_CANCEL,
 };
@@ -77,6 +77,32 @@ impl InputState {
         }
     }
 
+    /// The most text RichEdit may hold now, in UTF-16 units: a masked key's limit is RichEdit's
+    /// own, so a character over it never goes in and the key is not read back to cut it.
+    pub(super) fn limit_of(&self, e: &Editor) -> u32 {
+        let Some(max) = self.config.borrow().max_length else {
+            return i32::MAX as u32;
+        };
+        let (units, chars) = e
+            .with_text_wiped(|units| (units.len(), char_count(units)))
+            .unwrap_or((0, 0));
+        let room = (max as usize).saturating_sub(chars);
+        (units + room).min(i32::MAX as usize) as u32
+    }
+
+    /// Sets RichEdit's limit for the text it holds now ([`Self::limit_of`]).
+    fn follow_limit(&self) {
+        if self.config.borrow().max_length.is_none() {
+            return;
+        }
+        self.with_editor(|e| {
+            let units = self.limit_of(e);
+            if e.props().max_length != units {
+                e.update(|p| p.max_length = units, TXTBIT_MAXLENGTHCHANGE);
+            }
+        });
+    }
+
     pub(super) fn is_sensitive(&self) -> bool {
         self.sensitive.get().is_some()
     }
@@ -91,8 +117,8 @@ impl InputState {
             epoch: sensitive::next_epoch(),
             ..Default::default()
         }));
-        if composing {
-            notify_composition(surface, CPS_CANCEL);
+        if composing && let Some(view) = self.view.upgrade() {
+            notify_composition(surface, &view, CPS_CANCEL);
         }
         let was_gdi = self.use_gdi.replace(false);
         if composing || was_gdi {

@@ -13,9 +13,10 @@
 //! pixels, never above its natural size nor [`MAX_DIMENSION`] a side):
 //! with WIC (COM initialized on each decoding thread) for PNG / JPEG /
 //! BMP / TIFF / ICO / HEIF / WebP when a codec is installed, shrunk by
-//! WIC's scaler; GIF and WebP animations, and what WIC cannot read, with
-//! the `image` crate (WebP with the feature `webp`: without it only WIC
-//! reads one). A view that grows past its bucket loads the next one.
+//! WIC's scaler and oriented from EXIF metadata (an icon's frame that fits:
+//! [`icon_frame`]); GIF and WebP animations, and what WIC cannot read, with
+//! the `image` crate (WebP with the feature `webp`: without it only WIC reads
+//! one). A view that grows past its bucket loads the next one.
 //! SVG images (sniffed from their bytes) are drawn by [`nsh_core::svg`] at
 //! the bucket's size; their picture keeps their intrinsic size in points,
 //! which they are laid out with and report. Canvases draw them as their
@@ -77,7 +78,9 @@ use nsh_core::{
 use rustc_hash::FxHashMap;
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{
+            E_FAIL, HWND, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND,
+        },
         Graphics::{
             Direct2D::{
                 CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur,
@@ -89,23 +92,36 @@ use windows::{
                 D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
                 D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE,
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-                D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_MATRIX_5X4,
-                ID2D1Bitmap1, ID2D1CommandList, ID2D1DeviceContext, ID2D1Effect, ID2D1Image,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_PROPERTY_TYPE_ENUM,
+                D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_MATRIX_5X4, ID2D1Bitmap1,
+                ID2D1CommandList, ID2D1DeviceContext, ID2D1Effect, ID2D1Image,
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Imaging::{
-                CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource,
-                IWICImagingFactory, WICBitmapInterpolationModeFant, WICConvertBitmapSource,
+                CLSID_WICImagingFactory, GUID_WICPixelFormat8bppGray, GUID_WICPixelFormat24bppBGR,
+                GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat32bppBGR,
+                GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGB, IWICBitmapDecoder,
+                IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory,
+                WICBitmapInterpolationModeFant, WICBitmapTransformFlipHorizontal,
+                WICBitmapTransformFlipVertical, WICBitmapTransformOptions,
+                WICBitmapTransformRotate90, WICBitmapTransformRotate180,
+                WICBitmapTransformRotate270, WICConvertBitmapSource,
                 WICDecodeMetadataCacheOnDemand,
             },
         },
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+                StructuredStorage::{PROPVARIANT, PropVariantClear},
+            },
+            Variant::{VT_I2, VT_I4, VT_INT, VT_UI1, VT_UI2, VT_UI4, VT_UINT},
         },
         UI::WindowsAndMessaging::{KillTimer, SetTimer},
     },
-    core::Interface,
+    core::{Error, GUID, HRESULT, Interface, w},
 };
+use windows_numerics::Matrix3x2;
 
 use crate::{
     geom::Mat4,
@@ -119,6 +135,11 @@ use crate::{
 /// scaled down as they decode (every Direct3D 10+ device draws bitmaps
 /// this big, and one this size already takes 256 MB).
 const MAX_DIMENSION: u32 = 8192;
+
+/// The most a still image WIC does not read takes decoded by the `image`
+/// crate: over a photo of 200 megapixels. A file tells its size in a few
+/// bytes, and the decoder makes all of it.
+pub(crate) const MAX_STILL_BYTES: u64 = 1 << 30;
 
 /// Reads `asset:/…` files for the engine (fonts), on the engine thread.
 pub(crate) struct AssetReader(pub(crate) Option<AssetBase>);
@@ -464,52 +485,489 @@ thread_local! {
     };
 }
 
-/// Decodes the first frame of an encoded image with WIC, as premultiplied
-/// BGRA, its longest side at most `longest` pixels (0: its own; WIC's
-/// scaler shrinks it).
-fn decode_wic(bytes: &[u8], longest: u32) -> Result<Picture, String> {
+/// The EXIF orientation (1..=8) stored on `frame`, or `1` when the format or
+/// file carries none (or an out-of-range value).
+///
+/// Queries WIC's container-agnostic `System.Photo.Orientation` policy first
+/// (JPEG, TIFF, HEIF, WebP, etc.), then falls back to the raw EXIF IFD tag
+/// paths for codecs that expose EXIF blocks without the photo policy.
+pub(crate) fn exif_orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    // SAFETY: COM calls on the live WIC frame decoder; every `PROPVARIANT`
+    // populated by `GetMetadataByName` is cleared with `PropVariantClear`.
+    unsafe {
+        let Ok(reader) = frame.GetMetadataQueryReader() else {
+            return 1;
+        };
+        for query in [
+            w!("System.Photo.Orientation"),
+            w!("/app1/ifd/{ushort=274}"),
+            w!("/ifd/{ushort=274}"),
+        ] {
+            let mut prop = PROPVARIANT::default();
+            if reader.GetMetadataByName(query, &mut prop).is_ok() {
+                let raw = &*prop.Anonymous.Anonymous;
+                let value = match raw.vt {
+                    VT_UI2 => Some(raw.Anonymous.uiVal),
+                    VT_UI1 => Some(u16::from(raw.Anonymous.bVal)),
+                    VT_UI4 => u16::try_from(raw.Anonymous.ulVal).ok(),
+                    VT_UINT => u16::try_from(raw.Anonymous.uintVal).ok(),
+                    VT_I2 => u16::try_from(raw.Anonymous.iVal).ok(),
+                    VT_I4 => u16::try_from(raw.Anonymous.lVal).ok(),
+                    VT_INT => u16::try_from(raw.Anonymous.intVal).ok(),
+                    _ => None,
+                };
+                let _ = PropVariantClear(&mut prop);
+                if let Some(orientation @ 1..=8) = value {
+                    return orientation;
+                }
+            }
+        }
+        1
+    }
+}
+
+/// The `IWICBitmapFlipRotator` transform that brings an image with EXIF
+/// `orientation` (1..=8) upright, or `None` when it is already upright.
+///
+/// WIC applies the flip before the clockwise rotation.
+pub(crate) fn exif_transform(orientation: u16) -> Option<WICBitmapTransformOptions> {
+    let combine = |a: WICBitmapTransformOptions, b: WICBitmapTransformOptions| {
+        WICBitmapTransformOptions(a.0 | b.0)
+    };
+    match orientation {
+        2 => Some(WICBitmapTransformFlipHorizontal),
+        3 => Some(WICBitmapTransformRotate180),
+        4 => Some(WICBitmapTransformFlipVertical),
+        // EXIF 5 (transpose): flip horizontally, then rotate 270° CW (90° CCW).
+        5 => Some(combine(
+            WICBitmapTransformRotate270,
+            WICBitmapTransformFlipHorizontal,
+        )),
+        6 => Some(WICBitmapTransformRotate90),
+        // EXIF 7 (transverse): flip horizontally, then rotate 90° CW.
+        7 => Some(combine(
+            WICBitmapTransformRotate90,
+            WICBitmapTransformFlipHorizontal,
+        )),
+        8 => Some(WICBitmapTransformRotate270),
+        _ => None,
+    }
+}
+
+/// Whether EXIF `orientation` swaps width and height (90°/270° turns: 5..=8).
+pub(crate) fn exif_swaps_axes(orientation: u16) -> bool {
+    matches!(orientation, 5..=8)
+}
+
+/// Whether `format` is a known non-alpha, non-indexed WIC pixel format that
+/// `IWICBitmapScaler` (`WICBitmapInterpolationModeFant`) scales directly.
+///
+/// Indexed formats are excluded because their palettes can carry alpha entries;
+/// alpha formats are excluded because scaling before premultiplication darkens
+/// transparent edges.
+pub(crate) fn is_opaque_wic_format(format: &GUID) -> bool {
+    [
+        GUID_WICPixelFormat24bppBGR,
+        GUID_WICPixelFormat24bppRGB,
+        GUID_WICPixelFormat32bppBGR,
+        GUID_WICPixelFormat32bppRGB,
+        GUID_WICPixelFormat8bppGray,
+    ]
+    .contains(format)
+}
+
+/// Whether `bytes` are an icon (ICO or CUR) of several images: one picture at
+/// several sizes.
+fn has_icon_sizes(bytes: &[u8]) -> bool {
+    matches!(bytes, [0, 0, 1 | 2, 0, low, high, ..] if [*low, *high] != [1, 0])
+}
+
+/// The size of each image of an icon, read from the bytes: from its own
+/// header, as the icon's directory cannot say one above 256. `None` for one
+/// that is not readable, or is not what the directory says.
+fn icon_sizes(bytes: &[u8]) -> impl Iterator<Item = Option<(u32, u32)>> + '_ {
+    let size = move |entry: usize| {
+        let entry = bytes.get(entry..)?.first_chunk::<16>()?;
+        let at = u32::from_le_bytes(*entry.last_chunk()?) as usize;
+        let header = bytes.get(at..)?.first_chunk::<24>()?;
+        let field = |i: usize| [header[i], header[i + 1], header[i + 2], header[i + 3]];
+        let (w, h) = if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+            (u32::from_be_bytes(field(16)), u32::from_be_bytes(field(20)))
+        } else if field(0) == [40, 0, 0, 0] {
+            // A bitmap: its height counts the mask below it.
+            let height = i32::from_le_bytes(field(8)) / 2;
+            (u32::from_le_bytes(field(4)), u32::try_from(height).ok()?)
+        } else {
+            return None;
+        };
+        let listed = |side: u32, byte: u8| side > 0 && byte == u8::try_from(side).unwrap_or(0);
+        (listed(w, entry[0]) && listed(h, entry[1])).then_some((w, h))
+    };
+    let count = match bytes {
+        [_, _, _, _, low, high, ..] => u16::from_le_bytes([*low, *high]) as usize,
+        _ => 0,
+    };
+    (0..count).map(move |i| size(6 + 16 * i))
+}
+
+/// The frame of an icon to show `longest` pixels long: the smallest at least
+/// that long, or the largest when none is (or `longest` is 0), as on Apple
+/// platforms. WIC lists an icon's frames in an order of its own, neither the
+/// file's nor by size; of two the same size the one with more colors is
+/// first, and wins here. With it its size, and the icon's own, its largest
+/// frame's.
+///
+/// Opening a frame costs more than reading `bytes`, so they say which size to
+/// look for, and the first frame of that size ends the search.
+fn icon_frame(
+    decoder: &IWICBitmapDecoder,
+    bytes: &[u8],
+    longest: u32,
+) -> windows::core::Result<(IWICBitmapFrameDecode, [(u32, u32); 2])> {
+    let side = |(w, h): (u32, u32)| w.max(h);
+    let fitter = |best, next| {
+        if fits_better(side(next), side(best), longest) {
+            next
+        } else {
+            best
+        }
+    };
+    let larger = |a, b| if side(b) > side(a) { b } else { a };
+    let mut count = 0;
+    let listed = icon_sizes(bytes)
+        .inspect(|_| count += 1)
+        .try_fold(None, |found, size| {
+            let size = size?;
+            let (best, largest) = found.unwrap_or((size, size));
+            Some(Some((fitter(best, size), larger(largest, size))))
+        })
+        .flatten();
+    let mut best: Option<((u32, u32), IWICBitmapFrameDecode)> = None;
+    let mut largest = (0, 0);
+    // SAFETY: COM calls on a live decoder and its frames.
+    unsafe {
+        if listed.is_none() {
+            count = decoder.GetFrameCount()?;
+        }
+        for i in 0..count {
+            // A damaged frame leaves the others to show.
+            let Ok(frame) = decoder.GetFrame(i) else {
+                continue;
+            };
+            let mut size = (0, 0);
+            if frame.GetSize(&mut size.0, &mut size.1).is_err() {
+                continue;
+            }
+            if let Some((wanted, largest)) = listed
+                && side(size) == side(wanted)
+            {
+                return Ok((frame, [size, largest]));
+            }
+            // Only for an icon whose bytes and frames disagree.
+            largest = larger(largest, size);
+            if best
+                .as_ref()
+                .is_none_or(|(best, _)| fits_better(side(size), side(*best), longest))
+            {
+                best = Some((size, frame));
+            }
+        }
+        let (size, frame) = match best {
+            Some(best) => best,
+            None => {
+                let frame = decoder.GetFrame(0)?;
+                let mut size = (0, 0);
+                frame.GetSize(&mut size.0, &mut size.1)?;
+                (size, frame)
+            }
+        };
+        Ok((frame, [size, largest]))
+    }
+}
+
+/// Whether an icon's frame `side` pixels long shows better than one `best`
+/// long at `longest` pixels (0: the largest does).
+fn fits_better(side: u32, best: u32, longest: u32) -> bool {
+    let fits = |side: u32| longest > 0 && side >= longest;
+    match (fits(side), fits(best)) {
+        (true, true) => side < best,
+        (false, false) => side > best,
+        (fits, _) => fits,
+    }
+}
+
+/// Decodes the first frame of an encoded image (an icon's that fits) with
+/// WIC, as premultiplied BGRA with EXIF orientation applied, its longest side
+/// at most `longest` pixels (0: its own; WIC's scaler shrinks it).
+fn decode_wic(bytes: &[u8], longest: u32) -> windows::core::Result<Picture> {
     WIC.with(|wic| {
-        let wic = wic.as_ref().ok_or("no WIC factory")?;
-        let e = |e: windows::core::Error| e.message();
+        let wic = wic
+            .as_ref()
+            .ok_or_else(|| Error::new(E_FAIL, "no WIC factory"))?;
         // SAFETY: COM calls on live objects of this thread; the stream
         // reads `bytes`, which outlive every object made from it here.
         unsafe {
-            let stream = wic.CreateStream().map_err(e)?;
-            stream.InitializeFromMemory(bytes).map_err(e)?;
-            let decoder = wic
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .map_err(e)?;
-            let frame = decoder.GetFrame(0).map_err(e)?;
-            let mut source: IWICBitmapSource =
-                WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame).map_err(e)?;
-            let (mut w, mut h) = (0, 0);
-            source.GetSize(&mut w, &mut h).map_err(e)?;
-            if w == 0 || h == 0 {
-                return Err("empty image".into());
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let decoder = wic.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let (frame, (raw_w, raw_h), icon_size) = if has_icon_sizes(bytes) {
+                let (frame, [size, largest]) = icon_frame(&decoder, bytes, longest)?;
+                (frame, size, Some(largest))
+            } else {
+                let frame = decoder.GetFrame(0)?;
+                let (mut w, mut h) = (0, 0);
+                frame.GetSize(&mut w, &mut h)?;
+                (frame, (w, h), None)
+            };
+            if raw_w == 0 || raw_h == 0 {
+                return Err(Error::new(E_FAIL, "empty image"));
             }
-            // Scaled after the conversion: on premultiplied pixels, so
-            // transparent edges do not darken.
+            let orientation = exif_orientation(&frame);
+            let swaps = exif_swaps_axes(orientation);
+            let (w, h) = if swaps {
+                (raw_h, raw_w)
+            } else {
+                (raw_w, raw_h)
+            };
             let (tw, th) = scaled((w, h), longest);
-            if (tw, th) != (w, h) {
-                let scaler = wic.CreateBitmapScaler().map_err(e)?;
-                scaler
-                    .Initialize(&source, tw, th, WICBitmapInterpolationModeFant)
-                    .map_err(e)?;
-                source = scaler.cast().map_err(e)?;
+            let (raw_tw, raw_th) = if swaps { (th, tw) } else { (tw, th) };
+            let needs_scale = (raw_tw, raw_th) != (raw_w, raw_h);
+            // Scaling happens before the flip-rotator (in the raw frame's axes,
+            // so 90°/270° rotations transpose only the scaled pixels).
+            //
+            // Known opaque formats scale directly on `frame` before the
+            // 32bppPBGRA conversion so codecs such as JPEG can downscale
+            // natively via `IWICBitmapSourceTransform` (DCT downscaling) and
+            // only the scaled pixels are converted. Alpha and indexed formats
+            // convert to premultiplied 32bppPBGRA before scaling so
+            // transparent edges do not darken.
+            let mut source: IWICBitmapSource = if needs_scale {
+                let opaque = frame
+                    .GetPixelFormat()
+                    .is_ok_and(|format| is_opaque_wic_format(&format));
+                if opaque {
+                    let scaler = wic.CreateBitmapScaler()?;
+                    scaler.Initialize(&frame, raw_tw, raw_th, WICBitmapInterpolationModeFant)?;
+                    WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler)?
+                } else {
+                    let converted = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?;
+                    let scaler = wic.CreateBitmapScaler()?;
+                    scaler.Initialize(
+                        &converted,
+                        raw_tw,
+                        raw_th,
+                        WICBitmapInterpolationModeFant,
+                    )?;
+                    scaler.cast()?
+                }
+            } else {
+                WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?
+            };
+            if let Some(transform) = exif_transform(orientation) {
+                let rotator = wic.CreateBitmapFlipRotator()?;
+                rotator.Initialize(&source, transform)?;
+                source = rotator.cast()?;
             }
-            let stride = tw * 4;
-            let mut data = vec![0u8; stride as usize * th as usize];
-            source
-                .CopyPixels(std::ptr::null(), stride, &mut data)
-                .map_err(e)?;
+            let (mut out_w, mut out_h) = (0, 0);
+            source.GetSize(&mut out_w, &mut out_h)?;
+            let stride = out_w * 4;
+            let mut data = vec![0u8; stride as usize * out_h as usize];
+            source.CopyPixels(std::ptr::null(), stride, &mut data)?;
             let pixels = Pixels {
-                width: tw,
-                height: th,
+                width: out_w,
+                height: out_h,
                 data,
             };
+            let (w, h) = icon_size.unwrap_or((w, h));
             Ok(Picture::still(pixels, Natural::Pixels(w, h)))
         }
     })
+}
+
+/// Reads an image's oriented pixel size from its header via WIC without
+/// decoding pixels, using a local WIC factory so callers on UI threads never
+/// retain TLS COM objects across `OleUninitialize`. `None` when WIC cannot
+/// read the image, or has no codec for the pixels of its container.
+fn wic_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    // SAFETY: initializes COM on this thread when needed; balanced below if it
+    // succeeded (`S_OK` or `S_FALSE`), after all local COM objects drop.
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let size = read_wic_size(bytes);
+    if com {
+        // SAFETY: every COM object created in `read_wic_size` has dropped.
+        unsafe { CoUninitialize() };
+    }
+    size
+}
+
+fn read_wic_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    // SAFETY: COM is initialized on this thread; `bytes` outlives the WIC
+    // stream and decoder, and all COM objects drop before returning.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let (frame, (w, h)) = if has_icon_sizes(bytes) {
+            let (frame, [size, _]) = icon_frame(&decoder, bytes, 0).ok()?;
+            (frame, size)
+        } else {
+            let frame = decoder.GetFrame(0).ok()?;
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            (frame, (w, h))
+        };
+        // The HEIF extension reads the size of an image whose pixels need an
+        // extension of their own, which may not be installed.
+        if let Some(heif) = Heif::of(bytes)
+            && !heif.has_decoder()
+        {
+            return None;
+        }
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if exif_swaps_axes(exif_orientation(&frame)) {
+            Some((h, w))
+        } else {
+            Some((w, h))
+        }
+    }
+}
+
+/// The images in a HEIF container, by the codec of their pixels. Windows
+/// decodes them with extensions of the Microsoft Store: one for the container
+/// and one for the codec.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Heif {
+    Heic,
+    Avif,
+}
+
+impl Heif {
+    fn of(bytes: &[u8]) -> Option<Heif> {
+        // Every ISO media file starts with this box: spares the others the
+        // sniffing.
+        if bytes.get(4..8) != Some(b"ftyp") {
+            return None;
+        }
+        match nsh_core::picker::sniff(bytes)? {
+            "image/heic" => Some(Heif::Heic),
+            "image/avif" => Some(Heif::Avif),
+            _ => None,
+        }
+    }
+
+    /// Whether Windows lists a decoder for its codec (COM is initialized on
+    /// this thread). Without the feature `media`, which links Media
+    /// Foundation, it does not say: a decode tells.
+    fn has_decoder(self) -> bool {
+        #[cfg(feature = "media")]
+        {
+            use windows::Win32::Media::MediaFoundation::{MFVideoFormat_AV1, MFVideoFormat_HEVC};
+            /// Looked for once: Windows takes milliseconds, and may stall for
+            /// longer. An extension installed later is found by the decode a
+            /// `false` leads to.
+            static FOUND: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
+            *FOUND[self as usize].get_or_init(|| {
+                has_video_decoder(match self {
+                    Heif::Heic => MFVideoFormat_HEVC,
+                    Heif::Avif => MFVideoFormat_AV1,
+                })
+            })
+        }
+        #[cfg(not(feature = "media"))]
+        false
+    }
+
+    /// Why an image of it did not decode, when `error` says that Windows
+    /// lacks a codec.
+    fn missing(self, error: &Error) -> Option<&'static str> {
+        /// `MF_E_TOPO_CODEC_NOT_FOUND`: the container was read, and its
+        /// pixels have no codec.
+        const CODEC_NOT_FOUND: HRESULT = HRESULT(0xC00D_5212_u32 as i32);
+        let missing = [
+            WINCODEC_ERR_COMPONENTNOTFOUND,
+            WINCODEC_ERR_COMPONENTINITIALIZEFAILURE,
+            CODEC_NOT_FOUND,
+        ];
+        missing.contains(&error.code()).then_some(match self {
+            Heif::Heic => {
+                "HEIC images need the HEIF Image Extensions and the HEVC Video Extensions \
+                 from the Microsoft Store"
+            }
+            Heif::Avif => {
+                "AVIF images need the HEIF Image Extensions and the AV1 Video Extension \
+                 from the Microsoft Store"
+            }
+        })
+    }
+}
+
+/// Whether a Media Foundation decoder takes video of `subtype`.
+#[cfg(feature = "media")]
+fn has_video_decoder(subtype: GUID) -> bool {
+    use windows::Win32::{
+        Media::MediaFoundation::{
+            IMFActivate, MFMediaType_Video, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL,
+            MFT_REGISTER_TYPE_INFO, MFTEnumEx,
+        },
+        System::Com::CoTaskMemFree,
+    };
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: subtype,
+    };
+    let (mut found, mut count) = (std::ptr::null_mut::<Option<IMFActivate>>(), 0);
+    // SAFETY: the out-pointers are live; on success the array holds `count`
+    // references, each released once here before the array is freed.
+    unsafe {
+        let listed = MFTEnumEx(
+            MFT_CATEGORY_VIDEO_DECODER,
+            MFT_ENUM_FLAG_ALL,
+            Some(&input),
+            None,
+            &mut found,
+            &mut count,
+        );
+        if listed.is_err() || found.is_null() {
+            return false;
+        }
+        for i in 0..count as usize {
+            drop(found.add(i).read());
+        }
+        CoTaskMemFree(Some(found.cast()));
+    }
+    count > 0
+}
+
+/// The natural size of encoded `bytes` from their header, as displayed
+/// (EXIF orientations 5–8 turn it a quarter); an SVG's, parsed. `None` when
+/// only a decode can tell: WIC does not read it, nor does the `image` crate
+/// as far as its header says.
+fn info_size(bytes: &[u8]) -> Option<Natural> {
+    if nsh_core::svg::sniff(bytes) {
+        return Natural::of(bytes);
+    }
+    // GIF logical screen dimensions come from the container header, whereas
+    // WIC frame 0 reports only the first frame's sub-rectangle.
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Natural::of(bytes);
+    }
+    if let Some((w, h)) = wic_size(bytes) {
+        return Some(Natural::Pixels(w, h));
+    }
+    // What the `image` crate decodes. A header can be read of images nothing
+    // here decodes, which have no size to report.
+    animation::format(bytes)?;
+    Natural::of(bytes)
 }
 
 /// Draws an SVG, its longest side `longest` pixels, as premultiplied BGRA.
@@ -553,10 +1011,18 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Picture, String> {
             Err(e) => log::debug!("image: not decoded as an animation: {e}"),
         }
     }
-    let wic_error = match decode_wic(bytes, longest) {
+    let error = match decode_wic(bytes, longest) {
         Ok(picture) => return Ok(picture),
         Err(e) => e,
     };
+    let wic_error = error.message();
+    // WIC's alone too.
+    if let Some(heif) = Heif::of(bytes) {
+        return Err(match heif.missing(&error) {
+            Some(missing) => format!("{wic_error}; {missing}"),
+            None => wic_error,
+        });
+    }
     // Without `webp` a WebP is WIC's alone, and this Windows has no codec
     // for it.
     #[cfg(not(feature = "webp"))]
@@ -566,7 +1032,19 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Picture, String> {
              built without, or a WebP codec in Windows"
         ));
     }
-    let image = image::load_from_memory(bytes).map_err(|e| format!("{wic_error}; {e}"))?;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("{wic_error}; {e}"))?
+        .into_decoder()
+        .map_err(|e| format!("{wic_error}; {e}"))?;
+    if image::ImageDecoder::total_bytes(&decoder) > MAX_STILL_BYTES {
+        return Err(format!("{wic_error}; the image is too large"));
+    }
+    let orientation = image::ImageDecoder::orientation(&mut decoder)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image =
+        image::DynamicImage::from_decoder(decoder).map_err(|e| format!("{wic_error}; {e}"))?;
+    image.apply_orientation(orientation);
     let (w, h) = (image.width(), image.height());
     let image = match scaled((w, h), longest) {
         s if s == (w, h) => image,
@@ -639,7 +1117,9 @@ fn next_id() -> u64 {
 /// returned runs it there from any thread (posted, also from that thread),
 /// unless it was forgotten ([`Load`]'s drop). Call it on the UI thread
 /// that owns `f`, never from a worker.
-fn on_main<T: Send + 'static>(f: impl FnOnce(T) + 'static) -> (u64, impl FnOnce(T) + Send) {
+pub(crate) fn on_main<T: Send + 'static>(
+    f: impl FnOnce(T) + 'static,
+) -> (u64, impl FnOnce(T) + Send) {
     let id = next_id();
     let ui = UiThread::current();
     let f: Box<dyn FnOnce(T)> = Box::new(f);
@@ -665,7 +1145,7 @@ pub(crate) struct Load {
 
 impl Load {
     /// Lets it run to its end, callback included.
-    fn detach(mut self) {
+    pub(crate) fn detach(mut self) {
         if let Some(ticket) = self.ticket.take() {
             ticket.detach();
         }
@@ -679,6 +1159,14 @@ impl Drop for Load {
             PROGRESS.with_borrow_mut(|p| p.remove(&self.ids.1));
         }
     }
+}
+
+fn unbundled_check(request: Request, key: &Key) -> Option<(Request, String)> {
+    (matches!(
+        &request.location,
+        nsh_core::image::loader::Location::File(_)
+    ) && key.source != request.location.key())
+    .then(|| (request, key.source.clone()))
 }
 
 /// Loads `source` at `want` for `surface`; `done` runs on the calling UI
@@ -697,10 +1185,28 @@ fn fetch(
     progress: Option<Progress>,
     done: Done,
 ) -> Option<Load> {
+    let (load, check) = fetch_inner(surface, source, want, frames, priority, progress, done);
+    if let Some((request, current_source)) = check
+        && let Some(ticket) = images().revalidate(&request, &current_source, None)
+    {
+        ticket.detach();
+    }
+    load
+}
+
+fn fetch_inner(
+    surface: &Surface,
+    source: &ImageSource,
+    want: Want,
+    frames: Frames,
+    priority: Priority,
+    progress: Option<Progress>,
+    done: Done,
+) -> (Option<Load>, Option<(Request, String)>) {
     let context = context(surface, &source.uri);
     let Some(location) = context.locate(source) else {
         done(Err(format!("unsupported image source `{}`", source.uri)));
-        return None;
+        return (None, None);
     };
     let listener = next_id();
     let ui = surface.ui_thread();
@@ -724,35 +1230,34 @@ fn fetch(
         progress,
     };
     // In memory: here and now, as the callers expect.
-    if let Some((decoded, lease)) = images().cached(&request) {
+    if let Some((decoded, key, lease)) = images().cached_keyed(&request) {
         PROGRESS.with_borrow_mut(|p| p.remove(&listener));
         // Decoded for `getSize`, it may not know its key yet.
-        decoded
-            .value
-            .adopt(&images().key_of(&request, decoded.natural));
+        decoded.value.adopt(&key);
+        let check = unbundled_check(request, &key);
         done(Ok((decoded.value, lease)));
-        return None;
+        return (None, check);
     }
     let (id, done) = on_main(move |result| {
         PROGRESS.with_borrow_mut(|p| p.remove(&listener));
         done(result);
     });
-    let keyed = request.clone();
-    let ticket = images().load(
+    let ticket = images().load_keyed(
         request,
         Box::new(move |result| {
-            done(result.map(|(decoded, lease)| {
-                decoded
-                    .value
-                    .adopt(&images().key_of(&keyed, decoded.natural));
+            done(result.map(|(decoded, key, lease)| {
+                decoded.value.adopt(&key);
                 (decoded.value, lease)
             }))
         }),
     );
-    Some(Load {
-        ticket: Some(ticket),
-        ids: (id, listener),
-    })
+    (
+        Some(Load {
+            ticket: Some(ticket),
+            ids: (id, listener),
+        }),
+        None,
+    )
 }
 
 /// A menu item's icon, as decoded (at least as large as it shows).
@@ -779,7 +1284,7 @@ pub(crate) fn load_menu_icon(
     };
     fetch(
         surface,
-        &source.at_pixel_ratio(surface.scale()),
+        &source.at_pixel_ratio(scale),
         nsh_core::desktop::menu_icon::want(scale),
         Frames::First,
         Priority::Visible,
@@ -797,6 +1302,8 @@ pub(crate) struct CanvasBitmap {
     /// 1 for a bitmap decoded whole, whose units are its pixels; an SVG's
     /// pixels per point, as it was rasterized.
     pub(crate) scale: f32,
+    /// True when the source is an SVG, which re-rasterizes on display DPI changes.
+    pub(crate) vector: bool,
 }
 
 /// Loads the bitmap `uri` (`https://…`, `asset:/…`, a file path, `data:`)
@@ -817,6 +1324,7 @@ pub(crate) fn load_bitmap(
     let done = move |result: Result<(Picture, Lease), String>| {
         done(result.map(|(p, _)| {
             // What it was decoded at over its own size.
+            let vector = matches!(p.natural, Natural::Vector(_));
             let own = match p.natural {
                 Natural::Vector(points) => points.width.0,
                 Natural::Pixels(width, _) => width as f32,
@@ -829,6 +1337,7 @@ pub(crate) fn load_bitmap(
             CanvasBitmap {
                 frame: p.frame,
                 scale,
+                vector,
             }
         }))
     };
@@ -903,12 +1412,25 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
             &context,
             Priority::Prefetch,
             None,
-            Box::new(move |bytes| match bytes.map(|b| Natural::of(&b)) {
-                Ok(Some(natural)) => report(Ok(natural)),
-                Ok(None) => images()
-                    .load(decode, Box::new(move |r| report(r.map(|(d, _)| d.natural))))
-                    .detach(),
-                Err(e) => report(Err(e)),
+            Box::new(move |bytes| {
+                let bytes = match bytes {
+                    Ok(bytes) => bytes,
+                    Err(e) => return report(Err(e)),
+                };
+                // Bytes in memory arrive on the UI thread, where looking for
+                // a codec could hold it up.
+                let heif = Heif::of(&bytes).is_some();
+                let answer = move || match info_size(&bytes) {
+                    Some(natural) => report(Ok(natural)),
+                    None => images()
+                        .load(decode, Box::new(move |r| report(r.map(|(d, _)| d.natural))))
+                        .detach(),
+                };
+                if heif {
+                    loader().decode(Priority::Prefetch, answer).detach();
+                } else {
+                    answer();
+                }
             }),
         )
         .detach();
@@ -934,6 +1456,10 @@ pub(crate) struct ImageState {
     lease: Lease,
     /// The source's load running (a first one, or a larger size).
     load: Option<Load>,
+    /// Background stat check refreshing a cached unbundled file.
+    refresh: Option<Ticket>,
+    /// The source dimensions last reported via `onLoad` for this `generation`.
+    reported_size: Option<Size<DevicePixels>>,
     /// The placeholder's picture, until the image shows.
     placeholder: Option<Picture>,
     placeholder_lease: Lease,
@@ -952,6 +1478,12 @@ pub(crate) struct ImageState {
     /// The surface's key and the view's node id: timers find the view
     /// again with them (and find nothing once it is gone).
     owner: (u64, NodeId),
+    /// The display scale this view last requested a decode at (`0.0`: none yet).
+    loaded_scale: Cell<f32>,
+    /// Display DPI changed while an initial source load was still in flight.
+    rescale_pending: bool,
+    /// A draw-time scale mismatch queued a rescale on the UI thread.
+    rescaling: Cell<bool>,
 }
 
 /// Where an animation is in its timeline: pure bookkeeping, in monotonic
@@ -1180,14 +1712,50 @@ pub(crate) fn create(view: &NshView) {
     view.state_mut().image = Some(ImageState::default());
 }
 
-/// The size `surface` shows an image in a box of `frame` at: the box in
-/// device pixels, fitted by `mode`.
-fn want(surface: &Surface, frame: Size<Points>, mode: ResizeMode) -> Want {
+/// The size a window at `scale` shows an image in a box of `frame` at: the
+/// box in device pixels, fitted by `mode`.
+fn want_at(scale: f32, frame: Size<Points>, mode: ResizeMode) -> Want {
     Want {
         size: frame,
-        scale: surface.scale(),
+        scale,
         mode,
     }
+}
+
+/// The longest-side pixel target `picture` was decoded for (from its cache key
+/// when adopted, falling back to its decoded pixel dimensions).
+fn decoded_longest(picture: &Picture) -> u32 {
+    picture
+        .frame
+        .key
+        .get()
+        .map(|k| k.longest)
+        .filter(|&l| l > 0)
+        .unwrap_or_else(|| {
+            let (w, h) = picture.frame.size();
+            w.max(h)
+        })
+}
+
+/// Exact-size threshold matching `nsh_core::image::decoded`'s icon decode cap.
+const EXACT_ICON_SIDE: u32 = 64;
+
+/// Whether a picture decoded for `current` longest pixels should reload for a
+/// new `target` longest-side requirement.
+///
+/// Normal layout resizes (`scale_changed == false`) only grow so shrinking
+/// animations do not thrash decodes. Display DPI changes (`scale_changed ==
+/// true`) also reload smaller targets for vectors (SVGs) and icon-sized images
+/// so scaling down (e.g. 200% -> 125% or 100%) re-rasterizes 1:1 instead of
+/// bilinearly resampling thin strokes.
+fn should_reload(natural: Natural, current: u32, target: u32, scale_changed: bool) -> bool {
+    if target > current {
+        return true;
+    }
+    if !scale_changed || target == current || target == 0 {
+        return false;
+    }
+    matches!(natural, Natural::Vector(_)) || target <= EXACT_ICON_SIDE
 }
 
 /// An image view's source changed.
@@ -1220,9 +1788,14 @@ pub(crate) fn set(
             image.image = None;
             image.lease = Lease::none();
             image.load = None;
+            image.refresh = None;
+            image.reported_size = None;
             image.alpha = 1.0;
             image.fade = None;
             image.playback = None;
+            image.loaded_scale.set(0.0);
+            image.rescale_pending = false;
+            image.rescaling.set(false);
         }
         if !same_placeholder {
             image.placeholder_epoch += 1;
@@ -1272,12 +1845,14 @@ pub(crate) fn set(
 /// Starts the loads `view` waits for: its source's, then its placeholder's
 /// (not needed when the source is in memory).
 fn start(surface: &Rc<Surface>, view: &NshView) {
+    let scale = crate::app_window::window_showing(surface, view).1;
     let (generation, events, owner, source, frame, mode) = {
         let s = view.state();
         let (events, frame) = (s.events, s.frame.size);
         let Some(image) = s.image.as_ref() else {
             return;
         };
+        image.loaded_scale.set(scale);
         let source = image
             .source
             .clone()
@@ -1292,7 +1867,7 @@ fn start(surface: &Rc<Surface>, view: &NshView) {
         )
     };
     let id = owner.1;
-    let want = want(surface, frame, mode);
+    let want = want_at(scale, frame, mode);
     if let Some(source) = source {
         let progress = events.contains(EventKind::Progress).then(|| {
             Box::new(move |loaded: u64, total: u64| {
@@ -1329,7 +1904,7 @@ fn start(surface: &Rc<Surface>, view: &NshView) {
                 }
             }
         };
-        let load = fetch(
+        let (load, check) = fetch_inner(
             surface,
             &source,
             want,
@@ -1348,6 +1923,8 @@ fn start(surface: &Rc<Surface>, view: &NshView) {
             if events.contains(EventKind::LoadStart) {
                 surface.event(id, EventKind::LoadStart, EventPayload::None);
             }
+        } else if let Some((request, current_source)) = check {
+            start_refresh(surface, view, generation, owner, request, current_source);
         }
     }
     let placeholder = view.state().image.as_ref().and_then(|i| {
@@ -1414,68 +1991,255 @@ fn start(surface: &Rc<Surface>, view: &NshView) {
 /// `view`'s frame changed: an image now shown larger than it was decoded
 /// loads the larger size, showing the smaller one meanwhile.
 pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
-    let (generation, owner, source, want) = {
-        let s = view.state();
-        let frame = s.frame.size;
-        let Some(image) = s.image.as_ref() else {
-            return;
-        };
-        let (Some(picture), Some(source)) = (&image.image, &image.source) else {
-            return;
-        };
-        if image.load.is_some() {
-            return;
-        }
-        let want = want(surface, frame, image.mode);
-        let density = context(surface, &source.uri)
-            .locate(source)
-            .map_or(1.0, |l| l.density());
-        let longest = want.longest(picture.natural, density, source.size);
-        let (w, h) = picture.frame.size();
-        if longest <= w.max(h) {
-            return;
-        }
-        (image.generation, image.owner, source.clone(), want)
-    };
-    let done = move |result: Result<(Picture, Lease), String>| {
-        let Some(view) = owner_view(owner) else {
-            return;
-        };
+    let scale = crate::app_window::window_showing(surface, view).1;
+    reload_for_scale(surface, view, scale, false);
+}
+
+/// The window showing `view` changed display DPI (`WM_DPICHANGED`, moving
+/// between monitors, or opening on a display with another scale): SVGs and
+/// images whose target pixel bucket changed reload at the new scale without
+/// blanking the current frame.
+pub(crate) fn scale_changed(surface: &Rc<Surface>, view: &NshView) {
+    let scale = crate::app_window::window_showing(surface, view).1;
+    scale_changed_to(surface, view, scale);
+}
+
+fn scale_changed_to(surface: &Rc<Surface>, view: &NshView, scale: f32) {
+    reload_for_scale(surface, view, scale, true);
+}
+
+fn reload_for_scale(surface: &Rc<Surface>, view: &NshView, scale: f32, scale_changed: bool) {
+    let (main_reload, placeholder_reload) = {
         let mut s = view.state_mut();
+        let frame = s.frame.size;
+        let Some(image) = s.image.as_mut() else {
+            return;
+        };
+        if image.deferred {
+            return;
+        }
+        if scale_changed {
+            image.loaded_scale.set(scale);
+            image.rescaling.set(false);
+        }
+        let want = want_at(scale, frame, image.mode);
+        let main_reload = match (&image.image, &image.source) {
+            (Some(picture), Some(source)) => {
+                // On a DPI change, drop any stale resize reload so rapid scale
+                // transitions converge to the latest scale instead of staying
+                // blocked behind an older in-flight decode.
+                if scale_changed {
+                    image.load = None;
+                    image.rescale_pending = false;
+                }
+                if image.load.is_some() {
+                    None
+                } else {
+                    let density = context(surface, &source.uri)
+                        .locate(source)
+                        .map_or(1.0, |l| l.density());
+                    let longest = want.longest(picture.natural, density, source.size);
+                    let current = decoded_longest(picture);
+                    if should_reload(picture.natural, current, longest, scale_changed) {
+                        image.loaded_scale.set(scale);
+                        image.refresh = None;
+                        Some((image.generation, image.owner, source.clone(), want))
+                    } else {
+                        None
+                    }
+                }
+            }
+            (None, Some(_)) if scale_changed && image.load.is_some() => {
+                image.rescale_pending = true;
+                None
+            }
+            _ => None,
+        };
+        let placeholder_reload = if scale_changed
+            && (image.image.is_none() || image.fade.is_some())
+            && let (Some(placeholder), Some(source)) =
+                (&image.placeholder, &image.options.placeholder)
+        {
+            image.placeholder_load = None;
+            let density = context(surface, &source.uri)
+                .locate(source)
+                .map_or(1.0, |l| l.density());
+            let longest = want.longest(placeholder.natural, density, source.size);
+            let current = decoded_longest(placeholder);
+            if should_reload(placeholder.natural, current, longest, true) {
+                Some((image.placeholder_epoch, image.owner, source.clone(), want))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        (main_reload, placeholder_reload)
+    };
+    if let Some((generation, owner, source, want)) = main_reload {
+        let done = move |result: Result<(Picture, Lease), String>| {
+            let Some(view) = owner_view(owner) else {
+                return;
+            };
+            let mut s = view.state_mut();
+            let Some(image) = s.image.as_mut().filter(|i| i.generation == generation) else {
+                return;
+            };
+            image.load = None;
+            let Ok((picture, lease)) = result else { return };
+            // The same image, at the new pixel size: no new load events; an
+            // animation plays on from the frame it was. A decode that cannot
+            // play the same frames keeps the one playing (its frames are what
+            // draws).
+            if let Some(p) = image.playback.as_mut() {
+                match picture.animation.clone() {
+                    Some(a) if a.len() == p.animation.len() => p.animation = a,
+                    _ => return,
+                }
+            }
+            image.image = Some(picture);
+            image.lease = lease;
+            drop(s);
+            view.changed();
+        };
+        let (load, check) = fetch_inner(
+            surface,
+            &source,
+            want,
+            Frames::All,
+            Priority::Visible,
+            None,
+            Box::new(done),
+        );
+        if let Some(load) = load {
+            if let Some(i) = view.state_mut().image.as_mut()
+                && i.generation == generation
+            {
+                i.load = Some(load);
+            }
+        } else if let Some((request, current_source)) = check {
+            start_refresh(surface, view, generation, owner, request, current_source);
+        }
+    }
+    if let Some((placeholder_epoch, owner, source, want)) = placeholder_reload {
+        let done = move |result: Result<(Picture, Lease), String>| {
+            let Some(view) = owner_view(owner) else {
+                return;
+            };
+            let mut s = view.state_mut();
+            let Some(image) = s
+                .image
+                .as_mut()
+                .filter(|i| i.placeholder_epoch == placeholder_epoch)
+            else {
+                return;
+            };
+            image.placeholder_load = None;
+            let Ok((picture, lease)) = result else { return };
+            if image.image.is_none() || image.fade.is_some() {
+                image.placeholder = Some(picture);
+                image.placeholder_lease = lease;
+                drop(s);
+                view.changed();
+            }
+        };
+        let load = fetch(
+            surface,
+            &source,
+            want,
+            Frames::All,
+            Priority::Visible,
+            None,
+            Box::new(done),
+        );
+        if let Some(load) = load
+            && let Some(i) = view.state_mut().image.as_mut()
+            && i.placeholder_epoch == placeholder_epoch
+        {
+            i.placeholder_load = Some(load);
+        }
+    }
+}
+
+fn start_refresh(
+    surface: &Rc<Surface>,
+    view: &NshView,
+    generation: u64,
+    owner: (u64, NodeId),
+    request: Request,
+    current_source: String,
+) {
+    if !view
+        .state()
+        .image
+        .as_ref()
+        .is_some_and(|i| i.generation == generation)
+    {
+        return;
+    }
+    let ui = surface.ui_thread();
+    let refresh = images().revalidate(
+        &request,
+        &current_source,
+        Some(Box::new(move |result| {
+            let Ok((decoded, key, lease)) = result else {
+                return;
+            };
+            decoded.value.adopt(&key);
+            let picture = decoded.value;
+            ui.invoke(move || {
+                let (Some(surface), Some(view)) = (Surface::by_key(owner.0), owner_view(owner))
+                else {
+                    return;
+                };
+                refreshed(&surface, &view, generation, picture, lease);
+            });
+        })),
+    );
+    if let Some(i) = view.state_mut().image.as_mut()
+        && i.generation == generation
+    {
+        i.refresh = refresh;
+    }
+}
+
+/// Swaps a background-revalidated unbundled file into `view` without
+/// replaying fade-in. Reports `onLoad` only when the replacement's reported
+/// dimensions differ from the ones previously reported for this generation.
+fn refreshed(
+    surface: &Rc<Surface>,
+    view: &NshView,
+    generation: u64,
+    picture: Picture,
+    lease: Lease,
+) {
+    let (events, id, changed_size) = {
+        let mut s = view.state_mut();
+        let (events, id) = (s.events, s.id);
         let Some(image) = s.image.as_mut().filter(|i| i.generation == generation) else {
             return;
         };
-        image.load = None;
-        let Ok((picture, lease)) = result else { return };
-        // The same image, larger: no new load events; an animation plays
-        // on from the frame it was. A decode that cannot play the same
-        // frames keeps the one playing (its frames are what draws).
-        if let Some(p) = image.playback.as_mut() {
-            match picture.animation.clone() {
-                Some(a) if a.len() == p.animation.len() => p.animation = a,
-                _ => return,
-            }
-        }
-        image.image = Some(picture);
+        image.refresh = None;
+        let new_size = reported_size(picture.natural);
+        let changed_size = (image.reported_size != Some(new_size)).then_some(new_size);
+        image.reported_size = Some(new_size);
+        image.image = Some(picture.clone());
         image.lease = lease;
-        drop(s);
-        view.changed();
+        image.playback = picture.animation.clone().map(Playback::new);
+        let owner = image.owner;
+        if let Some(p) = image.playback.as_mut() {
+            p.advance(owner);
+        }
+        (events, id, changed_size)
     };
-    let load = fetch(
-        surface,
-        &source,
-        want,
-        Frames::All,
-        Priority::Visible,
-        None,
-        Box::new(done),
-    );
-    if let Some(load) = load
-        && let Some(i) = view.state_mut().image.as_mut()
-        && i.generation == generation
+    view.changed();
+    if let Some(size) = changed_size
+        && events.contains(EventKind::Load)
     {
-        i.load = Some(load);
+        surface.event(id, EventKind::Load, EventPayload::Image(size));
     }
+    let scale = crate::app_window::window_showing(surface, view).1;
+    reload_for_scale(surface, view, scale, false);
 }
 
 /// The source of `view` loaded (or failed); `waited`: it was not cached,
@@ -1487,15 +2251,18 @@ fn loaded(
     result: Result<(Picture, Lease), String>,
     waited: bool,
 ) {
-    let (events, id, fades) = {
+    let (events, id, fades, reported) = {
         let mut s = view.state_mut();
         let (events, id) = (s.events, s.id);
         let Some(image) = s.image.as_mut().filter(|i| i.generation == generation) else {
             return;
         };
         image.load = None;
-        match &result {
+        image.refresh = None;
+        let reported = match &result {
             Ok((picture, lease)) => {
+                let size = reported_size(picture.natural);
+                image.reported_size = Some(size);
                 image.image = Some(picture.clone());
                 image.lease = lease.clone();
                 image.playback = picture.animation.clone().map(Playback::new);
@@ -1517,22 +2284,24 @@ fn loaded(
                 if image.fade.is_none() {
                     image.placeholder_load = None;
                 }
+                Some(size)
             }
-            Err(message) => log::warn!("image failed: {message}"),
-        }
-        (events, id, image.fade.is_some())
+            Err(message) => {
+                log::warn!("image failed: {message}");
+                None
+            }
+        };
+        (events, id, image.fade.is_some(), reported)
     };
     if fades {
         surface.on_draw_frame(move |surface, now| fade_tick(surface, id, generation, now));
     }
     view.changed();
-    match &result {
-        Ok((picture, _)) if events.contains(EventKind::Load) => surface.event(
-            id,
-            EventKind::Load,
-            EventPayload::Image(reported_size(picture.natural)),
-        ),
-        Err(message) if events.contains(EventKind::Error) => surface.event(
+    match (&result, reported) {
+        (Ok(_), Some(size)) if events.contains(EventKind::Load) => {
+            surface.event(id, EventKind::Load, EventPayload::Image(size));
+        }
+        (Err(message), _) if events.contains(EventKind::Error) => surface.event(
             id,
             EventKind::Error,
             EventPayload::Error {
@@ -1544,9 +2313,15 @@ fn loaded(
     if events.contains(EventKind::LoadEnd) {
         surface.event(id, EventKind::LoadEnd, EventPayload::None);
     }
-    // It may have been laid out larger while it loaded.
+    // It may have been laid out larger or moved to another DPI while it loaded.
     if result.is_ok() {
-        resized(surface, view);
+        let rescale = view
+            .state_mut()
+            .image
+            .as_mut()
+            .is_some_and(|i| std::mem::take(&mut i.rescale_pending));
+        let scale = crate::app_window::window_showing(surface, view).1;
+        reload_for_scale(surface, view, scale, rescale);
     }
 }
 
@@ -1574,6 +2349,38 @@ fn fade_tick(surface: &Rc<Surface>, id: NodeId, generation: u64, now: f64) -> bo
     };
     view.changed();
     running
+}
+
+/// The images a picture of `root` would miss, by URI: those of its shown
+/// image views still loading (a first load or a larger size), waiting for
+/// the view's first frame, or fading in. Views out of sight (hidden, or a
+/// screen under the top one) are left out, as failed images are: the view
+/// shows what it shows on error. A test's screenshot waits for none to be
+/// left ([`crate::agent`]).
+#[cfg(any(feature = "dev", test))]
+pub(crate) fn loading(root: &NshView) -> Vec<String> {
+    fn walk(view: &NshView, uris: &mut Vec<String>) {
+        {
+            let s = view.state();
+            if s.style.hidden || s.concealed {
+                return;
+            }
+            if let Some(image) = s.image.as_ref()
+                && let Some(source) = &image.source
+                && (image.deferred || image.load.is_some() || image.fade.is_some())
+            {
+                uris.push(source.uri.to_string());
+            }
+        }
+        view.with_children(|children| {
+            for child in children {
+                walk(child, uris);
+            }
+        });
+    }
+    let mut uris = Vec::new();
+    walk(root, &mut uris);
+    uris
 }
 
 /// The natural size in points of a picture of `own` size loaded from
@@ -1745,6 +2552,42 @@ fn effect_blur_sigma(radius: f32, scale: (f32, f32)) -> f32 {
     radius / 2.0 / scale.0.min(scale.1).max(1e-6)
 }
 
+/// For a 1:1 bitmap drawn under a pure 2D translation without blur, snaps the
+/// destination origin to the device-pixel grid Direct2D's aliased clip uses
+/// (`ceil(v - 0.5)`) so crisp SVG and icon strokes are not bilinearly smeared
+/// across half-pixels at 100%, 125% or 150% DPI.
+///
+/// Returns the snapped `(x, y)` in view-local DIPs when 1:1 snapping applies.
+fn snapped_1to1_origin(
+    transform: Matrix3x2,
+    (x, y, fw, fh): (f32, f32, f32, f32),
+    (bw, bh): (f32, f32),
+    scale: f32,
+) -> Option<(f32, f32)> {
+    const EPS: f32 = 1e-4;
+    if !(scale > 0.0 && scale.is_finite()) {
+        return None;
+    }
+    if (transform.M11 - 1.0).abs() > EPS
+        || (transform.M22 - 1.0).abs() > EPS
+        || transform.M12.abs() > EPS
+        || transform.M21.abs() > EPS
+    {
+        return None;
+    }
+    if (fw * scale - bw).abs() > 0.01 || (fh * scale - bh).abs() > 0.01 {
+        return None;
+    }
+    let ox_px = (transform.M31 + x) * scale;
+    let oy_px = (transform.M32 + y) * scale;
+    // Direct2D includes a pixel whose center is inside the clip (`k + 0.5 >=
+    // edge`, so `k = ceil(edge - 0.5)`): the snapped bitmap lands on the same
+    // pixels a `PushAxisAlignedClip(..., ALIASED)` keeps.
+    let sx_px = (ox_px - 0.5).ceil();
+    let sy_px = (oy_px - 0.5).ceil();
+    Some((sx_px / scale - transform.M31, sy_px / scale - transform.M32))
+}
+
 /// Draws one picture with the view's mode, tint and blur.
 fn draw_one(
     cx: &mut DrawCx<'_>,
@@ -1768,38 +2611,58 @@ fn draw_one(
     };
     let (bw, bh) = frame.size();
     let (bw, bh) = (bw as f32, bh as f32);
+    let pixelated = image.options.rendering.is_pixelated();
     // Shrinking more than a 2× screen would: filtered like mipmaps.
     let interpolation: D2D1_INTERPOLATION_MODE = if bw > fw * cx.scale * 2.0 {
         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+    } else if pixelated && bw < fw * cx.scale {
+        // Enlarged pixel art: sharp squares (`imageRendering`).
+        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
     } else {
         D2D1_INTERPOLATION_MODE_LINEAR
     };
     let blur = image.options.blur_radius.0.max(0.0);
     let tint = state.style.tint_color;
+    let snapped = (blur <= 0.0 && !recording(cx.dc))
+        .then(|| snapped_1to1_origin(cx.transform.to_3x2(), (x, y, fw, fh), (bw, bh), cx.scale))
+        .flatten();
     if blur <= 0.0 && tint.is_none() {
+        let (dst, interp) = match snapped {
+            Some((sx, sy)) => (
+                rect_f(sx, sy, bw / cx.scale, bh / cx.scale),
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            ),
+            None => (rect_f(x, y, fw, fh), interpolation),
+        };
         // SAFETY: a COM call on the live context with a bitmap of its
         // device.
         unsafe {
-            cx.dc.DrawBitmap(
-                &bitmap,
-                Some(&rect_f(x, y, fw, fh)),
-                1.0,
-                interpolation,
-                None,
-                None,
-            )
+            cx.dc
+                .DrawBitmap(&bitmap, Some(&dst), 1.0, interp, None, None)
         };
         return;
     }
     let saved = cx.transform;
     // Effects draw in the image's own pixels, one device pixel each whatever
     // the context's DPI: mapped onto the rectangle by the world transform.
-    let (sx, sy) = effect_scale((fw, fh), (bw, bh), cx.scale);
-    cx.set_transform(Mat4::new().translate(x, y).scale(sx, sy).then(&saved));
+    let (dx, dy, sx, sy, interp) = match snapped {
+        Some((snap_x, snap_y)) => (
+            snap_x,
+            snap_y,
+            1.0,
+            1.0,
+            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+        ),
+        None => {
+            let (sx, sy) = effect_scale((fw, fh), (bw, bh), cx.scale);
+            (x, y, sx, sy, interpolation)
+        }
+    };
+    cx.set_transform(Mat4::new().translate(dx, dy).scale(sx, sy).then(&saved));
     if let Ok(input) = bitmap.cast::<ID2D1Image>() {
         let sigma = effect_blur_sigma(blur, (sx, sy));
         with_effects(cx.dc, |effects| {
-            draw_through(cx.dc, effects, input, tint, sigma, interpolation);
+            draw_through(cx.dc, effects, input, tint, sigma, interp);
         });
     }
     cx.set_transform(saved);
@@ -1857,6 +2720,33 @@ fn draw_through(
 /// Draws an image view's picture.
 pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     let Some(image) = &state.image else { return };
+    // Belt-and-suspenders: if an image view was moved across monitors/windows
+    // or drawn at a scale other than the one it last decoded for, queue a
+    // rescale once this draw pass releases the view borrow.
+    if image.owner.0 != 0
+        && cx.scale > 0.0
+        && cx.scale.is_finite()
+        && !recording(cx.dc)
+        && image.load.is_none()
+        && image.loaded_scale.get() > 0.0
+        && (image.loaded_scale.get() - cx.scale).abs() > f32::EPSILON
+        && !image.rescaling.replace(true)
+    {
+        let owner = image.owner;
+        let draw_scale = cx.scale;
+        UiThread::current().invoke(move || {
+            let Some(surface) = Surface::by_key(owner.0) else {
+                return;
+            };
+            let Some(view) = surface.view(owner.1) else {
+                return;
+            };
+            if let Some(i) = view.state().image.as_ref() {
+                i.rescaling.set(false);
+            }
+            scale_changed_to(&surface, &view, draw_scale);
+        });
+    }
     let fading = image.fade.is_some();
     if let Some(placeholder) = &image.placeholder
         && (image.image.is_none() || fading)
@@ -2282,6 +3172,808 @@ mod tests {
         assert_eq!(w.max(h), 16);
         assert_eq!(small.natural, picture.natural);
         assert_eq!(small.cost(), (w * h * 4) as usize);
+    }
+
+    /// A `side` × `side` PNG of the color of its size.
+    fn icon_png(side: u32) -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(side, side, image::Rgba([side as u8, 0, 0, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    /// A `side` × `side` icon bitmap of `bits` (4 or 32) per pixel: its
+    /// header, a palette when it has one, its pixels (blue of the size at
+    /// 32 bits, 0x40 green at 4) and an all-opaque mask.
+    fn icon_bmp(side: u32, bits: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        for value in [40, side, 2 * side] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(1u16.to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend([0; 24]);
+        if bits == 4 {
+            out.extend([0, 0x40, 0, 0].repeat(16));
+            out.extend(vec![0; ((side * 4).div_ceil(32) * 4 * side) as usize]);
+        } else {
+            out.extend([side as u8, 0, 0, 255].repeat((side * side) as usize));
+        }
+        out.extend(vec![0; (side.div_ceil(32) * 4 * side) as usize]);
+        out
+    }
+
+    /// An ICO of `(side, bits per pixel, encoded image)` entries, in that
+    /// order.
+    fn icon_file(entries: &[(u32, u16, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![0, 0, 1, 0, entries.len() as u8, 0];
+        let mut offset = 6 + 16 * entries.len();
+        for (side, bits, data) in entries {
+            // 256 is written as 0.
+            let colors = if *bits == 4 { 16 } else { 0 };
+            out.extend([*side as u8, *side as u8, colors, 0, 1, 0]);
+            out.extend(bits.to_le_bytes());
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend((offset as u32).to_le_bytes());
+            offset += data.len();
+        }
+        for (.., data) in entries {
+            out.extend(data);
+        }
+        out
+    }
+
+    #[test]
+    fn a_multi_size_icon_shows_the_image_that_fits() {
+        for sides in [
+            [16, 32, 48, 256],
+            [256, 48, 32, 16],
+            [32, 256, 16, 48],
+            [48, 16, 256, 32],
+        ] {
+            for png in [true, false] {
+                let entries = sides.map(|side| {
+                    let data = if png {
+                        icon_png(side)
+                    } else {
+                        icon_bmp(side, 32)
+                    };
+                    (side, 32, data)
+                });
+                let icon = icon_file(&entries);
+                let label = format!("{sides:?}, PNG: {png}");
+                assert_eq!(info_size(&icon), Some(Natural::Pixels(256, 256)), "{label}");
+                // The size asked for, and the entry it is made from.
+                for (longest, from) in [
+                    (12, 16),
+                    (16, 16),
+                    (24, 32),
+                    (32, 32),
+                    (40, 48),
+                    (64, 256),
+                    (0, 256),
+                ] {
+                    let picture = decoded(&icon, longest).unwrap();
+                    let label = format!("{label}, at {longest}");
+                    let side = if longest == 0 { 256 } else { longest };
+                    assert_eq!(picture.frame.size(), (side, side), "{label}");
+                    assert_eq!(picture.natural, Natural::Pixels(256, 256), "{label}");
+                    let color = picture.frame.pixels.data[if png { 2 } else { 0 }];
+                    assert_eq!(color, from as u8, "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_whose_directory_misleads_still_shows_the_image_that_fits() {
+        // The directory writes 512 as it does 256.
+        let large = icon_file(&[256, 512, 16].map(|side| (side, 32, icon_png(side))));
+        assert!(icon_sizes(&large).eq([256, 512, 16].map(|side| Some((side, side)))));
+        assert_eq!(info_size(&large), Some(Natural::Pixels(512, 512)));
+        for longest in [16, 256, 400] {
+            let picture = decoded(&large, longest).unwrap();
+            assert_eq!(picture.natural, Natural::Pixels(512, 512), "at {longest}");
+            assert_eq!(picture.frame.size(), (longest, longest));
+        }
+
+        // A size the image does not have, and an image that is damaged.
+        let sides = [16, 48, 32];
+        let icon = icon_file(&sides.map(|side| (side, 32, icon_png(side))));
+        let mut wrong = icon.clone();
+        wrong[6..8].copy_from_slice(&[200, 200]);
+        let mut damaged = icon.clone();
+        let first = 6 + 16 * sides.len();
+        damaged[first..first + 8].fill(0);
+        for (bytes, label) in [(&wrong, "wrong"), (&damaged, "damaged")] {
+            assert_eq!(icon_sizes(bytes).next(), Some(None), "{label}");
+            let picture = decoded(bytes, 32).unwrap();
+            assert_eq!(picture.natural, Natural::Pixels(48, 48), "{label}");
+            assert_eq!(picture.frame.pixels.data[2], 32, "{label}");
+        }
+
+        // Cut anywhere, it neither panics nor reads past the end.
+        for end in 0..icon.len() {
+            icon_sizes(&icon[..end]).for_each(drop);
+        }
+    }
+
+    #[test]
+    fn an_icon_prefers_full_color_to_a_palette_the_same_size() {
+        for depths in [[4, 32], [32, 4]] {
+            let icon = icon_file(&depths.map(|bits| (16, bits, icon_bmp(16, bits))));
+            for longest in [0, 16] {
+                let picture = decoded(&icon, longest).unwrap();
+                assert_eq!(
+                    picture.frame.pixels.data[..4],
+                    [16, 0, 0, 255],
+                    "{depths:?}"
+                );
+            }
+        }
+    }
+
+    /// The boxes of a HEIF image of `size` that say so, its pixels of the
+    /// codec `codec` (which its brand names too), and no pixels.
+    fn heif(brand: &[u8; 4], codec: &[u8; 4], (width, height): (u32, u32)) -> Vec<u8> {
+        fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+            let body = parts.concat();
+            let mut out = (body.len() as u32 + 8).to_be_bytes().to_vec();
+            out.extend(kind);
+            out.extend(body);
+            out
+        }
+        const PLAIN: &[u8] = &[0; 4];
+        let ispe = boxed(
+            b"ispe",
+            &[PLAIN, &width.to_be_bytes(), &height.to_be_bytes()],
+        );
+        let ipma = boxed(b"ipma", &[PLAIN, &[0, 0, 0, 1, 0, 1, 1, 0x81]]);
+        let iprp = boxed(b"iprp", &[&boxed(b"ipco", &[&ispe]), &ipma]);
+        let infe = boxed(b"infe", &[&[2, 0, 0, 0, 0, 1, 0, 0], codec, &[0]]);
+        let meta = boxed(
+            b"meta",
+            &[
+                PLAIN,
+                &boxed(b"hdlr", &[PLAIN, PLAIN, b"pict", &[0; 13]]),
+                &boxed(b"pitm", &[PLAIN, &[0, 1]]),
+                &boxed(b"iinf", &[PLAIN, &[0, 1], &infe]),
+                &iprp,
+            ],
+        );
+        [boxed(b"ftyp", &[brand, PLAIN, b"mif1", brand]), meta].concat()
+    }
+
+    #[test]
+    fn an_image_windows_has_no_codec_for_has_no_size() {
+        // H.266, which no extension of Windows' decodes, and a PSD: the
+        // header says a size, and nothing shows them.
+        let vvc = heif(b"vvic", b"vvc1", (640, 480));
+        let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+        psd.extend([0, 0, 1, 0xe0, 0, 0, 2, 0x80, 0, 8, 0, 3]);
+        for bytes in [&vvc, &psd] {
+            assert_eq!(Natural::of(bytes), Some(Natural::Pixels(640, 480)));
+            assert!(decoded(bytes, 0).is_err());
+            assert_eq!(info_size(bytes), None);
+        }
+        let error = decoded(&vvc, 0).err().unwrap();
+        assert!(error.contains("HEIF Image Extensions"), "{error}");
+        assert!(!error.contains("not supported"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_heif_codec_is_named() {
+        let heic = Heif::of(&heif(b"heic", b"hvc1", (4, 2))).unwrap();
+        let avif = Heif::of(&heif(b"avif", b"av01", (4, 2))).unwrap();
+        assert_eq!((heic, avif), (Heif::Heic, Heif::Avif));
+        // No extension for the container, or none for the pixels.
+        for code in [0x8898_2f50_u32, 0x8898_2f8b, 0xc00d_5212] {
+            let error = Error::from_hresult(HRESULT(code as i32));
+            assert!(heic.missing(&error).unwrap().contains("HEVC"), "{code:x}");
+            assert!(avif.missing(&error).unwrap().contains("AV1"), "{code:x}");
+        }
+        // A damaged file: MF_E_INVALID_FILE_FORMAT.
+        let damaged = Error::from_hresult(HRESULT(0xc00d_36be_u32 as i32));
+        assert_eq!(heic.missing(&damaged), None);
+        // A PNG and a movie are neither.
+        assert_eq!(Heif::of(&icon_png(4)), None);
+        assert_eq!(Heif::of(b"\0\0\0\x10ftypisom\0\0\0\0"), None);
+    }
+
+    #[test]
+    fn exif_orientation_transform_and_axis_mapping() {
+        assert_eq!(exif_transform(0), None);
+        assert_eq!(exif_transform(1), None);
+        assert_eq!(exif_transform(2), Some(WICBitmapTransformFlipHorizontal));
+        assert_eq!(exif_transform(3), Some(WICBitmapTransformRotate180));
+        assert_eq!(exif_transform(4), Some(WICBitmapTransformFlipVertical));
+        assert_eq!(
+            exif_transform(5),
+            Some(WICBitmapTransformOptions(
+                WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0
+            ))
+        );
+        assert_eq!(exif_transform(6), Some(WICBitmapTransformRotate90));
+        assert_eq!(
+            exif_transform(7),
+            Some(WICBitmapTransformOptions(
+                WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0
+            ))
+        );
+        assert_eq!(exif_transform(8), Some(WICBitmapTransformRotate270));
+        assert_eq!(exif_transform(9), None);
+
+        for o in 0..=9 {
+            assert_eq!(exif_swaps_axes(o), (5..=8).contains(&o));
+        }
+    }
+
+    /// Encodes 24bpp BGR pixels as a JPEG via WIC and inserts a standard EXIF
+    /// APP1 Orientation tag (`orientation`, in little- or big-endian TIFF).
+    fn encode_jpeg_with_exif(
+        width: u32,
+        height: u32,
+        bgr: &[u8],
+        orientation: u16,
+        big_endian: bool,
+    ) -> Vec<u8> {
+        use windows::Win32::{
+            Graphics::Imaging::{
+                GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, WICBitmapEncoderNoCache,
+            },
+            System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET, StructuredStorage::IPropertyBag2},
+            UI::Shell::SHCreateMemStream,
+        };
+
+        let jpeg = WIC.with(|wic| {
+            let wic = wic.as_ref().expect("WIC factory");
+            // SAFETY: COM calls on live WIC objects; `bgr` holds `height`
+            // rows of `width * 3` bytes.
+            unsafe {
+                let stream = SHCreateMemStream(None).expect("mem stream");
+                let encoder = wic
+                    .CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())
+                    .expect("JPEG encoder");
+                encoder
+                    .Initialize(&stream, WICBitmapEncoderNoCache)
+                    .expect("encoder init");
+                let mut frame = None;
+                encoder
+                    .CreateNewFrame(&mut frame, std::ptr::null_mut())
+                    .expect("new frame");
+                let frame = frame.expect("frame");
+                frame
+                    .Initialize(None::<&IPropertyBag2>)
+                    .expect("frame init");
+                frame.SetSize(width, height).expect("frame size");
+                let mut fmt = GUID_WICPixelFormat24bppBGR;
+                frame.SetPixelFormat(&mut fmt).expect("pixel format");
+                assert_eq!(fmt, GUID_WICPixelFormat24bppBGR);
+                frame
+                    .WritePixels(height, width * 3, bgr)
+                    .expect("write pixels");
+                frame.Commit().expect("frame commit");
+                encoder.Commit().expect("encoder commit");
+                let mut size = 0u64;
+                stream
+                    .Seek(0, STREAM_SEEK_END, Some(&raw mut size))
+                    .expect("seek end");
+                stream.Seek(0, STREAM_SEEK_SET, None).expect("seek start");
+                let mut out = vec![0u8; size as usize];
+                let mut read = 0u32;
+                stream
+                    .Read(out.as_mut_ptr().cast(), size as u32, Some(&raw mut read))
+                    .ok()
+                    .expect("read stream");
+                out.truncate(read as usize);
+                out
+            }
+        });
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "valid JPEG SOI");
+
+        // Build a 36-byte APP1 EXIF segment (2-byte marker + 34-byte payload).
+        let mut app1 = Vec::with_capacity(36);
+        app1.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+        app1.extend_from_slice(b"Exif\0\0");
+        if big_endian {
+            app1.extend_from_slice(b"MM");
+            app1.extend_from_slice(&42u16.to_be_bytes());
+            app1.extend_from_slice(&8u32.to_be_bytes());
+            app1.extend_from_slice(&1u16.to_be_bytes());
+            app1.extend_from_slice(&0x0112u16.to_be_bytes());
+            app1.extend_from_slice(&3u16.to_be_bytes());
+            app1.extend_from_slice(&1u32.to_be_bytes());
+            app1.extend_from_slice(&orientation.to_be_bytes());
+            app1.extend_from_slice(&[0, 0]);
+            app1.extend_from_slice(&0u32.to_be_bytes());
+        } else {
+            app1.extend_from_slice(b"II");
+            app1.extend_from_slice(&42u16.to_le_bytes());
+            app1.extend_from_slice(&8u32.to_le_bytes());
+            app1.extend_from_slice(&1u16.to_le_bytes());
+            app1.extend_from_slice(&0x0112u16.to_le_bytes());
+            app1.extend_from_slice(&3u16.to_le_bytes());
+            app1.extend_from_slice(&1u32.to_le_bytes());
+            app1.extend_from_slice(&orientation.to_le_bytes());
+            app1.extend_from_slice(&[0, 0]);
+            app1.extend_from_slice(&0u32.to_le_bytes());
+        }
+        assert_eq!(app1.len(), 36);
+
+        // Insert right after JFIF APP0 when present, otherwise after SOI.
+        let insert_at = if jpeg.len() >= 6 && jpeg[2] == 0xFF && jpeg[3] == 0xE0 {
+            4 + u16::from_be_bytes([jpeg[4], jpeg[5]]) as usize
+        } else {
+            2
+        };
+        let mut out = Vec::with_capacity(jpeg.len() + app1.len());
+        out.extend_from_slice(&jpeg[..insert_at]);
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[insert_at..]);
+        out
+    }
+
+    /// Builds a 64x32 upright 4-quadrant test image stored in the raw pixel
+    /// layout of EXIF `orientation` (1..=8), encoded as JPEG with that tag.
+    ///
+    /// Upright visual quadrants (64 wide x 32 tall):
+    ///   TL = Red, TR = Green, BL = Blue, BR = Yellow.
+    fn oriented_quadrant_jpeg(orientation: u16, big_endian: bool) -> Vec<u8> {
+        const W: u32 = 64;
+        const H: u32 = 32;
+        let visual = |vx: u32, vy: u32| -> [u8; 3] {
+            // BGR order for 24bppBGR.
+            match (vx < W / 2, vy < H / 2) {
+                (true, true) => [0, 0, 255],     // TL: Red
+                (false, true) => [0, 255, 0],    // TR: Green
+                (true, false) => [255, 0, 0],    // BL: Blue
+                (false, false) => [0, 255, 255], // BR: Yellow
+            }
+        };
+        let (raw_w, raw_h) = if exif_swaps_axes(orientation) {
+            (H, W)
+        } else {
+            (W, H)
+        };
+        let mut bgr = Vec::with_capacity((raw_w * raw_h * 3) as usize);
+        for sy in 0..raw_h {
+            for sx in 0..raw_w {
+                let (vx, vy) = match orientation {
+                    1 => (sx, sy),
+                    2 => (W - 1 - sx, sy),
+                    3 => (W - 1 - sx, H - 1 - sy),
+                    4 => (sx, H - 1 - sy),
+                    5 => (sy, sx),
+                    6 => (W - 1 - sy, sx),
+                    7 => (W - 1 - sy, H - 1 - sx),
+                    8 => (sy, H - 1 - sx),
+                    _ => (sx, sy),
+                };
+                bgr.extend_from_slice(&visual(vx, vy));
+            }
+        }
+        encode_jpeg_with_exif(raw_w, raw_h, &bgr, orientation, big_endian)
+    }
+
+    fn assert_quadrants_upright(picture: &Picture, label: &str) {
+        let p = &picture.frame.pixels;
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * p.width + x) * 4) as usize;
+            p.data[i..i + 4].try_into().unwrap()
+        };
+        let near = |px: [u8; 4], expected: [u8; 4], corner: &str| {
+            for c in 0..4 {
+                assert!(
+                    px[c].abs_diff(expected[c]) <= 24,
+                    "{label} {corner}: got BGRA {px:?}, expected ~{expected:?}"
+                );
+            }
+        };
+        let (qx1, qx2) = (p.width / 4, p.width * 3 / 4);
+        let (qy1, qy2) = (p.height / 4, p.height * 3 / 4);
+        near(at(qx1, qy1), [0, 0, 255, 255], "TL(Red)");
+        near(at(qx2, qy1), [0, 255, 0, 255], "TR(Green)");
+        near(at(qx1, qy2), [255, 0, 0, 255], "BL(Blue)");
+        near(at(qx2, qy2), [0, 255, 255, 255], "BR(Yellow)");
+    }
+
+    #[test]
+    fn decode_wic_applies_exif_orientation_for_all_eight_values() {
+        for orientation in 1..=8u16 {
+            let jpeg = oriented_quadrant_jpeg(orientation, false);
+
+            // Header size probe matches oriented natural dimensions.
+            assert_eq!(
+                info_size(&jpeg),
+                Some(Natural::Pixels(64, 32)),
+                "info_size for orientation {orientation}"
+            );
+
+            // Full-resolution WIC decode.
+            let full = decode_wic(&jpeg, 0).expect("decode_wic full");
+            assert_eq!(
+                full.natural,
+                Natural::Pixels(64, 32),
+                "natural size for orientation {orientation}"
+            );
+            assert_eq!(
+                full.frame.size(),
+                (64, 32),
+                "decoded size for orientation {orientation}"
+            );
+            assert_quadrants_upright(&full, &format!("orientation {orientation} full"));
+
+            // Downscaled WIC decode (exercises Scaler -> FlipRotator).
+            let half = decode_wic(&jpeg, 32).expect("decode_wic half");
+            assert_eq!(
+                half.natural,
+                Natural::Pixels(64, 32),
+                "scaled natural size for orientation {orientation}"
+            );
+            assert_eq!(
+                half.frame.size(),
+                (32, 16),
+                "scaled decoded size for orientation {orientation}"
+            );
+            assert_quadrants_upright(&half, &format!("orientation {orientation} half"));
+        }
+
+        // Big-endian EXIF TIFF header ("MM") works identically.
+        let be_jpeg = oriented_quadrant_jpeg(6, true);
+        assert_eq!(info_size(&be_jpeg), Some(Natural::Pixels(64, 32)));
+        let be = decode_wic(&be_jpeg, 0).expect("decode_wic big-endian EXIF 6");
+        assert_eq!(be.natural, Natural::Pixels(64, 32));
+        assert_eq!(be.frame.size(), (64, 32));
+        assert_quadrants_upright(&be, "orientation 6 big-endian");
+
+        // Out-of-range orientation value falls back cleanly to identity.
+        let invalid = oriented_quadrant_jpeg(9, false);
+        assert_eq!(info_size(&invalid), Some(Natural::Pixels(64, 32)));
+        let decoded_invalid = decode_wic(&invalid, 0).expect("decode_wic out-of-range");
+        assert_eq!(decoded_invalid.natural, Natural::Pixels(64, 32));
+        assert_eq!(decoded_invalid.frame.size(), (64, 32));
+        assert_quadrants_upright(&decoded_invalid, "orientation 9 fallback");
+    }
+
+    #[test]
+    fn decode_wic_applies_exif_orientation_for_tiff() {
+        // Minimal Baseline uncompressed 2x4 RGB little-endian TIFF with
+        // Orientation = 6 (90° CW -> visual 4x2: top [R, R, G, G], bottom [B, B, Y, Y]).
+        let mut tiff = Vec::with_capacity(164);
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        let entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&ty.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        tiff.extend_from_slice(&10u16.to_le_bytes());
+        entry(&mut tiff, 256, 4, 1, 2); // ImageWidth = 2
+        entry(&mut tiff, 257, 4, 1, 4); // ImageLength = 4
+        entry(&mut tiff, 258, 3, 3, 134); // BitsPerSample -> [8, 8, 8] at offset 134
+        entry(&mut tiff, 259, 3, 1, 1); // Compression = uncompressed
+        entry(&mut tiff, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+        entry(&mut tiff, 273, 4, 1, 140); // StripOffsets = 140
+        entry(&mut tiff, 274, 3, 1, 6); // Orientation = 6 (Rotate 90 CW)
+        entry(&mut tiff, 277, 3, 1, 3); // SamplesPerPixel = 3
+        entry(&mut tiff, 278, 4, 1, 4); // RowsPerStrip = 4
+        entry(&mut tiff, 279, 4, 1, 24); // StripByteCounts = 2 * 4 * 3
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // Next IFD = 0
+        assert_eq!(tiff.len(), 134);
+        for bps in [8u16, 8, 8] {
+            tiff.extend_from_slice(&bps.to_le_bytes());
+        }
+        assert_eq!(tiff.len(), 140);
+        // Stored 2x4 RGB pixels:
+        // row 0: [G, Y], row 1: [G, Y], row 2: [R, B], row 3: [R, B]
+        let (r, g, b, y) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]);
+        for px in [g, y, g, y, r, b, r, b] {
+            tiff.extend_from_slice(&px);
+        }
+        assert_eq!(tiff.len(), 164);
+
+        assert_eq!(info_size(&tiff), Some(Natural::Pixels(4, 2)));
+        let pic = decode_wic(&tiff, 0).expect("decode_wic TIFF orientation 6");
+        assert_eq!(pic.natural, Natural::Pixels(4, 2));
+        assert_eq!(pic.frame.size(), (4, 2));
+        let p = &pic.frame.pixels;
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * p.width + x) * 4) as usize;
+            p.data[i..i + 4].try_into().unwrap()
+        };
+        // Exact lossless BGRA pixels after 90° CW rotation.
+        assert_eq!(at(0, 0), [0, 0, 255, 255]); // TL: Red
+        assert_eq!(at(3, 0), [0, 255, 0, 255]); // TR: Green
+        assert_eq!(at(0, 1), [255, 0, 0, 255]); // BL: Blue
+        assert_eq!(at(3, 1), [0, 255, 255, 255]); // BR: Yellow
+    }
+
+    /// Reads the native WIC pixel format GUID reported by frame 0 of `bytes`.
+    fn wic_frame_pixel_format(bytes: &[u8]) -> GUID {
+        WIC.with(|wic| {
+            let wic = wic.as_ref().expect("WIC factory");
+            // SAFETY: COM calls on live WIC objects of this thread; `bytes`
+            // outlive the stream, decoder and frame.
+            unsafe {
+                let stream = wic.CreateStream().expect("WIC stream");
+                stream.InitializeFromMemory(bytes).expect("stream init");
+                let decoder = wic
+                    .CreateDecoderFromStream(
+                        &stream,
+                        std::ptr::null(),
+                        WICDecodeMetadataCacheOnDemand,
+                    )
+                    .expect("WIC decoder");
+                let frame = decoder.GetFrame(0).expect("WIC frame 0");
+                frame.GetPixelFormat().expect("frame pixel format")
+            }
+        })
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// Inserts a PNG `tRNS` transparency chunk for a truecolor RGB PNG before
+    /// the first `IDAT` chunk.
+    fn insert_rgb_trns_chunk(png: &[u8], rgb: [u16; 3]) -> Vec<u8> {
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "valid PNG signature");
+        assert_eq!(png[25], 2, "expected truecolor RGB PNG");
+        assert_eq!(png_crc32(b"IEND"), 0xAE42_6082);
+        let mut pos = 8usize;
+        while pos + 12 <= png.len() {
+            let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+            let chunk_type = &png[pos + 4..pos + 8];
+            if chunk_type == b"IDAT" {
+                break;
+            }
+            pos += 12 + len;
+        }
+        assert!(pos + 8 <= png.len() && &png[pos + 4..pos + 8] == b"IDAT");
+
+        let mut body = Vec::with_capacity(10);
+        body.extend_from_slice(b"tRNS");
+        for sample in rgb {
+            body.extend_from_slice(&sample.to_be_bytes());
+        }
+        let crc = png_crc32(&body);
+
+        let mut out = Vec::with_capacity(png.len() + 18);
+        out.extend_from_slice(&png[..pos]);
+        out.extend_from_slice(&6u32.to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&png[pos..]);
+        out
+    }
+
+    #[test]
+    fn is_opaque_wic_format_classifies_opaque_alpha_and_indexed_formats() {
+        use windows::Win32::Graphics::Imaging::{
+            GUID_WICPixelFormat8bppIndexed, GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppRGBA, GUID_WICPixelFormat64bppRGBA,
+        };
+
+        for opaque in [
+            GUID_WICPixelFormat24bppBGR,
+            GUID_WICPixelFormat24bppRGB,
+            GUID_WICPixelFormat32bppBGR,
+            GUID_WICPixelFormat32bppRGB,
+            GUID_WICPixelFormat8bppGray,
+        ] {
+            assert!(is_opaque_wic_format(&opaque), "expected opaque: {opaque:?}");
+        }
+        for non_opaque in [
+            GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppRGBA,
+            GUID_WICPixelFormat32bppPBGRA,
+            GUID_WICPixelFormat64bppRGBA,
+            GUID_WICPixelFormat8bppIndexed,
+            GUID::default(),
+        ] {
+            assert!(
+                !is_opaque_wic_format(&non_opaque),
+                "expected non-opaque: {non_opaque:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_wic_downscales_opaque_jpeg_and_exif_rotated_jpeg() {
+        const W: u32 = 256;
+        const H: u32 = 128;
+        let visual = |vx: u32, vy: u32| -> [u8; 3] {
+            // BGR order for 24bppBGR.
+            match (vx < W / 2, vy < H / 2) {
+                (true, true) => [0, 0, 255],     // TL: Red
+                (false, true) => [0, 255, 0],    // TR: Green
+                (true, false) => [255, 0, 0],    // BL: Blue
+                (false, false) => [0, 255, 255], // BR: Yellow
+            }
+        };
+
+        // Upright 256x128 JPEG downscaled 4x to 64x32.
+        let mut upright_bgr = Vec::with_capacity((W * H * 3) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                upright_bgr.extend_from_slice(&visual(x, y));
+            }
+        }
+        let upright_jpeg = encode_jpeg_with_exif(W, H, &upright_bgr, 1, false);
+        let fmt = wic_frame_pixel_format(&upright_jpeg);
+        assert_eq!(fmt, GUID_WICPixelFormat24bppBGR);
+        assert!(is_opaque_wic_format(&fmt));
+
+        let upright = decode_wic(&upright_jpeg, 64).expect("downscale opaque JPEG");
+        assert_eq!(upright.natural, Natural::Pixels(W, H));
+        assert_eq!(upright.frame.size(), (64, 32));
+        assert_quadrants_upright(&upright, "opaque JPEG 256x128 -> 64x32");
+        assert!(
+            upright
+                .frame
+                .pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255),
+            "downscaled opaque JPEG must remain fully opaque"
+        );
+
+        // EXIF orientation 6 (90° CW, swaps axes): stored as 128x256 raw,
+        // downscaled to 32x64 raw before rotation to 64x32 upright.
+        let mut rot6_bgr = Vec::with_capacity((W * H * 3) as usize);
+        for sy in 0..W {
+            for sx in 0..H {
+                rot6_bgr.extend_from_slice(&visual(W - 1 - sy, sx));
+            }
+        }
+        let rot6_jpeg = encode_jpeg_with_exif(H, W, &rot6_bgr, 6, false);
+        assert_eq!(
+            wic_frame_pixel_format(&rot6_jpeg),
+            GUID_WICPixelFormat24bppBGR
+        );
+
+        let rot6 = decode_wic(&rot6_jpeg, 64).expect("downscale EXIF 6 JPEG");
+        assert_eq!(rot6.natural, Natural::Pixels(W, H));
+        assert_eq!(rot6.frame.size(), (64, 32));
+        assert_quadrants_upright(&rot6, "opaque JPEG EXIF 6 256x128 -> 64x32");
+        assert!(
+            rot6.frame
+                .pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255),
+            "downscaled EXIF 6 JPEG must remain fully opaque"
+        );
+    }
+
+    #[test]
+    fn decode_wic_downscales_opaque_grayscale_image() {
+        let gray =
+            image::GrayImage::from_fn(64, 32, |x, _| image::Luma([if x < 32 { 60 } else { 200 }]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        gray.write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode 8bppGray PNG");
+        let png = png.into_inner();
+
+        let fmt = wic_frame_pixel_format(&png);
+        assert_eq!(fmt, GUID_WICPixelFormat8bppGray);
+        assert!(is_opaque_wic_format(&fmt));
+
+        let pic = decode_wic(&png, 32).expect("downscale 8bppGray PNG");
+        assert_eq!(pic.natural, Natural::Pixels(64, 32));
+        assert_eq!(pic.frame.size(), (32, 16));
+        let p = &pic.frame.pixels;
+        assert!(
+            p.data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255),
+            "8bppGray decode must produce opaque gray BGRA pixels"
+        );
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * p.width + x) * 4) as usize;
+            p.data[i..i + 4].try_into().unwrap()
+        };
+        assert_eq!(at(4, 8), [60, 60, 60, 255]);
+        assert_eq!(at(27, 8), [200, 200, 200, 255]);
+    }
+
+    #[test]
+    fn decode_wic_preserves_premultiplied_edges_for_rgba_and_trns_png() {
+        let assert_no_dark_fringe = |pic: &Picture, label: &str| {
+            assert_eq!(pic.natural, Natural::Pixels(64, 16), "{label}: natural");
+            assert_eq!(pic.frame.size(), (32, 8), "{label}: scaled size");
+            let p = &pic.frame.pixels;
+            let at = |x: u32, y: u32| -> [u8; 4] {
+                let i = ((y * p.width + x) * 4) as usize;
+                p.data[i..i + 4].try_into().unwrap()
+            };
+            assert_eq!(at(2, 4), [255, 255, 255, 255], "{label}: opaque white");
+            assert_eq!(at(28, 4), [0, 0, 0, 0], "{label}: transparent black");
+
+            let mut semi_transparent = 0usize;
+            for &px in p.data.as_chunks::<4>().0 {
+                let [b, g, r, a] = px;
+                assert!(
+                    b <= a && g <= a && r <= a,
+                    "{label}: invalid premultiplied BGRA {px:?}"
+                );
+                if a > 0 && a < 255 {
+                    semi_transparent += 1;
+                    assert!(
+                        b.abs_diff(a) <= 1 && g.abs_diff(a) <= 1 && r.abs_diff(a) <= 1,
+                        "{label}: transparent edge darkened in {px:?}"
+                    );
+                }
+            }
+            assert!(
+                semi_transparent > 0,
+                "{label}: expected semi-transparent pixels along boundary"
+            );
+        };
+
+        // Standard 32bpp RGBA PNG: white on x < 31, transparent black on x >= 31.
+        // Downscaling 64x16 -> 32x8 places destination column 15 across source
+        // columns 30 (opaque white) and 31 (transparent black).
+        let rgba = image::RgbaImage::from_fn(64, 16, |x, _| {
+            if x < 31 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut rgba_png = std::io::Cursor::new(Vec::new());
+        rgba.write_to(&mut rgba_png, image::ImageFormat::Png)
+            .expect("encode RGBA PNG");
+        let rgba_png = rgba_png.into_inner();
+        assert!(!is_opaque_wic_format(&wic_frame_pixel_format(&rgba_png)));
+        let rgba_pic = decode_wic(&rgba_png, 32).expect("downscale RGBA PNG");
+        assert_no_dark_fringe(&rgba_pic, "RGBA PNG");
+
+        // Truecolor RGB PNG with a `tRNS` transparency chunk marking black
+        // (0, 0, 0) as transparent. WIC exposes this frame as non-opaque so
+        // scaling stays on the premultiplied path.
+        let rgb = image::RgbImage::from_fn(64, 16, |x, _| {
+            if x < 31 {
+                image::Rgb([255, 255, 255])
+            } else {
+                image::Rgb([0, 0, 0])
+            }
+        });
+        let mut rgb_png = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut rgb_png, image::ImageFormat::Png)
+            .expect("encode RGB PNG");
+        let rgb_png = rgb_png.into_inner();
+        assert!(
+            is_opaque_wic_format(&wic_frame_pixel_format(&rgb_png)),
+            "plain RGB PNG without tRNS should decode as opaque"
+        );
+        let trns_png = insert_rgb_trns_chunk(&rgb_png, [0, 0, 0]);
+        assert!(
+            !is_opaque_wic_format(&wic_frame_pixel_format(&trns_png)),
+            "RGB PNG with tRNS chunk must not be treated as opaque"
+        );
+        let trns_pic = decode_wic(&trns_png, 32).expect("downscale RGB+tRNS PNG");
+        assert_no_dark_fringe(&trns_pic, "RGB+tRNS PNG");
     }
 
     #[cfg(feature = "svg")]
@@ -2893,5 +4585,756 @@ mod tests {
         })
         .join()
         .expect("isolated image trim thread panicked");
+    }
+
+    #[test]
+    fn snapped_1to1_origin_snaps_native_bitmaps_under_translation() {
+        for (scale, fw, fh) in [
+            (1.0_f32, 20.0_f32, 20.0_f32),
+            (1.25, 16.0, 16.0),
+            (1.5, 16.0, 12.0),
+        ] {
+            let bitmap = ((fw * scale).round(), (fh * scale).round());
+            let t = Matrix3x2::translation(7.0, 9.0);
+            let (sx, sy) = snapped_1to1_origin(t, (0.0, 0.0, fw, fh), bitmap, scale)
+                .expect("a native-size bitmap snaps");
+            let px = (sx + 7.0) * scale;
+            let py = (sy + 9.0) * scale;
+            assert!(
+                (px - px.round()).abs() < 1e-3,
+                "left edge lands on a whole device pixel at scale {scale}: {px}"
+            );
+            assert!(
+                (py - py.round()).abs() < 1e-3,
+                "top edge lands on a whole device pixel at scale {scale}: {py}"
+            );
+            assert!((bitmap.0 - fw * scale).abs() < 0.01);
+            assert!((bitmap.1 - fh * scale).abs() < 0.01);
+        }
+        let t = Matrix3x2::translation(7.0, 9.0);
+        // A bitmap that is not the destination's device pixels keeps the
+        // existing interpolation: a 1× bitmap stretched on a 1.5× display, and
+        // one a pixel short in one direction.
+        assert!(snapped_1to1_origin(t, (0.0, 0.0, 16.0, 16.0), (16.0, 16.0), 1.5).is_none());
+        assert!(snapped_1to1_origin(t, (0.0, 0.0, 16.0, 16.0), (24.0, 23.0), 1.5).is_none());
+        // Scaled or rotated views stay on the existing path.
+        let bitmap = (20.0, 20.0);
+        let scaled = Matrix3x2 {
+            M11: 0.5,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 0.5,
+            M31: 0.0,
+            M32: 0.0,
+        };
+        assert!(snapped_1to1_origin(scaled, (0.0, 0.0, 20.0, 20.0), bitmap, 1.0).is_none());
+        let rotated = Matrix3x2 {
+            M11: 1.0,
+            M12: 0.1,
+            M21: -0.1,
+            M22: 1.0,
+            M31: 0.0,
+            M32: 0.0,
+        };
+        assert!(snapped_1to1_origin(rotated, (0.0, 0.0, 20.0, 20.0), bitmap, 1.0).is_none());
+    }
+
+    fn pump_ui_messages() {
+        let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        // SAFETY: dispatching messages posted to the calling test thread's queue.
+        unsafe {
+            while windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                &mut msg,
+                None,
+                0,
+                0,
+                windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+            )
+            .as_bool()
+            {
+                let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+                windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    fn wait_for_image_size(view: &NshView, expected: (u32, u32)) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if view
+                .state()
+                .image
+                .as_ref()
+                .and_then(|i| i.image.as_ref())
+                .is_some_and(|p| p.frame.size() == expected)
+            {
+                return;
+            }
+            pump_ui_messages();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let actual = view
+            .state()
+            .image
+            .as_ref()
+            .and_then(|i| i.image.as_ref())
+            .map(|p| p.frame.size());
+        panic!("timed out waiting for SVG pixel size {expected:?}, got {actual:?}");
+    }
+
+    #[test]
+    fn svg_image_re_rasterizes_on_dpi_scale_up_and_down() {
+        use nsh_core::{Bounds, MountItem, ViewKind, geometry::point};
+
+        std::thread::spawn(|| {
+            let surface = Surface::new(Default::default());
+            surface.resized((800, 600), 1.0);
+            {
+                let mut m = surface.mounter.borrow_mut();
+                m.apply(
+                    &surface,
+                    &MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::Image,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Insert {
+                        parent: nsh_core::ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Frame {
+                        id: 2,
+                        frame: Bounds::new(
+                            point(Points(12.0), Points(10.0)),
+                            size(Points(16.0), Points(16.0)),
+                        ),
+                    },
+                );
+            }
+            let view = surface.view(2).unwrap();
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="#000"/></svg>"##;
+            let source = ImageSource {
+                uri: "data:image/svg+xml;nsh-key=dpi-rescale-test-svg".into(),
+                data: Some(ImageData::new(svg.to_vec())),
+                ..Default::default()
+            };
+            set(&surface, &view, Some(&source), ResizeMode::Contain, &Default::default());
+            wait_for_image_size(&view, (16, 16));
+
+            // Scale up 100% -> 150% -> 200% with identical 16x16 pt layout frame.
+            surface.resized((1200, 900), 1.5);
+            wait_for_image_size(&view, (24, 24));
+
+            surface.resized((1600, 1200), 2.0);
+            wait_for_image_size(&view, (32, 32));
+
+            // Scale down 200% -> 125% -> 100% must re-rasterize 1:1 instead of
+            // keeping the 32x32 bitmap for bilinear downsampling.
+            surface.resized((1000, 750), 1.25);
+            wait_for_image_size(&view, (20, 20));
+
+            surface.resized((800, 600), 1.0);
+            wait_for_image_size(&view, (16, 16));
+
+            // Rapid consecutive DPI jumps must drop obsolete in-flight reloads
+            // and converge to the final display scale.
+            surface.resized((1000, 750), 1.25);
+            surface.resized((1200, 900), 1.5);
+            surface.resized((1600, 1200), 2.0);
+            wait_for_image_size(&view, (32, 32));
+        })
+        .join()
+        .expect("svg dpi rescale thread panicked");
+    }
+
+    #[test]
+    fn svg_image_uses_owning_app_window_scale() {
+        use nsh_core::{Bounds, MountItem, ViewKind, geometry::point};
+
+        std::thread::spawn(|| {
+            let app = crate::app::AppView::new(None, Default::default()).unwrap();
+            let surface = app.surface();
+            surface.resized((800, 600), 1.0);
+            let _hwnd = crate::app_window::tests::open_test_window(surface, 7, None);
+            crate::app_window::tests::set_test_scale(surface, 7, 2.0);
+            let win_root = surface.view(7).unwrap();
+
+            {
+                let mut m = surface.mounter.borrow_mut();
+                m.apply(
+                    surface,
+                    &MountItem::Create {
+                        id: 8,
+                        kind: ViewKind::Image,
+                    },
+                );
+                m.apply(
+                    surface,
+                    &MountItem::Frame {
+                        id: 8,
+                        frame: Bounds::new(
+                            point(Points(0.0), Points(0.0)),
+                            size(Points(16.0), Points(16.0)),
+                        ),
+                    },
+                );
+            }
+            let view = surface.view(8).unwrap();
+            view.insert_before(&win_root, None);
+
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#000"/></svg>"##;
+            let source = ImageSource {
+                uri: "data:image/svg+xml;nsh-key=app-window-scale-svg".into(),
+                data: Some(ImageData::new(svg.to_vec())),
+                ..Default::default()
+            };
+            set(surface, &view, Some(&source), ResizeMode::Contain, &Default::default());
+            wait_for_image_size(&view, (32, 32));
+
+            // Window scale changes on that AppWindow subtree directly.
+            crate::app_window::tests::set_test_scale(surface, 7, 1.5);
+            surface.scale_changed_in(&win_root, 1.5);
+            wait_for_image_size(&view, (24, 24));
+
+            crate::app_window::close_all(surface);
+        })
+        .join()
+        .expect("app window svg scale thread panicked");
+    }
+
+    #[test]
+    fn loading_lists_only_visible_pending_images() {
+        use nsh_core::ViewKind;
+
+        let root = NshView::new(0, ViewKind::View);
+        let visible = NshView::new(2, ViewKind::Image);
+        let hidden = NshView::new(3, ViewKind::Image);
+        let concealed_box = NshView::new(4, ViewKind::View);
+        let concealed = NshView::new(5, ViewKind::Image);
+        let settled = NshView::new(6, ViewKind::Image);
+
+        visible.insert_before(&root, None);
+        hidden.insert_before(&root, None);
+        concealed_box.insert_before(&root, None);
+        concealed.insert_before(&concealed_box, None);
+        settled.insert_before(&root, None);
+
+        for (view, uri) in [
+            (&visible, "asset:/visible.png"),
+            (&hidden, "asset:/hidden.png"),
+            (&concealed, "asset:/concealed.png"),
+            (&settled, "asset:/settled.png"),
+        ] {
+            create(view);
+            let mut s = view.state_mut();
+            let image = s.image.as_mut().unwrap();
+            image.source = Some(ImageSource {
+                uri: uri.into(),
+                ..Default::default()
+            });
+        }
+        visible.state_mut().image.as_mut().unwrap().deferred = true;
+        hidden.state_mut().style.hidden = true;
+        hidden.state_mut().image.as_mut().unwrap().deferred = true;
+        concealed_box.state_mut().concealed = true;
+        concealed.state_mut().image.as_mut().unwrap().fade = Some(Fade {
+            start: None,
+            duration: 0.2,
+        });
+
+        assert_eq!(loading(&root), vec!["asset:/visible.png".to_owned()]);
+
+        {
+            let mut s = visible.state_mut();
+            let image = s.image.as_mut().unwrap();
+            image.deferred = false;
+            image.fade = Some(Fade {
+                start: None,
+                duration: 0.2,
+            });
+        }
+        assert_eq!(loading(&root), vec!["asset:/visible.png".to_owned()]);
+
+        visible.state_mut().image.as_mut().unwrap().fade = None;
+        assert!(loading(&root).is_empty());
+    }
+
+    #[test]
+    fn overwritten_local_png_gif_and_scaled_image_swap_without_flash() {
+        use std::{io::Write, time::UNIX_EPOCH};
+
+        use nsh_core::{Bounds, MountItem, ViewKind, geometry::point};
+
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(name: &str) -> Self {
+                let dir = std::env::temp_dir()
+                    .join(format!("nsh-win-image-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn write_at(path: &std::path::Path, bytes: &[u8], modified: std::time::SystemTime) {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+            file.write_all(bytes).unwrap();
+            file.flush().unwrap();
+            file.set_modified(modified).unwrap();
+        }
+
+        fn two_frame_gif(first: [u8; 4], second: [u8; 4]) -> Vec<u8> {
+            use image::{Delay, Frame, RgbaImage, codecs::gif::GifEncoder};
+            let mut out = Vec::new();
+            let mut encoder = GifEncoder::new(&mut out);
+            let delay = Delay::from_numer_denom_ms(100, 1);
+            let f1 =
+                Frame::from_parts(RgbaImage::from_pixel(2, 2, image::Rgba(first)), 0, 0, delay);
+            let f2 = Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba(second)),
+                0,
+                0,
+                delay,
+            );
+            encoder.encode_frames([f1, f2]).unwrap();
+            drop(encoder);
+            out
+        }
+
+        fn first_pixel(view: &NshView) -> [u8; 4] {
+            let s = view.state();
+            let pic = s.image.as_ref().unwrap().image.as_ref().unwrap();
+            let (w, h) = pic.frame.size();
+            let idx = ((h / 2) * w + (w / 2)) as usize * 4;
+            pic.frame.data()[idx..idx + 4].try_into().unwrap()
+        }
+
+        fn wait_until(mut predicate: impl FnMut() -> bool, what: &str) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !predicate() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                pump_ui_messages();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let handle = std::thread::spawn(|| {
+            let dir = TempDir::new("overwrite-swap");
+            let t1 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let t2 = t1 + Duration::from_secs(2);
+            let options = ImageOptions {
+                fade_ms: Some(250.0),
+                ..Default::default()
+            };
+            let surface = Surface::new(Default::default());
+            surface.resized((800, 600), 1.0);
+            let make_image = |id: nsh_core::NodeId| {
+                let mut m = surface.mounter.borrow_mut();
+                m.apply(
+                    &surface,
+                    &MountItem::Create {
+                        id,
+                        kind: ViewKind::Image,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Insert {
+                        parent: nsh_core::ROOT_ID,
+                        child: id,
+                        before: None,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Frame {
+                        id,
+                        frame: Bounds::new(
+                            point(Points(0.0), Points(0.0)),
+                            size(Points(16.0), Points(16.0)),
+                        ),
+                    },
+                );
+                drop(m);
+                surface.view(id).unwrap()
+            };
+
+            // 1. Overwritten local PNG: remounting hits cache synchronously
+            //    with no fade and swaps to the new pixels once stat completes.
+            let png_path = dir.0.join("swatch.png");
+            write_at(
+                &png_path,
+                &nsh_core::image::rgba_png(4, 4, &[255, 0, 0, 255].repeat(16)),
+                t1,
+            );
+            let png_src = ImageSource {
+                uri: png_path.to_string_lossy().into_owned().into(),
+                ..Default::default()
+            };
+            let png_v1 = make_image(2);
+            set(
+                &surface,
+                &png_v1,
+                Some(&png_src),
+                ResizeMode::Contain,
+                &options,
+            );
+            wait_until(
+                || png_v1.state().image.as_ref().unwrap().image.is_some(),
+                "initial png",
+            );
+            assert_eq!(first_pixel(&png_v1), [0, 0, 255, 255]);
+
+            write_at(
+                &png_path,
+                &nsh_core::image::rgba_png(4, 4, &[0, 0, 255, 255].repeat(16)),
+                t2,
+            );
+            let png_v2 = make_image(3);
+            set(
+                &surface,
+                &png_v2,
+                Some(&png_src),
+                ResizeMode::Contain,
+                &options,
+            );
+            {
+                let s = png_v2.state();
+                let img = s.image.as_ref().unwrap();
+                assert!(
+                    img.image.is_some(),
+                    "remount must show cached PNG immediately"
+                );
+                assert!(
+                    img.fade.is_none(),
+                    "cached hit must not replay fadeDuration"
+                );
+                assert!(
+                    img.refresh.is_some(),
+                    "remount must revalidate overwritten PNG"
+                );
+            }
+            assert_eq!(first_pixel(&png_v2), [0, 0, 255, 255]);
+            wait_until(
+                || first_pixel(&png_v2) == [255, 0, 0, 255],
+                "revalidated png pixels",
+            );
+            assert!(png_v2.state().image.as_ref().unwrap().fade.is_none());
+            assert!(png_v2.state().image.as_ref().unwrap().refresh.is_none());
+
+            // 2. Overwritten animated GIF: swaps in the replacement animation
+            //    and restarts playback cleanly without flashing.
+            let gif_path = dir.0.join("anim.gif");
+            write_at(
+                &gif_path,
+                &two_frame_gif([255, 0, 0, 255], [0, 255, 0, 255]),
+                t1,
+            );
+            let gif_src = ImageSource {
+                uri: gif_path.to_string_lossy().into_owned().into(),
+                ..Default::default()
+            };
+            let gif_v1 = make_image(4);
+            set(
+                &surface,
+                &gif_v1,
+                Some(&gif_src),
+                ResizeMode::Contain,
+                &options,
+            );
+            wait_until(
+                || gif_v1.state().image.as_ref().unwrap().image.is_some(),
+                "initial gif",
+            );
+            assert!(gif_v1.state().image.as_ref().unwrap().playback.is_some());
+            assert_eq!(first_pixel(&gif_v1), [0, 0, 255, 255]);
+
+            write_at(
+                &gif_path,
+                &two_frame_gif([0, 0, 255, 255], [255, 255, 0, 255]),
+                t2,
+            );
+            let gif_v2 = make_image(5);
+            set(
+                &surface,
+                &gif_v2,
+                Some(&gif_src),
+                ResizeMode::Contain,
+                &options,
+            );
+            assert!(gif_v2.state().image.as_ref().unwrap().image.is_some());
+            assert!(gif_v2.state().image.as_ref().unwrap().fade.is_none());
+            wait_until(
+                || first_pixel(&gif_v2) == [255, 0, 0, 255],
+                "revalidated gif pixels",
+            );
+            assert!(gif_v2.state().image.as_ref().unwrap().playback.is_some());
+            assert!(gif_v2.state().image.as_ref().unwrap().fade.is_none());
+            assert!(gif_v2.state().image.as_ref().unwrap().refresh.is_none());
+
+            // 3. Cached local SVG overwritten before a DPI scale change:
+            //    `scale_changed_to` serves the cached 2x picture immediately
+            //    and swaps in the overwritten SVG via background refresh.
+            let svg_path = dir.0.join("badge.svg");
+            let svg_red = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>"##;
+            let svg_blue = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#0000ff"/></svg>"##;
+            write_at(&svg_path, svg_red, t1);
+            let svg_src = ImageSource {
+                uri: svg_path.to_string_lossy().into_owned().into(),
+                ..Default::default()
+            };
+            let svg_v = make_image(6);
+            set(
+                &surface,
+                &svg_v,
+                Some(&svg_src),
+                ResizeMode::Contain,
+                &options,
+            );
+            wait_until(
+                || svg_v.state().image.as_ref().unwrap().image.is_some(),
+                "initial svg 1x",
+            );
+            assert_eq!(first_pixel(&svg_v), [0, 0, 255, 255]);
+
+            let ctx = context(&surface, &svg_src.uri);
+            let req_2x = Request {
+                location: ctx.locate(&svg_src).unwrap(),
+                context: ctx,
+                declared: None,
+                want: want_at(2.0, size(Points(16.0), Points(16.0)), ResizeMode::Contain),
+                frames: Frames::All,
+                priority: Priority::Visible,
+                progress: None,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            images()
+                .load_keyed(
+                    req_2x,
+                    Box::new(move |r| {
+                        let _ = tx.send(r);
+                    }),
+                )
+                .detach();
+            let (_decoded_2x, key_2x, _lease_2x) =
+                rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(key_2x.longest, 32);
+
+            write_at(&svg_path, svg_blue, t2);
+            scale_changed_to(&surface, &svg_v, 2.0);
+            assert!(svg_v.state().image.as_ref().unwrap().refresh.is_some());
+            wait_until(
+                || first_pixel(&svg_v) == [255, 0, 0, 255],
+                "revalidated svg 2x pixels",
+            );
+            assert!(svg_v.state().image.as_ref().unwrap().refresh.is_none());
+        });
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn replaced_local_png_reports_new_dimensions_without_duplicate_same_size_loads() {
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        use nsh_core::{
+            EventMask, MountItem, ViewKind,
+            geometry::{Bounds, Points, point, size},
+        };
+
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(name: &str) -> Self {
+                static N: AtomicU64 = AtomicU64::new(0);
+                let dir = std::env::temp_dir().join(format!(
+                    "nsh-win-img-{name}-{}-{}",
+                    std::process::id(),
+                    N.fetch_add(1, Ordering::Relaxed)
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn write_at(path: &std::path::Path, bytes: &[u8], modified: SystemTime) {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(path).unwrap();
+            file.write_all(bytes).unwrap();
+            file.flush().unwrap();
+            file.set_modified(modified).unwrap();
+        }
+
+        fn center_pixel(view: &NshView) -> [u8; 4] {
+            let s = view.state();
+            let pic = s.image.as_ref().unwrap().image.as_ref().unwrap();
+            let (w, h) = pic.frame.size();
+            let idx = ((h / 2) * w + (w / 2)) as usize * 4;
+            pic.frame.data()[idx..idx + 4].try_into().unwrap()
+        }
+
+        fn wait_until(mut predicate: impl FnMut() -> bool, what: &str) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !predicate() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                pump_ui_messages();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn load_sizes(surface: &Surface, id: NodeId) -> Vec<(i32, i32)> {
+            surface
+                .take_events()
+                .into_iter()
+                .filter_map(|(node, kind, payload)| match (node == id, kind, payload) {
+                    (true, EventKind::Load, EventPayload::Image(s)) => {
+                        Some((s.width.0, s.height.0))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let handle = std::thread::spawn(|| {
+            let dir = TempDir::new("replaced-dims");
+            let t1 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let t2 = t1 + Duration::from_secs(86_400);
+            let t3 = t2 + Duration::from_secs(86_400);
+            let options = ImageOptions {
+                fade_ms: Some(250.0),
+                ..Default::default()
+            };
+            let surface = Surface::new(Default::default());
+            surface.record_events();
+            surface.resized((800, 600), 1.0);
+            let make_image = |id: NodeId| {
+                let mut mask = EventMask::default();
+                mask.set(EventKind::Load, true);
+                mask.set(EventKind::LoadEnd, true);
+                let mut m = surface.mounter.borrow_mut();
+                m.apply(
+                    &surface,
+                    &MountItem::Create {
+                        id,
+                        kind: ViewKind::Image,
+                    },
+                );
+                m.apply(&surface, &MountItem::Events { id, events: mask });
+                m.apply(
+                    &surface,
+                    &MountItem::Insert {
+                        parent: nsh_core::ROOT_ID,
+                        child: id,
+                        before: None,
+                    },
+                );
+                m.apply(
+                    &surface,
+                    &MountItem::Frame {
+                        id,
+                        frame: Bounds::new(
+                            point(Points(0.0), Points(0.0)),
+                            size(Points(64.0), Points(64.0)),
+                        ),
+                    },
+                );
+                drop(m);
+                surface.view(id).unwrap()
+            };
+
+            let png_path = dir.0.join("current.png");
+            write_at(
+                &png_path,
+                &nsh_core::image::rgba_png(32, 32, &[255, 0, 0, 255].repeat(32 * 32)),
+                t1,
+            );
+            let src = ImageSource {
+                uri: png_path.to_string_lossy().into_owned().into(),
+                ..Default::default()
+            };
+
+            // 1. Initial mount loads the 32x32 red PNG and reports 32x32.
+            let v1 = make_image(2);
+            set(&surface, &v1, Some(&src), ResizeMode::Contain, &options);
+            wait_until(
+                || v1.state().image.as_ref().unwrap().image.is_some(),
+                "initial 32x32 png",
+            );
+            assert_eq!(center_pixel(&v1), [0, 0, 255, 255]);
+            assert_eq!(load_sizes(&surface, 2), vec![(32, 32)]);
+
+            // 2. Replace with a 160x32 blue PNG and remount: hits the 32x32
+            //    cache synchronously without fading, then swaps to blue and
+            //    reports the new 160x32 dimensions on the same mount.
+            write_at(
+                &png_path,
+                &nsh_core::image::rgba_png(160, 32, &[0, 0, 255, 255].repeat(160 * 32)),
+                t2,
+            );
+            let v2 = make_image(3);
+            set(&surface, &v2, Some(&src), ResizeMode::Contain, &options);
+            {
+                let s = v2.state();
+                let img = s.image.as_ref().unwrap();
+                assert!(img.image.is_some(), "cached hit shows immediately");
+                assert!(img.fade.is_none(), "cached hit must not fade");
+                assert!(img.refresh.is_some(), "unbundled file must revalidate");
+            }
+            assert_eq!(load_sizes(&surface, 3), vec![(32, 32)]);
+            wait_until(
+                || center_pixel(&v2) == [255, 0, 0, 255],
+                "revalidated 160x32 blue png",
+            );
+            assert!(v2.state().image.as_ref().unwrap().fade.is_none());
+            assert!(v2.state().image.as_ref().unwrap().refresh.is_none());
+            assert_eq!(load_sizes(&surface, 3), vec![(160, 32)]);
+
+            // 3. Subsequent remount with unchanged file reports 160x32 once.
+            let v3 = make_image(4);
+            set(&surface, &v3, Some(&src), ResizeMode::Contain, &options);
+            assert!(v3.state().image.as_ref().unwrap().fade.is_none());
+            assert_eq!(load_sizes(&surface, 4), vec![(160, 32)]);
+            std::thread::sleep(Duration::from_millis(80));
+            pump_ui_messages();
+            assert!(load_sizes(&surface, 4).is_empty());
+
+            // 4. Same-dimension replacement (160x32 blue -> 160x32 green)
+            //    swaps pixels silently without emitting a duplicate onLoad.
+            write_at(
+                &png_path,
+                &nsh_core::image::rgba_png(160, 32, &[0, 255, 0, 255].repeat(160 * 32)),
+                t3,
+            );
+            let v4 = make_image(5);
+            set(&surface, &v4, Some(&src), ResizeMode::Contain, &options);
+            assert_eq!(load_sizes(&surface, 5), vec![(160, 32)]);
+            wait_until(
+                || center_pixel(&v4) == [0, 255, 0, 255],
+                "revalidated same-size green png",
+            );
+            assert!(v4.state().image.as_ref().unwrap().fade.is_none());
+            assert!(load_sizes(&surface, 5).is_empty());
+        });
+        handle.join().unwrap();
     }
 }
