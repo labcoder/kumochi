@@ -22,9 +22,9 @@ pub(super) fn end(linked: bool) -> Option<Box<dyn Cache>> {
 pub(super) fn link(
     device: &wgpu::Device,
     descriptor: &wgpu::RenderPipelineDescriptor<'_>,
-) -> Option<wgpu::RenderPipeline> {
+) -> Result<wgpu::RenderPipeline, wgpu::Error> {
     let Some(job) = exchange(None) else {
-        return Some(device.create_render_pipeline(descriptor));
+        return Ok(device.create_render_pipeline(descriptor));
     };
     drop(exchange(Some(job)));
     let attempt = || {
@@ -33,7 +33,10 @@ pub(super) fn link(
         let pipeline = device.create_render_pipeline(descriptor);
         let invalid = pollster::block_on(validation.pop());
         let failed = pollster::block_on(internal.pop());
-        (invalid.is_none() && failed.is_none()).then_some(pipeline)
+        match invalid.or(failed) {
+            Some(error) => Err(error),
+            None => Ok(pipeline),
+        }
     };
     link_cached(attempt, || {
         let raw = crate::shader_surfaces::raw_device(device)?;
@@ -42,16 +45,17 @@ pub(super) fn link(
     })
 }
 
-fn link_cached<T>(
-    mut attempt: impl FnMut() -> Option<T>,
+fn link_cached<T, E>(
+    mut attempt: impl FnMut() -> Result<T, E>,
     healthy: impl FnOnce() -> Option<()>,
-) -> Option<T> {
-    attempt().or_else(|| {
-        let mut job = exchange(None)?;
-        if !job.retry() {
-            return None;
+) -> Result<T, E> {
+    attempt().or_else(|error| {
+        let Some(mut job) = exchange(None) else {
+            return Err(error);
+        };
+        if !job.retry() || healthy().is_none() {
+            return Err(error);
         }
-        healthy()?;
         drop(exchange(Some(job)));
         attempt()
     })
@@ -70,10 +74,10 @@ pub fn link_for_test(
             let mut job = exchange(None).expect("active job");
             let linked = create(job.as_mut());
             drop(exchange(Some(job)));
-            linked.then_some(())
+            linked.then_some(()).ok_or(())
         },
         || healthy.then_some(()),
     );
     drop(exchange(None));
-    result.is_some()
+    result.is_ok()
 }

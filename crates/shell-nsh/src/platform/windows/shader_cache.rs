@@ -18,11 +18,25 @@ const LIMIT: usize = 256 * 1024;
 const FILE: &str = "fxc.bin";
 static PROFILE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static ADMISSION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl super::Windows {
+    pub(crate) fn shader_admission() -> Option<u64> {
+        ADMISSION.get()
+    }
+}
+
 pub(super) fn profile(generation: Option<u64>) {
     PROFILE.store(
         generation.map_or(0, |n| n.wrapping_add(1)),
         Ordering::Release,
     );
+    #[cfg(test)]
+    ADMISSION.set(generation);
 }
 
 fn compiler() -> Option<(usize, Key)> {
@@ -235,11 +249,12 @@ unsafe impl Cache for Job {
     }
 
     fn publish(self: Box<Self>) {
+        static SKIPPED: std::sync::Once = std::sync::Once::new();
         if self.hits < 2
             && self.generation != 0
             && write(&self.folder, self.generation, &PROFILE, &self.linked).is_none()
         {
-            tracing::debug!("shader cache write skipped");
+            SKIPPED.call_once(|| tracing::info!("shader cache write skipped"));
         }
     }
 }

@@ -1530,12 +1530,16 @@ On Windows the shell keeps the last successfully linked pair in `ShaderCache/fxc
 the local profile. It keys each stage by the assembled program, generated HLSL, entry, target,
 source name, flags, architecture, compiler image and format version, not by uniform values.
 The worker notifies the renderer before saving. It drops the bytes after the job. A changed
-input or a missing, damaged or oversized record means compiling again. If a hit fails to link
-on a healthy device, the worker retries once without saved bytes. Failure to save costs only
+input or a missing, damaged or oversized record means compiling again. During a cache job the
+worker treats internal pipeline errors as refusals too. If a hit fails to link on a healthy
+device, the worker retries once without saved bytes. Failure to save costs only
 the next compile. Delete everything and both uninstall choices remove the cache.
 
-To return to the registry version, first remove the NativeShell hook and the shell's registration.
-Keep cleanup for existing profiles. Remove the `wgpu-hal` patch from `Cargo.toml`, the directory,
+To return to the registry version, remove the NativeShell hook and re-record `patch.diff` for
+`nsh-engine` and `nsh-platform-windows`. Remove the shell's cache, registration and profile
+notifications, and its `sha2` and `kumochi-storage` dependencies, including test support. Keep
+cleanup for existing profiles. Remove the cache notes from `docs/user/privacy.md`, `store.md`
+and `shell-nsh.md`. Remove the `wgpu-hal` patch from `Cargo.toml`, the directory,
 its `.gitattributes` and `check-vendor` entries and its vendoring notice. Refresh `Cargo.lock`
 and `cargo xtask notices`. On a re-vendor, review the compiler arguments, bump the cache format
 if its assumptions change and recheck the first live frame against the uncached path.

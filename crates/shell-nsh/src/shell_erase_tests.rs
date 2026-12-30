@@ -1425,6 +1425,55 @@ fn refused(generation: u64) -> LinkEvent {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn shader_saves_stop_before_erase_is_sent_and_resume_on_failure_or_refusal() {
+    use crate::platform::Os;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    struct OnSend(AtomicBool);
+    impl Wake for OnSend {
+        fn wake(self: Arc<Self>) {
+            assert_eq!(
+                Os::shader_admission(),
+                None,
+                "the link already sees the erase"
+            );
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let (mut shell, heard) = placed_with_a_profile(Instant::now());
+    assert_eq!(Os::shader_admission(), Some(1));
+    sent(&heard);
+    let on_send = Arc::new(OnSend(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&on_send));
+    let mut next = std::pin::pin!(heard.recv());
+    assert!(
+        next.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    let opening = shell.opening.unwrap();
+    confirm(&mut shell, opening, Models::Keep);
+    assert!(on_send.0.load(Ordering::Relaxed));
+    assert_eq!(sent(&heard), [erase(1, false)]);
+    assert_eq!(Os::shader_admission(), None);
+    shell.apply(refused(1));
+    assert_eq!(Os::shader_admission(), Some(1));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(Os::shader_admission(), None);
+
+    let (mut shell, heard) = placed_with_a_profile(Instant::now());
+    let opening = shell.opening.unwrap();
+    drop(heard);
+    confirm(&mut shell, opening, Models::Keep);
+    assert!(matches!(shell.erase_status(), EraseStatus::NotSent(_)));
+    assert_eq!(Os::shader_admission(), Some(1));
+}
+
 /// Panel 1, shown and activated, confirms under its visit's opening.
 fn confirmed_in_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = placed_with_a_profile(now);

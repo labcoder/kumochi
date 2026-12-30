@@ -817,13 +817,13 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
     #[cfg(windows)]
     let pipeline = platform::link(device, &descriptor);
     #[cfg(not(windows))]
-    let pipeline = Some(device.create_render_pipeline(&descriptor));
-    let pipeline = match pollster::block_on(scope.pop()) {
-        Some(e) => {
+    let pipeline = Ok(device.create_render_pipeline(&descriptor));
+    let pipeline = match pollster::block_on(scope.pop()).map_or(pipeline, Err) {
+        Err(e) => {
             log::warn!(target: "js", "a shader the GPU refused: {e}");
             None
         }
-        None => pipeline.map(Arc::new),
+        Ok(pipeline) => Some(Arc::new(pipeline)),
     };
     #[cfg(windows)]
     let saved = platform::end(pipeline.is_some());
