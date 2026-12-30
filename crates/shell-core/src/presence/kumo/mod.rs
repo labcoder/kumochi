@@ -573,10 +573,6 @@ impl Presenter {
         if let Some(counted) = self.moved_until.replace(now) {
             self.moved += self.moves.within(counted, now);
         }
-        if !full {
-            // The still pose is the motion's first instant, so moving again starts without a jump.
-            self.moved = Duration::ZERO;
-        }
         if full && self.motion == Motion::Reduced {
             // An event's own motion goes on meanwhile, so he eases into it from the still pose.
             self.changed_at = Some(now);
@@ -605,6 +601,8 @@ impl Presenter {
             .step(self.moved.as_secs_f64(), dt, eased, level);
         let target = self.target(state, now.saturating_duration_since(since), now, motion);
         if !full {
+            // The still pose is the motion's first instant, so moving again starts without a jump.
+            self.moved = Duration::ZERO;
             self.accent_from = target;
         }
         let accent = self.shown(target, now);
