@@ -68,6 +68,7 @@ fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) 
     if logging::init(constants::SCREEN_LOG).is_err() {
         return ExitCode::FAILURE;
     }
+    platform::order_detached_shutdown();
     if serve().is_err() {
         tracing::error!(code = 1, "screen transport failed");
         return ExitCode::FAILURE;
@@ -291,6 +292,7 @@ fn main() -> ExitCode {
             if logging::init(constants::SPEECH_LOG).is_err() {
                 return ExitCode::FAILURE;
             }
+            platform::order_detached_shutdown();
             if kumochi_brain::speech::serve().is_err() {
                 tracing::error!(code = 1, "speech transport failed");
                 return ExitCode::FAILURE;

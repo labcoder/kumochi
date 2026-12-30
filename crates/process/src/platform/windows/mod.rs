@@ -28,7 +28,7 @@ pub struct ShutdownOrder(u32);
 impl ShutdownOrder {
     /// The shell goes first to send Quit.
     pub const SHELL: Self = Self(0x27f);
-    /// The detached brain goes last to store the clear.
+    /// The detached brain and its workers follow the shell so it can ask for the clear.
     pub const BRAIN: Self = Self(0x27e);
 
     /// Requests this process's place in Windows' shutdown order.

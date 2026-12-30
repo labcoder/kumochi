@@ -639,16 +639,6 @@ impl From<SpawnFailure> for io::Error {
     }
 }
 
-fn start_worker<T>(
-    session_ending: impl FnOnce() -> bool,
-    spawn: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
-    if session_ending() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    spawn()
-}
-
 impl<K: Kind> Worker<K> {
     fn spawn(
         exe: &Path,
@@ -675,10 +665,10 @@ impl<K: Kind> Worker<K> {
                 .map(Arc::new),
         };
         let jobs: Vec<&Job> = std::iter::once(job).chain(limit.as_deref()).collect();
-        let spawned = start_worker(crate::platform::session_ending, || match container {
+        let spawned = match container {
             Some(container) => Job::spawn_contained(exe, arg, &jobs, container),
             None => Job::spawn_piped(exe, arg, &jobs),
-        });
+        };
         let (mut process, mut pipes) = spawned.map_err(|error| {
             if jobs.iter().any(|job| job.is_shut_down()) {
                 SpawnFailure::ShutDown

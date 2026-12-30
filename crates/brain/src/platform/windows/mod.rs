@@ -72,13 +72,6 @@ pub(crate) use spawn::spawn_if;
 #[cfg(test)]
 pub(crate) use spawn::{SpawnEdge, observe_next_spawn};
 
-pub(crate) fn session_ending() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-
-    // SAFETY: reads one scalar metric of the current session.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
 /// Detached is the one launch with an adapter here, runtime-enabled: its helpers join a Job from
 /// creation.
 pub(super) const fn launch_containment(mode: super::Mode) -> super::Containment {

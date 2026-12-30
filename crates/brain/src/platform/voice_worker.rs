@@ -88,6 +88,7 @@ impl Refusal {
 /// Returns a framing or transport failure, never request contents.
 pub(crate) fn serve() -> Result<(), FrameError> {
     crate::platform::quiet_failures();
+    kumochi_process::ShutdownOrder::BRAIN.apply();
     let (send, requests) = mpsc::channel();
     std::thread::Builder::new()
         .name("voice-requests".into())

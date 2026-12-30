@@ -14,17 +14,6 @@ mod dispatch;
 #[path = "resource_tests.rs"]
 mod resources;
 
-#[test]
-fn worker_starts_are_deferred_during_sign_out_and_resume_on_cancel() {
-    let mut starts = 0;
-    let mut spawn = || {
-        starts += 1;
-        Ok(starts)
-    };
-    assert!(start_worker(|| true, &mut spawn).is_err());
-    assert_eq!(start_worker(|| false, spawn).unwrap(), 1);
-}
-
 /// A kind with small requests and string replies, never started.
 struct Test;
 
