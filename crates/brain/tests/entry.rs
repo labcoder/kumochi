@@ -145,6 +145,8 @@ fn native_executable_modes_refuse_without_touching_app_data() {
     for (args, code) in [
         (&[][..], 69),
         (&[MCP_BRIDGE, "0123456789abcdef0123456789abcdef"], 69),
+        (&["--claude-guard"], 69),
+        (&["--claude-guard", "extra"], 64),
         (&[SCREEN_WORKER], bare),
         (&[SPEECH_WORKER], speech),
         (&[SPEECH_WORKER, "extra"], extra),

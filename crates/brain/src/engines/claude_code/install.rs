@@ -14,10 +14,12 @@ pub(crate) enum FindError {
     NotFound,
     /// A path isn't an admitted native install.
     #[cfg_attr(
-        not(any(test, windows)),
-        expect(dead_code, reason = "only Windows offers native Claude Code discovery")
+        not(any(test, windows, target_os = "macos")),
+        expect(dead_code, reason = "no native Claude Code discovery")
     )]
     Shim,
+    /// The native image couldn't be verified against the vendor or its discovery pin.
+    Untrusted,
 }
 
 /// Finds a candidate under the supplied profile, not permission to launch it.

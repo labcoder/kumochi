@@ -37,6 +37,13 @@ fn worker(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
     }
 }
 
+fn fixture() -> LaunchData {
+    LaunchData {
+        args: claude::ROOT.map(Into::into).into(),
+        env: vec![("FIXTURE".into(), "one=two".into())],
+    }
+}
+
 #[test]
 fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
     let base = Scratch::trusted("claude-start-budget");
@@ -46,10 +53,7 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
         .unwrap();
     let mut worker = worker(&base, &runtime);
     worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let call = Call {
         generation: 0,
         run: Run::new,
@@ -59,7 +63,7 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
         recheck: None,
     };
     let busy = crate::platform::spawn_lock();
-    let exe = std::env::current_exe().unwrap();
+    let exe = claude::Executable::fixture();
     assert_eq!(
         worker.run_call(&exe, base.dir(), &data, call),
         Err(Failure::Deadline)
@@ -84,10 +88,7 @@ fn a_missing_program_leaves_the_lane_open_for_retry() {
         .unwrap();
     let mut worker = worker(&base, &runtime);
     worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let call = Call {
         generation: 0,
         run: Run::new,
@@ -96,21 +97,51 @@ fn a_missing_program_leaves_the_lane_open_for_retry() {
         deadline: super::DEADLINE,
         recheck: None,
     };
-    let exe = std::env::current_exe().unwrap();
     let missing = base.dir().join("missing-cli");
     fs::write(&missing, []).unwrap();
+    let exe = claude::Executable::fixture_at(&missing);
     assert_eq!(
         worker.run_call(&exe, base.dir(), &data, call),
         Err(Failure::Spawn)
     );
     assert!(!worker.stuck);
     fs::remove_file(missing).unwrap();
+    let exe = claude::Executable::fixture();
     fs::write(base.dir().join("stay"), []).unwrap();
     fs::write(base.dir().join("release"), []).unwrap();
     assert!(matches!(
         worker.run_call(&exe, base.dir(), &data, call),
         Ok(Some((0, _)))
     ));
+}
+
+#[test]
+fn a_replaced_cli_refuses_the_call_until_a_fresh_look() {
+    let base = Scratch::trusted("claude-swapped");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
+    let file = base.dir().join("candidate");
+    fs::copy(&worker.host.brain_exe, &file).unwrap();
+    let exe = claude::Executable::fixture_at(&file);
+    fs::rename(&file, base.dir().join("old")).unwrap();
+    fs::copy(&worker.host.brain_exe, &file).unwrap();
+    let call = Call {
+        generation: 0,
+        run: Run::new,
+        stdio: Stdio::Piped,
+        cap: super::VERSION_CAP,
+        deadline: super::DEADLINE,
+        recheck: None,
+    };
+    assert_eq!(
+        worker.run_call(&exe, base.dir(), &fixture(), call),
+        Err(Failure::Find(super::FindError::Untrusted))
+    );
+    assert!(!worker.stuck);
+    assert!(!base.dir().join("entered").exists());
 }
 
 #[test]
@@ -186,16 +217,13 @@ fn stop_ends_the_stand_in_and_the_run_holds_the_lock_through_retirement() {
     let lock = base.dir().join("lock");
     fs::write(base.dir().join("stay"), []).unwrap();
     let mut run = Run::new(Arc::new(claude::lock(&lock).unwrap())).unwrap();
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let by = Instant::now() + Duration::from_secs(10);
     let left = || by.checked_duration_since(Instant::now());
     let _pipes = run
         .start(
             &host.brain_job,
-            &data.launch(&host.brain_exe, base.dir(), Stdio::Piped),
+            &data.launch(&claude::Executable::fixture(), base.dir(), Stdio::Piped),
             &left,
         )
         .unwrap();
@@ -274,7 +302,7 @@ fn found(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
     let mut worker = worker(base, runtime);
     worker.found = Some((
         super::Program {
-            exe: worker.host.brain_exe.clone(),
+            exe: claude::Executable::fixture(),
             prefix: Vec::new(),
         },
         super::TEST_VERSION,
@@ -357,7 +385,7 @@ fn a_finder_file_refuses_discovery_but_disconnect_removes_only_the_claude_folder
     let mut host = host(&base, &runtime);
     host.find = Box::new(|| {
         Ok(super::Program {
-            exe: std::env::current_exe().unwrap(),
+            exe: claude::Executable::fixture(),
             prefix: Vec::new(),
         })
     });

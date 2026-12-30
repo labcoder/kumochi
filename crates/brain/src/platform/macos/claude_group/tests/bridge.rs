@@ -16,7 +16,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::time::{advance, timeout};
 
 use super::super::{OFFER, RunWatch, bridge, qpc_at};
-use super::{LIMIT, REPLACEMENT, fixture, guard, pending, wait_for};
+use super::{LIMIT, REPLACEMENT, ROOT, fixture, pending, wait_for};
 use crate::bridge::listener::{Binding, LaunchContext, Listener, SessionEnd};
 use crate::bridge::{LaunchId, ToBridge};
 use crate::engines::claude_code::audit::AuditGate;
@@ -90,11 +90,18 @@ fn context() -> LaunchContext<'static> {
 }
 
 fn begin(cwd: &Path) -> (claude::Run, claude::StandardPipes) {
-    let exe = std::env::current_exe().unwrap();
+    let cli = platform::Launch {
+        exe: &claude::Executable::fixture(),
+        cwd,
+        args: &ROOT.map(Into::into),
+        env: &[("FIXTURE".into(), "one=two".into())],
+        stdio: platform::Stdio::Piped,
+        jobs: &[],
+    };
     let mut run = claude::Run::new(Arc::new(claude::lock(&cwd.join("lock")).unwrap())).unwrap();
     let by = Instant::now() + LIMIT * 2;
     let pipes = run
-        .start(&Job::new().unwrap(), &guard(&exe, &[], cwd), &|| {
+        .start(&Job::new().unwrap(), &cli, &|| {
             by.checked_duration_since(Instant::now())
         })
         .unwrap();

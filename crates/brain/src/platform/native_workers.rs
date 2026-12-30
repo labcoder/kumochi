@@ -244,9 +244,6 @@ pub(crate) fn claude_base() -> Option<std::path::PathBuf> {
 
 #[cfg(windows)]
 fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -> Option<Host> {
-    use crate::engines::claude_code::install::{FindError, locate};
-    use crate::engines::claude_code::lane::Program;
-
     let root = match kumochi_storage::local_app_data(kumochi_storage::Today::KnownFolder) {
         Ok(root) => root,
         Err(error) => {
@@ -264,9 +261,9 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
         return None;
     }
     Some(Host {
+        #[cfg(test)]
         find: Box::new(|| {
-            let profile = super::profile_dir().map_err(|_| FindError::NotFound)?;
-            locate(&profile).map(|exe| Program {
+            super::claude::discover().map(|exe| crate::engines::claude_code::lane::Program {
                 exe,
                 prefix: Vec::new(),
             })
@@ -284,6 +281,26 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
 #[cfg(not(windows))]
 fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_default_on_setting_cannot_attach_a_mac_claude_lane() {
+    let scratch = crate::test_support::Scratch::new("claude-no-mac-host");
+    let config = Config::load(
+        Some(scratch.dir().to_owned()),
+        kumochi_protocol::message::ThreadId(1),
+    );
+    assert!(config.claude_code_enabled());
+    let jobs = Arc::new(Job::new().unwrap());
+    assert!(
+        claude_host(
+            Arc::new(AtomicBool::new(true)),
+            &jobs,
+            &std::env::current_exe().unwrap()
+        )
+        .is_none()
+    );
 }
 
 #[cfg(test)]

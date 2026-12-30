@@ -156,6 +156,8 @@ pub(crate) enum Outcome {
     Refused,
     /// The lane couldn't prepare the private folder.
     Folders,
+    /// The executable no longer matches the discovered install.
+    Changed,
     /// stdout broke its rules.
     Stream(ClaudeStreamFailure),
 }
@@ -387,6 +389,9 @@ async fn connected(
         Some(Ok(pipes)) => pipes,
         Some(Err(LaunchFailed::Lane(Failure::Refused))) => return Err(Outcome::Refused),
         Some(Err(LaunchFailed::Lane(Failure::Folders))) => return Err(Outcome::Folders),
+        Some(Err(LaunchFailed::Lane(Failure::Find(super::install::FindError::Untrusted)))) => {
+            return Err(Outcome::Changed);
+        }
         _ => return Err(Outcome::Launch),
     };
     let mut writer = pipes.writer().ok_or(Outcome::Launch)?;
@@ -862,6 +867,9 @@ fn failed(outcome: Outcome) -> Finish {
         Outcome::Folders => Finish::Failed(EngineFailure::Claude(open_settings(
             ErrorKey::ClaudeCodeFolder,
         ))),
+        Outcome::Changed => Finish::Failed(EngineFailure::Claude(open_settings(
+            ErrorKey::ClaudeCodeFailed,
+        ))),
         Outcome::Stream(failure) => Finish::Failed(EngineFailure::ClaudeStream(failure)),
         Outcome::Eof => Finish::Truncated,
         Outcome::Clean | Outcome::Deadline | Outcome::Launch => {
@@ -873,4 +881,19 @@ fn failed(outcome: Outcome) -> Finish {
 pub(crate) fn open_settings(key: ErrorKey) -> UserError {
     UserError::new(key, Vec::new(), vec![Action::OpenSettings])
         .expect("one action is within the limit")
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_changed_image_never_gets_input_and_offers_a_fresh_look() {
+    let rejected = LaunchFailed::Lane(Failure::Find(super::install::FindError::Untrusted));
+    let result = connected(async { Some(Err(rejected)) }, Instant::now()).await;
+    let outcome = result.err().unwrap();
+    assert_eq!(outcome, Outcome::Changed);
+    assert_eq!(
+        failed(outcome),
+        Finish::Failed(EngineFailure::Claude(open_settings(
+            ErrorKey::ClaudeCodeFailed
+        )))
+    );
 }

@@ -112,6 +112,8 @@ fn only_the_first_flag_selects_a_route() {
             },
         ),
         (&["--voice"], Route::Voice),
+        (&["--claude-guard"], Route::ClaudeGuard),
+        (&["--claude-guard", "--parent-bound"], Route::BadArguments),
         (&["--seal-worker"], Route::Picture(super::Picture::Seal)),
         (&["--seal-worker", "--parent-bound"], Route::BadArguments),
         (&["--svg-worker"], Route::Picture(super::Picture::Svg)),

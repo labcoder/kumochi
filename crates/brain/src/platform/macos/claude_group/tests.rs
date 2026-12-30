@@ -3,7 +3,6 @@ use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{self, Command};
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, getpgrp, getpid, getsid, kill_process};
 
 use super::recovery::{Recovery, Token};
-use super::{Guard, Image, POLL, supervise};
+use super::{Guard, Image, Invocation, POLL};
 use crate::platform::{self, Launch, Stdio, claude};
 use crate::test_support::Scratch;
 
@@ -25,7 +24,7 @@ pub(super) const GUARD: [&str; 4] = [
     "--ignored",
     "--test-threads=1",
 ];
-const ROOT: [&str; 4] = [
+pub(crate) const ROOT: [&str; 4] = [
     "--exact",
     "platform::macos::claude_group::tests::root_entry",
     "--ignored",
@@ -64,20 +63,21 @@ fn guard_entry() {
     if !std::env::args_os().skip(1).eq(GUARD) {
         return;
     }
-    let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-    let exe = if Path::new("missing-cli").exists() {
-        std::env::current_dir().unwrap().join("no-such-program")
-    } else {
-        std::env::current_exe().unwrap()
-    };
-    let args = ROOT.map(OsString::from);
-    let cwd = std::env::current_dir().unwrap();
-    let env = [("FIXTURE".into(), "one=two".into())];
-    let cli = Launch {
-        env: &env,
-        ..guard(&exe, &args, &cwd)
-    };
-    let pipes = [inherited(4), inherited(5), inherited(6)];
+    if Path::new("wrong-guard").exists() {
+        let socket = std::os::unix::net::UnixStream::from(OwnedFd::from(inherited(0)));
+        socket.set_nonblocking(false).unwrap();
+        let _held = platform::spawn_lock();
+        let error = Command::new("/bin/sh")
+            .args(["-c", r"printf '\001'; read -r -t 6 line"])
+            .env_clear()
+            .stdout(OwnedFd::from(socket))
+            .exec();
+        panic!("replacement failed: {error}");
+    }
+    if Path::new("before-ready").exists() {
+        fs::write("waiting", []).unwrap();
+        wait_for(|| Path::new("continue").exists());
+    }
     if Path::new("before-watch").exists() {
         wait_for(|| Path::new("replaced").exists());
     }
@@ -96,7 +96,7 @@ fn guard_entry() {
             fs::write("changed", []).unwrap();
         });
     }
-    let result = supervise(control, &cli, &inherited(3), pipes);
+    let result = super::serve_claude_guard(&inherited(3), [4, 5, 6].map(inherited));
     if result
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
@@ -208,6 +208,18 @@ fn guard<'a>(exe: &'a Path, args: &'a [OsString], cwd: &'a Path) -> Launch<'a> {
     }
 }
 
+fn request(image: &Image, cwd: &Path) -> Vec<u8> {
+    Invocation::encode(&Launch {
+        exe: image,
+        args: &ROOT.map(OsString::from),
+        env: &[("FIXTURE".into(), "one=two".into())],
+        cwd,
+        stdio: Stdio::Piped,
+        jobs: &[],
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_guard_finishes_the_group_even_when_the_root_exits_first() {
     let dir = Scratch::trusted("claude-group");
@@ -224,6 +236,7 @@ fn a_guard_finishes_the_group_even_when_the_root_exits_first() {
     let left = || by.checked_duration_since(Instant::now());
     let mut run = Guard::prepare(&start, &lock, [&input, &output, &output], &left)
         .expect("a contained start");
+    run.send(&request(&image, dir.dir()), &left).unwrap();
     let root = run.suspended(&left).unwrap();
     run.resume(root, &image, &left).unwrap();
     drop(lock);
@@ -241,6 +254,15 @@ fn our_own_binary_is_not_a_vendor_install() {
         .expect("valid vendor requirement");
     let exe = std::env::current_exe().unwrap();
     assert!(Image::discover(&exe).is_none());
+    let dir = fixture();
+    let bin = dir.dir().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(exe, bin.join("claude")).unwrap();
+    assert!(super::super::claude_install::locate(dir.dir()).is_ok());
+    assert!(matches!(
+        Image::installed(dir.dir()),
+        Err(crate::engines::claude_code::install::FindError::Untrusted)
+    ));
 }
 
 fn prepared(cwd: &Path) -> Guard {
@@ -259,9 +281,14 @@ fn prepared(cwd: &Path) -> Guard {
 }
 
 fn pending(cwd: &Path) -> (Guard, Pid) {
-    let guard = prepared(cwd);
+    pending_image(cwd, &Image::fixture())
+}
+
+fn pending_image(cwd: &Path, image: &Image) -> (Guard, Pid) {
+    let mut guard = prepared(cwd);
     let by = Instant::now() + LIMIT;
     let left = || by.checked_duration_since(Instant::now());
+    guard.send(&request(image, cwd), &left).unwrap();
     let root = guard.suspended(&left).unwrap();
     (guard, root)
 }
@@ -280,9 +307,16 @@ fn started(cwd: &Path, budget: Duration) -> Guard {
 #[test]
 fn a_program_that_could_not_start_needs_no_retirement() {
     let dir = fixture();
-    fs::write(dir.dir().join("missing-cli"), []).unwrap();
-    let guard = prepared(dir.dir());
+    let mut guard = prepared(dir.dir());
     let by = Instant::now() + LIMIT;
+    let missing = dir.dir().join("missing-cli");
+    fs::write(&missing, []).unwrap();
+    let image = Image::fixture_at(&missing);
+    guard
+        .send(&request(&image, dir.dir()), &|| {
+            by.checked_duration_since(Instant::now())
+        })
+        .unwrap();
     assert!(
         guard
             .suspended(&|| by.checked_duration_since(Instant::now()))
@@ -291,6 +325,42 @@ fn a_program_that_could_not_start_needs_no_retirement() {
     assert!(guard.end().expect("no program to retire").is_none());
     assert!(guard.exit_code().is_err());
     wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
+}
+
+#[test]
+fn stop_after_the_last_record_byte_does_not_leave_a_stuck_lane() {
+    let dir = fixture();
+    let mut guard = prepared(dir.dir());
+    let by = Instant::now() + LIMIT;
+    guard
+        .send(&request(&Image::fixture(), dir.dir()), &|| {
+            by.checked_duration_since(Instant::now())
+        })
+        .unwrap();
+    if let Some(status) = guard.end().unwrap() {
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn the_guard_refuses_an_excessive_length_before_the_child_offer() {
+    use kumochi_protocol::frame::Pipe;
+    let dir = fixture();
+    let mut guard = prepared(dir.dir());
+    let by = Instant::now() + LIMIT;
+    let size = u32::try_from(Pipe::Control.max_payload() + 1).unwrap();
+    let left = || by.checked_duration_since(Instant::now());
+    guard.send(&size.to_le_bytes(), &left).unwrap();
+    assert_eq!(
+        guard.suspended(&left).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert!(guard.reply.borrow().is_empty());
+    assert!(guard.end().is_err());
+    assert!(!dir.dir().join("entered").exists());
+    assert!(claude::lock(&dir.dir().join("lock")).is_some());
 }
 
 #[test]
@@ -444,6 +514,28 @@ fn a_new_file_at_the_checked_name_must_be_discovered_again() {
 }
 
 #[test]
+fn the_guard_rechecks_the_pin_even_with_a_valid_grant() {
+    let dir = fixture();
+    let candidate = dir.dir().join("candidate");
+    fs::copy(std::env::current_exe().unwrap(), &candidate).unwrap();
+    let image = Image::verify(&candidate, "always").unwrap();
+    let (mut guard, root) = pending_image(dir.dir(), &image);
+    assert!(image.matches(root));
+    fs::rename(&candidate, dir.dir().join("old")).unwrap();
+    fs::write(&candidate, []).unwrap();
+    let by = Instant::now() + LIMIT;
+    let error = guard
+        .resume(root, &Image::fixture(), &|| {
+            by.checked_duration_since(Instant::now())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(guard.reply.borrow()[super::OFFER], super::CHANGED);
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
 fn a_different_running_image_cannot_receive_the_grant() {
     let dir = fixture();
     let image = Image::verify(Path::new("/usr/bin/true"), "anchor apple").unwrap();
@@ -562,6 +654,11 @@ fn brain_entry() {
         return;
     }
     let cwd = std::env::current_dir().unwrap();
+    if Path::new("before-ready").exists() {
+        let _guard = prepared(&cwd);
+        std::thread::sleep(LIMIT * 2);
+        return;
+    }
     if Path::new("before-watch").exists() {
         let guard = prepared(&cwd);
         guard.control.set_nonblocking(false).unwrap();
@@ -605,6 +702,38 @@ fn a_different_parent_image_before_the_watch_cannot_start_a_root() {
     let mut brain = subprocess(BRAIN, dir.dir());
     wait_for(|| brain.try_wait().unwrap().is_some());
     wait_for(|| dir.dir().join("refused").exists());
+}
+
+#[test]
+fn the_parent_rejects_a_different_guard_image_at_the_expected_pid() {
+    let dir = fixture();
+    fs::write(dir.dir().join("wrong-guard"), []).unwrap();
+    let mut guard = prepared(dir.dir());
+    let by = Instant::now() + LIMIT;
+    let result = guard.send(b"marker", &|| by.checked_duration_since(Instant::now()));
+    let token = super::peer(&guard.control).unwrap();
+    let expected = guard.pid.as_raw_pid().cast_unsigned();
+    let same = Image::same_build(&token);
+    kill_process(guard.pid, Signal::KILL).unwrap();
+    assert!(guard.end().unwrap().is_none());
+    assert_eq!(token.pid(), expected);
+    assert!(!same);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn losing_the_brain_before_readiness_releases_the_lock_without_starting_the_cli() {
+    let dir = fixture();
+    let lock = dir.dir().join("lock");
+    fs::write(dir.dir().join("before-ready"), []).unwrap();
+    let mut brain = subprocess(BRAIN, dir.dir());
+    wait_for(|| dir.dir().join("waiting").exists());
+    brain.kill().unwrap();
+    wait_for(|| brain.try_wait().unwrap().is_some());
+    assert!(claude::lock(&lock).is_none());
+    fs::write(dir.dir().join("continue"), []).unwrap();
+    wait_for(|| claude::lock(&lock).is_some());
+    assert!(!dir.dir().join("entered").exists());
 }
 
 #[test]

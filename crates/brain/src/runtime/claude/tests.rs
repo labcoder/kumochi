@@ -495,6 +495,43 @@ async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
 }
 
 #[test]
+fn only_a_current_changed_install_withdraws_ready_and_offers_settings() {
+    for generation in [0, 1] {
+        let mut claude = status_out();
+        claude.done(Done {
+            generation: 1,
+            result: Ok(Outcome::Status {
+                version: V,
+                signed_in: true,
+            }),
+        });
+        let (start, launch) = supervisor::admit(supervisor::tests::question(MAX_LAUNCH)).unwrap();
+        claude.launches.push(Held {
+            thread: ThreadId(1),
+            id: launch.id(),
+            control: start.control(),
+            generation,
+            due: true,
+            replaced: false,
+            bound: false,
+        });
+        assert_eq!(
+            claude.wake(Wake::Note(Note::Ended {
+                id: launch.id(),
+                outcome: launch::Outcome::Changed,
+            })),
+            generation == 1
+        );
+        if generation == 1 {
+            assert_eq!(claude.view(), ClaudeCodeView::Failed);
+            assert_eq!(claude.reason(), open_settings(ErrorKey::ClaudeCodeFailed));
+        } else {
+            assert_eq!(claude.view(), READY);
+        }
+    }
+}
+
+#[test]
 fn a_superseded_launch_cannot_replace_a_new_finds_ready_view() {
     let scratch = Scratch::new("claude-old-folder-report");
     let mut brain = test_support::brain(&scratch, "");

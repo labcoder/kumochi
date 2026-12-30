@@ -3,13 +3,11 @@
     reason = "loads ScreenCaptureKit, reads the OS version and calls the capture APIs"
 )]
 pub(super) mod capture;
-#[cfg(test)]
 #[expect(
     unsafe_code,
-    reason = "the guard fixture adopts inherited descriptors and sets a signal handler"
+    reason = "the guard can recover a suspended child by its audit token"
 )]
 pub(super) mod claude_group;
-#[cfg(test)]
 pub(super) mod claude_install;
 pub(super) mod clock;
 #[expect(

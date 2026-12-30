@@ -354,7 +354,12 @@ impl Claude {
         let automatic = recheck.is_some();
         let question = match recheck {
             Some(check) if self.confirmed_sign_out(result) => check.finish(),
-            Some(_) if result != Err(Failure::Folders) => {
+            Some(_)
+                if !matches!(
+                    result,
+                    Err(Failure::Folders | Failure::Find(FindError::Untrusted))
+                ) =>
+            {
                 self.out = None;
                 return (false, None);
             }
@@ -914,6 +919,9 @@ impl Claude {
             launch::Outcome::Folders if held.generation == self.generation => {
                 ClaudeCodeView::FolderUnavailable
             }
+            launch::Outcome::Changed if held.generation == self.generation => {
+                ClaudeCodeView::Failed
+            }
             _ => return false,
         };
         self.revoke_all();
@@ -1048,7 +1056,8 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Find(FindError::NotFound) => ClaudeCodeView::NotFound,
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
         Failure::Folders => ClaudeCodeView::FolderUnavailable,
-        Failure::Deadline
+        Failure::Find(FindError::Untrusted)
+        | Failure::Deadline
         | Failure::Version
         | Failure::Spawn
         | Failure::TooLong

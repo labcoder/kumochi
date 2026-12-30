@@ -36,6 +36,7 @@ enum Route {
     ParentBound(ParentBoundStart),
     BadArguments,
     Bridge(String),
+    ClaudeGuard,
     Screen,
     /// The screen worker that makes its picture for the screen marks replay.
     #[cfg(draw_replay)]
@@ -94,6 +95,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
                 .and_then(|arg| arg.into_string().ok())
                 .unwrap_or_default(),
         ),
+        Some(arg) if arg == kumochi_brain::CLAUDE_GUARD => {
+            if args.next().is_none() {
+                Route::ClaudeGuard
+            } else {
+                Route::BadArguments
+            }
+        }
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         #[cfg(draw_replay)]
         Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
@@ -263,6 +271,7 @@ fn main() -> ExitCode {
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
+        Route::ClaudeGuard => ExitCode::from(platform::claude_guard()),
         Route::Speech if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::speech_leaf()),
         #[cfg(speech_leaf_fixture)]
         Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),

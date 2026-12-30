@@ -19,7 +19,8 @@ use rustix::process::{
     kill_process_group, umask, waitid, waitpid,
 };
 
-use self::image::Image;
+use self::handoff::Invocation;
+pub(crate) use self::image::Image;
 use self::recovery::{Recovery, Token};
 use super::clock::{qpc_at, qpc_left};
 use super::leaf::parent_code::{code_matches, peer};
@@ -30,12 +31,15 @@ use crate::platform::unix::process::{EMPTY_TIMEOUT, POLL};
 use crate::platform::{Job, Launch, Stdio, claude, spawn_lock_until};
 
 pub(crate) mod bridge;
+mod handoff;
 mod image;
 mod recovery;
+#[cfg(test)]
 pub(in crate::platform) mod tests;
 
 const OFFER: usize = size_of::<Token>() + size_of::<i32>();
 const REPLY: usize = OFFER + 1 + size_of::<i32>();
+const CHANGED: u8 = 2;
 type Completion = Result<Option<ExitStatus>, io::ErrorKind>;
 
 fn pause(left: Option<Duration>) -> io::Result<()> {
@@ -44,11 +48,19 @@ fn pause(left: Option<Duration>) -> io::Result<()> {
 }
 
 fn receive<const N: usize>(
-    mut socket: &UnixStream,
+    socket: &UnixStream,
     left: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<[u8; N]> {
     let mut record = [0; N];
-    let mut tail = &mut record[..];
+    read(socket, &mut record, left)?;
+    Ok(record)
+}
+
+fn read(
+    mut socket: &UnixStream,
+    mut tail: &mut [u8],
+    left: &dyn Fn() -> Option<Duration>,
+) -> io::Result<()> {
     while !tail.is_empty() {
         let time = left().ok_or(io::ErrorKind::TimedOut)?;
         match socket.read(tail) {
@@ -58,7 +70,7 @@ fn receive<const N: usize>(
             Err(e) => return Err(e),
         }
     }
-    Ok(record)
+    Ok(())
 }
 
 fn open(mut socket: &UnixStream) -> bool {
@@ -109,21 +121,27 @@ impl Run {
     pub(crate) fn start(
         &mut self,
         _: &Job,
-        launch: &Launch<'_>,
+        launch: &Launch<'_, Image>,
         remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<StandardPipes, StartFailed> {
-        let (guard, image, pipes) = Guard::stand_in(launch, &self.lock, remaining)
-            .map_err(|_| StartFailed { needs_end: false })?;
+        let failed = |_| StartFailed::default();
+        let request = Invocation::encode(launch).map_err(failed)?;
+        let (guard, pipes) = Guard::spawn(launch.cwd, &self.lock, remaining).map_err(failed)?;
         let guard = self.guard.insert(guard);
+        let failed = |_| StartFailed {
+            needs_end: true,
+            changed: !launch.exe.current(),
+        };
+        guard.send(&request, remaining).map_err(failed)?;
+        let root = guard.suspended(remaining).map_err(failed)?;
+        let watch = RunWatch::arm([guard.pid, root], remaining).map_err(failed)?;
         guard
-            .suspended(remaining)
-            .and_then(|root| {
-                let watch = RunWatch::arm([guard.pid, root], remaining)?;
-                guard.resume(root, &image, remaining)?;
-                self.membership.admit(root, watch);
-                Ok(())
-            })
-            .map_err(|_| StartFailed { needs_end: true })?;
+            .resume(root, launch.exe, remaining)
+            .map_err(|error| StartFailed {
+                needs_end: true,
+                changed: error.kind() == io::ErrorKind::PermissionDenied,
+            })?;
+        self.membership.admit(root, watch);
         Ok(pipes)
     }
 
@@ -154,30 +172,29 @@ impl Drop for Run {
 struct Guard {
     pid: Pid,
     control: UnixStream,
+    sent: bool,
     reply: RefCell<Vec<u8>>,
     status: Cell<Option<Completion>>,
 }
 
 impl Guard {
-    fn stand_in(
-        launch: &Launch<'_>,
+    fn spawn(
+        cwd: &std::path::Path,
         lock: &claude::Lock,
         remaining: &dyn Fn() -> Option<Duration>,
-    ) -> io::Result<(Self, Image, StandardPipes)> {
+    ) -> io::Result<(Self, StandardPipes)> {
         let exe = std::env::current_exe()?;
-        if launch.exe != exe
-            || !launch.args.is_empty()
-            || !launch.env.is_empty()
-            || !launch.jobs.is_empty()
-            || launch.stdio != Stdio::Piped
-        {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let image = Image::verify(&exe, "always").ok_or(io::ErrorKind::PermissionDenied)?;
+        #[cfg(not(test))]
+        let args = [OsString::from(crate::CLAUDE_GUARD)];
+        #[cfg(test)]
         let args = tests::GUARD.map(OsString::from);
-        let start = Launch {
+        let start: Launch<'_> = Launch {
+            exe: &exe,
             args: &args,
-            ..*launch
+            cwd,
+            env: &[],
+            stdio: Stdio::Piped,
+            jobs: &[],
         };
         let [(input, stdin), (stdout, output), (stderr, error)] = {
             let _spawn = spawn_lock_until(remaining)?;
@@ -190,7 +207,7 @@ impl Guard {
         ]
         .map(File::from);
         let guard = Self::prepare(&start, lock, files.each_ref(), remaining)?;
-        Ok((guard, image, (Some(stdin), Some(stdout), Some(stderr))))
+        Ok((guard, (Some(stdin), Some(stdout), Some(stderr))))
     }
 
     fn prepare(
@@ -225,9 +242,17 @@ impl Guard {
         Ok(Self {
             pid,
             control,
+            sent: false,
             reply: RefCell::new(Vec::with_capacity(REPLY)),
             status: Cell::new(None),
         })
+    }
+
+    fn send(&mut self, request: &[u8], left: &dyn Fn() -> Option<Duration>) -> io::Result<()> {
+        let pid = self.pid.as_raw_pid().cast_unsigned();
+        handoff::send(&self.control, pid, request, left)?;
+        self.sent = true;
+        Ok(())
     }
 
     fn read_through(&self, count: usize, left: &dyn Fn() -> Option<Duration>) -> io::Result<()> {
@@ -264,10 +289,11 @@ impl Guard {
         let until = left().and_then(qpc_at).ok_or(io::ErrorKind::Interrupted)?;
         self.control.write_all(&until.to_ne_bytes())?;
         self.read_through(OFFER + 1, left)?;
-        if self.reply.borrow()[OFFER] != 1 {
-            return Err(io::ErrorKind::InvalidData.into());
+        match self.reply.borrow()[OFFER] {
+            1 => Ok(()),
+            CHANGED => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
         }
-        Ok(())
     }
 
     fn wait(&self, by: Instant) -> io::Result<Option<ExitStatus>> {
@@ -275,6 +301,10 @@ impl Guard {
             return status.map_err(Into::into);
         }
         let result = reap(self.pid, by)?;
+        if !self.sent {
+            self.status.set(Some(Ok(None)));
+            return Ok(None);
+        }
         self.status.set(Some(Err(io::ErrorKind::BrokenPipe)));
         // Stop can leave part of the offer or the resume acknowledgement unread.
         let mut reply = self.reply.borrow_mut();
@@ -336,25 +366,43 @@ impl Drop for Guard {
     }
 }
 
-fn supervise(
-    mut control: UnixStream,
-    cli: &Launch<'_>,
-    lock: &File,
-    pipes: [File; 3],
-) -> io::Result<()> {
-    let (decision, lifetime) = DecisionWatch::arm().map_err(|_| io::ErrorKind::PermissionDenied)?;
-    let parent = peer(&control)?;
-    if parent.pid() != decision.pid() || !code_matches(&parent) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+/// Supervises one suspended launch for the authenticated parent on the inherited control socket.
+///
+/// # Errors
+/// Refuses unsupported starts, failed admission and unconfirmed retirement.
+pub fn serve_claude_guard(lock: &File, pipes: [File; 3]) -> io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    use rustix::net::{SocketType, sockopt};
+
+    if !crate::platform::admits_parent_bound(kumochi_protocol::constants::ProductIdentity::ACTIVE) {
+        return Err(io::ErrorKind::Unsupported.into());
     }
+    let mut control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    if sockopt::socket_type(&control)? != SocketType::STREAM
+        || !fcntl_getfl(&control)?.contains(OFlags::NONBLOCK)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    control.peer_addr()?;
+    sockopt::set_socket_nosigpipe(&control, true)?;
+    let by = Instant::now() + EMPTY_TIMEOUT;
+    let (decision, lifetime) = DecisionWatch::arm().map_err(|_| io::ErrorKind::PermissionDenied)?;
+    let parent = handoff::authenticate(&control, decision.pid())?;
     let live =
         || decision.terminal().is_ok_and(|gone| !gone) && lifetime.exited().is_ok_and(|gone| !gone);
-    let by = Instant::now() + EMPTY_TIMEOUT;
     let admitting = || {
         live()
             .then(|| by.checked_duration_since(Instant::now()))
             .flatten()
     };
+    let request = Invocation::receive(&control, &admitting)?;
+    if !peer(&control)?.same_execution(&parent) || !open(&control) || !request.image.current() {
+        return control.write_all(&[0]);
+    }
+    let cwd = std::env::current_dir()?;
+    let cli = request
+        .data
+        .launch(request.image.path(), &cwd, Stdio::Piped);
     umask(Mode::from_bits_truncate(0o077));
     let files = [
         pipes[0].as_fd(),
@@ -362,10 +410,11 @@ fn supervise(
         pipes[2].as_fd(),
         lock.as_fd(),
     ];
-    let Ok(root) = spawn(cli, &files, Role::SuspendedCli, &admitting) else {
+    let Ok(root) = spawn(&cli, &files, Role::SuspendedCli, &admitting) else {
         return control.write_all(&[0]);
     };
     drop(pipes);
+    let mut answer = 0;
     let grant = (|| {
         let token = Token::suspended(root);
         let private = getpgid(Some(root)) == Ok(root)
@@ -378,17 +427,22 @@ fn supervise(
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let deadline = u64::from_ne_bytes(receive(&control, &admitting)?);
+        if !request.image.matches(root) {
+            answer = CHANGED;
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if !peer(&control)?.same_execution(&parent)
-            || !live()
+            || admitting().is_none()
             || !open(&control)
             || qpc_left(deadline).is_none()
         {
             return Err(io::ErrorKind::Interrupted.into());
         }
         kill_process(root, Signal::CONT)?;
+        answer = 1;
         Ok::<_, io::Error>(deadline)
     })();
-    if control.write_all(&[u8::from(grant.is_ok())]).is_ok()
+    if control.write_all(&[answer]).is_ok()
         && let Ok(deadline) = grant
     {
         while live() && open(&control) && matches!(exited(root), Ok(false)) {
