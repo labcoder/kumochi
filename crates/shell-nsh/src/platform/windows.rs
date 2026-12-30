@@ -146,7 +146,7 @@ impl super::Host for Windows {
         link::prepare(events, AudioSession::QueuedRequired, narration)
     }
 
-    /// Only the app's own: Windows' system requests aren't asked yet.
+    /// A system request would veto `WM_QUERYENDSESSION`, even if the user cancels shutdown.
     fn quit_requests() -> QuitRequestOptions {
         QuitRequestOptions::default()
     }
@@ -166,6 +166,25 @@ impl super::Host for Windows {
                 }
             } else {
                 open();
+            }
+        });
+    }
+
+    fn on_session_end(owner: std::rc::Rc<super::shell::Quit>) {
+        use nsh_core::element::blocking;
+        use nsh_core::element::desktop::{QUIT_TIMEOUT, on_app_quit};
+        use std::time::Instant;
+
+        on_app_quit(move || {
+            let started = Instant::now();
+            let begun = owner.begin();
+            async move {
+                if let Some(super::shell::Begun::Finish(link)) = begun {
+                    let ended = blocking(move || link.finish_quit_by(started + QUIT_TIMEOUT)).await;
+                    if ended.is_err() {
+                        tracing::warn!("the session quit worker failed");
+                    }
+                }
             }
         });
     }
@@ -192,6 +211,10 @@ impl super::Host for Windows {
 }
 
 /// The start: the instance lock, then the log.
+#[expect(
+    unsafe_code,
+    reason = "sets this process's shutdown order through Win32"
+)]
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
     if constants::SCOPED_GATE
         && (launch.is_err()
@@ -227,6 +250,11 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
         if startup::installing(&data, constants::UPDATE_SETUP, install) {
             return Err(ExitCode::SUCCESS);
         }
+    }
+    // SAFETY: scalar parameters only. Windows notifies higher levels first; the brain starts at 0x280.
+    if unsafe { windows::Win32::System::Threading::SetProcessShutdownParameters(0x281, 0) }.is_err()
+    {
+        tracing::warn!("couldn't ask Windows to end the shell before its brain");
     }
     Ok((launch, held))
 }
@@ -281,6 +309,57 @@ mod tests {
 
     use super::*;
     use crate::platform::Host as _;
+
+    #[test]
+    fn a_confirmed_session_end_marks_the_link_without_asking_or_holding_the_query() {
+        use crate::platform::{
+            TextEngine, app,
+            backstop::{Backstop, Limit},
+            shell::Quit,
+        };
+        use nsh_core::element::desktop::QUIT_TIMEOUT;
+        use nsh_core::element::{Component, IntoElement, NoEvent, Scope, view};
+        use nsh_core::{Core, Points, Size};
+        use std::rc::Rc;
+        use std::time::Instant;
+
+        thread_local! {
+            static LINK: LinkHandle = LinkHandle::detached();
+        }
+        struct Listening;
+        impl Component for Listening {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let backstop = Backstop::arm(
+                    Limit::Start(Instant::now()),
+                    QUIT_TIMEOUT,
+                    QUIT_TIMEOUT,
+                    |_| {},
+                )
+                .expect("backstop");
+                app::hear_quits(|| panic!("a session end isn't a quit request"));
+                Windows::on_session_end(Rc::new(Quit::new(
+                    backstop,
+                    Some(LINK.with(Clone::clone)),
+                )));
+                view()
+            }
+        }
+
+        let mut core = Core::new(
+            TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.mount_root(&Root::of::<Listening>());
+        core.commit().expect("mounted");
+        assert!(!Windows::quit_requests().system);
+        assert!(!LINK.with(LinkHandle::is_quitting));
+        core.start_quit();
+        core.run_component_tasks();
+        assert!(LINK.with(LinkHandle::is_quitting));
+    }
 
     #[test]
     fn the_panel_grows_from_placement_without_waiting_for_admission() {

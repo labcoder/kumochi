@@ -748,7 +748,6 @@ impl Brain {
             self.offline(Input::ShellLost);
             self.voice_quit();
             self.pump_settings_offline();
-            let filing_in_time = self.finish_filing(deadline).await;
             #[cfg(test)]
             self.observer.send(Seen::QuitDraining).ok();
             let mut undeleted = self.coordinator.refused_delete();
@@ -792,6 +791,7 @@ impl Brain {
             })
             .await
             .unwrap_or(false);
+            let filing_in_time = self.finish_filing(deadline).await;
             let store = self.close_store(deadline).await;
             let settings = self.drain_settings_by(deadline).await;
             let claude = self.close_claude(deadline).await;
