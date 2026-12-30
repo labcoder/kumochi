@@ -797,6 +797,9 @@ breaks and `shaped` below hold on both systems; the formats, DirectWrite's ellip
 source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does
 instead.
 
+The font-charge corpus runs on those two native shapers. On other platforms, tests check that
+measurement is refused and no system font family is reported.
+
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so. `system_family` is the family
   drawings measure and shape labels in, read from the system once per process by
