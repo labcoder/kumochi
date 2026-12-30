@@ -4,6 +4,9 @@
 #[cfg(speech_leaf_fixture)]
 #[path = "../../../tests/support/mac_group.rs"]
 mod mac_group;
+#[cfg(target_os = "macos")]
+#[path = "entry/platform.rs"]
+mod platform;
 #[path = "../../../tests/support/scratch.rs"]
 #[expect(
     clippy::print_stderr,
@@ -122,6 +125,39 @@ fn wait_for_fixture(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_real_guard_refuses_a_foreign_parent_before_readiness() {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let dir = scratch::dir("foreign-guard");
+    let (mut control, socket) = UnixStream::pair().unwrap();
+    control.set_nonblocking(true).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kumochid"));
+    command
+        .arg("--claude-guard")
+        .env_clear()
+        .current_dir(dir.path())
+        .stdin(OwnedFd::from(socket))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    platform::guard_handles(&mut command);
+    #[expect(clippy::disallowed_methods, reason = "starts only this build's guard")]
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let limit = Duration::from_secs(10);
+    assert_eq!(wait_for_fixture(&mut child, limit).code(), Some(69));
+    let output = child.wait_with_output().unwrap();
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert_eq!(control.read(&mut [0]).unwrap(), 0);
+    assert_eq!(dir.read_dir().unwrap().count(), 0);
 }
 
 #[test]

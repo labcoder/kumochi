@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{self, Command};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, getpgrp, getpid, getsid, kill_process};
@@ -357,8 +358,8 @@ fn the_guard_refuses_an_excessive_length_before_the_child_offer() {
         guard.suspended(&left).unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
     );
-    assert!(guard.reply.borrow().is_empty());
-    assert!(guard.end().is_err());
+    assert_eq!(*guard.reply.borrow(), [0]);
+    assert!(guard.end().unwrap().is_none());
     assert!(!dir.dir().join("entered").exists());
     assert!(claude::lock(&dir.dir().join("lock")).is_some());
 }
@@ -533,6 +534,51 @@ fn the_guard_rechecks_the_pin_even_with_a_valid_grant() {
     assert_eq!(guard.reply.borrow()[super::OFFER], super::CHANGED);
     assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
     assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn a_different_guard_execution_after_the_watch_cannot_receive_the_grant() {
+    let dir = fixture();
+    let (mut guard, root) = pending(dir.dir());
+    let by = Instant::now() + LIMIT;
+    let left = || by.checked_duration_since(Instant::now());
+    let _watch = super::RunWatch::arm([guard.pid, root], &left).unwrap();
+    let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+    guard.sent_to = Some(super::peer(&socket).unwrap());
+    assert_eq!(
+        guard
+            .resume(root, &Image::fixture(), &left)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn a_rejected_running_image_with_an_unchanged_file_does_not_trigger_discovery() {
+    let dir = fixture();
+    let lock = Arc::new(claude::lock(&dir.dir().join("lock")).unwrap());
+    let mut run = super::Run::new(lock).unwrap();
+    let image = Image::fixture_at(Path::new("/usr/bin/true"));
+    let job = platform::Job::new().unwrap();
+    let by = Instant::now() + LIMIT;
+    let launch = Launch {
+        exe: &image,
+        cwd: dir.dir(),
+        args: &[],
+        env: &[],
+        stdio: Stdio::Piped,
+        jobs: &[],
+    };
+    let error = run
+        .start(&job, &launch, &|| by.checked_duration_since(Instant::now()))
+        .unwrap_err();
+    assert!(error.needs_end);
+    assert!(image.current());
+    assert!(!error.changed);
+    run.end(platform::Job::terminate, LIMIT).unwrap();
 }
 
 #[test]

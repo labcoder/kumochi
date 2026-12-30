@@ -13,7 +13,7 @@ use super::{
 use crate::platform::{Job, Stdio, Untrusted, claude, owner_only_dir};
 use crate::test_support::Scratch;
 
-fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
+pub(crate) fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
     Host {
         find: Box::new(|| panic!("no discovery")),
         base: base.dir().to_owned(),
@@ -138,7 +138,7 @@ fn a_replaced_cli_refuses_the_call_until_a_fresh_look() {
     };
     assert_eq!(
         worker.run_call(&exe, base.dir(), &fixture(), call),
-        Err(Failure::Find(super::FindError::Untrusted))
+        Err(Failure::Changed)
     );
     assert!(!worker.stuck);
     assert!(!base.dir().join("entered").exists());

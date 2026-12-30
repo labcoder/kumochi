@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use kumochi_protocol::frame::{self, Pipe};
 
-use super::super::leaf::parent_code::{AuditToken, code_matches, peer};
-use super::{Image, pause};
+use super::{AuditToken, ClientRefused, Image, pause};
 use crate::engines::claude_code::policy::LaunchData;
 use crate::platform::{Launch, Stdio};
 
@@ -60,16 +59,12 @@ impl Invocation {
 const READY: u8 = 1;
 
 pub(super) fn authenticate(socket: &UnixStream, expected: u32) -> io::Result<AuditToken> {
-    let token = peer(socket)?;
-    if token.pid() != expected
-        || !token.our_user()
-        || !Image::same_build(&token)
-        || !code_matches(&token)
-        || !token.same_execution(&peer(socket)?)
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(token)
+    super::authenticate(socket, |pid| {
+        (pid.as_raw_pid().cast_unsigned() == expected)
+            .then_some(())
+            .ok_or(ClientRefused::OutsideRun)
+    })
+    .map_err(|_| io::ErrorKind::PermissionDenied.into())
 }
 
 pub(super) fn send(
@@ -77,11 +72,11 @@ pub(super) fn send(
     guard: u32,
     mut bytes: &[u8],
     left: &dyn Fn() -> Option<Duration>,
-) -> io::Result<()> {
+) -> io::Result<AuditToken> {
     if super::receive::<1>(socket, left)? != [READY] {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    authenticate(socket, guard)?;
+    let token = authenticate(socket, guard)?;
     while !bytes.is_empty() {
         let time = left().ok_or(io::ErrorKind::TimedOut)?;
         match socket.write(bytes) {
@@ -96,5 +91,5 @@ pub(super) fn send(
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(token)
 }

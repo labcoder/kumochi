@@ -293,9 +293,12 @@ sequenceDiagram
   bounded thin 64-bit Mach-O executable header for the current architecture. Universal images
   are not supported yet. Discovery checks that candidate offline against the Apple Developer ID
   chain, team `Q6L2SF6YDW` and identifier `com.anthropic.claude-code`. It pins the resolved
-  file identity, change time and signed code hash. A failed signature or a change at launch
-  leaves `Failed` with **Look again** for fresh Version and Status checks. A question sends no
-  input to the changed program and isn't replayed. No Mac startup path searches for the CLI.
+  file identity, change time and signed code hash. If that pin changes or disappears before
+  launch, the connection withdraws `Ready` and asks once for a new Version and Status. This
+  also applies to a sign-in or status check; it never repeats a login or question. The failed
+  question offers **Retry** and sends no input to the replacement. A failed signature or
+  another pin change during rediscovery leaves `Failed` with **Look again**, not a loop.
+  No Mac startup path searches for the CLI.
 - **Before every Windows start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
@@ -380,6 +383,9 @@ stateDiagram-v2
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
     Finding --> Failed: discovery failed
+    Ready --> Failed: Look again fails verification
+    Ready --> Finding: pinned install changed
+    SigningIn --> Finding: pinned install changed
     Finding --> FolderUnavailable: folder refused
     Ready --> FolderUnavailable: question's folder refused
     FolderUnavailable --> Finding: Look again
@@ -425,7 +431,8 @@ stateDiagram-v2
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
   before the command is admitted. Discovery publishes `Finding` only after a Version round is
-  admitted and never replaces `Ready`; a missing lane stays `NotFound`. The shell disables Connect
+  admitted. An ordinary **Look again** preserves `Ready`; a changed pin does not. A missing
+  lane stays `NotFound`. The shell disables Connect
   during Finding, and the brain independently refuses it while work is outstanding.
   A second Connect while one runs is ignored. **Cancel** and **Disconnect** start a
   new generation; the running call sees it at its next 20 ms poll, its job is terminated within the
@@ -434,8 +441,9 @@ stateDiagram-v2
   Status isn't signed in, or it or the Version before it fails, the brain removes Kumochi's
   Claude Code folder without a logout (Disconnect's deletion) and finds again, because a job
   ended part way through Claude Code's save may have left a sign-in file no view would offer to
-  remove. Only two failures of either call delete nothing: Busy (another brain holds the lock)
-  and Refused (the lane is stuck). A second
+  remove. Busy (another brain holds the lock) and Refused (the lane is stuck) delete nothing.
+  On Mac a changed pin defers this decision to the replacement Status; another change or a
+  failed signature deletes nothing. A second
   Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
   the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
   never reads or relays that link or code.

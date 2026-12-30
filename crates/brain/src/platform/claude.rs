@@ -3,7 +3,7 @@ use std::io::{self, PipeReader, PipeWriter};
 use std::path::Path;
 
 use super::Untrusted;
-#[cfg(any(windows, not(test)))]
+#[cfg(target_os = "macos")]
 use crate::engines::claude_code::install::FindError;
 
 #[cfg(windows)]
@@ -30,21 +30,11 @@ mod unsupported;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::Run;
 
-#[cfg(windows)]
-pub(crate) fn discover() -> Result<Executable, FindError> {
-    let profile = super::profile_dir().map_err(|_| FindError::NotFound)?;
-    crate::engines::claude_code::install::locate(&profile)
-}
-
-#[cfg(all(not(test), target_os = "macos"))]
+#[cfg(target_os = "macos")]
+#[expect(dead_code, reason = "the parent-bound host isn't attached yet")]
 pub(crate) fn discover() -> Result<Executable, FindError> {
     let home = kumochi_storage::account_home().map_err(|_| FindError::NotFound)?;
     Executable::installed(&home)
-}
-
-#[cfg(not(any(test, windows, target_os = "macos")))]
-pub(crate) fn discover() -> Result<Executable, FindError> {
-    Err(FindError::NotFound)
 }
 
 pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);

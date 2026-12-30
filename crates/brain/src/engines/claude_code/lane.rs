@@ -76,7 +76,6 @@ impl Program {
 
 /// Everything the lane reads from outside it.
 pub(crate) struct Host {
-    #[cfg(test)]
     pub(crate) find: Box<dyn Fn() -> Result<Program, FindError> + Send>,
     /// A trusted, existing folder: Kumochi's Claude Code folder and the lock go in it.
     pub(crate) base: PathBuf,
@@ -132,6 +131,8 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
+    /// The pinned executable changed or disappeared after discovery.
+    Changed,
     /// The privacy check refused Kumochi's Claude Code folder.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
@@ -408,13 +409,7 @@ impl Worker {
             Work::Version => {
                 self.found = None;
                 self.settle(current)?;
-                #[cfg(test)]
                 let program = (self.host.find)().map_err(Failure::Find)?;
-                #[cfg(not(test))]
-                let program = Program {
-                    exe: claude::discover().map_err(Failure::Find)?,
-                    prefix: Vec::new(),
-                };
                 let folders = self.preflight()?;
                 let (exit, stdout) = self
                     .call(
@@ -462,7 +457,7 @@ impl Worker {
                 let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
                 let entry = EntryPoint::Login { user: &user };
                 match self.call(&program, &folders.paths, &entry, login) {
-                    Err(error @ (Failure::Refused | Failure::Deadline | Failure::Find(_))) => {
+                    Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
                         Err(error)
                     }
                     _ => Ok(Outcome::LoginEnded),
@@ -633,7 +628,7 @@ impl Worker {
                 Ok(pipes) => pipes,
                 Err(error) => {
                     let failure = remaining().err().unwrap_or(if error.changed {
-                        Failure::Find(FindError::Untrusted)
+                        Failure::Changed
                     } else {
                         Failure::Spawn
                     });
@@ -799,7 +794,7 @@ pub(crate) const TEST_VERSION: ClaudeVersion = ClaudeVersion {
 mod drain_tests;
 
 #[cfg(all(test, target_os = "macos"))]
-mod macos_tests;
+pub(crate) mod macos_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;

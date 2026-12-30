@@ -18,7 +18,11 @@ pub(crate) enum FindError {
         expect(dead_code, reason = "no native Claude Code discovery")
     )]
     Shim,
-    /// The native image couldn't be verified against the vendor or its discovery pin.
+    /// The native image couldn't be verified against the vendor.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only Mac discovery verifies a vendor signature")
+    )]
     Untrusted,
 }
 

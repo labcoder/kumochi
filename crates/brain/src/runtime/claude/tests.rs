@@ -434,6 +434,15 @@ fn release(brain: &mut Brain) {
 
 #[tokio::test]
 async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
+    recheck_keeps_the_provider_error(Failure::Folders, ClaudeCodeView::FolderUnavailable).await;
+}
+
+#[tokio::test]
+async fn a_changed_install_on_recheck_does_not_claim_sign_out_or_hide_the_provider_error() {
+    recheck_keeps_the_provider_error(Failure::Changed, ClaudeCodeView::Failed).await;
+}
+
+async fn recheck_keeps_the_provider_error(refusal: Failure, expected: ClaudeCodeView) {
     use crate::coordinator::Effect;
     use crate::store::{Failure as RunFailure, RunEnd};
     use kumochi_protocol::message::{HistoryFailure, HistoryFailureCause};
@@ -463,12 +472,12 @@ async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
         .claude_done(
             Wake::Lane(Done {
                 generation: 1,
-                result: Err(Failure::Folders),
+                result: Err(refusal),
             }),
             None,
         )
         .unwrap();
-    assert_eq!(brain.claude.view(), ClaudeCodeView::FolderUnavailable);
+    assert_eq!(brain.claude.view(), expected);
     assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     assert_eq!(brain.coordinator.current_run(), Some(key.run));
     let effects = brain
@@ -492,6 +501,136 @@ async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
     )));
     brain.handle(Input::RunStored { run: key.run }).unwrap();
     brain.close().await;
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_updated_install_gets_one_new_discovery_not_a_replayed_question() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let scratch = Scratch::trusted("claude-update");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut host = host(&scratch, &runtime);
+    let finds = Arc::new(AtomicUsize::new(0));
+    let found = Arc::clone(&finds);
+    host.find = Box::new(move || {
+        found.fetch_add(1, Ordering::Relaxed);
+        Err(FindError::Untrusted)
+    });
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.view = READY;
+    claude.out = None;
+    let question = || supervisor::tests::question(MAX_LAUNCH);
+    let (start, launch) = supervisor::admit(question()).unwrap();
+    claude.launches.push(Held {
+        thread: ThreadId(1),
+        id: launch.id(),
+        control: start.control(),
+        generation: 1,
+        due: true,
+        replaced: false,
+        bound: false,
+    });
+    assert!(claude.ended(launch.id(), launch::Outcome::Changed));
+    assert_eq!(claude.view(), ClaudeCodeView::Finding);
+    assert_eq!(claude.out, Some(Work::Version));
+    assert!(matches!(
+        claude.launch(question()),
+        Err(LaunchRefused::NotReady)
+    ));
+    assert!(
+        matches!(claude.availability(), Availability::Unavailable(reason)
+        if reason.key() == ErrorKey::ClaudeCodeFailed && reason.actions() == [Action::Retry])
+    );
+    assert!(!claude.ended(launch.id(), launch::Outcome::Changed));
+    runtime.block_on(async {
+        let by = tokio::time::Instant::now() + Duration::from_secs(5);
+        let wake = tokio::time::timeout_at(by, claude.next()).await.unwrap();
+        assert!(claude.wake(wake));
+        assert_eq!(claude.view(), ClaudeCodeView::Failed);
+        assert_eq!(claude.out, None);
+        assert!(claude.close(by).await);
+    });
+    assert_eq!(finds.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_pin_change_in_the_replacement_check_cannot_start_a_loop() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    for (first, result, expected) in [
+        (Work::Login, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (Work::Version, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (Work::Status, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (
+            Work::Status,
+            Ok(Outcome::Status {
+                version: V,
+                signed_in: true,
+            }),
+            READY,
+        ),
+    ] {
+        let scratch = Scratch::trusted("claude-update-again");
+        crate::platform::owner_only_dir(scratch.dir()).unwrap();
+        let mut host = host(&scratch, &runtime);
+        host.find = Box::new(|| Err(FindError::NotFound));
+        let mut claude = status_out();
+        claude.lane = Some(Lane::start(host).unwrap());
+        claude.out = Some(first);
+        claude.done(Done {
+            generation: 1,
+            result: Err(Failure::Changed),
+        });
+        assert_eq!(claude.out, Some(Work::Version));
+        assert_eq!(claude.view(), ClaudeCodeView::Finding);
+        claude.done(Done {
+            generation: 2,
+            result: Ok(Outcome::Version(V)),
+        });
+        assert_eq!(claude.out, Some(Work::Status));
+        claude.done(Done {
+            generation: 2,
+            result,
+        });
+        assert_eq!(claude.out, None);
+        assert_eq!(claude.view(), expected);
+        runtime.block_on(async {
+            assert!(
+                claude
+                    .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                    .await
+            );
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_changed_pin_checks_the_replacement_once_and_recovers_without_a_click() {
+    let base = Base::new("claude-replacement");
+    let (host, _switches) = host(&base, "in");
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.done(Done {
+        generation: 1,
+        result: Err(Failure::Changed),
+    });
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    assert_eq!(base.calls(), ["--version", "auth status --json"]);
+    assert!(claude.close(soon()).await);
 }
 
 #[test]

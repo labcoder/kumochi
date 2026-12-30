@@ -72,6 +72,8 @@ pub(crate) struct Claude {
     out: Option<Work>,
     /// The failed question waiting for positive sign-out evidence from its Status.
     recheck: Option<StatusRecheck>,
+    /// This Version and Status pair already replaces a changed executable.
+    rediscovering: bool,
     /// A Find was asked for while it was.
     again: bool,
     /// A Disconnect is still to finish.
@@ -190,6 +192,7 @@ impl Claude {
             view,
             out: None,
             recheck: None,
+            rediscovering: false,
             again: false,
             cleaning: false,
             cancelled: None,
@@ -248,6 +251,7 @@ impl Claude {
         self.picture_loss = true;
         lane.fence(self.generation);
         self.recheck = None;
+        self.rediscovering = false;
         // A bound launch's authority ends with the generation it was bound under.
         for held in self.launches.iter().filter(|held| held.bound) {
             held.control.withdraw();
@@ -296,6 +300,21 @@ impl Claude {
                 if self.begin(Work::Version) && !matches!(self.view, ClaudeCodeView::Ready { .. }) {
                     self.view = ClaudeCodeView::Finding;
                 }
+            }
+        }
+    }
+
+    fn changed_install(&mut self) {
+        self.revoke_all();
+        let cancelled = self.cancelled == Some(self.generation);
+        self.view = ClaudeCodeView::Failed;
+        if self.begin(Work::Version) || self.full {
+            self.rediscovering = true;
+            if !self.full {
+                self.view = ClaudeCodeView::Finding;
+            }
+            if cancelled {
+                self.cancelled = Some(self.generation);
             }
         }
     }
@@ -351,15 +370,15 @@ impl Claude {
             return (false, None);
         }
         let recheck = self.recheck.take();
+        if result == Err(Failure::Changed) && !self.rediscovering {
+            self.out = None;
+            self.changed_install();
+            return (true, None);
+        }
         let automatic = recheck.is_some();
         let question = match recheck {
             Some(check) if self.confirmed_sign_out(result) => check.finish(),
-            Some(_)
-                if !matches!(
-                    result,
-                    Err(Failure::Folders | Failure::Find(FindError::Untrusted))
-                ) =>
-            {
+            Some(_) if result != Err(Failure::Folders) => {
                 self.out = None;
                 return (false, None);
             }
@@ -376,7 +395,10 @@ impl Claude {
                 Ok(Outcome::Status {
                     signed_in: true,
                     ..
-                }) | Err(Failure::Busy | Failure::Refused)
+                }) | Err(Failure::Busy
+                    | Failure::Refused
+                    | Failure::Changed
+                    | Failure::Find(FindError::Untrusted))
             );
         match result {
             Ok(Outcome::Version(_) | Outcome::LoginEnded) => {
@@ -404,6 +426,7 @@ impl Claude {
             Err(failure) => self.view = failed(failure),
         }
         self.out = None;
+        self.rediscovering = false;
         if leftover {
             self.cleaning = self.begin(Work::Disconnect);
             if self.cleaning {
@@ -475,6 +498,9 @@ impl Claude {
         let Some(version) = self.admitted() else {
             self.epoch = None;
             self.offer(Vec::new());
+            if self.rediscovering {
+                return Availability::Unavailable(launch::changed_install());
+            }
             if self.view == ClaudeCodeView::Finding {
                 return Availability::Finding;
             }
@@ -920,7 +946,8 @@ impl Claude {
                 ClaudeCodeView::FolderUnavailable
             }
             launch::Outcome::Changed if held.generation == self.generation => {
-                ClaudeCodeView::Failed
+                self.changed_install();
+                return true;
             }
             _ => return false,
         };
@@ -1016,6 +1043,10 @@ impl Claude {
                 }
                 false
             }
+            Wake::Room if self.full && self.rediscovering => {
+                self.changed_install();
+                true
+            }
             Wake::Room if self.full => {
                 self.find();
                 true
@@ -1057,6 +1088,7 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
         Failure::Folders => ClaudeCodeView::FolderUnavailable,
         Failure::Find(FindError::Untrusted)
+        | Failure::Changed
         | Failure::Deadline
         | Failure::Version
         | Failure::Spawn

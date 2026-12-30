@@ -23,12 +23,12 @@ use self::handoff::Invocation;
 pub(crate) use self::image::Image;
 use self::recovery::{Recovery, Token};
 use super::clock::{qpc_at, qpc_left};
-use super::leaf::parent_code::{code_matches, peer};
+use super::leaf::parent_code::{AuditToken, code_matches, peer};
 use super::parent::{DecisionWatch, RunWatch};
 use crate::platform::claude::{Membership, StandardPipes, StartFailed};
 use crate::platform::unix::process::claude::{Role, spawn};
 use crate::platform::unix::process::{EMPTY_TIMEOUT, POLL};
-use crate::platform::{Job, Launch, Stdio, claude, spawn_lock_until};
+use crate::platform::{ClientRefused, Job, Launch, Stdio, claude, spawn_lock_until};
 
 pub(crate) mod bridge;
 mod handoff;
@@ -41,6 +41,26 @@ const OFFER: usize = size_of::<Token>() + size_of::<i32>();
 const REPLY: usize = OFFER + 1 + size_of::<i32>();
 const CHANGED: u8 = 2;
 type Completion = Result<Option<ExitStatus>, io::ErrorKind>;
+
+fn authenticate(
+    socket: &UnixStream,
+    member: impl FnOnce(Pid) -> Result<(), ClientRefused>,
+) -> Result<AuditToken, ClientRefused> {
+    let token = peer(socket).map_err(|_| ClientRefused::Query)?;
+    if !token.our_user() || !code_matches(&token) || !Image::same_build(&token) {
+        return Err(ClientRefused::NotOurImage);
+    }
+    let pid = i32::try_from(token.pid())
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or(ClientRefused::Query)?;
+    member(pid)?;
+    let current = peer(socket).map_err(|_| ClientRefused::Query)?;
+    if !token.same_execution(&current) || !current.our_user() || !code_matches(&current) {
+        return Err(ClientRefused::Exited);
+    }
+    Ok(token)
+}
 
 fn pause(left: Option<Duration>) -> io::Result<()> {
     std::thread::sleep(POLL.min(left.ok_or(io::ErrorKind::TimedOut)?));
@@ -137,9 +157,9 @@ impl Run {
         let watch = RunWatch::arm([guard.pid, root], remaining).map_err(failed)?;
         guard
             .resume(root, launch.exe, remaining)
-            .map_err(|error| StartFailed {
+            .map_err(|_| StartFailed {
                 needs_end: true,
-                changed: error.kind() == io::ErrorKind::PermissionDenied,
+                changed: guard.reply.borrow().get(OFFER) == Some(&CHANGED) || !launch.exe.current(),
             })?;
         self.membership.admit(root, watch);
         Ok(pipes)
@@ -172,7 +192,7 @@ impl Drop for Run {
 struct Guard {
     pid: Pid,
     control: UnixStream,
-    sent: bool,
+    sent_to: Option<AuditToken>,
     reply: RefCell<Vec<u8>>,
     status: Cell<Option<Completion>>,
 }
@@ -242,7 +262,7 @@ impl Guard {
         Ok(Self {
             pid,
             control,
-            sent: false,
+            sent_to: None,
             reply: RefCell::new(Vec::with_capacity(REPLY)),
             status: Cell::new(None),
         })
@@ -250,8 +270,7 @@ impl Guard {
 
     fn send(&mut self, request: &[u8], left: &dyn Fn() -> Option<Duration>) -> io::Result<()> {
         let pid = self.pid.as_raw_pid().cast_unsigned();
-        handoff::send(&self.control, pid, request, left)?;
-        self.sent = true;
+        self.sent_to = Some(handoff::send(&self.control, pid, request, left)?);
         Ok(())
     }
 
@@ -283,7 +302,13 @@ impl Guard {
         image: &Image,
         left: &dyn Fn() -> Option<Duration>,
     ) -> io::Result<()> {
-        if !image.matches(root) {
+        let current = peer(&self.control)?;
+        if self
+            .sent_to
+            .as_ref()
+            .is_none_or(|guard| !guard.same_execution(&current))
+            || !image.matches(root)
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let until = left().and_then(qpc_at).ok_or(io::ErrorKind::Interrupted)?;
@@ -301,7 +326,7 @@ impl Guard {
             return status.map_err(Into::into);
         }
         let result = reap(self.pid, by)?;
-        if !self.sent {
+        if self.sent_to.is_none() {
             self.status.set(Some(Ok(None)));
             return Ok(None);
         }
@@ -395,11 +420,18 @@ pub fn serve_claude_guard(lock: &File, pipes: [File; 3]) -> io::Result<()> {
             .then(|| by.checked_duration_since(Instant::now()))
             .flatten()
     };
-    let request = Invocation::receive(&control, &admitting)?;
-    if !peer(&control)?.same_execution(&parent) || !open(&control) || !request.image.current() {
+    let Ok(request) = Invocation::receive(&control, &admitting) else {
+        return control.write_all(&[0]);
+    };
+    let Ok(cwd) = std::env::current_dir() else {
+        return control.write_all(&[0]);
+    };
+    if !peer(&control).is_ok_and(|token| token.same_execution(&parent))
+        || !open(&control)
+        || !request.image.current()
+    {
         return control.write_all(&[0]);
     }
-    let cwd = std::env::current_dir()?;
     let cli = request
         .data
         .launch(request.image.path(), &cwd, Stdio::Piped);

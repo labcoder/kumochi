@@ -860,9 +860,7 @@ fn begin(
         .start(&host.brain_job, &launch, &|| remaining().ok())
         .map_err(|error| match remaining() {
             Err(reason) => reason,
-            Ok(_) if error.changed => {
-                LaunchFailed::Lane(Failure::Find(super::install::FindError::Untrusted))
-            }
+            Ok(_) if error.changed => LaunchFailed::Lane(Failure::Changed),
             Ok(_) => LaunchFailed::Spawn,
         })?;
     let stdout = pumps(

@@ -169,7 +169,7 @@ sequenceDiagram
     B->>G: Launch record after guard check
     G->>C: Start suspended
     G->>B: Audit token and leader PID, or nothing started
-    B->>B: Watch guard and leader; check code hash and file identity
+    B->>B: Watch guard and leader; recheck guard token, CLI code hash and file identity
     B->>G: Grant until continuous-clock deadline, or close
     G->>G: Check suspended image and file identity again
     alt Same image and parent, live control and time left

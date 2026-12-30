@@ -244,6 +244,9 @@ pub(crate) fn claude_base() -> Option<std::path::PathBuf> {
 
 #[cfg(windows)]
 fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -> Option<Host> {
+    use crate::engines::claude_code::install::{FindError, locate};
+    use crate::engines::claude_code::lane::Program;
+
     let root = match kumochi_storage::local_app_data(kumochi_storage::Today::KnownFolder) {
         Ok(root) => root,
         Err(error) => {
@@ -261,9 +264,9 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
         return None;
     }
     Some(Host {
-        #[cfg(test)]
         find: Box::new(|| {
-            super::claude::discover().map(|exe| crate::engines::claude_code::lane::Program {
+            let profile = super::profile_dir().map_err(|_| FindError::NotFound)?;
+            locate(&profile).map(|exe| Program {
                 exe,
                 prefix: Vec::new(),
             })
