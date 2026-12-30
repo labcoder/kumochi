@@ -1519,7 +1519,7 @@ device check, not a new render, a presentation, or whole-frame latency.
 ## The carried wgpu-hal
 
 Only wgpu-hal sees both the exact HLSL and arguments passed to `D3DCompile` and the bytecode
-it returns. Its Direct3D 12 pipeline cache does not persist that work. The patch to 29.0.4 in
+it returns. Its Direct3D 12 pipeline cache does not persist that work. The patch to 30.0.2 in
 `vendor/wgpu-hal/patch.diff` lets NativeShell's pipeline worker supply a cache for one job.
 That job bypasses the device's bytecode map; other threads, including the drawing renderer,
 keep the normal path. WGSL validation, translation and the driver's pipeline creation still run.

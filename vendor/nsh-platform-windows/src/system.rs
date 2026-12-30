@@ -1,4 +1,4 @@
-// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance; whether a contrast theme is on (docs/development/shell-nsh.md).
+// Modified for Kumochi: whether a contrast theme is on; sensitive inputs under a dialog; COM errors as codes (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, the clipboard,
 //! exiting; the system's settings followed into
 //! [`Environment`].

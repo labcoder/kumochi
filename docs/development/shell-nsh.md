@@ -5326,12 +5326,13 @@ from an earlier device or run. It opens a cache job only on that worker, never o
 fallback. The shell admits the profile on an ordinary settings snapshot and revokes it before
 asking for an erase. A scoped Gate run uses its own launch folder and skips this cache.
 
-The Windows backend's patch reports the system's color scheme in the environment while the app
+The Windows backend reports the system's color scheme in the environment while the app
 forces Day or Dusk, as the field's contract says, and resolves the app's appearance only for what it
-draws itself (`system::dark`: the title bar, menus, the root's background, web views). Upstream
-reported the forced scheme, so the core and `colorScheme()`, which resolve the app's over it,
-took it for the system's. Returning to Match system then committed in the old look until the
-backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
+draws itself (`system::dark`: the title bar, menus, the root's background, web views). NativeShell
+does this itself since 0.12.0. Earlier versions reported the forced scheme, so the core and
+`colorScheme()`, which resolve the app's over it, took it for the system's. Returning to
+Match system then committed in the old look until the backend's next report, a round trip through the
+engine thread that a `WM_PAINT` can beat (OSC-924).
 An appearance change alone now leaves the environment as it is and re-themes the backend's own
 parts (`environment_applied`). The macOS backend's patch keeps the same contract (OSC-1758): its
 environment reads the application's effective appearance, not the root view's, which the app's
@@ -5373,16 +5374,15 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
-The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
-graph needs a frame and all its drivers request a frame rate, the surface samples the graph
-at the highest requested rate instead of stepping and writing it on every compositor tick.
-A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
-so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
-short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
-Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
-test agent still take every tick; engine batches and deadline timers bypass the gate.
-Windows treats every native frame client as uncapped. The macOS display link can also honor
-rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+The Windows compositor supplies ticks via `DwmFlush`. When everything that needs a frame asks
+for a frame rate, NativeShell's ticker posts ticks at the highest requested rate
+(`Surface::frame_rate`, `window::Cadence`). The Windows patch lets it take a slot up to 3 ms
+early, or half a period if that is shorter (`Cadence::paced`), so dispatch jitter does not turn
+a 24 Hz float on a 144 Hz display into alternating short and long gaps. A slot taken early keeps
+the phase, and late ticks do not trigger catch-up frames. Uncapped drivers, frame clients that
+ask for no rate, explicit frame requests and FPS diagnostics still take every tick. The macOS
+display link can also honor rate requests from keyframe frame callbacks and treats queued batches
+as uncapped.
 A compositor tick still takes a graph deadline that is due rather than making completion
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
@@ -5430,10 +5430,9 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
-The Windows UI dispatcher carries Apache-2.0 code from
-[NativeShell #8146](https://github.com/longbridge/nsh/pull/8146), commit
-`692120a6a4797e39db77914f115ef2df8d175f1a`. Work stays in an owned FIFO for each
-dispatcher window; its messages carry only a wake, and callbacks run after the queue lock is released.
+The Windows UI dispatcher keeps work in an owned FIFO for each dispatcher window. Its messages
+carry only a wake, and callbacks run after the queue lock is released. The patch also ignores a
+wake that carries a nonzero parameter.
 
 The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
 one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
@@ -5487,11 +5486,10 @@ scrolls, so the title and both buttons stay in view.
 
 A dialog that closes gives the focus back to the control it took it from. Escape closes one while
 its own window handles the key, but a button has the app remove it, in the main window's turn.
-Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
-gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
-window and gives the focus back there once that window is the active one, no other dialog covers the
-control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
-one focus for all the windows, so a dialog that closes behind another window neither moves the
+NativeShell's Windows backend remembers the control by its own window. The patch waits before
+giving the focus back (OSC-1988): it returns once that window is the active one, no other dialog
+covers the control and nothing in that window took the focus meanwhile (`Nav::give_back`). The
+backend reports one focus for all the windows, so a dialog that closes behind another window neither moves the
 keyboard nor reports a focus until the person is back in its window.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
