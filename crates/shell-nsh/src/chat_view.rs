@@ -1042,7 +1042,7 @@ impl List {
             .content_padding_top(px(LIST_TOP))
             .scrollbar_inset(move || self.hidden())
             .footer(row::footer(self))
-            .follow_end_while(move || follow.get().then_some(px(1.0)))
+            .follow_end(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
             .focusable(move || self.active.get())

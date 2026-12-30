@@ -18,7 +18,7 @@ use std::{rc::Rc, sync::Arc};
 
 use rustc_hash::FxHashMap;
 
-use super::{Core, Key, NO_KEY};
+use super::{Core, Key, NO_KEY, Positional};
 use crate::{
     NodeId, Op, TextEngine,
     element::{
@@ -47,11 +47,6 @@ impl Renders {
     pub(super) fn is_empty(&self) -> bool {
         self.places.is_empty()
     }
-
-    /// Whether view `id` is a placeholder.
-    pub(super) fn is_place(&self, id: NodeId) -> bool {
-        !self.places.is_empty() && self.places.contains_key(&id)
-    }
 }
 
 impl Renders {
@@ -74,8 +69,10 @@ struct RenderSlot {
     key: SharedString,
     /// The placeholders placing it, oldest first: the last one shows it.
     places: Vec<NodeId>,
-    /// The value JS was asked to render last.
-    sent: Option<Rc<dyn RenderValue>>,
+    /// The value and inline mode JS was asked to render last.
+    sent: Option<(Rc<dyn RenderValue>, bool)>,
+    /// The function given in data it was sent with (its address), if any.
+    sent_func: Option<usize>,
     /// JS's holder of what it rendered.
     holder: Option<NodeId>,
 }
@@ -101,7 +98,7 @@ impl<M: TextEngine> Core<M> {
             return;
         }
         if old.is_some() {
-            self.forget_render_place(id);
+            self.forget_render_place(id, false);
         }
         let Some(new) = new else { return };
         let slot = new.0.slot();
@@ -116,16 +113,28 @@ impl<M: TextEngine> Core<M> {
                 key: new.0.key.clone(),
                 places: Vec::new(),
                 sent: None,
+                sent_func: None,
                 holder: None,
             });
         entry.places.retain(|&p| p != id);
         entry.places.push(id);
         renders.dirty.push(key);
+        self.mark_render_place(id, true);
     }
 
-    /// Placeholder `id` no longer places its render (it changed or went):
-    /// the holder leaves it.
-    pub(super) fn forget_render_place(&mut self, id: NodeId) {
+    /// Whether view `id` is a placeholder, for what lays it out in a text
+    /// (`Core::attachment_content`).
+    fn mark_render_place(&mut self, id: NodeId, place: bool) {
+        if let Ok(key) = self.key(id) {
+            self.nodes[key as usize]
+                .positional
+                .set(Positional::RENDER_PLACE, place);
+        }
+    }
+
+    /// Placeholder `id` no longer places its render (it changed, or it is
+    /// `deleted` next): the holder leaves it.
+    pub(super) fn forget_render_place(&mut self, id: NodeId, deleted: bool) {
         let Some(place) = self.components.renders.places.remove(&id) else {
             return;
         };
@@ -141,8 +150,9 @@ impl<M: TextEngine> Core<M> {
             slot.places.retain(|&p| p != id);
         }
         renders.dirty.push(key);
+        self.mark_render_place(id, false);
         if let Some(holder) = leaves {
-            self.detach_id(holder);
+            self.leave_released(holder, deleted);
         }
     }
 
@@ -276,14 +286,30 @@ impl<M: TextEngine> Core<M> {
             let slot = renders.slots.get_mut(&key).expect("a slot");
             let placed = &renders.places[&place];
             let value = placed.value.clone();
-            if !slot.sent.as_ref().is_some_and(|v| v.same(&*value)) {
-                slot.sent = Some(value.clone());
+            let inline = placed.inline;
+            // A function called for each value (one given in data) that
+            // is another one now renders again, though the value is equal.
+            let func = placed
+                .func
+                .as_ref()
+                .filter(|_| placed.call)
+                .map(|f| Rc::as_ptr(f).cast::<()>() as usize);
+            if !slot
+                .sent
+                .as_ref()
+                .is_some_and(|(v, was_inline)| *was_inline == inline && v.same(&*value))
+                || slot.sent_func != func
+            {
+                slot.sent = Some((value.clone(), inline));
+                slot.sent_func = func;
                 self.events.push(JsEvent::Render {
                     host: key.0,
                     prop: slot.prop,
                     key: slot.key.clone(),
                     value,
+                    inline,
                     func: placed.func.clone(),
+                    call: placed.call,
                 });
             }
             // Its placeholder may be another one now.

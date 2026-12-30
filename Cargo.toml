@@ -23,15 +23,15 @@ kumochi-svg-draw = { path = "crates/svg-draw" }
 fluent-bundle = "0.16"
 getrandom = { version = "0.3", features = ["std"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
-# NativeShell v0.9.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
+# NativeShell v0.12.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery", "video"] }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383" }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["dx12-shader-recovery", "video"] }
 # The macOS backend's remote-loading code has no features to turn off, so nothing may grant the UI
 # a network host (shell-nsh.md).
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["shader"] }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["shader"] }
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
@@ -148,7 +148,7 @@ xn-gemm-f32 = { opt-level = 2 }
 
 [patch.crates-io]
 ptts = { path = "vendor/ptts" }
-# wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
+# wgpu-core 30.0.2 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
 # Let the Windows pipeline worker reuse FXC's own output (docs/development/render.md).
 wgpu-hal = { path = "vendor/wgpu-hal" }

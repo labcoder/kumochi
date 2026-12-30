@@ -14,7 +14,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-engine"
-version = "0.9.0"
+version = "0.12.0"
 build = false
 autolib = false
 autobins = false
@@ -46,6 +46,7 @@ js-core = [
     "dep:nsh-updater",
     "dep:oxc_sourcemap",
 ]
+link-gates = ["nsh-core/shader-gate"]
 net = ["dep:ureq"]
 shader = [
     "dep:wgpu",
@@ -86,26 +87,26 @@ version = "0.4"
 
 [dependencies.nsh-core]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 
 [dependencies.nsh-gpu]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 optional = true
 
 [dependencies.nsh-js]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 optional = true
 default-features = false
 
 [dependencies.nsh-package]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 optional = true
 
 [dependencies.oxc_sourcemap]
@@ -126,6 +127,7 @@ version = "1"
 version = "1"
 features = [
     "rt",
+    "sync",
     "time",
 ]
 default-features = false
@@ -139,7 +141,7 @@ features = [
 optional = true
 
 [dependencies.wgpu]
-version = "29"
+version = "30"
 features = [
     "std",
     "parking_lot",
@@ -156,10 +158,11 @@ version = "0.5"
 
 [dev-dependencies.nsh-base]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = [
     "editor",
+    "emoji-picker",
     "highlight",
     "plot",
     "rich-editor",
@@ -169,24 +172,24 @@ default-features = false
 
 [dev-dependencies.nsh-bundler]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = ["bundle"]
 default-features = false
 
 [dev-dependencies.nsh-core]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = ["shader"]
 
 [dev-dependencies.nsh-i18n]
-version = "0.9.0"
+version = "=0.12.0"
 
 [dev-dependencies.nsh-js]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = ["websocket"]
 default-features = false
 
@@ -216,8 +219,8 @@ default-features = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.nsh-updater]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 optional = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.tokio]
@@ -227,7 +230,7 @@ default-features = false
 
 # Windows falls back from Direct3D 12 to OpenGL (`shader::backend_order`), so it leaves Vulkan out.
 [target.'cfg(not(windows))'.dependencies.wgpu]
-version = "29"
+version = "30"
 features = ["vulkan"]
 optional = true
 default-features = false
@@ -286,6 +289,26 @@ features = [
 optional = true
 default-features = false
 
+[target.'cfg(target_vendor = "apple")'.dev-dependencies.objc2-quartz-core]
+version = "0.3.2"
+features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "CADisplayLink",
+    "CAFrameRateRange",
+    "CALayer",
+    "CATransform3D",
+    "CAAnimation",
+    "CAMediaTiming",
+    "CAShapeLayer",
+    "CATransaction",
+    "CAGradientLayer",
+    "CAMediaTimingFunction",
+    "CABase",
+]
+default-features = false
+
 [target."cfg(unix)".dependencies.libc]
 version = "0.2"
 
@@ -294,7 +317,11 @@ version = "0.62"
 features = [
     "std",
     "Data_Xml_Dom",
+    "Foundation",
     "Foundation_Numerics",
+    "Graphics",
+    "Media",
+    "Networking_Connectivity",
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
@@ -333,6 +360,7 @@ features = [
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Controls_RichEdit",

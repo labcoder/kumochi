@@ -32,6 +32,7 @@
 use super::{
     Core, Key, Kind, NO_KEY, ScrollState, dirty,
     list::{Outer, PendingScroll, StickyRange, ignored, push_pending, replay},
+    prop_bit, scroll_axis_range,
 };
 use crate::{
     ListViewport,
@@ -45,6 +46,8 @@ use crate::{
 /// current commit, sent at its end.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct Asked {
+    /// This offset was requested by a keyboard document edge.
+    pub(super) key: bool,
     /// A scroll to this offset (main axis), animated or not.
     to: Option<(f32, bool)>,
     /// Then by this much.
@@ -61,25 +64,108 @@ pub(super) fn scroll_bounds(node: &super::Node) -> Option<(f32, f32)> {
     let inset = scroll.behavior.content_inset;
     let (lead, trail, viewport, content) = if scroll.horizontal {
         (
-            inset.left.0,
-            inset.right.0,
-            node.frame.size.width.0,
-            scroll.content.map(|c| c.width.0),
+            inset.left,
+            inset.right,
+            node.frame.size.width,
+            scroll.content.map(|c| c.width),
         )
     } else {
         (
-            inset.top.0,
-            inset.bottom.0,
-            node.frame.size.height.0,
-            scroll.content.map(|c| c.height.0),
+            inset.top,
+            inset.bottom,
+            node.frame.size.height,
+            scroll.content.map(|c| c.height),
         )
     };
-    if viewport.is_nan() {
+    if viewport.0.is_nan() {
         return None;
     }
-    let min = -lead;
-    let max = (content.unwrap_or(viewport) + trail - viewport).max(min);
-    Some((min, max))
+    // Before the content is measured it counts as the viewport, unzoomed.
+    let (content, zoom) = match content {
+        Some(content) => (content, scroll.zoom),
+        None => (viewport, 1.0),
+    };
+    Some(scroll_axis_range(
+        Some(content),
+        viewport,
+        lead,
+        trail,
+        zoom,
+    ))
+}
+
+/// How far from where it was sent a scroll may end and still count as
+/// landed: platforms round the offsets of the scroll and of each `ScrollBy`
+/// during it to device pixels.
+const LANDING_SLACK: f32 = 2.0;
+
+/// Where the last `ScrollTo` sent to a scroll view lands: the `ScrollBy`s
+/// after it move a running animation's end along with the content.
+#[derive(Debug)]
+pub(super) struct Landing {
+    /// Its number in [`super::ScrollState::issued`].
+    issued: u32,
+    /// Whether a report showed it applied.
+    applied: bool,
+    /// Where it goes along the main axis, with the `ScrollBy`s known to be
+    /// applied.
+    to: f32,
+    /// The later ones, by their numbers.
+    shifts: Vec<(u32, f32)>,
+}
+
+impl Landing {
+    pub(super) fn new(issued: u32, to: f32) -> Self {
+        Self {
+            issued,
+            applied: false,
+            to,
+            shifts: Vec::new(),
+        }
+    }
+
+    /// The platform applied the first `count` scrolls the core issued.
+    pub(super) fn applied(&mut self, count: u32) {
+        self.applied |= self.issued <= count;
+        let to = &mut self.to;
+        self.shifts.retain(|&(n, by)| {
+            if n <= count {
+                *to += by;
+            }
+            n > count
+        });
+    }
+}
+
+impl<M: TextEngine> Core<M> {
+    /// Whether scroll view `id`, at rest at `offset` (`onScrollEnd`), is
+    /// where the last `ScrollTo` sent it, or where the user took it. `None`
+    /// without one, or while the end can be that of a scroll before it.
+    pub(super) fn scroll_landed(
+        &self,
+        id: crate::NodeId,
+        offset: crate::Point<Points>,
+    ) -> Option<bool> {
+        let node = &self.nodes[self.key(id).ok()? as usize];
+        let scroll = node.scroll.as_ref()?;
+        let landing = scroll.landing.as_ref().filter(|l| l.applied)?;
+        let at = if scroll.horizontal {
+            offset.x.0
+        } else {
+            offset.y.0
+        };
+        let bounds = scroll_bounds(node);
+        let landed = |to: f32| (at - clamp_bounds(to, bounds)).abs() <= LANDING_SLACK;
+        // A `ScrollBy` on its way may have reached the platform or not.
+        let mut to = landing.to;
+        Some(
+            landed(to)
+                || landing.shifts.iter().any(|&(_, by)| {
+                    to += by;
+                    landed(to)
+                }),
+        )
+    }
 }
 
 fn clamp_bounds(offset: f32, bounds: Option<(f32, f32)>) -> f32 {
@@ -194,9 +280,12 @@ impl<M: TextEngine> Core<M> {
         }
         let id = node.id;
         let (created, layout) = (node.created, node.layout);
-        // A list that was a component's view before it took its kind has
-        // its first `Create` among the items until they go.
-        self.drop_retagged();
+        // A list that was a component's view before it took its kind may
+        // have its first `Create` among the items until they go.
+        // Other views' wait for the end of the round: it is one pass then.
+        if (self.retags.as_deref()).is_some_and(|r| r.unmade.contains_key(&id)) {
+            self.drop_retagged();
+        }
         let create = created.then(|| {
             self.mount
                 .iter()
@@ -216,7 +305,14 @@ impl<M: TextEngine> Core<M> {
         }
         let layout = layout.expect("list layout");
         let list = self.nodes[key as usize].list.as_mut().expect("list");
+        let watched = list.watches_scroll_ownership();
         list.set_parent(parent);
+        // Switching modes changes whether the list watches the scroll
+        // lifecycle itself.
+        if watched != list.watches_scroll_ownership() {
+            self.mark(key, dirty::EVENTS);
+        }
+        let list = self.nodes[key as usize].list.as_mut().expect("list");
         if parent {
             let len = list.content_len();
             let spacer = self.layout.new_leaf(spacer_style(list.horizontal, len));
@@ -252,6 +348,8 @@ impl<M: TextEngine> Core<M> {
                 (false, true) => dirty::VIEW | dirty::SCROLL | dirty::REFRESHING,
             };
             self.mark(key, flags);
+            self.tell_direction(key);
+            self.smooth_stale |= !parent && self.smooth_windows;
         }
         if parent {
             self.warn_ignored(key);
@@ -433,7 +531,7 @@ impl<M: TextEngine> Core<M> {
         if node.list.as_ref().is_some_and(|list| list.parent) {
             return Vec::new();
         }
-        let Some(scroll) = node.scroll.as_ref() else {
+        let Some(scroll) = node.scroll.as_ref().filter(|s| !s.behavior.zooms()) else {
             return Vec::new();
         };
         let mut all: Vec<StickyRange> = node
@@ -481,6 +579,7 @@ impl<M: TextEngine> Core<M> {
                     start: Points(r.start),
                     end: Points(r.end),
                     offset: r.offset,
+                    pinned: r.pinned,
                 })
                 .collect();
             self.nodes[view as usize]
@@ -507,7 +606,7 @@ impl<M: TextEngine> Core<M> {
     /// Where list `key` is in the view it is virtualized against, and
     /// where that view is; `None` while the list or a view between them is
     /// not laid out.
-    pub(super) fn outer_input(&self, key: Key) -> Option<OuterInput> {
+    pub(super) fn outer_input(&mut self, key: Key) -> Option<OuterInput> {
         let node = &self.nodes[key as usize];
         let list = node.list.as_ref()?;
         let outer = list.outer?;
@@ -526,12 +625,26 @@ impl<M: TextEngine> Core<M> {
         };
         let main = |x: Points, y: Points| if horizontal { x.0 } else { y.0 };
         let mut start = inset.0;
+        let mut outer_anchors = false;
         let mut k = key;
         while k != outer.view {
             let n = &self.nodes[k as usize];
-            let at = main(n.frame.origin.x, n.frame.origin.y);
+            let mut at = main(n.frame.origin.x, n.frame.origin.y);
             if at.is_nan() || n.parent == NO_KEY {
                 return None;
+            }
+            if let Some(parent) = self.nodes[n.parent as usize].list.as_ref()
+                && parent.horizontal == horizontal
+            {
+                let extent = match n.slot? {
+                    super::CellSlot::Item(slot) => {
+                        let index = parent.slots[slot as usize].ready()?;
+                        parent.row_extent(index)
+                    }
+                    _ => main(n.frame.size.width, n.frame.size.height),
+                };
+                at -= parent.border_start;
+                outer_anchors |= at < parent.offset && at + extent <= parent.offset;
             }
             start += at;
             k = n.parent;
@@ -571,6 +684,7 @@ impl<M: TextEngine> Core<M> {
                 }
             }
         };
+        self.nodes[key as usize].list.as_mut()?.outer_anchors = outer_anchors;
         Some(OuterInput {
             view: outer.view,
             start,
@@ -593,6 +707,10 @@ impl<M: TextEngine> Core<M> {
             // A root view: nothing scrolls.
             return;
         };
+        if scroll.key_target().is_some() && to.is_none() {
+            // Refining the edge already accounts for row-height changes.
+            return;
+        }
         let asked = match &mut scroll.asked {
             Some(asked) => asked,
             None => {
@@ -602,6 +720,7 @@ impl<M: TextEngine> Core<M> {
         };
         if let Some(to) = to {
             *asked = Asked {
+                key: false,
                 to: Some(to),
                 by: 0.0,
             };
@@ -611,7 +730,7 @@ impl<M: TextEngine> Core<M> {
             // A list of its own moves its window as for its own commands.
             match asked.to {
                 Some((to, false)) => own.jump(own.clamped(to + asked.by)),
-                _ => own.offset += by,
+                _ => own.scroll_for_child(by),
             }
             own.dirty = true;
         }
@@ -641,86 +760,93 @@ impl<M: TextEngine> Core<M> {
     /// growing content comes first (it is queued already), a scroll back
     /// goes before the view's content shrinks.
     pub(super) fn send_outer_scrolls(&mut self) {
-        let batch = self.batches;
         for view in std::mem::take(&mut self.outer_asked) {
-            let Some(node) = self.nodes.get_mut(view as usize) else {
-                continue;
-            };
-            let id = node.id;
-            let Some(scroll) = node.scroll.as_mut() else {
-                continue;
-            };
-            let Some(asked) = scroll.asked.take() else {
-                continue;
-            };
-            let horizontal = scroll.horizontal;
-            let content_item = scroll.content_item.filter(|&(b, _)| b == batch);
-            let bounds = scroll_bounds(&self.nodes[view as usize]);
-            let along = |v: f32| {
-                if horizontal {
-                    (Points(v), Points::ZERO)
-                } else {
-                    (Points::ZERO, Points(v))
-                }
-            };
-            // Emit relative compensation before any `ScrollTo` so mount order
-            // always matches issued sequence numbers: an instant `ScrollTo`
-            // absorbs `asked.by` into one clamped jump, while an animated
-            // `ScrollTo` starts from the compensated offset and lands at the
-            // clamped `to + asked.by`.
-            let (to, by) = match asked.to {
-                Some((to, animated)) => (
-                    Some((clamp_bounds(to + asked.by, bounds), animated)),
-                    if animated { asked.by } else { 0.0 },
-                ),
-                None => (None, asked.by),
-            };
-            if by != 0.0 {
-                let node = &mut self.nodes[view as usize];
-                match node.list.as_mut() {
-                    Some(own) => own.issue_scroll_by(by),
-                    None => issue(node.scroll.as_mut().expect("scroll"), PendingScroll::By(by)),
-                }
-                let (dx, dy) = along(by);
-                let item = MountItem::ScrollBy { id, dx, dy };
-                let before = (by < 0.0)
-                    .then_some(content_item)
-                    .flatten()
-                    .and_then(|(_, i)| {
-                        let start = i.max(self.after_mounted_scroll(id));
-                        let at = self.mount.get(start..)?.iter().position(
-                            |m| matches!(m, MountItem::ScrollContent { id: c, .. } if *c == id),
-                        )?;
-                        Some(start + at)
-                    });
-                match before {
-                    Some(at) => self.mount.insert(at, item),
-                    None => self.mount.push(item),
-                }
+            self.send_outer_scroll(view);
+        }
+    }
+
+    /// Sends what was asked of scroll view `view` so far in this commit
+    /// (nothing when nothing was). An app's own `ScrollTo` calls it first,
+    /// so the scrolls reach the output in the order the app asked them.
+    pub(super) fn send_outer_scroll(&mut self, view: Key) {
+        let batch = self.batches;
+        let Some(node) = self.nodes.get_mut(view as usize) else {
+            return;
+        };
+        let id = node.id;
+        let Some(scroll) = node.scroll.as_mut() else {
+            return;
+        };
+        let Some(asked) = scroll.asked.take() else {
+            return;
+        };
+        let horizontal = scroll.horizontal;
+        let content_item = scroll.content_item.filter(|&(b, _)| b == batch);
+        let bounds = scroll_bounds(&self.nodes[view as usize]);
+        let along = |v: f32| {
+            if horizontal {
+                (Points(v), Points::ZERO)
+            } else {
+                (Points::ZERO, Points(v))
             }
-            if let Some((to, animated)) = to {
-                let node = &mut self.nodes[view as usize];
-                match node.list.as_mut() {
-                    Some(own) => {
-                        if !animated {
-                            own.jump(to);
-                        }
-                        own.issue_scroll_to(to, animated);
-                    }
-                    None => issue(
-                        node.scroll.as_mut().expect("scroll"),
-                        PendingScroll::To {
-                            offset: to,
-                            animated,
-                        },
-                    ),
-                }
-                let (x, y) = along(to);
-                self.mount.push(MountItem::Command {
-                    id,
-                    command: Command::ScrollTo { x, y, animated },
+        };
+        // Emit relative compensation before any `ScrollTo` so mount order
+        // always matches issued sequence numbers: an instant `ScrollTo`
+        // absorbs `asked.by` into one clamped jump, while an animated
+        // `ScrollTo` starts from the compensated offset and lands at the
+        // clamped `to + asked.by`.
+        let (to, by) = match asked.to {
+            Some((to, animated)) => (
+                Some((clamp_bounds(to + asked.by, bounds), animated)),
+                if animated { asked.by } else { 0.0 },
+            ),
+            None => (None, asked.by),
+        };
+        if by != 0.0 {
+            let node = &mut self.nodes[view as usize];
+            match node.list.as_mut() {
+                Some(own) => own.issue_scroll_by(by),
+                None => issue(node.scroll.as_mut().expect("scroll"), PendingScroll::By(by)),
+            }
+            let (dx, dy) = along(by);
+            let item = MountItem::ScrollBy { id, dx, dy };
+            let before = (by < 0.0)
+                .then_some(content_item)
+                .flatten()
+                .and_then(|(_, i)| {
+                    let start = i.max(self.after_mounted_scroll(id));
+                    let at = self.mount.get(start..)?.iter().position(
+                        |m| matches!(m, MountItem::ScrollContent { id: c, .. } if *c == id),
+                    )?;
+                    Some(start + at)
                 });
+            match before {
+                Some(at) => self.mount.insert(at, item),
+                None => self.mount.push(item),
             }
+        }
+        if let Some((to, animated)) = to {
+            let node = &mut self.nodes[view as usize];
+            match node.list.as_mut() {
+                Some(own) => {
+                    if !animated {
+                        own.jump(to);
+                    }
+                    own.issue_scroll_to(to, animated);
+                }
+                None => issue(
+                    node.scroll.as_mut().expect("scroll"),
+                    PendingScroll::To {
+                        offset: to,
+                        animated,
+                    },
+                ),
+            }
+            let (x, y) = along(to);
+            self.mount.push(MountItem::Command {
+                id,
+                command: Command::ScrollTo { x, y, animated },
+            });
         }
     }
 
@@ -772,9 +898,12 @@ impl<M: TextEngine> Core<M> {
             {
                 bits |= ignored::REFRESH;
             }
-            // The app's refresh indicator counts as refresh above.
+            // The app's refresh indicator counts as refresh above, and its
+            // window's `smoothWheel` is none of its own.
             let behavior = ScrollBehavior {
                 refresh_indicator: None,
+                smooth_wheel: scroll.behavior.smooth_wheel
+                    && node.prop_bits & prop_bit::OWN_SMOOTH_WHEEL != 0,
                 ..scroll.behavior.clone()
             };
             if behavior != ScrollBehavior::default()
@@ -814,6 +943,11 @@ fn issue(scroll: &mut ScrollState, pending: PendingScroll) {
             }
         }
     }
+    if let Some(landing) = scroll.landing.as_mut()
+        && let PendingScroll::By(by) = pending
+    {
+        landing.shifts.push((scroll.issued, by));
+    }
     if !scroll.dependents.is_empty() {
         push_pending(&mut scroll.pending, scroll.issued, pending);
     }
@@ -840,8 +974,32 @@ const IGNORED: [(u16, &str, &str); 8] = [
     ),
     (
         ignored::BEHAVIOR,
-        "paging, snapping, `contentInset`, `scrollbarInset`, `contentOffset`, `bounces`, `scrollsToTop`, `smoothWheel`, `wheelLineHeight`, `scrollable` and `keyboardDismissMode`",
+        "paging, snapping, `contentInset`, `scrollbarInset`, `contentOffset`, `bounces`, `scrollsToTop`, `smoothWheel`, `wheelMomentum`, `wheelLineHeight`, `scrollable` and `keyboardDismissMode`",
         AROUND,
     ),
     (ignored::SCROLLBAR, "`scrollbar`", AROUND),
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::geometry::{rect, size_pt};
+
+    /// The range a parent-viewport list clamps its outer scroll view to
+    /// zooms with the content the platform scrolls over.
+    #[test]
+    fn scroll_bounds_zoom_content_before_adding_the_trailing_inset() {
+        let inherited = Rc::new(super::super::Inherited::default());
+        let mut node = super::super::Node::new(2, super::super::Kind::Scroll, &inherited);
+        node.frame = rect(0.0, 0.0, 300.0, 300.0);
+        let scroll = node.scroll.as_mut().expect("a scroll view");
+        scroll.content = Some(size_pt(320.0, 1000.0));
+        scroll.zoom = 2.0;
+        scroll.behavior.content_inset.bottom = Points(50.0);
+
+        // 1000 at scale 2, the bottom inset of 50, less the viewport's 300.
+        assert_eq!(scroll_bounds(&node), Some((0.0, 1750.0)));
+    }
+}

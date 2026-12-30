@@ -9,7 +9,8 @@ use super::{
     host,
 };
 use crate::{
-    EdgeInsets, EventKind, KeyboardDismissMode, KeyboardTaps, Prop, ScrollProp, SnapAlignment,
+    EdgeInsets, EventKind, FadingEdge, KeyboardDismissMode, KeyboardTaps, Prop, ScrollProp,
+    SnapAlignment,
     geometry::{Point, Points},
 };
 
@@ -53,7 +54,8 @@ pub trait Scrollable: Element {
         self
     }
 
-    /// Stops at these offsets (TS: `snapToOffsets`).
+    /// Stops at these offsets (TS: `snapToOffsets`). A fling past the last
+    /// or first one goes on to that end of the content, except on the web.
     fn snap_offsets(mut self, offsets: impl IntoReactive<Vec<Points>>) -> Self {
         host::bind_prop(self.node(), offsets, |offsets: Vec<Points>| {
             Prop::Scroll(ScrollProp::SnapOffsets(offsets))
@@ -112,10 +114,22 @@ pub trait Scrollable: Element {
     }
 
     /// A mouse wheel's notches glide, eased as Chromium's do, instead of the
-    /// platform's own step (default no; the desktops; TS: `smoothWheel`).
+    /// platform's own step (the desktops; TS: `smoothWheel`). Unset, it
+    /// follows its window's
+    /// ([`smooth_wheel`](crate::desktop::WindowAttributes::smooth_wheel)).
     fn smooth_wheel(mut self, on: impl IntoReactive<bool>) -> Self {
         host::bind_prop(self.node(), on, |on| {
-            Prop::Scroll(ScrollProp::SmoothWheel(on))
+            Prop::Scroll(ScrollProp::SmoothWheel(Some(on)))
+        });
+        self
+    }
+
+    /// A mouse wheel scrolls with momentum: a notch moves at once, a fast
+    /// run goes farther and coasts on (default no; the desktops; TS:
+    /// `wheelMomentum`).
+    fn wheel_momentum(mut self, on: impl IntoReactive<bool>) -> Self {
+        host::bind_prop(self.node(), on, |on| {
+            Prop::Scroll(ScrollProp::WheelMomentum(on))
         });
         self
     }
@@ -146,6 +160,16 @@ pub trait Scrollable: Element {
         self
     }
 
+    /// How far the content fades out at the ends of the axis where more of
+    /// it lies beyond, the scroll indicator left whole (TS:
+    /// `fadingEdgeLength`). [`FadingEdge::both`] for both ends.
+    fn fading_edge_length(mut self, fade: impl IntoReactive<FadingEdge>) -> Self {
+        host::bind_prop(self.node(), fade, |fade| {
+            Prop::Scroll(ScrollProp::FadingEdge(fade))
+        });
+        self
+    }
+
     /// Where it starts (set once).
     fn content_offset(self, offset: Point<Points>) -> Self {
         self.set_scroll_prop(Prop::Scroll(ScrollProp::ContentOffset(offset)))
@@ -166,8 +190,8 @@ pub trait Scrollable: Element {
         self
     }
 
-    /// At most one `on_scroll` per `ms` milliseconds (default: every frame;
-    /// TS: `scrollEventThrottle`).
+    /// Throttles `on_scroll` within a scroll phase (milliseconds, TS:
+    /// `scrollEventThrottle`). Subscribed phase boundaries flush pending motion.
     fn event_throttle(mut self, ms: impl IntoReactive<f32>) -> Self {
         host::bind_prop(self.node(), ms, |ms| {
             Prop::Scroll(ScrollProp::EventThrottle(ms))
@@ -246,7 +270,7 @@ pub trait Scrollable: Element {
             )
     }
 
-    /// It moved (at most once per frame, [`Self::event_throttle`]).
+    /// It moved (coalesced within a scroll phase, [`Self::event_throttle`]).
     fn on_scroll<M>(self, listener: impl IntoListener<ScrollEvent, M>) -> Self {
         self.listen_scroll(EventKind::Scroll, listener.into_listener(), events::scroll)
     }

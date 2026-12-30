@@ -17,7 +17,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-platform-macos"
-version = "0.9.0"
+version = "0.12.0"
 build = false
 autolib = false
 autobins = false
@@ -79,7 +79,10 @@ rich-editor = ["nsh-base/rich-editor"]
 shader = ["nsh-engine/shader"]
 svg = ["nsh-core/svg"]
 term = ["nsh-base/term"]
-updater = ["nsh-core/updater"]
+updater = [
+    "nsh-core/updater",
+    "nsh-engine/updater",
+]
 websocket = ["nsh-engine/websocket"]
 zlib = [
     "js",
@@ -103,6 +106,11 @@ harness = false
 [[test]]
 name = "draw_on_show"
 path = "tests/draw_on_show.rs"
+harness = false
+
+[[test]]
+name = "hidden_animation"
+path = "tests/hidden_animation.rs"
 harness = false
 
 [[test]]
@@ -167,37 +175,37 @@ version = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-base]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 default-features = false
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-core]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-dev]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = ["client"]
 optional = true
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-engine]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 default-features = false
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-platform-apple]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 
 [target.'cfg(target_os = "macos")'.dependencies.nsh-testing]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 features = ["agent"]
 optional = true
 default-features = false
@@ -239,6 +247,7 @@ features = [
     "NSFontDescriptor",
     "NSGraphics",
     "NSGraphicsContext",
+    "NSHapticFeedback",
     "NSImage",
     "NSImageRep",
     "NSLayoutConstraint",
@@ -259,12 +268,17 @@ features = [
     "NSText",
     "NSLayoutManager",
     "NSTextContainer",
+    "NSTextContentManager",
+    "NSTextElement",
     "NSTextField",
     "NSActionCell",
     "NSUserInterfaceValidation",
     "NSTextFieldCell",
     "NSTextInputClient",
     "NSTextInputContext",
+    "NSTextLayoutFragment",
+    "NSTextLayoutManager",
+    "NSTextRange",
     "NSTextStorage",
     "NSTextView",
     "NSToolbar",
@@ -279,6 +293,8 @@ features = [
     "NSPanel",
     "NSScroller",
     "NSSpellChecker",
+    "NSTextLineFragment",
+    "NSUserInterfaceLayout",
 ]
 default-features = false
 
@@ -303,16 +319,19 @@ features = [
     "std",
     "CGBitmapContext",
     "CGColor",
+    "CGColorConversionInfo",
     "CGColorSpace",
     "CGContext",
     "CGDirectDisplay",
     "CGDisplayConfiguration",
     "CGEvent",
+    "CGEventSource",
     "CGEventTypes",
     "CGGradient",
     "CGImage",
     "CGLayer",
     "CGPath",
+    "CGRemoteOperation",
     "CGWindowLevel",
 ]
 default-features = false
@@ -356,6 +375,8 @@ features = [
     "NSError",
     "NSFormatter",
     "NSGeometry",
+    "NSHTTPCookie",
+    "NSHTTPCookieStorage",
     "NSKeyValueObserving",
     "NSLocale",
     "NSNotification",
@@ -380,6 +401,8 @@ features = [
     "NSUserActivity",
     "NSUserDefaults",
     "NSValue",
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
 ]
 default-features = false
 

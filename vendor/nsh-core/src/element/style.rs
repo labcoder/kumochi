@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use super::{IntoReactive, Reactive, SharedString};
+use super::{IntoReactive, Memo, Prop, Reactive, ReadSignal, SharedString, Signal};
 use crate::{
     BlendMode, BoxShadow, ClipInset, Cursor, FontVariant, ObjectPosition, TransformOrigin,
     TransitionProps,
@@ -859,12 +859,61 @@ crate::static_reactive!(Length: Length, Points, Rems, AbsoluteLength, DefiniteLe
 crate::static_reactive!(DefiniteLength: Points, Rems, AbsoluteLength, DefiniteLength, Percentage);
 crate::static_reactive!(AbsoluteLength: Points, Rems, AbsoluteLength);
 crate::static_reactive!(Points: Points);
+crate::static_reactive!(Option<Points>: Points);
 crate::static_reactive!(LineHeight: LineHeight, Points, Rems, AbsoluteLength);
 crate::static_reactive!(Radians: Radians);
 crate::static_reactive!(Percentage: Percentage);
 crate::static_reactive!(u16: u16);
 crate::static_reactive!(i16: i16);
 crate::static_reactive!(ClipInset: ClipInset);
+crate::static_reactive!(ClipPathValue: SharedString, String, &'static str, ClipInset);
+
+/// What [`Styled::clip_path`] takes: CSS's text, or an inset built in Rust.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipPathValue {
+    Css(SharedString),
+    Inset(ClipInset),
+}
+
+impl From<SharedString> for ClipPathValue {
+    fn from(css: SharedString) -> Self {
+        Self::Css(css)
+    }
+}
+
+impl From<String> for ClipPathValue {
+    fn from(css: String) -> Self {
+        Self::Css(css.into())
+    }
+}
+
+impl From<&'static str> for ClipPathValue {
+    fn from(css: &'static str) -> Self {
+        Self::Css(css.into())
+    }
+}
+
+impl From<ClipInset> for ClipPathValue {
+    fn from(inset: ClipInset) -> Self {
+        Self::Inset(inset)
+    }
+}
+
+// A signal of any of them, as of the value itself.
+macro_rules! clip_path_handles {
+    ($source:ty: $($handle:ident),*) => {$(
+        impl IntoReactive<ClipPathValue> for $handle<$source> {
+            fn into_reactive(self) -> Reactive<ClipPathValue> {
+                IntoReactive::<$source>::into_reactive(self).map(ClipPathValue::from)
+            }
+        }
+    )*};
+}
+
+clip_path_handles!(SharedString: Reactive, Signal, Memo, ReadSignal, Prop);
+clip_path_handles!(String: Reactive, Signal, Memo, ReadSignal, Prop);
+clip_path_handles!(ClipInset: Reactive, Signal, Memo, ReadSignal, Prop);
 
 /// A bound part of a style: it adds its declarations to a style, reading
 /// the signals it binds (run again when they change).
@@ -873,6 +922,14 @@ pub(crate) type BoundStyle = Rc<dyn Fn(&mut StyleRefinement)>;
 /// An element's styles, in order (later declarations win). Built by the
 /// [`Styled`] methods; `.active(|s| …)` and the like hand a fresh one to
 /// their closure. Values given as signals or closures are bound parts,
+/// Paint-only `ViewStyle` fields produced by [`StyleRefinement::paint_only_patch`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct PaintPatch {
+    pub(crate) background_color: Option<Color>,
+    pub(crate) opacity: Option<f32>,
+    pub(crate) transform: Option<crate::transform::Transform>,
+}
+
 /// added after the static declarations ([`StyleRefinement::resolved`]).
 #[derive(Clone, Default)]
 pub struct StyleRefinement {
@@ -1075,7 +1132,7 @@ impl StyleRefinement {
         }
     }
 
-    /// A value written in CSS's syntax (a grid's tracks), parsed when the
+    /// A value written in CSS's syntax (a grid's tracks, a clip path), parsed when the
     /// style is made: an invalid one is logged and sets nothing.
     fn css(&mut self, key: StyleKey, value: &str) {
         match key.parse_value(crate::StyleValue::Str(value)) {
@@ -1151,6 +1208,208 @@ impl StyleRefinement {
     /// No declarations, and no bound parts.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.bound.is_empty()
+    }
+
+    /// When `self` differs from `old` only in unconditional paint-only
+    /// `ViewStyle` declarations (`backgroundColor`, `opacity`, 2D/3D
+    /// transforms without `perspective`), returns the exact fields to write
+    /// directly onto `Node::view_style`, skipping `lower()` / `ClassList` /
+    /// Tailwind rule resolution and Taffy layout style diffing.
+    pub(crate) fn paint_only_patch(&self, old: &Self) -> Option<PaintPatch> {
+        if !self.names.is_empty() || !old.names.is_empty() {
+            return None;
+        }
+        let a = self.entries.as_slice();
+        let b = old.entries.as_slice();
+        let prefix = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+        if prefix == a.len() && prefix == b.len() {
+            return Some(PaintPatch::default());
+        }
+        let default_variant = Variant::default();
+        // Inspect the differing tail of both `old` and `self`: every differing
+        // declaration must be an unconditional paint-only property.
+        let mut old_bg = false;
+        let mut old_opacity = false;
+        let mut touched_transform = false;
+        for (v, d) in &b[prefix..] {
+            if *v != default_variant {
+                return None;
+            }
+            match d {
+                Declaration::Color(StyleKey::BackgroundColor, c) if c.light == c.dark => {
+                    old_bg = true;
+                }
+                Declaration::Value(StyleKey::BackgroundColor, PropertyValue::Color(_)) => {
+                    old_bg = true;
+                }
+                Declaration::Value(StyleKey::Opacity, PropertyValue::Number(_)) => {
+                    old_opacity = true;
+                }
+                Declaration::Transform(kind, _) if *kind != TransformKind::Perspective => {
+                    touched_transform = true;
+                }
+                Declaration::TransformNone
+                | Declaration::TranslateNone
+                | Declaration::ScaleNone
+                | Declaration::RotateNone => {
+                    touched_transform = true;
+                }
+                _ => return None,
+            }
+        }
+        let mut new_bg: Option<Color> = None;
+        let mut new_opacity: Option<f32> = None;
+        for (v, d) in &a[prefix..] {
+            if *v != default_variant {
+                return None;
+            }
+            match d {
+                Declaration::Color(StyleKey::BackgroundColor, c) if c.light == c.dark => {
+                    new_bg = Some(Color::from(c.light));
+                }
+                Declaration::Value(StyleKey::BackgroundColor, PropertyValue::Color(c)) => {
+                    new_bg = Some(c.unwrap_or(Color::TRANSPARENT));
+                }
+                Declaration::Value(StyleKey::Opacity, PropertyValue::Number(n)) => {
+                    new_opacity = Some(n.0.clamp(0.0, 1.0));
+                }
+                Declaration::Transform(kind, _) if *kind != TransformKind::Perspective => {
+                    touched_transform = true;
+                }
+                Declaration::TransformNone
+                | Declaration::TranslateNone
+                | Declaration::ScaleNone
+                | Declaration::RotateNone => {
+                    touched_transform = true;
+                }
+                _ => return None,
+            }
+        }
+        // If `old` set background/opacity in the tail and `self` removed it,
+        // fall back so defaults or earlier prefix declarations are restored.
+        if (old_bg && new_bg.is_none()) || (old_opacity && new_opacity.is_none()) {
+            return None;
+        }
+        // Ensure no entry in the shared prefix uses a state/dark variant or
+        // sets `perspective` / `Gradient` (when bg changes).
+        for (v, d) in &a[..prefix] {
+            if *v != default_variant {
+                return None;
+            }
+            if matches!(d, Declaration::Transform(TransformKind::Perspective, _)) {
+                return None;
+            }
+            if new_bg.is_some() && matches!(d, Declaration::Gradient(_) | Declaration::GradientNone)
+            {
+                return None;
+            }
+        }
+        let transform = if touched_transform {
+            // Recompute the full CSS-ordered transform from all declarations
+            // (`translate`, `rotate`, `scale`, then `rotateX/Y`, `skewX/Y`),
+            // matching `tailwind::utilities::Finish`.
+            let mut tx: Option<(bool, f32)> = None;
+            let mut ty: Option<(bool, f32)> = None;
+            let mut rotate: Option<f32> = None;
+            let mut sx: Option<f32> = None;
+            let mut sy: Option<f32> = None;
+            let mut rx: Option<f32> = None;
+            let mut ry: Option<f32> = None;
+            let mut skx: Option<f32> = None;
+            let mut sky: Option<f32> = None;
+            for (_, d) in a {
+                match *d {
+                    Declaration::Transform(TransformKind::TranslateX, v) => tx = Some((false, v.0)),
+                    Declaration::Transform(TransformKind::TranslateXFraction, v) => {
+                        tx = Some((true, v.0))
+                    }
+                    Declaration::Transform(TransformKind::TranslateY, v) => ty = Some((false, v.0)),
+                    Declaration::Transform(TransformKind::TranslateYFraction, v) => {
+                        ty = Some((true, v.0))
+                    }
+                    Declaration::Transform(TransformKind::Rotate, v) => rotate = Some(v.0),
+                    Declaration::Transform(TransformKind::Scale, v) => {
+                        sx = Some(v.0);
+                        sy = Some(v.0);
+                    }
+                    Declaration::Transform(TransformKind::ScaleX, v) => sx = Some(v.0),
+                    Declaration::Transform(TransformKind::ScaleY, v) => sy = Some(v.0),
+                    Declaration::Transform(TransformKind::RotateX, v) => rx = Some(v.0),
+                    Declaration::Transform(TransformKind::RotateY, v) => ry = Some(v.0),
+                    Declaration::Transform(TransformKind::SkewX, v) => skx = Some(v.0),
+                    Declaration::Transform(TransformKind::SkewY, v) => sky = Some(v.0),
+                    Declaration::TranslateNone => {
+                        tx = None;
+                        ty = None;
+                    }
+                    Declaration::RotateNone => rotate = None,
+                    Declaration::ScaleNone => {
+                        sx = None;
+                        sy = None;
+                    }
+                    Declaration::TransformNone => {
+                        rx = None;
+                        ry = None;
+                        skx = None;
+                        sky = None;
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = crate::transform::Transform::IDENTITY;
+            if let Some((frac, v)) = tx {
+                let kind = if frac {
+                    TransformKind::TranslateXFraction
+                } else {
+                    TransformKind::TranslateX
+                };
+                out.push(kind, v)?;
+            }
+            if let Some((frac, v)) = ty {
+                let kind = if frac {
+                    TransformKind::TranslateYFraction
+                } else {
+                    TransformKind::TranslateY
+                };
+                out.push(kind, v)?;
+            }
+            if let Some(r) = rotate {
+                out.push(TransformKind::Rotate, r)?;
+            }
+            match (sx, sy) {
+                (Some(x), Some(y)) if x == y => {
+                    out.push(TransformKind::Scale, x)?;
+                }
+                (x, y) => {
+                    if let Some(x) = x {
+                        out.push(TransformKind::ScaleX, x)?;
+                    }
+                    if let Some(y) = y {
+                        out.push(TransformKind::ScaleY, y)?;
+                    }
+                }
+            }
+            if let Some(v) = rx {
+                out.push(TransformKind::RotateX, v)?;
+            }
+            if let Some(v) = ry {
+                out.push(TransformKind::RotateY, v)?;
+            }
+            if let Some(v) = skx {
+                out.push(TransformKind::SkewX, v)?;
+            }
+            if let Some(v) = sky {
+                out.push(TransformKind::SkewY, v)?;
+            }
+            Some(out)
+        } else {
+            None
+        };
+        Some(PaintPatch {
+            background_color: new_bg,
+            opacity: new_opacity,
+            transform,
+        })
     }
 
     /// The rules, as Tailwind classes compile to: one per variant, in
@@ -1318,6 +1577,12 @@ pub trait Styled: Sized {
         bottom => [Bottom],
         /// Distance from the parent's left edge
         left => [Left],
+        /// Distance from the parent's leading edge (left left to right,
+        /// right right to left)
+        start => [Start],
+        /// Distance from the parent's trailing edge (right left to right,
+        /// left right to left)
+        end => [End],
         /// Distance from every edge of the parent
         inset => [Top, Right, Bottom, Left],
         /// The flex basis
@@ -1877,6 +2142,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Shrinks when the container runs short of space (`shrink`).
+    fn flex_shrink_1(mut self) -> Self {
+        self.style().number(StyleKey::FlexShrink, 1.0);
+        self
+    }
+
     /// Children at the cross axis' start.
     fn items_start(mut self) -> Self {
         self.style().value(
@@ -2088,6 +2359,16 @@ pub trait Styled: Sized {
     /// The parent's full size.
     fn size_full(self) -> Self {
         self.size(relative(1.0))
+    }
+
+    /// At most the parent's full width (`max-w-full`).
+    fn max_w_full(self) -> Self {
+        self.max_w(relative(1.0))
+    }
+
+    /// At most the parent's full height (`max-h-full`).
+    fn max_h_full(self) -> Self {
+        self.max_h(relative(1.0))
     }
 
     /// Width over height.
@@ -3044,15 +3325,36 @@ pub trait Styled: Sized {
     }
 
     /// Clips everything it draws, the elements in it included, to `clip`
-    /// (CSS's `clip-path: inset(..)`): a rectangle inset from its box with
-    /// rounded corners, outside which presses reach neither it nor what is
-    /// in it. Its changes animate with [`Styled::transition_clip_path`]
-    /// (or [`Styled::transition_all`]), so a panel opens out of a corner:
-    /// `.clip_path(ClipInset::new().bottom(percentage(1.0)).left(percentage(1.0)).rounded(px(12.0)))`
-    /// while closed, `.clip_path(ClipInset::new().rounded(px(12.0)))` open.
-    fn clip_path(mut self, clip: impl IntoReactive<ClipInset>) -> Self {
-        self.style().bind_value(clip, |s, clip| {
-            s.value(StyleKey::ClipPath, PropertyValue::ClipPath(Some(clip)));
+    /// (CSS's `clip-path`), outside which presses reach neither it nor what
+    /// is in it. `clip` is written as in CSS:
+    ///
+    /// ```
+    /// use nsh_core::prelude::*;
+    ///
+    /// // A card whose top right corner is cut off, at any size.
+    /// view().clip_path("polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%)");
+    ///
+    /// // By as much as `cut` says.
+    /// fn card(cut: Signal<f32>) -> impl IntoElement {
+    ///     view().clip_path(move || {
+    ///         let cut = cut.get();
+    ///         format!("polygon(0 0, calc(100% - {cut}px) 0, 100% {cut}px, 100% 100%, 0 100%)")
+    ///     })
+    /// }
+    /// ```
+    ///
+    /// or is a [`ClipInset`], the same `inset()` built in Rust. Its changes
+    /// animate with [`Styled::transition_clip_path`] (or
+    /// [`Styled::transition_all`]), so a panel opens out of a corner:
+    /// `"inset(0 0 100% 100% round 12px)"` while closed, `"inset(0 round 12px)"`
+    /// open.
+    fn clip_path(mut self, clip: impl IntoReactive<ClipPathValue>) -> Self {
+        self.style().bind_value(clip, |s, clip| match clip {
+            ClipPathValue::Css(css) => s.css(StyleKey::ClipPath, &css),
+            ClipPathValue::Inset(inset) => s.value(
+                StyleKey::ClipPath,
+                PropertyValue::ClipPath(Some(inset.into())),
+            ),
         });
         self
     }
@@ -3163,6 +3465,15 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Draws the background (color and gradients) only inside the glyphs of
+    /// its text (`backgroundClip: "text"`); with a transparent text color,
+    /// `.bg_linear(..)` becomes the text's gradient.
+    fn bg_clip_text(mut self) -> Self {
+        self.style()
+            .value(StyleKey::BackgroundClip, PropertyValue::Bool(true));
+        self
+    }
+
     /// How it blends with what is behind it.
     fn mix_blend_mode(mut self, mode: BlendMode) -> Self {
         self.style()
@@ -3201,9 +3512,10 @@ pub trait Styled: Sized {
     }
 
     /// Apple's Liquid Glass behind the element (`glassEffect`; iOS 26 and
-    /// macOS 26), its `backdropFilter` elsewhere. Pass
+    /// macOS 26, a matching material on Android 13), its `backdropFilter`
+    /// elsewhere. Pass
     /// `GlassEffect::Regular.interactive()` for glass that reacts to presses
-    /// on macOS 27 and later (`"regular interactive"`).
+    /// on iOS 26, macOS 27 and Android 13 and later (`"regular interactive"`).
     fn glass_effect(mut self, glass: impl Into<crate::Glass>) -> Self {
         self.style().value(
             StyleKey::GlassEffect,
@@ -3291,8 +3603,8 @@ pub trait Styled: Sized {
         transition(self, TransitionProps::MASK)
     }
 
-    /// Changes of a lone `blur()` filter animate (CSS's `transition-property:
-    /// filter`), including to or from `none`; other filter lists apply at once.
+    /// Animates matching filter functions in order (CSS's `transition-property:
+    /// filter`), including changes to or from `none`.
     fn transition_filter(self) -> Self {
         transition(self, TransitionProps::FILTER)
     }
@@ -3477,14 +3789,14 @@ pub trait Styled: Sized {
         })
     }
 
-    /// Slants vertical edges by `angle` (iOS; Android has no skew).
+    /// Slants vertical edges by `angle` (on Android, from Android 10).
     fn skew_x(self, angle: impl IntoReactive<Radians>) -> Self {
         transform_with(self, angle, |a: Radians| {
             (TransformKind::SkewX, a.to_degrees())
         })
     }
 
-    /// Slants horizontal edges by `angle` (iOS).
+    /// Slants horizontal edges by `angle` (on Android, from Android 10).
     fn skew_y(self, angle: impl IntoReactive<Radians>) -> Self {
         transform_with(self, angle, |a: Radians| {
             (TransformKind::SkewY, a.to_degrees())
@@ -3632,6 +3944,17 @@ pub trait Styled: Sized {
         self.style().bind_value(fit, |s, fit: crate::ResizeMode| {
             s.value(StyleKey::ObjectFit, PropertyValue::ObjectFit(Some(fit)));
         });
+        self
+    }
+
+    /// How an image's pixels are scaled (CSS's `image-rendering`):
+    /// [`crate::ImageRendering::Pixelated`] keeps them sharp squares when
+    /// enlarged (pixel art, sprite sheets).
+    fn image_rendering(mut self, rendering: crate::ImageRendering) -> Self {
+        self.style().value(
+            StyleKey::ImageRendering,
+            PropertyValue::Bool(rendering.is_pixelated()),
+        );
         self
     }
 
@@ -3979,12 +4302,40 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Explicit OpenType feature settings (an empty list resets inheritance).
-    fn font_feature_settings(mut self, settings: crate::FontFeatureSettings) -> Self {
-        self.style().value(
-            StyleKey::FontFeatureSettings,
-            PropertyValue::FontFeatureSettings(Some(settings)),
-        );
+    /// Turns OpenType features on and off (CSS's `font-feature-settings`),
+    /// written as in CSS, or `normal` to reset inherited ones:
+    ///
+    /// ```
+    /// use nsh_core::prelude::*;
+    ///
+    /// text("Office").font_feature_settings("'liga' off, 'ss01' 2");
+    /// ```
+    ///
+    /// Also takes a [`FontFeatureSettings`](crate::FontFeatureSettings).
+    fn font_feature_settings(mut self, settings: impl IntoReactive<SharedString>) -> Self {
+        self.style()
+            .bind_value(settings, |s, settings: SharedString| {
+                s.css(StyleKey::FontFeatureSettings, &settings);
+            });
+        self
+    }
+
+    /// Sets the axes of a variable font (CSS's `font-variation-settings`),
+    /// written as in CSS, or `normal` to reset inherited ones:
+    ///
+    /// ```
+    /// use nsh_core::prelude::*;
+    ///
+    /// text("Selected").font_variation_settings("'GRAD' 150, 'wdth' 75");
+    /// ```
+    ///
+    /// A `wght` in it wins over [`font_weight`](Styled::font_weight), and an
+    /// axis the font does not have does nothing.
+    fn font_variation_settings(mut self, settings: impl IntoReactive<SharedString>) -> Self {
+        self.style()
+            .bind_value(settings, |s, settings: SharedString| {
+                s.css(StyleKey::FontVariationSettings, &settings);
+            });
         self
     }
 
@@ -4343,6 +4694,26 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Text aligned to the leading edge (left left to right, right right
+    /// to left).
+    fn text_start(mut self) -> Self {
+        self.style().value(
+            StyleKey::TextAlign,
+            PropertyValue::TextAlign(Some(crate::TextAlign::Left), false),
+        );
+        self
+    }
+
+    /// Text aligned to the trailing edge (right left to right, left right
+    /// to left).
+    fn text_end(mut self) -> Self {
+        self.style().value(
+            StyleKey::TextAlign,
+            PropertyValue::TextAlign(Some(crate::TextAlign::Right), false),
+        );
+        self
+    }
+
     /// The first line of every paragraph indented by `indent` from the
     /// leading edge (CSS's `text-indent`); a negative value is 0, the first
     /// line not hanging into the margin.
@@ -4393,6 +4764,26 @@ pub trait Styled: Sized {
         self.style().value(
             StyleKey::VerticalAlign,
             PropertyValue::VerticalAlign(crate::VerticalAlign::Middle),
+        );
+        self
+    }
+
+    /// Inside a text, its baseline lowered to a subscript's (`align-sub`):
+    /// on a nested text, its characters (`<sub>`).
+    fn align_sub(mut self) -> Self {
+        self.style().value(
+            StyleKey::VerticalAlign,
+            PropertyValue::VerticalAlign(crate::VerticalAlign::Sub),
+        );
+        self
+    }
+
+    /// Inside a text, its baseline raised to a superscript's
+    /// (`align-super`): on a nested text, its characters (`<sup>`).
+    fn align_super(mut self) -> Self {
+        self.style().value(
+            StyleKey::VerticalAlign,
+            PropertyValue::VerticalAlign(crate::VerticalAlign::Super),
         );
         self
     }
@@ -4730,6 +5121,68 @@ mod tests {
 
     fn s() -> StyleRefinement {
         StyleRefinement::default()
+    }
+
+    #[test]
+    fn font_settings_take_css() {
+        let new = StyleRefinement::default;
+        let features = crate::FontFeatureSettings::new(&[(*b"liga", 0), (*b"ss01", 2)]).unwrap();
+        let classes = "font-features-['liga'_off,'ss01'_2]";
+        same(new().font_feature_settings("'liga' off, 'ss01' 2"), classes);
+        same(new().font_feature_settings(features), classes);
+        same(
+            new().font_feature_settings(crate::FontFeatureSettings::default()),
+            "font-features-[normal]",
+        );
+        same(
+            new().font_variation_settings("'GRAD' 150, 'wdth' 75"),
+            "[font-variation-settings:'GRAD'_150,'wdth'_75]",
+        );
+        same(
+            new().font_variation_settings(format!("'wdth' {}", 60)),
+            "[font-variation-settings:'wdth'_60]",
+        );
+    }
+
+    #[test]
+    fn a_clip_path_takes_css_or_an_inset() {
+        // The clip path a style ends up with, set after another.
+        fn clip(value: impl IntoReactive<ClipPathValue>) -> Option<crate::ClipPath> {
+            let mut refinement = StyleRefinement::default()
+                .clip_path(ClipInset::new().inset(px(1.0)))
+                .clip_path(value);
+            let mut resolved = StyleRefinement {
+                entries: std::mem::take(&mut refinement.entries),
+                ..Default::default()
+            };
+            for part in &refinement.bound {
+                part(&mut resolved);
+            }
+            let (_, last) = resolved.entries.into_vec().pop()?;
+            match last {
+                Declaration::Value(StyleKey::ClipPath, PropertyValue::ClipPath(clip)) => clip,
+                other => panic!("{other:?}"),
+            }
+        }
+        let css = |text: &str| crate::css::clip_path(text);
+        let bevel = "polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%)";
+        let inset = ClipInset::new().top(px(8.0)).rounded(px(12.0));
+        assert_eq!(clip(bevel), css(bevel));
+        assert_eq!(clip(bevel.to_owned()), css(bevel));
+        assert_eq!(clip(inset), css("inset(8px 0 0 round 12px)"));
+        assert_eq!(
+            clip(|| format!("inset({}px 0 0 round 12px)", 8)),
+            Some(inset.into())
+        );
+        assert_eq!(clip(move || inset), Some(inset.into()));
+        assert_eq!(clip("none"), None);
+        // Signals, as of any other style's value.
+        let runtime = crate::element::Runtime::default();
+        let _entered = runtime.enter();
+        assert_eq!(clip(crate::element::signal(inset)), Some(inset.into()));
+        assert_eq!(clip(crate::element::signal(bevel.to_owned())), css(bevel));
+        // What is no shape sets nothing.
+        assert_eq!(clip("polygon(0)"), css("inset(1px)"));
     }
 
     #[test]
@@ -5296,6 +5749,8 @@ mod tests {
         same(s().align_text_top(), "align-text-top");
         same(s().align_text_bottom(), "align-text-bottom");
         same(s().align_middle(), "align-middle");
+        same(s().align_sub(), "align-sub");
+        same(s().align_super(), "align-super");
         same(s().text_pretty(), "text-pretty");
         same(s().whitespace_nowrap(), "whitespace-nowrap");
         same(s().whitespace_normal(), "whitespace-normal");
@@ -5338,6 +5793,10 @@ mod tests {
         same(s().col_span(2).row_span(2), "col-span-2 row-span-2");
         same(s().col_start(2).col_end(-1), "col-start-2 col-end-[-1]");
         same(s().flex_grow(2.0).flex_shrink(0.0), "grow-2 shrink-0");
+        same(
+            s().max_w_full().max_h_full().flex_shrink_1(),
+            "max-w-full max-h-full shrink",
+        );
         same(
             s().grid_rows(2).grid_flow_col(),
             "grid-rows-2 grid-flow-col",
@@ -5387,7 +5846,7 @@ mod tests {
     fn styles_that_differ_in_a_value_hash_apart() {
         use std::hash::BuildHasher;
         let hash = |s: &StyleRefinement| rustc_hash::FxBuildHasher.hash_one(s);
-        let styles: [fn(f32) -> StyleRefinement; 9] = [
+        let styles: [fn(f32) -> StyleRefinement; 13] = [
             |v| s().w(px(v)),
             |v| s().h(relative(v / 100.0)),
             |v| s().p(px(v)),
@@ -5397,6 +5856,10 @@ mod tests {
             |v| s().gap(px(v)),
             |v| s().text_size(px(v)),
             |v| s().line_height(LineHeight::Multiple(v / 10.0)),
+            |v| s().row_start(v as i16),
+            |v| s().row_end(v as i16),
+            |v| s().col_start(v as i16),
+            |v| s().col_end(v as i16),
         ];
         for style in styles {
             let hashes = (1..=64)
@@ -5415,5 +5878,56 @@ mod tests {
         for (a, b) in pairs {
             assert_ne!(hash(&a), hash(&b), "{a:?}");
         }
+    }
+
+    #[test]
+    fn paint_only_patch_detects_paint_diffs_and_rejects_layout_or_variant_changes() {
+        let base = s()
+            .w(px(72.0))
+            .h(px(34.0))
+            .bg(rgba(0xffff_ffff))
+            .translate_x(px(2.0))
+            .translate_y(px(-1.0))
+            .scale(0.95)
+            .opacity(0.8);
+        let moved = s()
+            .w(px(72.0))
+            .h(px(34.0))
+            .bg(rgba(0xeef2_ffff))
+            .translate_x(px(5.0))
+            .translate_y(px(3.0))
+            .scale(1.02)
+            .opacity(0.6);
+        let patch = moved
+            .paint_only_patch(&base)
+            .expect("paint-only diff should produce a PaintPatch");
+        assert_eq!(patch.background_color, Some(Color::from(rgba(0xeef2_ffff))));
+        assert_eq!(patch.opacity, Some(0.6));
+        let t = patch.transform.expect("transform present");
+        let mut expected_t = crate::transform::Transform::IDENTITY;
+        expected_t.push(TransformKind::TranslateX, 5.0);
+        expected_t.push(TransformKind::TranslateY, 3.0);
+        expected_t.push(TransformKind::Scale, 1.02);
+        assert_eq!(t, expected_t);
+
+        // Changing a layout property must fall back to full lowering.
+        let resized = s()
+            .w(px(80.0))
+            .h(px(34.0))
+            .bg(rgba(0xffff_ffff))
+            .translate_x(px(2.0))
+            .translate_y(px(-1.0))
+            .scale(0.95)
+            .opacity(0.8);
+        assert!(resized.paint_only_patch(&base).is_none());
+
+        // Removing a paint property must fall back so defaults restore cleanly.
+        let removed_bg = s().w(px(72.0)).h(px(34.0)).opacity(0.5);
+        assert!(removed_bg.paint_only_patch(&base).is_none());
+
+        // Variant-gated paint properties must fall back.
+        let mut hovered = s().w(px(72.0));
+        hovered.extend_as(Variant::HOVER, s().opacity(0.5));
+        assert!(hovered.paint_only_patch(&s().w(px(72.0))).is_none());
     }
 }

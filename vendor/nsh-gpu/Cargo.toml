@@ -14,7 +14,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-gpu"
-version = "0.9.0"
+version = "0.12.0"
 build = false
 autolib = false
 autobins = false
@@ -33,18 +33,52 @@ path = "src/lib.rs"
 
 [dependencies.nsh-core]
 git = "https://github.com/longbridge/nsh"
-rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
-version = "0.9.0"
+rev = "7b4d3a743925613d6b709ed111032741c7f49383"
+version = "=0.12.0"
 
 [dependencies.serde_json]
 version = "1"
 
 [dependencies.wgpu]
-version = "29"
+version = "30"
 features = [
     "std",
     "parking_lot",
     "wgsl",
+]
+default-features = false
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.js-sys]
+version = "0.3.106"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.log]
+version = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen]
+version = "0.2.129"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen-futures]
+version = "0.4.79"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3.106"
+features = [
+    "Window",
+    "HtmlCanvasElement",
+]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.wgpu]
+version = "30"
+features = [
+    "std",
+    "parking_lot",
+    "wgsl",
+    "dx12",
+    "metal",
+    "vulkan",
+    "gles",
+    "webgpu",
+    "fragile-send-sync-non-atomic-wasm",
 ]
 default-features = false
 

@@ -5,15 +5,17 @@
 use std::sync::Arc;
 
 use crate::{
+    canvas::FillRule,
     color::Hsla,
     geometry::{
         AbsoluteLength, Bounds, Corners, DefiniteLength, Edges, Percentage, Point, Points,
         REM_SIZE, Radians, Size, deg, point, size,
     },
     style::{BorderStyle, Color, CornerRadii},
+    transition::Mix,
 };
 
-/// `clipPath`: CSS's `inset()` shape, a rectangle inset from the view's
+/// `clipPath`'s [`ClipPath::Inset`]: CSS's `inset()` shape, a rectangle inset from the view's
 /// border box, its corners rounded (`inset(8px 0 0 50% round 12px)`).
 /// Everything the view draws shows only inside it (its background, borders,
 /// shadows and the views in it), and only there is the view, or anything in
@@ -218,30 +220,228 @@ impl ClipInset {
     /// corner by corner (`t` beyond 0..1 overshoots, radii stay at 0 or
     /// more).
     pub fn lerp(&self, to: &Self, t: f32) -> Self {
-        let l = |a: f32, b: f32| a + (b - a) * t;
-        let lp = |a: Points, b: Points| Points(l(a.0, b.0));
-        let lf = |a: Percentage, b: Percentage| Percentage(l(a.0, b.0));
+        self.mix(to, &mut Mix::at(t))
+    }
+
+    fn mix(&self, to: &Self, mix: &mut Mix) -> Self {
+        let mut l = |a: Points, b: Points| mix.points(a, b);
+        let offsets = Edges {
+            top: l(self.offsets.top, to.offsets.top),
+            right: l(self.offsets.right, to.offsets.right),
+            bottom: l(self.offsets.bottom, to.offsets.bottom),
+            left: l(self.offsets.left, to.offsets.left),
+        };
+        let radii = Corners {
+            top_left: l(self.radii.top_left, to.radii.top_left).max(Points::ZERO),
+            top_right: l(self.radii.top_right, to.radii.top_right).max(Points::ZERO),
+            bottom_right: l(self.radii.bottom_right, to.radii.bottom_right).max(Points::ZERO),
+            bottom_left: l(self.radii.bottom_left, to.radii.bottom_left).max(Points::ZERO),
+        };
+        let mut l = |a: Percentage, b: Percentage| Percentage(mix.number(a.0, b.0));
+        let fractions = Edges {
+            top: l(self.fractions.top, to.fractions.top),
+            right: l(self.fractions.right, to.fractions.right),
+            bottom: l(self.fractions.bottom, to.fractions.bottom),
+            left: l(self.fractions.left, to.fractions.left),
+        };
         Self {
-            offsets: Edges {
-                top: lp(self.offsets.top, to.offsets.top),
-                right: lp(self.offsets.right, to.offsets.right),
-                bottom: lp(self.offsets.bottom, to.offsets.bottom),
-                left: lp(self.offsets.left, to.offsets.left),
-            },
-            fractions: Edges {
-                top: lf(self.fractions.top, to.fractions.top),
-                right: lf(self.fractions.right, to.fractions.right),
-                bottom: lf(self.fractions.bottom, to.fractions.bottom),
-                left: lf(self.fractions.left, to.fractions.left),
-            },
-            radii: Corners {
-                top_left: lp(self.radii.top_left, to.radii.top_left).max(Points::ZERO),
-                top_right: lp(self.radii.top_right, to.radii.top_right).max(Points::ZERO),
-                bottom_right: lp(self.radii.bottom_right, to.radii.bottom_right).max(Points::ZERO),
-                bottom_left: lp(self.radii.bottom_left, to.radii.bottom_left).max(Points::ZERO),
+            offsets,
+            fractions,
+            radii,
+        }
+    }
+}
+
+/// `clipPath`: the shape a view and everything in it are drawn inside, and
+/// outside which neither is hit (CSS's `clip-path`). Apps set it with
+/// `Styled::clip_path`; this is what it comes to, for what draws the view.
+///
+/// It transitions (`transitionProperty: "clip-path"`) between two insets, or
+/// between two polygons with the same fill rule and number of points; any
+/// other change applies at once, as in CSS.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ClipPath {
+    /// A rectangle inset from the view's box, its corners rounded: CSS's
+    /// `inset()`.
+    Inset(ClipInset),
+    /// A polygon: CSS's `polygon()`.
+    #[non_exhaustive]
+    Polygon {
+        /// Which areas it keeps where its edges cross or nest.
+        fill_rule: FillRule,
+        /// Its points in order, each a fraction of the box's width and
+        /// height plus an offset. The last joins the first.
+        points: Arc<[(Point<Percentage>, Point<Points>)]>,
+    },
+}
+
+impl From<ClipInset> for ClipPath {
+    fn from(inset: ClipInset) -> Self {
+        Self::Inset(inset)
+    }
+}
+
+impl ClipPath {
+    /// Which areas of [`Self::outline`] it keeps.
+    pub fn fill_rule(&self) -> FillRule {
+        match self {
+            Self::Inset(_) => FillRule::NonZero,
+            Self::Polygon { fill_rule, .. } => *fill_rule,
+        }
+    }
+
+    /// The smallest rectangle around the shape in a box of `size`, in the
+    /// box's coordinates.
+    pub fn bounds(&self, size: Size<Points>) -> Bounds<Points> {
+        let points = match self {
+            Self::Inset(inset) => return inset.resolve(size).0,
+            Self::Polygon { points, .. } => points,
+        };
+        let mut corners = points.iter().map(|p| vertex(p, size));
+        let Some(first) = corners.next() else {
+            return Bounds::default();
+        };
+        let (min, max) = corners.fold((first, first), |(min, max), p| {
+            (
+                point(min.x.min(p.x), min.y.min(p.y)),
+                point(max.x.max(p.x), max.y.max(p.y)),
+            )
+        });
+        Bounds::new(min, size_of(max.x.0 - min.x.0, max.y.0 - min.y.0))
+    }
+
+    /// The outline of the shape in a box of `size`. Two shapes that
+    /// transition into each other have the same segments, so their outlines
+    /// interpolate segment by segment.
+    pub fn outline(&self, size: Size<Points>, out: &mut impl FnMut(crate::shape::Segment)) {
+        use crate::shape::Segment;
+        let points = match self {
+            Self::Inset(inset) => return inset.outline(size, out),
+            Self::Polygon { points, .. } => points,
+        };
+        let Some((first, rest)) = points.split_first() else {
+            return;
+        };
+        out(Segment::Move(vertex(first, size)));
+        for p in rest {
+            out(Segment::Line(vertex(p, size)));
+        }
+        out(Segment::Close);
+    }
+
+    /// Whether `p` (in the coordinates of a box of `size`) is inside it.
+    pub fn contains(&self, size: Size<Points>, p: Point<Points>) -> bool {
+        let (fill_rule, points) = match self {
+            Self::Inset(inset) => return inset.contains(size, p),
+            Self::Polygon { fill_rule, points } => (*fill_rule, points),
+        };
+        let Some(last) = points.last() else {
+            return false;
+        };
+        // The edges a ray from `p` to the right crosses: how many, and how
+        // many more go down than up. An edge holds its upper end and not its
+        // lower one, so a ray through a point crosses there once.
+        let (mut crossings, mut winding) = (0u32, 0i32);
+        let mut a = vertex(last, size);
+        for next in points.iter() {
+            let b = vertex(next, size);
+            if (a.y <= p.y) != (b.y <= p.y) {
+                let t = (p.y.0 - a.y.0) / (b.y.0 - a.y.0);
+                if p.x.0 < a.x.0 + (b.x.0 - a.x.0) * t {
+                    crossings += 1;
+                    winding += if b.y > a.y { 1 } else { -1 };
+                }
+            }
+            a = b;
+        }
+        match fill_rule {
+            FillRule::NonZero => winding != 0,
+            FillRule::EvenOdd => crossings % 2 == 1,
+        }
+    }
+
+    /// The shape `t` of the way from `self` to `to`, or `None` where the two
+    /// do not interpolate: an inset and a polygon, or polygons that differ in
+    /// their fill rule or number of points.
+    pub fn lerp(&self, to: &Self, t: f32) -> Option<Self> {
+        self.mix(to, &mut Mix::at(t))
+    }
+
+    pub(crate) fn mix(&self, to: &Self, mix: &mut Mix) -> Option<Self> {
+        if !self.interpolates(to) {
+            return None;
+        }
+        Some(match (self, to) {
+            (Self::Inset(a), Self::Inset(b)) => Self::Inset(a.mix(b, mix)),
+            (Self::Polygon { fill_rule, points }, Self::Polygon { points: to, .. }) => {
+                let mut l = |a: f32, b: f32| mix.number(a, b);
+                Self::Polygon {
+                    fill_rule: *fill_rule,
+                    points: points
+                        .iter()
+                        .zip(to.iter())
+                        .map(|((fa, oa), (fb, ob))| {
+                            (
+                                point(Percentage(l(fa.x.0, fb.x.0)), Percentage(l(fa.y.0, fb.y.0))),
+                                point(Points(l(oa.x.0, ob.x.0)), Points(l(oa.y.0, ob.y.0))),
+                            )
+                        })
+                        .collect(),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether a transition between the two moves through shapes in between
+    /// ([`Self::lerp`]).
+    pub fn interpolates(&self, to: &Self) -> bool {
+        match (self, to) {
+            (Self::Inset(_), Self::Inset(_)) => true,
+            (
+                Self::Polygon {
+                    fill_rule: a,
+                    points: pa,
+                },
+                Self::Polygon {
+                    fill_rule: b,
+                    points: pb,
+                },
+            ) => a == b && pa.len() == pb.len(),
+            _ => false,
+        }
+    }
+
+    /// The shape with its lengths `scale` times as long.
+    pub(crate) fn scaled(&self, scale: f32) -> Self {
+        match self {
+            Self::Inset(inset) => {
+                let mut inset = *inset;
+                inset.offsets = inset.offsets.map(|o| *o * scale);
+                inset.radii = inset.radii.map(|r| *r * scale);
+                Self::Inset(inset)
+            }
+            Self::Polygon { fill_rule, points } => Self::Polygon {
+                fill_rule: *fill_rule,
+                points: points
+                    .iter()
+                    .map(|(f, o)| (*f, point(o.x * scale, o.y * scale)))
+                    .collect(),
             },
         }
     }
+}
+
+/// Where a point of [`ClipPath::Polygon`] is in a box of `size`.
+fn vertex(
+    (fraction, offset): &(Point<Percentage>, Point<Points>),
+    size: Size<Points>,
+) -> Point<Points> {
+    point(
+        Points(offset.x.0 + fraction.x.0 * size.width.0.max(0.0)),
+        Points(offset.y.0 + fraction.y.0 * size.height.0.max(0.0)),
+    )
 }
 
 /// An edge's length as an offset in points and a fraction.
@@ -291,6 +491,56 @@ pub enum GradientSize {
     FarthestSide,
     /// To the farthest corner (CSS default).
     FarthestCorner,
+    /// Explicit, non-negative radii. For a circle both are the same length.
+    Radii {
+        /// Horizontal radius, a length or a fraction of the box's width.
+        x: DefiniteLength,
+        /// Vertical radius, a length or a fraction of the box's height.
+        y: DefiniteLength,
+    },
+}
+
+impl GradientSize {
+    /// The radii of the ending shape for a gradient centered at `center`
+    /// (fractions of the box). `circle` selects how to fit a keyword size;
+    /// explicit radii already describe both axes.
+    pub fn radii(
+        self,
+        circle: bool,
+        center: Point<Percentage>,
+        bounds: Size<Points>,
+    ) -> Size<Points> {
+        let (w, h) = (bounds.width.0, bounds.height.0);
+        let (cx, cy) = (center.x.0 * w, center.y.0 * h);
+        let (dx, dy) = match self {
+            Self::Radii { x, y } => {
+                return size(
+                    x.to_points(bounds.width.into(), REM_SIZE),
+                    y.to_points(bounds.height.into(), REM_SIZE),
+                );
+            }
+            Self::ClosestSide | Self::ClosestCorner => (cx.min(w - cx).abs(), cy.min(h - cy).abs()),
+            Self::FarthestSide | Self::FarthestCorner => {
+                (cx.max(w - cx).abs(), cy.max(h - cy).abs())
+            }
+        };
+        if circle {
+            let r = match self {
+                Self::ClosestSide => dx.min(dy),
+                Self::FarthestSide => dx.max(dy),
+                _ => dx.hypot(dy),
+            };
+            return size(Points(r), Points(r));
+        }
+        // An ellipse to a corner keeps the side ellipse's aspect ratio.
+        let (rx, ry) = if matches!(self, Self::ClosestCorner | Self::FarthestCorner) {
+            let s = std::f32::consts::SQRT_2;
+            (dx * s, dy * s)
+        } else {
+            (dx, dy)
+        };
+        size(Points(rx), Points(ry))
+    }
 }
 
 /// The geometry of a gradient.
@@ -343,10 +593,10 @@ impl GradientKind {
                     .atan()
                     .to_degrees();
                 Some(deg(match (right, bottom) {
-                    (true, false) => 90.0 - a,
-                    (true, true) => 90.0 + a,
-                    (false, true) => 270.0 - a,
-                    (false, false) => 270.0 + a,
+                    (true, false) => a,
+                    (true, true) => 180.0 - a,
+                    (false, true) => 180.0 + a,
+                    (false, false) => 360.0 - a,
                 }))
             }
             _ => None,
@@ -441,10 +691,14 @@ impl Gradient {
     /// stop placed in one and not the other, or as a fraction in one and a
     /// length in the other.
     pub fn lerp(&self, to: &Self, t: f32) -> Option<Self> {
+        self.mix(to, &mut Mix::at(t))
+    }
+
+    pub(crate) fn mix(&self, to: &Self, mix: &mut Mix) -> Option<Self> {
         if self.repeating != to.repeating || self.stops.len() != to.stops.len() {
             return None;
         }
-        let l = |a: f32, b: f32| a + (b - a) * t;
+        let mut l = |a: f32, b: f32| mix.number(a, b);
         let kind = match (self.kind, to.kind) {
             (GradientKind::Linear { angle: a }, GradientKind::Linear { angle: b }) => {
                 GradientKind::Linear {
@@ -497,18 +751,18 @@ impl Gradient {
                 let position = match (a.position, b.position) {
                     (None, None) => None,
                     (Some(DefiniteLength::Fraction(pa)), Some(DefiniteLength::Fraction(pb))) => {
-                        Some(DefiniteLength::Fraction(Percentage(l(pa.0, pb.0))))
+                        Some(DefiniteLength::Fraction(Percentage(mix.number(pa.0, pb.0))))
                     }
                     (Some(DefiniteLength::Absolute(pa)), Some(DefiniteLength::Absolute(pb))) => {
                         let (pa, pb) = (pa.to_points(REM_SIZE), pb.to_points(REM_SIZE));
-                        Some(DefiniteLength::Absolute(AbsoluteLength::Points(Points(l(
-                            pa.0, pb.0,
-                        )))))
+                        Some(DefiniteLength::Absolute(AbsoluteLength::Points(
+                            mix.points(pa, pb),
+                        )))
                     }
                     _ => return None,
                 };
                 Some(ColorStop {
-                    color: crate::transition::lerp_color(a.color, b.color, t),
+                    color: mix.color(a.color, b.color),
                     position,
                 })
             })
@@ -542,7 +796,7 @@ impl Gradient {
                 size: shape,
                 x,
                 y,
-            } => radial_radii(circle, shape, x.0 * w, y.0 * h, w, h).0,
+            } => shape.radii(circle, point(x, y), size).width.0,
             GradientKind::Conic { .. } => 0.0,
             kind => {
                 let angle = kind.linear_angle(size).unwrap_or(deg(180.0));
@@ -681,33 +935,40 @@ fn repeat_stops(stops: &[(Color, Percentage)], reach: f32) -> Option<Vec<(Color,
 }
 
 /// `stops` (ascending positions) cut to `0..=reach`: those inside as they
-/// are, and at each end the color there, between the stops around it (at
-/// a hard edge, two stops at one position, the later one's).
+/// are, and at each end the color there, between the stops around it. At a
+/// hard edge (two stops at one position) that is the color on the inside: the
+/// later one's at the start, the earlier one's at the end.
 pub(crate) fn cut_stops(
     stops: &[(Color, Percentage)],
     reach: Percentage,
 ) -> Vec<(Color, Percentage)> {
-    let color_at = |t: f32| {
-        let Some(i) = stops.iter().rposition(|s| s.1.0 <= t) else {
-            return stops.first().map_or(Color::TRANSPARENT, |s| s.0);
-        };
-        match stops.get(i + 1) {
-            Some(&(c, p)) if p.0 > stops[i].1.0 => {
-                mix(stops[i].0, c, (t - stops[i].1.0) / (p.0 - stops[i].1.0))
+    // Repeated stops round to a hair beside where they are: the next period
+    // that starts at the end is not to show there.
+    let hair = reach.0 * 1e-6;
+    let start = stops.partition_point(|s| s.1.0 <= hair);
+    let end = stops.partition_point(|s| s.1.0 < reach.0 - hair);
+    // The color at `t`, between the last stop before `next` and that one.
+    let color_at = |t: f32, next: usize| {
+        let before = next.checked_sub(1).map(|i| stops[i]);
+        match (before, stops.get(next)) {
+            (Some((a, from)), Some(&(b, to))) => {
+                let part = (t - from.0) / (to.0 - from.0);
+                mix(a, b, part.clamp(0.0, 1.0))
             }
-            _ => stops[i].0,
+            (Some((color, _)), None) | (None, Some(&(color, _))) => color,
+            (None, None) => Color::TRANSPARENT,
         }
     };
-    let mut out = Vec::with_capacity(stops.len() + 2);
-    out.push((color_at(0.0), Percentage(0.0)));
-    out.extend(stops.iter().copied().filter(|s| s.1.0 > 0.0 && s.1 < reach));
-    out.push((color_at(reach.0), reach));
+    let mut out = Vec::with_capacity(end - start + 2);
+    out.push((color_at(0.0, start), Percentage(0.0)));
+    out.extend_from_slice(&stops[start..end]);
+    out.push((color_at(reach.0, end), reach));
     out
 }
 
 /// `a` mixed with `b` by `t` (0: `a`) with premultiplied alpha, as CSS
-/// interpolates gradients: a fade to transparent keeps its hue.
-fn mix(a: Color, b: Color, t: f32) -> Color {
+/// interpolates colors: a fade to transparent keeps its hue.
+pub(crate) fn mix(a: Color, b: Color, t: f32) -> Color {
     let channel = |c: Color, shift: u32| ((c.0 >> shift) & 0xff) as f32;
     let (alpha_a, alpha_b) = (channel(a, 0), channel(b, 0));
     let alpha = alpha_a + (alpha_b - alpha_a) * t;
@@ -720,30 +981,6 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     };
     let alpha_byte = alpha.round().clamp(0.0, 255.0) as u32;
     Color((color(24) << 24) | (color(16) << 16) | (color(8) << 8) | alpha_byte)
-}
-
-/// The radii of a radial gradient's ending shape centered at `cx`, `cy`
-/// in a `w` × `h` box.
-fn radial_radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
-    let near = (cx.min(w - cx).abs(), cy.min(h - cy).abs());
-    let far = (cx.max(w - cx).abs(), cy.max(h - cy).abs());
-    if circle {
-        let r = match size {
-            GradientSize::ClosestSide => near.0.min(near.1),
-            GradientSize::FarthestSide => far.0.max(far.1),
-            GradientSize::ClosestCorner => near.0.hypot(near.1),
-            GradientSize::FarthestCorner => far.0.hypot(far.1),
-        };
-        return (r, r);
-    }
-    // An ellipse to a corner keeps the side ellipse's aspect ratio.
-    let s = std::f32::consts::SQRT_2;
-    match size {
-        GradientSize::ClosestSide => near,
-        GradientSize::FarthestSide => far,
-        GradientSize::ClosestCorner => (near.0 * s, near.1 * s),
-        GradientSize::FarthestCorner => (far.0 * s, far.1 * s),
-    }
 }
 
 /// One function of `filter` / `backdropFilter`.
@@ -1059,6 +1296,50 @@ pub struct WindowsBackdrop {
     pub material: WindowsBackdropMaterial,
 }
 
+/// The macOS-only props of a view a component builds for the app
+/// (`popupMacos={{ backdrop }}` on `nsh/base`'s popups), in TypeScript
+/// the `MacOSProps` a view's `macos={{…}}` takes: what the component
+/// passes on to that view.
+///
+/// Fields may be added as views take more macOS props: start with
+/// [`Self::default`] and set what it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct MacOsViewProps {
+    /// The view's material (`backdrop`): [`MacOsBackdrop`].
+    pub backdrop: Option<MacOsBackdrop>,
+}
+
+impl MacOsViewProps {
+    /// These props with the view's material.
+    pub fn backdrop(mut self, backdrop: MacOsBackdrop) -> Self {
+        self.backdrop = Some(backdrop);
+        self
+    }
+}
+
+/// The Windows-only props of a view a component builds for the app
+/// (`popupWindows={{ backdrop }}` on `nsh/base`'s popups), in TypeScript
+/// the `WindowsProps` a view's `windows={{…}}` takes: what the component
+/// passes on to that view.
+///
+/// Fields may be added as views take more Windows props: start with
+/// [`Self::default`] and set what it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct WindowsViewProps {
+    /// The system backdrop under the view (`backdrop`): [`WindowsBackdrop`].
+    pub backdrop: Option<WindowsBackdrop>,
+}
+
+impl WindowsViewProps {
+    /// These props with the system backdrop under the view.
+    pub fn backdrop(mut self, backdrop: WindowsBackdrop) -> Self {
+        self.backdrop = Some(backdrop);
+        self
+    }
+}
+
 /// The material of a [`WindowsBackdrop`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, crate::element::PropEnum)]
 #[non_exhaustive]
@@ -1076,9 +1357,10 @@ pub enum WindowsBackdropMaterial {
 /// yet to define backdrop refraction (w3c/svgwg#1142) -- so this follows
 /// React Native's `expo-glass-effect` instead.
 ///
-/// Drawn on iOS 26 and later. Earlier iOS, and every other platform, draw
-/// the view's `backdropFilter` as before, so give a glass view a blur to
-/// fall back to.
+/// Drawn on iOS 26 and macOS 26 and later, and on Android 13 and later as
+/// a glass material of NSH's own (a runtime shader over the blurred
+/// backdrop). Earlier systems, and every other platform, draw the view's
+/// `backdropFilter` as before, so give a glass view a blur to fall back to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GlassEffect {
     /// No glass: `backdropFilter` alone decides what is drawn behind.
@@ -1111,8 +1393,9 @@ impl GlassEffect {
     }
 
     /// This glass, reacting to presses (`"regular interactive"`): the native
-    /// material swells and highlights under the pointer on macOS 27 and
-    /// later, as SwiftUI's `Glass.interactive()`. Interactive glass clips its
+    /// material swells and highlights under the finger or pointer on iOS 26
+    /// and macOS 27 and later, as SwiftUI's `Glass.interactive()`, and NSH's
+    /// material does on Android 13 and later. Interactive glass clips its
     /// content to the glass shape regardless of `overflow`. No effect on
     /// earlier systems and other platforms, nor on [`GlassEffect::None`].
     pub fn interactive(self) -> Glass {
@@ -1324,6 +1607,9 @@ pub enum Cursor {
     SeResize,
     /// Move the southwest corner (`sw-resize`).
     SwResize,
+    /// Select vertical text (`vertical-text`): [`Cursor::Text`]'s I-beam
+    /// lying on its side.
+    VerticalText,
 }
 
 impl Cursor {
@@ -1359,6 +1645,7 @@ impl Cursor {
             Cursor::NwResize => "nw-resize",
             Cursor::SeResize => "se-resize",
             Cursor::SwResize => "sw-resize",
+            Cursor::VerticalText => "vertical-text",
         }
     }
 
@@ -1368,7 +1655,8 @@ impl Cursor {
             "auto" => Cursor::Auto,
             "default" | "context-menu" | "alias" | "copy" | "cell" => Cursor::Default,
             "pointer" => Cursor::Pointer,
-            "text" | "vertical-text" => Cursor::Text,
+            "text" => Cursor::Text,
+            "vertical-text" => Cursor::VerticalText,
             "wait" => Cursor::Wait,
             "progress" => Cursor::Progress,
             "help" => Cursor::Help,
@@ -1419,7 +1707,7 @@ impl TransitionProps {
     /// `maskImage` (CSS's `mask-image`): gradients of the same shape and
     /// stop count, stop by stop.
     pub const MASK: u8 = 64;
-    /// `filter`: a lone `blur()` radius (including to or from `none`).
+    /// `filter`: matching functions in order, including to or from `none`.
     pub const FILTER: u8 = 128;
     /// Everything that can transition.
     pub const ALL: u8 = 0xff;
@@ -1449,7 +1737,7 @@ pub struct Transition {
     /// ([`Spring::settle_ms`](crate::element::Spring::settle_ms)), so
     /// `duration` is not used, nor the spring's `velocity` and
     /// `frame_rate`. A change that arrives mid-way starts again from what
-    /// is on screen, at rest.
+    /// is on screen, at the speed it moves at.
     pub spring: Option<crate::element::Spring>,
 }
 
@@ -1565,6 +1853,9 @@ pub struct Effects {
     pub box_shadows: Vec<BoxShadow>,
     /// Gradient backgrounds, top layer first, over `backgroundColor`.
     pub background_images: Vec<Gradient>,
+    /// `backgroundClip: "text"`: the background (color and images) fills
+    /// only the glyphs of the view's text instead of its box.
+    pub background_clip_text: bool,
     /// Filters applied to the view and its content, in order.
     pub filters: Vec<Filter>,
     /// Filters applied to what is behind the view (blur only on iOS).
@@ -1573,9 +1864,9 @@ pub struct Effects {
     /// drawn, top layer first (CSS order). Only gradients: CSS also takes
     /// images and shapes here, which no platform of NSH draws yet.
     pub mask_images: Vec<Gradient>,
-    /// `clipPath`: the inset rounded rectangle everything the view draws is
-    /// clipped to, and outside which nothing of it is hit.
-    pub clip_path: Option<ClipInset>,
+    /// `clipPath`: the shape everything the view draws is clipped to, and
+    /// outside which nothing of it is hit.
+    pub clip_path: Option<ClipPath>,
 }
 
 impl Effects {
@@ -1583,6 +1874,7 @@ impl Effects {
     pub fn is_empty(&self) -> bool {
         self.box_shadows.is_empty()
             && self.background_images.is_empty()
+            && !self.background_clip_text
             && self.filters.is_empty()
             && self.backdrop_filters.is_empty()
             && self.mask_images.is_empty()
@@ -1689,6 +1981,71 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_polygon_keeps_what_its_fill_rule_fills() {
+        let box_ = size(px(100.0), px(50.0));
+        let polygon = |args: &str| crate::css::clip_path(&format!("polygon({args})")).unwrap();
+        // A box with its top right corner cut off by 20.
+        let bevel = polygon("0 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 0 100%");
+        assert_eq!(
+            bevel.bounds(box_),
+            Bounds::new(point(px(0.0), px(0.0)), box_)
+        );
+        for (x, y, inside) in [
+            (50.0, 25.0, true),
+            (0.0, 0.0, true),
+            (79.0, 0.5, true),
+            (85.0, 10.0, true),
+            (95.0, 5.0, false),
+            (99.0, 30.0, true),
+            // A ray through the corner points of the outline.
+            (50.0, 20.0, true),
+            (-1.0, 20.0, false),
+            (101.0, 20.0, false),
+            (50.0, 51.0, false),
+        ] {
+            assert_eq!(
+                bevel.contains(box_, point(px(x), px(y))),
+                inside,
+                "{x}, {y}"
+            );
+        }
+        let mut outline = Vec::new();
+        bevel.outline(box_, &mut |s| outline.push(s));
+        use crate::shape::Segment::{Close, Line, Move};
+        assert_eq!(
+            outline,
+            [
+                Move(point(px(0.0), px(0.0))),
+                Line(point(px(80.0), px(0.0))),
+                Line(point(px(100.0), px(20.0))),
+                Line(point(px(100.0), px(50.0))),
+                Line(point(px(0.0), px(50.0))),
+                Close,
+            ]
+        );
+        // A square within a square, both clockwise, joined at a corner: the
+        // inner one is a hole only under `evenodd`.
+        let frame = |rule| {
+            polygon(&format!(
+                "{rule}, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 10px 10px, \
+                 calc(100% - 10px) 10px, calc(100% - 10px) calc(100% - 10px), \
+                 10px calc(100% - 10px), 10px 10px"
+            ))
+        };
+        let middle = point(px(50.0), px(25.0));
+        assert!(frame("nonzero").contains(box_, middle));
+        assert!(!frame("evenodd").contains(box_, middle));
+        assert!(frame("evenodd").contains(box_, point(px(5.0), px(25.0))));
+        // Without points it keeps nothing.
+        let none = ClipPath::Polygon {
+            fill_rule: FillRule::NonZero,
+            points: [].into(),
+        };
+        assert!(!none.contains(box_, middle));
+        assert_eq!(none.bounds(box_), Bounds::default());
+    }
+
+    #[test]
     fn a_clip_inset_interpolates_lengths_and_percentages_together() {
         let from = ClipInset::new()
             .bottom(percentage(1.0))
@@ -1775,6 +2132,25 @@ mod tests {
             stop(1.0),
         ];
         assert_eq!(positions(&g), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn radial_sizes() {
+        let center = point(percentage(0.5), percentage(0.5));
+        let r = GradientSize::FarthestCorner.radii(true, center, size(px(100.0), px(100.0)));
+        assert!((r.width.0 - 50.0 * std::f32::consts::SQRT_2).abs() < 0.001);
+        assert_eq!(r.width, r.height);
+
+        let center = point(percentage(0.125), percentage(0.5));
+        let bounds = size(px(200.0), px(100.0));
+        assert_eq!(
+            GradientSize::FarthestSide.radii(false, center, bounds),
+            size(px(175.0), px(50.0))
+        );
+        assert_eq!(
+            GradientSize::ClosestSide.radii(true, center, bounds),
+            size(px(25.0), px(25.0))
+        );
     }
 
     #[test]
@@ -1893,6 +2269,33 @@ mod tests {
         assert!(blue_at(0.05) && blue_at(0.95), "{stops:?}");
     }
 
+    /// A line that ends with a period ends with that one's last color: the
+    /// next period, whose first color is at the same place or rounds to a hair
+    /// before it, does not show.
+    #[test]
+    fn repeating_stops_end_with_the_period_the_line_ends_with() {
+        let (red, clear) = (Color(0xff00_00ff), Color::TRANSPARENT);
+        let stop = |color, at: f32| ColorStop {
+            color,
+            position: Some(DefiniteLength::from(px(at))),
+        };
+        let lines = Gradient {
+            stops: vec![
+                stop(red, 0.0),
+                stop(red, 1.0),
+                stop(clear, 1.0),
+                stop(clear, 24.0),
+            ],
+            ..bands(&[], true)
+        };
+        for periods in 1..100 {
+            let box_size = size(px(periods as f32 * 24.0), px(10.0));
+            let stops = lines.unrolled_stops(box_size, percentage(1.0));
+            let colors: Vec<_> = stops.iter().map(|s| s.0).collect();
+            assert_eq!(colors, [red, red, clear, clear].repeat(periods));
+        }
+    }
+
     /// A hatch's copies stay in order over any box: a copy's first stop,
     /// shifted by whole periods, rounds a hair before the one ending the
     /// copy before it on most line lengths, and CoreGraphics draws stops
@@ -1966,6 +2369,28 @@ mod tests {
         assert!((apply(1.0) - 0.0).abs() < 1e-6);
         assert!((apply(0.0) - 0.5).abs() < 1e-6);
         assert!(compose_color_matrices(&[Filter::Blur(px(2.0))]).is_none());
+    }
+
+    #[test]
+    fn corner_angles_are_perpendicular_to_the_other_diagonal() {
+        // CSS Images 3: `to top right` points into the top right quadrant
+        // and is perpendicular to the line through the other two corners,
+        // so those get the 50% color. Only a square makes it 45°.
+        let (w, h) = (200.0_f32, 100.0_f32);
+        for (right, bottom, other_diagonal) in [
+            (true, false, (w, h)),
+            (true, true, (w, -h)),
+            (false, true, (w, h)),
+            (false, false, (w, -h)),
+        ] {
+            let k = GradientKind::LinearCorner { right, bottom };
+            let angle = k.linear_angle(size(px(w), px(h))).unwrap().0;
+            let (dx, dy) = (angle.sin(), -angle.cos());
+            let dot = dx * other_diagonal.0 + dy * other_diagonal.1;
+            assert!(dot.abs() < 1e-3, "right {right}, bottom {bottom}: {dot}");
+            assert_eq!(dx > 0.0, right, "right {right}, bottom {bottom}");
+            assert_eq!(dy > 0.0, bottom, "right {right}, bottom {bottom}");
+        }
     }
 
     #[test]

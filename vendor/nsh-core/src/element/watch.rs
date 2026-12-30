@@ -28,12 +28,23 @@
 //! `on_focus_in` / `on_focus_out` of a focus handle): the core knows
 //! which views are in `focus-within`, so such a watch costs nothing until
 //! the focus moves, and its handler runs at the end of that commit round.
+//!
+//! Views also watch where an element is ([`super::watch_measure`]): what
+//! `ref.measure()` answers, in the commit that moved it. A view whose look
+//! depends on where it sits in its window (`nsh-base`'s `TitleBar`, which
+//! keeps clear of the window controls) follows its ancestors' moves this
+//! way: its own `on_layout` hears only a change of its frame in its
+//! parent, and a `measure()` it starts from there answers after the batch
+//! went out, so the platform would draw a frame of the old place first.
+//! Such a watch costs a walk up its element's ancestors at the end of each
+//! commit round.
 
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    NodeId,
-    element::{ElementRef, events::ScrollEvent},
+    Measurement, NodeId,
+    element::{ElementRef, Signal, element_ref::RefTarget, events::ScrollEvent},
+    geometry::{Points, Size},
 };
 
 /// A scroll watch's handler.
@@ -51,8 +62,10 @@ pub(crate) struct Watch {
 }
 
 /// An order watch's handler: the order of the elements, as indices into
-/// the list it was given.
-pub(crate) type OrderHandler = Rc<dyn Fn(&[usize])>;
+/// the list it was given, and of each element of that list whether its node
+/// is out of the tree. Returns whether it changed anything (another round
+/// runs).
+pub(crate) type OrderHandler = Rc<dyn Fn(&[usize], &[bool]) -> bool>;
 
 /// What an order watch asks for its elements when the core looks.
 pub(crate) type OrderElements = Rc<dyn Fn() -> Vec<ElementRef>>;
@@ -63,13 +76,25 @@ pub(crate) struct Order {
     /// The elements, asked when the core looks.
     pub(crate) elements: OrderElements,
     pub(crate) handler: OrderHandler,
-    /// Whether the core looks at the end of the round.
+    /// Whether it also follows its elements out of the tree and back
+    /// ([`super::watch_placement`]).
+    pub(crate) placement: bool,
+    /// Whether an element it follows was out of the tree when the core last looked.
+    pub(crate) away: bool,
+    /// Whether the core looks at the end of the round ([`Watches::pending`]).
     pub(crate) dirty: Rc<Cell<bool>>,
-    /// The nearest common ancestor of the elements in the tree when the
-    /// core last looked: only a move inside it can reorder them. `None`
-    /// before the first look and while none of them is in the tree (any
-    /// move makes the core look again).
-    pub(crate) container: Rc<Cell<Option<NodeId>>>,
+    /// The nearest common ancestor when the core last looked. A placement
+    /// watch keeps it while the whole group is away together. With no
+    /// common container, any move makes the core look again.
+    pub(crate) container: Option<NodeId>,
+}
+
+impl Order {
+    /// Whether an element is away with no container it shares with the
+    /// others: it may come back anywhere.
+    fn uncontained(&self) -> bool {
+        self.away && self.container.is_none()
+    }
 }
 
 /// A focus watch's handler: whether the focus is within its element now.
@@ -89,13 +114,63 @@ pub(crate) struct FocusWatch {
     pub(crate) last: Option<bool>,
 }
 
+/// A measure watch's handler: where its element is now, and the size of
+/// the root view its page position is in.
+pub(crate) type MeasureHandler = Rc<dyn Fn(&Measurement, Size<Points>)>;
+
+/// One view's watch of where an element is.
+pub(crate) struct MeasureWatch {
+    pub(crate) id: u32,
+    /// The element watched, resolved again whenever the core looks.
+    pub(crate) target: Rc<dyn Fn() -> Option<NodeId>>,
+    /// Hears where the element is, when first found and on every change.
+    pub(crate) handler: MeasureHandler,
+    /// What it last reported; `None` before the core found the element
+    /// and while it is not laid out, so the next element found is heard.
+    pub(crate) last: Option<(Measurement, Size<Points>)>,
+}
+
+/// The resolved layout direction of the node carrying an element ref.
+pub(crate) struct DirectionWatch {
+    pub(crate) id: u32,
+    pub(crate) target: RefTarget,
+    pub(crate) rtl: Signal<Option<bool>>,
+}
+
+/// How many watches follow their elements' placement ([`Order::placement`]).
+#[derive(Default)]
+pub(crate) struct PlacementCounts {
+    pub(crate) watches: Cell<usize>,
+    /// Those with an element away and no container: it may return even on a
+    /// first insertion.
+    pub(crate) uncontained: Cell<usize>,
+}
+
+impl PlacementCounts {
+    fn change(count: &Cell<usize>, before: bool, after: bool) {
+        count.set(count.get() + usize::from(after) - usize::from(before));
+    }
+}
+
 /// The views' watches, oldest first.
 #[derive(Default)]
 pub(crate) struct Watches {
     next: u32,
     pub(crate) list: Vec<Watch>,
+    /// By id: a new one goes last.
     pub(crate) orders: Vec<Order>,
+    /// Of `orders`; the core reads them without borrowing this.
+    pub(crate) counts: Rc<PlacementCounts>,
+    /// The containers of those, each with the watch's id, in order: a
+    /// commit that moves one finds its watches without asking the others.
+    /// Rows come with growing ids, so most go last.
+    pub(crate) containers: Vec<(NodeId, u32)>,
+    /// Whether one of `orders` is dirty.
+    pending: Rc<Cell<bool>>,
     pub(crate) focus: Vec<FocusWatch>,
+    pub(crate) measures: Vec<MeasureWatch>,
+    pub(crate) directions: Vec<DirectionWatch>,
+    pub(crate) directions_dirty: bool,
 }
 
 impl Watches {
@@ -123,35 +198,121 @@ impl Watches {
         Some(self.list.remove(i))
     }
 
-    /// Adds an order watch, to look at in this round; its id and its flag.
+    /// Adds an order watch, to look at in this round; its id and what
+    /// invalidates it.
     pub(crate) fn add_order(
         &mut self,
         elements: Rc<dyn Fn() -> Vec<ElementRef>>,
         handler: OrderHandler,
-    ) -> (u32, Rc<Cell<bool>>) {
+        placement: bool,
+    ) -> (u32, OrderWatch) {
         let id = self.next;
         self.next += 1;
-        let dirty = Rc::new(Cell::new(true));
+        let watch = OrderWatch {
+            dirty: Rc::default(),
+            pending: self.pending.clone(),
+        };
+        watch.invalidate();
+        PlacementCounts::change(&self.counts.watches, false, placement);
         self.orders.push(Order {
             id,
             elements,
             handler,
-            dirty: dirty.clone(),
-            container: Rc::new(Cell::new(None)),
+            placement,
+            away: false,
+            dirty: watch.dirty.clone(),
+            container: None,
         });
-        (id, dirty)
+        (id, watch)
     }
 
     /// Removes order watch `id`; returns it so it is dropped outside the
     /// borrow.
     pub(crate) fn remove_order(&mut self, id: u32) -> Option<Order> {
-        let i = self.orders.iter().position(|w| w.id == id)?;
-        Some(self.orders.remove(i))
+        let i = self.order_at(id)?;
+        let order = self.orders.remove(i);
+        PlacementCounts::change(&self.counts.uncontained, order.uncontained(), false);
+        PlacementCounts::change(&self.counts.watches, order.placement, false);
+        if order.placement
+            && let Some(container) = order.container
+        {
+            self.remove_container(container, id);
+        }
+        Some(order)
     }
 
-    /// Whether an order watch waits to be looked at.
-    pub(crate) fn orders_dirty(&self) -> bool {
-        self.orders.iter().any(|o| o.dirty.get())
+    fn order_at(&self, id: u32) -> Option<usize> {
+        // The one just added is asked for first.
+        let last = self.orders.len().checked_sub(1)?;
+        if self.orders[last].id == id {
+            return Some(last);
+        }
+        self.orders.binary_search_by_key(&id, |o| o.id).ok()
+    }
+
+    fn remove_container(&mut self, container: NodeId, id: u32) {
+        if let Ok(at) = self.containers.binary_search(&(container, id)) {
+            self.containers.remove(at);
+        }
+    }
+
+    /// Records where the core found the elements of order watch `id`, if it
+    /// is still there.
+    pub(crate) fn place_order(&mut self, id: u32, away: bool, container: Option<NodeId>) {
+        let Some(i) = self.order_at(id) else {
+            return;
+        };
+        let order = &mut self.orders[i];
+        let uncontained = order.uncontained();
+        order.away = away;
+        let before = std::mem::replace(&mut order.container, container);
+        PlacementCounts::change(&self.counts.uncontained, uncontained, order.uncontained());
+        if order.placement && before != container {
+            if let Some(before) = before {
+                self.remove_container(before, id);
+            }
+            if let Some(container) = container
+                && let Err(at) = self.containers.binary_search(&(container, id))
+            {
+                self.containers.insert(at, (container, id));
+            }
+        }
+    }
+
+    /// Marks `order` to be looked at.
+    pub(crate) fn dirty_order(&self, order: &Order) {
+        order.dirty.set(true);
+        self.pending.set(true);
+    }
+
+    /// Marks the placement watches with container `node`: those that last
+    /// saw it elsewhere when it is `in_tree` or not, all when it is gone
+    /// (`None`), as their elements are on their own then. Whether there is
+    /// one.
+    pub(crate) fn dirty_contained(&self, node: NodeId, in_tree: Option<bool>) -> bool {
+        let first = self.containers.partition_point(|&(at, _)| at < node);
+        let contained = self.containers[first..].iter();
+        let mut any = false;
+        for &(_, id) in contained.take_while(|&&(at, _)| at == node) {
+            any = true;
+            if let Some(i) = self.order_at(id)
+                && in_tree.is_none_or(|in_tree| in_tree == self.orders[i].away)
+            {
+                self.dirty_order(&self.orders[i]);
+            }
+        }
+        any
+    }
+
+    /// Whether `node` is the container of a placement watch.
+    pub(crate) fn is_container(&self, node: NodeId) -> bool {
+        let at = self.containers.partition_point(|&(at, _)| at < node);
+        self.containers.get(at).is_some_and(|&(at, _)| at == node)
+    }
+
+    /// Whether an order watch waits to be looked at; none does after.
+    pub(crate) fn take_pending(&self) -> bool {
+        self.pending.replace(false)
     }
 
     /// Adds a focus watch; its id.
@@ -182,6 +343,38 @@ impl Watches {
     pub(crate) fn focus_unresolved(&self) -> bool {
         self.focus.iter().any(|w| w.last.is_none())
     }
+
+    /// Adds a measure watch; its id.
+    pub(crate) fn add_measure(
+        &mut self,
+        target: Rc<dyn Fn() -> Option<NodeId>>,
+        handler: MeasureHandler,
+    ) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.measures.push(MeasureWatch {
+            id,
+            target,
+            handler,
+            last: None,
+        });
+        id
+    }
+
+    /// Removes measure watch `id`; returns it so it is dropped outside the
+    /// borrow.
+    pub(crate) fn remove_measure(&mut self, id: u32) -> Option<MeasureWatch> {
+        let i = self.measures.iter().position(|w| w.id == id)?;
+        Some(self.measures.remove(i))
+    }
+
+    pub(crate) fn add_direction(&mut self, target: RefTarget, rtl: Signal<Option<bool>>) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.directions.push(DirectionWatch { id, target, rtl });
+        self.directions_dirty = true;
+        id
+    }
 }
 
 /// A watch of the order of elements ([`super::watch_order`]): tells the
@@ -190,18 +383,17 @@ impl Watches {
 #[derive(Clone)]
 pub struct OrderWatch {
     dirty: Rc<Cell<bool>>,
+    /// [`Watches::pending`].
+    pending: Rc<Cell<bool>>,
 }
 
 impl OrderWatch {
-    pub(crate) fn new(dirty: Rc<Cell<bool>>) -> Self {
-        Self { dirty }
-    }
-
     /// The elements changed (one came): the core puts them in tree order at
     /// the end of this commit round, and the handler hears it in the same
     /// batch.
     pub fn invalidate(&self) {
         self.dirty.set(true);
+        self.pending.set(true);
     }
 }
 

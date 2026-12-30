@@ -1,4 +1,3 @@
-// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
 //! What components read from the environment: the surface, system UI, the
 //! user's settings ([`super::window`] and the like).
 
@@ -31,18 +30,25 @@ pub struct Environment {
     pub keyboard_duration: f32,
     /// Dark appearance.
     pub dark: bool,
+    /// The system's accent color, in a shade for each appearance
+    /// ([`crate::platform::Environment::accent_color`]).
+    pub accent_color: Option<super::AdaptiveColor>,
     /// The user's text size relative to the default.
     pub font_scale: f32,
+    /// How much text of each size grows
+    /// ([`crate::platform::Environment::font_curve`]).
+    #[doc(hidden)]
+    pub font_curve: Option<[Points; 9]>,
     /// Less motion asked for.
     pub reduce_motion: bool,
     /// A screen reader runs.
     pub screen_reader: bool,
-    /// The keyboard focus shows at all times
-    /// ([`crate::platform::Environment::focus_cues`]). Modified for Kumochi.
-    pub focus_cues: bool,
     /// The platform's screen readers follow active descendants
     /// ([`crate::platform::Environment::reads_active_descendants`]).
     pub reads_active_descendants: bool,
+    /// The system's keyboard cues setting
+    /// ([`crate::platform::Environment::keyboard_cues`]).
+    pub keyboard_cues: Option<bool>,
     /// Right-to-left layout.
     pub rtl: bool,
     /// Device pixels per point.
@@ -105,6 +111,9 @@ pub struct Environment {
     /// The platform plays sound
     /// ([`crate::platform::Environment::audio`]).
     pub audio: bool,
+    /// The platform exposes system media controls
+    /// ([`crate::platform::Environment::media_session`]).
+    pub media_session: bool,
     /// The platform shows the system's tab bar on iOS and Android
     /// ([`crate::platform::Environment::tab_bar`]).
     pub tab_bar: bool,
@@ -149,11 +158,13 @@ impl Default for Environment {
             keyboard_height: Points(0.0),
             keyboard_duration: 0.0,
             dark: false,
+            accent_color: None,
             font_scale: 1.0,
+            font_curve: None,
             reduce_motion: false,
             screen_reader: false,
-            focus_cues: false,
             reads_active_descendants: false,
+            keyboard_cues: None,
             rtl: false,
             pixel_ratio: 1.0,
             os: Os::default(),
@@ -176,6 +187,7 @@ impl Default for Environment {
             file_requests: false,
             notifications: false,
             audio: false,
+            media_session: false,
             tab_bar: true,
             cell: None,
             web_input: false,

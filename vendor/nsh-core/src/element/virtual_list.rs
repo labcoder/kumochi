@@ -1,4 +1,3 @@
-// Modified for Kumochi: following the end as a bound setting (docs/development/shell-nsh.md).
 //! Lists of a component's own rows ([`list`]): virtualized and
 //! recycled like `List`, the rows rendered in Rust. The core binds the
 //! cells itself (no JS), within the commit that needs them. The layout
@@ -21,7 +20,7 @@ use super::{
 use crate::{
     CellSlot, Command, EventKind, EventPayload, ListContentStyle, ListViewport, PayloadValue, Prop,
     Tag, Viewability,
-    geometry::{Percentage, Points},
+    geometry::{Percentage, Points, Size},
 };
 
 /// How a list lays out its rows: [`super::ListElement`] (the app's rows)
@@ -84,19 +83,12 @@ pub trait ListLayout: Sized {
     /// Stays at the end of its content while it is within `threshold` of
     /// it, as the content grows or the viewport shrinks (a reply
     /// streaming into the last row, the keyboard showing); scrolled further
-    /// up, what is visible stays where it is (TS:
+    /// up, what is visible stays where it is. `None` disables
+    /// end-following (TS:
     /// `maintainVisibleContentPosition={{ autoscrollToBottomThreshold }}`).
     /// For lists that are not [`Self::inverted`], which keep their distance
     /// from the end anyway.
-    fn follow_end(self, threshold: impl IntoReactive<Points>) -> Self {
-        self.layout(threshold, |c, threshold: Points| {
-            c.follow_end = Some(threshold.0.max(0.0));
-        })
-    }
-
-    /// [`Self::follow_end`] that a binding turns on and off without making
-    /// the list again: `None` doesn't follow (a reader who left the end).
-    fn follow_end_while(self, threshold: impl IntoReactive<Option<Points>>) -> Self {
+    fn follow_end(self, threshold: impl IntoReactive<Option<Points>>) -> Self {
         self.layout(threshold, |c, threshold: Option<Points>| {
             c.follow_end = threshold.map(|t| t.0.max(0.0));
         })
@@ -441,6 +433,16 @@ impl List {
         )
     }
 
+    /// The list's laid-out content size changed (in points; TS:
+    /// `onContentSizeChange`): reported at most once per commit without
+    /// requiring a scroll, after visible rows finish measuring.
+    pub fn on_content_size_change<M>(self, listener: impl IntoListener<Size<Points>, M>) -> Self {
+        self.on(
+            EventKind::ContentSizeChange,
+            events::typed(listener.into_listener(), events::size),
+        )
+    }
+
     /// Scrolled close to the end (load more).
     pub fn on_load_more<M>(self, listener: impl IntoListener<(), M>) -> Self {
         self.on(
@@ -473,6 +475,18 @@ impl List {
     pub fn load_more_at_start_threshold(mut self, viewports: f32) -> Self {
         super::host::set(&mut self.0, Prop::LoadMoreAtStartThreshold(viewports));
         self
+    }
+
+    /// Rows came within a few rows past those the list renders, in the
+    /// direction it scrolls (TS: `onPrefetch`): the items in `range` are
+    /// next, so warm their images or parse their text now. Each row once as
+    /// it enters the lookahead; one that leaves and comes back is reported
+    /// again, and a change of the rows starts over.
+    pub fn on_prefetch<M>(self, listener: impl IntoListener<RangeInclusive<usize>, M>) -> Self {
+        self.on(
+            EventKind::Prefetch,
+            events::typed(listener.into_listener(), prefetched),
+        )
     }
 
     /// This list as the rows of a component's `Items` prop named `name`
@@ -555,12 +569,17 @@ pub(crate) fn viewable_range(p: &EventPayload, first: &str, last: &str) -> Optio
     Some((get(first)?, get(last)?))
 }
 
-fn viewable(p: &EventPayload) -> Option<Cow<'_, ViewableItems>> {
+pub(crate) fn viewable(p: &EventPayload) -> Option<Cow<'_, ViewableItems>> {
     let range = |first, last| viewable_range(p, first, last).map(|(f, l)| (f as usize, l as usize));
     Some(Cow::Owned(ViewableItems {
         viewable: range("first", "last"),
         previous: range("previousFirst", "previousLast"),
     }))
+}
+
+/// The items of an `onPrefetch` payload.
+fn prefetched(p: &EventPayload) -> Option<Cow<'_, RangeInclusive<usize>>> {
+    viewable_range(p, "first", "last").map(|(f, l)| Cow::Owned(f as usize..=l as usize))
 }
 
 impl ListLayout for List {

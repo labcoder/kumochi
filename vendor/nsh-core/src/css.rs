@@ -5,7 +5,13 @@
 //! and the lists of `box-shadow`, `filter` and gradients. Lengths are
 //! points: `px` and bare numbers are points, `rem` is 16 points.
 
-use crate::style::Color;
+use crate::{
+    canvas::FillRule,
+    effects::{ClipInset, ClipPath},
+    element::MAX_EXPR_DEPTH,
+    geometry::{Points, REM_SIZE, point},
+    style::Color,
+};
 
 /// Points per `rem` in style strings.
 pub(crate) const REM: f32 = 16.0;
@@ -64,18 +70,26 @@ pub(crate) fn number(s: &str) -> Option<f32> {
     s.trim().parse::<f32>().ok().filter(|n| n.is_finite())
 }
 
+/// `s` without the unit `unit` at its end, in any case (CSS units are
+/// ASCII case-insensitive: `4PX` is `4px`).
+pub(crate) fn strip_unit<'a>(s: &'a str, unit: &str) -> Option<&'a str> {
+    let at = s.len().checked_sub(unit.len())?;
+    let (number, suffix) = (s.get(..at)?, s.get(at..)?);
+    suffix.eq_ignore_ascii_case(unit).then_some(number)
+}
+
 /// A length in points: `4`, `4px`, `0.5rem`, `1pt` (CSS's point, 4/3 of
 /// a pixel).
 pub(crate) fn length(s: &str) -> Option<f32> {
     let s = s.trim();
-    if let Some(n) = s.strip_suffix("px") {
+    if let Some(n) = strip_unit(s, "px") {
         return number(n);
     }
-    if let Some(n) = s.strip_suffix("pt") {
-        return number(n).map(|n| n * 4.0 / 3.0);
+    if let Some(n) = strip_unit(s, "pt") {
+        return number(n).map(|n| n * 4.0 / 3.0).filter(|n| n.is_finite());
     }
-    if let Some(n) = s.strip_suffix("rem") {
-        return number(n).map(|n| n * REM);
+    if let Some(n) = strip_unit(s, "rem") {
+        return number(n).map(|n| n * REM).filter(|n| n.is_finite());
     }
     number(s)
 }
@@ -91,17 +105,17 @@ pub(crate) fn length_or_percent(s: &str) -> Option<DefiniteLength> {
 /// An angle in degrees: `45deg`, `0.5turn`, `1rad`, `100grad`, `0`.
 pub(crate) fn angle(s: &str) -> Option<f32> {
     let s = s.trim();
-    if let Some(n) = s.strip_suffix("deg") {
+    if let Some(n) = strip_unit(s, "deg") {
         return number(n);
     }
-    if let Some(n) = s.strip_suffix("grad") {
+    if let Some(n) = strip_unit(s, "grad") {
         return number(n).map(|n| n * 0.9);
     }
-    if let Some(n) = s.strip_suffix("rad") {
-        return number(n).map(f32::to_degrees);
+    if let Some(n) = strip_unit(s, "rad") {
+        return number(n).map(f32::to_degrees).filter(|n| n.is_finite());
     }
-    if let Some(n) = s.strip_suffix("turn") {
-        return number(n).map(|n| n * 360.0);
+    if let Some(n) = strip_unit(s, "turn") {
+        return number(n).map(|n| n * 360.0).filter(|n| n.is_finite());
     }
     number(s).filter(|&n| n == 0.0)
 }
@@ -198,6 +212,12 @@ pub(crate) fn with_current_color(s: &str, color: Color) -> String {
 
 /// Parses a CSS color.
 pub(crate) fn color(s: &str) -> Option<Color> {
+    color_in(s, 0)
+}
+
+/// Parses a CSS color inside `outer` color functions: one nested past
+/// [`MAX_EXPR_DEPTH`] is no color, which bounds the recursion.
+fn color_in(s: &str, outer: usize) -> Option<Color> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex.as_bytes());
@@ -205,12 +225,15 @@ pub(crate) fn color(s: &str) -> Option<Color> {
     if let Some(open) = s.find('(') {
         let name = s[..open].trim().to_ascii_lowercase();
         let args = s[open + 1..].strip_suffix(')')?;
+        if outer >= MAX_EXPR_DEPTH {
+            return None;
+        }
         return match name.as_str() {
             "rgb" | "rgba" => rgb(args),
             "hsl" | "hsla" => hsl(args),
             "oklch" => oklab(args, true),
             "oklab" => oklab(args, false),
-            "color-mix" => color_mix(args),
+            "color-mix" => color_mix(args, outer + 1),
             _ => None,
         };
     }
@@ -265,16 +288,21 @@ fn parse_hex(hex: &[u8]) -> Option<Color> {
 }
 
 /// The channels of a color function, either legacy (`1, 2, 3, 0.5`) or
-/// modern (`1 2 3 / 50%`), and the alpha (1 when absent).
+/// modern (`1 2 3 / 50%`), and the alpha (1 when absent). In the modern
+/// syntax a `none` is a missing component, which CSS Color 4 reads as 0.
 fn channels(args: &str) -> Option<([&str; 3], f32)> {
     let (main, alpha) = match args.split_once('/') {
         Some((m, a)) => (m, Some(a.trim())),
         None => (args, None),
     };
-    let parts: Vec<&str> = if main.contains(',') {
+    let legacy = main.contains(',');
+    let alpha = alpha.map(|part| missing_as_zero(part, legacy));
+    let parts: Vec<&str> = if legacy {
         main.split(',').map(str::trim).collect()
     } else {
-        main.split_whitespace().collect()
+        main.split_whitespace()
+            .map(|part| missing_as_zero(part, legacy))
+            .collect()
     };
     let (c, alpha) = match (parts.as_slice(), alpha) {
         ([a, b, c], alpha) => ([*a, *b, *c], alpha),
@@ -286,6 +314,15 @@ fn channels(args: &str) -> Option<([&str; 3], f32)> {
         None => 1.0,
     };
     Some((c, alpha))
+}
+
+/// `part`, or `0` for the `none` of a modern (space-separated) color.
+fn missing_as_zero(part: &str, legacy: bool) -> &str {
+    if !legacy && part.eq_ignore_ascii_case("none") {
+        "0"
+    } else {
+        part
+    }
 }
 
 fn rgb(args: &str) -> Option<Color> {
@@ -311,22 +348,22 @@ fn hsl(args: &str) -> Option<Color> {
 }
 
 /// `oklch(L C H)` (`polar`) or `oklab(L a b)`, to sRGB with clamped
-/// channels.
+/// channels. CSS Color 4 clamps `L` to `[0, 1]` and negative `oklch`
+/// chroma to `0` at parse time.
 fn oklab(args: &str, polar: bool) -> Option<Color> {
     let (c, alpha) = channels(args)?;
     let l = match c[0].strip_suffix('%') {
         Some(p) => number(p)? / 100.0,
         None => number(c[0])?,
-    };
+    }
+    .clamp(0.0, 1.0);
     let (a, b) = if polar {
         let chroma = match c[1].strip_suffix('%') {
             Some(p) => number(p)? / 100.0 * 0.4,
             None => number(c[1])?,
-        };
-        let h = angle(c[2])
-            .or_else(|| number(c[2]))
-            .unwrap_or(0.0)
-            .to_radians();
+        }
+        .max(0.0);
+        let h = angle(c[2]).or_else(|| number(c[2]))?.to_radians();
         (chroma * h.cos(), chroma * h.sin())
     } else {
         let axis = |s: &str| -> Option<f32> {
@@ -382,14 +419,12 @@ const ACHROMATIC: f32 = 1e-4;
 /// omitted 50 / 50, one omitted the rest of 100%, a sum other than 100%
 /// scaled to it and a sum below 100% kept as an alpha factor), channels
 /// interpolated with premultiplied alpha, a powerless hue taking the other
-/// color's.
-fn color_mix(args: &str) -> Option<Color> {
-    let [method, first, second] = split_top(args, ',')[..] else {
-        return None;
-    };
+/// color's. `depth` is the color functions nested here, this one included.
+fn color_mix(args: &str, depth: usize) -> Option<Color> {
+    let [method, first, second] = mix_args(args, depth)?;
     let (space, hue) = mix_method(method)?;
-    let (c1, p1) = mix_color(first)?;
-    let (c2, p2) = mix_color(second)?;
+    let (c1, p1) = mix_color(first, depth)?;
+    let (c2, p2) = mix_color(second, depth)?;
     let (p1, p2) = match (p1, p2) {
         (None, None) => (0.5, 0.5),
         (Some(p1), None) => (p1, 1.0 - p1),
@@ -446,6 +481,43 @@ fn mix_coords(
     (out, alpha)
 }
 
+/// The three arguments of a `color-mix()` at nesting `depth`, split at the
+/// commas outside parentheses and brackets; `None` for another count. Also
+/// `None` once the parentheses open show functions past [`MAX_EXPR_DEPTH`],
+/// which spares scanning a deep value once per level. This is only a
+/// shortcut: unmatched closing ones lower the count, so [`color_in`] checks
+/// the nesting itself.
+fn mix_args(args: &str, depth: usize) -> Option<[&str; 3]> {
+    let most = (MAX_EXPR_DEPTH - depth) as i32;
+    let mut parts = [""; 3];
+    let mut count = 0;
+    let mut open = 0i32;
+    let mut start = 0;
+    for (i, b) in args.bytes().enumerate() {
+        match b {
+            b'(' | b'[' => {
+                open += 1;
+                if open > most {
+                    return None;
+                }
+            }
+            b')' | b']' => open -= 1,
+            b',' if open == 0 => {
+                // The last part is what follows the second comma.
+                if count == 2 {
+                    return None;
+                }
+                parts[count] = args[start..i].trim();
+                count += 1;
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts[2] = args[start..].trim();
+    (count == 2).then_some(parts)
+}
+
 /// `in <space> [<hue-method> hue]?`; a hue method only for polar spaces.
 fn mix_method(s: &str) -> Option<(MixSpace, Option<HueMethod>)> {
     let lower = s.to_ascii_lowercase();
@@ -479,16 +551,16 @@ fn mix_method(s: &str) -> Option<(MixSpace, Option<HueMethod>)> {
 }
 
 /// `<color> <percentage>?` in either order; the percentage as a fraction,
-/// only within `0%..=100%`.
-fn mix_color(s: &str) -> Option<(Color, Option<f32>)> {
+/// only within `0%..=100%`. `depth` is the color functions around it.
+fn mix_color(s: &str, depth: usize) -> Option<(Color, Option<f32>)> {
     let percent = |w: &str| -> Option<f32> {
         let p = number(w.strip_suffix('%')?)?;
         (0.0..=100.0).contains(&p).then_some(p / 100.0)
     };
     match words(s).as_slice() {
-        [c] => Some((color(c)?, None)),
-        [a, b] if a.ends_with('%') => Some((color(b)?, Some(percent(a)?))),
-        [a, b] => Some((color(a)?, Some(percent(b)?))),
+        [c] => Some((color_in(c, depth)?, None)),
+        [a, b] if a.ends_with('%') => Some((color_in(b, depth)?, Some(percent(a)?))),
+        [a, b] => Some((color_in(a, depth)?, Some(percent(b)?))),
         _ => None,
     }
 }
@@ -590,34 +662,45 @@ pub(crate) fn box_shadows(s: &str) -> Option<Vec<BoxShadow>> {
 /// A shadow list's layers, each with whether it names its color (else it
 /// is black here, CSS's `currentColor` for a style to fill in).
 pub(crate) fn shadow_layers(s: &str) -> Option<Vec<(BoxShadow, bool)>> {
+    shadow_layers_inner(s, true)
+}
+
+fn shadow_layers_inner(s: &str, allow_inset_spread: bool) -> Option<Vec<(BoxShadow, bool)>> {
     let s = s.trim();
     if s.is_empty() || s == "none" {
         return Some(Vec::new());
     }
-    split_top(s, ',').into_iter().map(shadow_layer).collect()
+    split_top(s, ',')
+        .into_iter()
+        .map(|layer| shadow_layer(layer, allow_inset_spread))
+        .collect()
 }
 
 /// A `text-shadow` list (`none` is empty): offsets, blur and color.
 pub(crate) fn text_shadows(s: &str) -> Option<Vec<(crate::style::TextShadow, bool)>> {
-    shadow_layers(s)?
-        .into_iter()
-        .map(|(l, colored)| {
-            (!l.inset && l.spread.0 == 0.0).then_some((
-                crate::style::TextShadow {
-                    color: l.color,
-                    offset_x: l.offset_x,
-                    offset_y: l.offset_y,
-                    radius: l.blur,
-                },
-                colored,
-            ))
-        })
-        .collect()
+    Some(
+        shadow_layers_inner(s, false)?
+            .into_iter()
+            .map(|(l, colored)| {
+                (
+                    crate::style::TextShadow {
+                        color: l.color,
+                        offset_x: l.offset_x,
+                        offset_y: l.offset_y,
+                        radius: l.blur,
+                    },
+                    colored,
+                )
+            })
+            .collect(),
+    )
 }
 
 /// One shadow, `[inset] <x> <y> [<blur> [<spread>]] [<color>]` (words in
-/// any order around the lengths), and whether it names its color.
-fn shadow_layer(s: &str) -> Option<(BoxShadow, bool)> {
+/// any order around the lengths), and whether it names its color. When
+/// `allow_inset_spread` is false (`text-shadow` and `drop-shadow()`),
+/// `inset` and a fourth `<spread>` length are rejected.
+fn shadow_layer(s: &str, allow_inset_spread: bool) -> Option<(BoxShadow, bool)> {
     let mut shadow = BoxShadow {
         color: Color(0x0000_00ff),
         ..BoxShadow::default()
@@ -626,6 +709,9 @@ fn shadow_layer(s: &str) -> Option<(BoxShadow, bool)> {
     let mut color_seen = false;
     for word in words(s) {
         if word == "inset" {
+            if !allow_inset_spread || shadow.inset {
+                return None;
+            }
             shadow.inset = true;
         } else if let Some(l) = length(word) {
             lengths.push(l);
@@ -638,12 +724,12 @@ fn shadow_layer(s: &str) -> Option<(BoxShadow, bool)> {
     }
     match lengths.as_slice() {
         [x, y] => (shadow.offset_x, shadow.offset_y) = (px(*x), px(*y)),
-        [x, y, blur] => {
-            (shadow.offset_x, shadow.offset_y, shadow.blur) = (px(*x), px(*y), px(blur.max(0.0)))
+        [x, y, blur] if *blur >= 0.0 => {
+            (shadow.offset_x, shadow.offset_y, shadow.blur) = (px(*x), px(*y), px(*blur))
         }
-        [x, y, blur, spread] => {
+        [x, y, blur, spread] if allow_inset_spread && *blur >= 0.0 => {
             (shadow.offset_x, shadow.offset_y, shadow.blur, shadow.spread) =
-                (px(*x), px(*y), px(blur.max(0.0)), px(*spread))
+                (px(*x), px(*y), px(*blur), px(*spread))
         }
         _ => return None,
     }
@@ -744,7 +830,8 @@ pub(crate) fn gradient(s: &str) -> Option<Gradient> {
     if stops.is_empty() {
         return None;
     }
-    if stops.len() == 1 {
+    let single_stop = stops.len() == 1;
+    if single_stop {
         let only = stops[0];
         stops.push(only);
     }
@@ -755,7 +842,11 @@ pub(crate) fn gradient(s: &str) -> Option<Gradient> {
     }
     Some(Gradient {
         kind,
-        stops: interpolate_stops(stops, interpolation),
+        stops: if single_stop {
+            stops
+        } else {
+            interpolate_stops(stops, interpolation)
+        },
         repeating,
     })
 }
@@ -780,7 +871,8 @@ fn interpolation_at(arg: &str) -> Option<usize> {
             ')' => depth -= 1,
             _ if depth == 0
                 && arg[i..].get(..3).is_some_and(|w| {
-                    w[..2].eq_ignore_ascii_case("in") && w.ends_with(char::is_whitespace)
+                    w.as_bytes()[..2].eq_ignore_ascii_case(b"in")
+                        && w.ends_with(char::is_whitespace)
                 })
                 && (i == 0 || arg[..i].ends_with(char::is_whitespace)) =>
             {
@@ -859,7 +951,15 @@ pub(crate) fn interpolate_stops(
     mut stops: Vec<ColorStop>,
     method: Interpolation,
 ) -> Vec<ColorStop> {
-    if method == Interpolation::SRGB || stops.windows(2).all(|w| w[0].color == w[1].color) {
+    if method == Interpolation::SRGB {
+        return stops;
+    }
+    // Equal chromatic stops with `longer hue` sweep 360° around the hue wheel
+    // (CSS Color 4), whereas achromatic stops keep the same color at the midpoint.
+    let needs_mix = |a: Color, b: Color| {
+        a != b || (method.hue == Some(HueMethod::Longer) && method.mix(a, b, 0.5) != a)
+    };
+    if stops.windows(2).all(|w| !needs_mix(w[0].color, w[1].color)) {
         return stops;
     }
     spread_positions(&mut stops);
@@ -869,18 +969,32 @@ pub(crate) fn interpolate_stops(
         let Some(&next) = stops.get(i + 1) else {
             break;
         };
+        let rem = crate::geometry::REM_SIZE;
         let place = match (stop.position, next.position) {
             (Some(DefiniteLength::Fraction(a)), Some(DefiniteLength::Fraction(b))) if b.0 > a.0 => {
                 Some((a.0, b.0, true))
             }
             (Some(DefiniteLength::Absolute(a)), Some(DefiniteLength::Absolute(b))) => {
-                let rem = crate::geometry::REM_SIZE;
                 let (a, b) = (a.to_points(rem).0, b.to_points(rem).0);
                 (b > a).then_some((a, b, false))
             }
+            // `stop_position` normalizes `0` / `0px` to `Fraction(0.0)`, which
+            // is also `0px` when paired with an absolute length stop.
+            (Some(DefiniteLength::Fraction(a)), Some(DefiniteLength::Absolute(b)))
+                if a.0 == 0.0 =>
+            {
+                let b = b.to_points(rem).0;
+                (b > 0.0).then_some((0.0, b, false))
+            }
+            (Some(DefiniteLength::Absolute(a)), Some(DefiniteLength::Fraction(b)))
+                if b.0 == 0.0 =>
+            {
+                let a = a.to_points(rem).0;
+                (0.0 > a).then_some((a, 0.0, false))
+            }
             _ => None,
         };
-        let Some((from, to, fraction)) = place.filter(|_| stop.color != next.color) else {
+        let Some((from, to, fraction)) = place.filter(|_| needs_mix(stop.color, next.color)) else {
             continue;
         };
         let at = |t: f32| -> DefiniteLength {
@@ -962,9 +1076,10 @@ fn spread_positions(stops: &mut [ColorStop]) {
         Some(DefiniteLength::Fraction(f)) => Some(f.0),
         _ => None,
     };
-    if stops
-        .iter()
-        .any(|s| s.position.is_some() && fraction(s).is_none())
+    if stops.is_empty()
+        || stops
+            .iter()
+            .any(|s| s.position.is_some() && fraction(s).is_none())
     {
         return;
     }
@@ -975,8 +1090,13 @@ fn spread_positions(stops: &mut [ColorStop]) {
     if stops[n - 1].position.is_none() {
         stops[n - 1].position = Some(percentage(1.0).into());
     }
-    let mut max = 0.0f32;
-    let mut i = 0;
+    // CSS Images 4 §3.4.3 Step 2 clamps each stop to the largest preceding
+    // stop, not 0%, so seed `max` from the first stop rather than 0.0.
+    // The guard and Step 1 above guarantee `stops[0]` is a `Fraction`.
+    let Some(mut max) = fraction(&stops[0]) else {
+        return;
+    };
+    let mut i = 1;
     while i < n {
         let Some(p) = fraction(&stops[i]) else {
             // A run of unplaced stops up to the next placed one.
@@ -1022,8 +1142,30 @@ fn stop_position(s: &str, conic: bool) -> Option<DefiniteLength> {
     }
 }
 
+/// Whether a word can only be a length or a percentage, told by its first
+/// byte: a gradient's first argument is most often a color.
+fn starts_number(s: &str) -> bool {
+    matches!(s.as_bytes().first(), Some(b'0'..=b'9' | b'.' | b'+' | b'-'))
+}
+
+/// Explicit radii of a radial gradient: one length for a circle, two
+/// lengths or percentages for an ellipse.
+fn radial_radii(x: &str, y: Option<&str>) -> Option<GradientSize> {
+    let radius = |s: &str| {
+        length_or_percent(s).filter(|r| r.to_points(px(1.0).into(), REM_SIZE) >= Points::ZERO)
+    };
+    let (x, y) = match y {
+        Some(y) => (radius(x)?, radius(y)?),
+        None => {
+            let r = px(length(x).filter(|&r| r >= 0.0)?).into();
+            (r, r)
+        }
+    };
+    Some(GradientSize::Radii { x, y })
+}
+
 /// Reads a gradient's geometry argument (without its interpolation
-/// method) into `kind`; false when the argument is a color stop.
+/// method) into `kind`; false when the argument is a color stop or invalid.
 fn configure(kind: &mut GradientKind, arg: &str) -> bool {
     let w = words(arg);
     if w.is_empty() {
@@ -1032,18 +1174,17 @@ fn configure(kind: &mut GradientKind, arg: &str) -> bool {
     match kind {
         GradientKind::Linear { .. } | GradientKind::LinearCorner { .. } => {
             if w[0] == "to" {
-                let mut h = 0.0f32;
-                let mut v = 0.0f32;
-                for side in &w[1..] {
-                    match *side {
-                        "top" => v = -1.0,
-                        "bottom" => v = 1.0,
-                        "left" => h = -1.0,
-                        "right" => h = 1.0,
+                let (mut h, mut v) = (0i8, 0i8);
+                for &side in &w[1..] {
+                    match side {
+                        "top" if v == 0 => v = -1,
+                        "bottom" if v == 0 => v = 1,
+                        "left" if h == 0 => h = -1,
+                        "right" if h == 0 => h = 1,
                         _ => return false,
                     }
                 }
-                *kind = match (h as i8, v as i8) {
+                *kind = match (h, v) {
                     (0, -1) => GradientKind::Linear { angle: deg(0.0) },
                     (1, 0) => GradientKind::Linear { angle: deg(90.0) },
                     (0, 1) => GradientKind::Linear { angle: deg(180.0) },
@@ -1056,7 +1197,9 @@ fn configure(kind: &mut GradientKind, arg: &str) -> bool {
                     },
                 };
                 true
-            } else if let Some(a) = angle(w[0]) {
+            } else if w.len() == 1
+                && let Some(a) = angle(w[0])
+            {
                 *kind = GradientKind::Linear { angle: deg(a) };
                 true
             } else {
@@ -1064,87 +1207,136 @@ fn configure(kind: &mut GradientKind, arg: &str) -> bool {
             }
         }
         GradientKind::Radial { circle, size, x, y } => {
+            let (mut next_circle, mut next_size, mut next_pos) = (None, None, None);
+            // What explicit radii say of the shape: a circle for one length.
+            let mut radii_circle = None;
             let mut i = 0;
-            let mut any = false;
-            while i < w.len() {
-                match w[i] {
-                    "circle" => *circle = true,
-                    "ellipse" => *circle = false,
-                    "closest-side" => *size = GradientSize::ClosestSide,
-                    "closest-corner" => *size = GradientSize::ClosestCorner,
-                    "farthest-side" => *size = GradientSize::FarthestSide,
-                    "farthest-corner" => *size = GradientSize::FarthestCorner,
+            while let Some(&word) = w.get(i) {
+                i += 1;
+                match word {
+                    "circle" if next_circle.is_none() => next_circle = Some(true),
+                    "ellipse" if next_circle.is_none() => next_circle = Some(false),
+                    "closest-side" if next_size.is_none() => {
+                        next_size = Some(GradientSize::ClosestSide);
+                    }
+                    "closest-corner" if next_size.is_none() => {
+                        next_size = Some(GradientSize::ClosestCorner);
+                    }
+                    "farthest-side" if next_size.is_none() => {
+                        next_size = Some(GradientSize::FarthestSide);
+                    }
+                    "farthest-corner" if next_size.is_none() => {
+                        next_size = Some(GradientSize::FarthestCorner);
+                    }
                     "at" => {
-                        let Some((px, py)) = position(&w[i + 1..]) else {
+                        let Some(pos) = position(&w[i..]) else {
                             return false;
                         };
-                        (*x, *y) = (Percentage(px), Percentage(py));
-                        return true;
+                        next_pos = Some(pos);
+                        break;
                     }
-                    _ => return any,
+                    _ if next_size.is_none() && starts_number(word) => {
+                        let second = w.get(i).copied().filter(|s| starts_number(s));
+                        next_size = radial_radii(word, second);
+                        if next_size.is_none() {
+                            return false;
+                        }
+                        radii_circle = Some(second.is_none());
+                        i += usize::from(second.is_some());
+                    }
+                    _ => return false,
                 }
-                any = true;
-                i += 1;
             }
-            any
+            if let Some(c) = radii_circle {
+                if next_circle == Some(!c) {
+                    return false;
+                }
+                next_circle = Some(c);
+            }
+            if let Some(c) = next_circle {
+                *circle = c;
+            }
+            if let Some(s) = next_size {
+                *size = s;
+            }
+            if let Some((px, py)) = next_pos {
+                (*x, *y) = (Percentage(px), Percentage(py));
+            }
+            true
         }
         GradientKind::Conic { from, x, y } => {
-            let mut i = 0;
-            let mut any = false;
-            while i < w.len() {
-                match w[i] {
-                    "from" => {
-                        let Some(a) = w.get(i + 1).and_then(|s| angle(s)) else {
-                            return false;
-                        };
-                        *from = deg(a);
-                        i += 2;
-                    }
-                    "at" => {
-                        let Some((px, py)) = position(&w[i + 1..]) else {
-                            return false;
-                        };
-                        (*x, *y) = (Percentage(px), Percentage(py));
-                        return true;
-                    }
-                    _ => return any,
+            let mut rest = w.as_slice();
+            let next_from = if let ["from", a, tail @ ..] = rest {
+                let Some(a) = angle(a) else {
+                    return false;
+                };
+                rest = tail;
+                Some(deg(a))
+            } else {
+                None
+            };
+            let next_pos = match rest {
+                [] => None,
+                ["at", tail @ ..] => {
+                    let Some(pos) = position(tail) else {
+                        return false;
+                    };
+                    Some(pos)
                 }
-                any = true;
+                _ => return false,
+            };
+            if let Some(f) = next_from {
+                *from = f;
             }
-            any
+            if let Some((px, py)) = next_pos {
+                (*x, *y) = (Percentage(px), Percentage(py));
+            }
+            true
         }
     }
 }
 
 /// A position (`center`, `top left`, `25% 75%`) as fractions of the box.
 pub(crate) fn position(w: &[&str]) -> Option<(f32, f32)> {
-    let (mut x, mut y) = (0.5, 0.5);
-    let mut xs = Vec::new();
-    for word in w {
-        match *word {
-            "left" => x = 0.0,
-            "right" => x = 1.0,
-            "top" => y = 0.0,
-            "bottom" => y = 1.0,
-            "center" => {}
-            p => xs.push(amount(p)?),
-        }
+    let h = |s: &str| match s {
+        "left" => Some(0.0),
+        "center" => Some(0.5),
+        "right" => Some(1.0),
+        p => amount(p),
+    };
+    let v = |s: &str| match s {
+        "top" => Some(0.0),
+        "center" => Some(0.5),
+        "bottom" => Some(1.0),
+        p => amount(p),
+    };
+    match *w {
+        [a @ ("top" | "bottom")] => Some((0.5, v(a)?)),
+        [a] => Some((h(a)?, 0.5)),
+        [
+            a @ ("top" | "bottom" | "center"),
+            b @ ("left" | "right" | "center"),
+        ] => Some((h(b)?, v(a)?)),
+        [a, b] => Some((h(a)?, v(b)?)),
+        _ => None,
     }
-    match xs.as_slice() {
-        [] => {}
-        [a] => x = *a,
-        [a, b] => (x, y) = (*a, *b),
-        _ => return None,
-    }
-    Some((x, y))
 }
 
-/// A `clip-path` `inset()` shape (CSS Shapes'): one to four lengths or
-/// percentages for the edges, as `margin` takes them, then optionally
-/// `round` and one to four radii, as `border-radius` takes them (in
-/// points: no percentages, no `/` for elliptical corners).
-pub(crate) fn clip_inset(s: &str) -> Option<crate::effects::ClipInset> {
-    let args = s.trim().strip_prefix("inset(")?.strip_suffix(')')?.trim();
+/// A `clip-path` shape (CSS Shapes'): `inset()` or `polygon()`.
+pub(crate) fn clip_path(s: &str) -> Option<ClipPath> {
+    let s = s.trim();
+    let args = |name: &str| s.strip_prefix(name)?.strip_suffix(')');
+    if let Some(args) = args("inset(") {
+        return clip_inset(args).map(ClipPath::Inset);
+    }
+    clip_polygon(args("polygon(")?)
+}
+
+/// `inset()`'s arguments: one to four lengths or percentages for the edges,
+/// as `margin` takes them, then optionally `round` and one to four radii, as
+/// `border-radius` takes them (in points: no percentages, no `/` for
+/// elliptical corners).
+fn clip_inset(args: &str) -> Option<ClipInset> {
     let words = words(args);
     let round = words.iter().position(|w| *w == "round");
     let (edges, radii) = match round {
@@ -1153,14 +1345,12 @@ pub(crate) fn clip_inset(s: &str) -> Option<crate::effects::ClipInset> {
     };
     let edges = edges
         .iter()
-        .map(|w| length_or_percent(w))
+        .map(|w| linear_length(w))
         .collect::<Option<Vec<_>>>()?;
-    let [top, right, bottom, left] = sides(&edges)?;
-    let mut clip = crate::effects::ClipInset::new()
-        .top(top)
-        .right(right)
-        .bottom(bottom)
-        .left(left);
+    let edges = crate::geometry::Edges::from(sides(&edges)?);
+    let mut clip = ClipInset::new();
+    clip.offsets = edges.map(|e| e.0);
+    clip.fractions = edges.map(|e| e.1);
     if let Some(radii) = radii {
         let radii = radii
             .iter()
@@ -1177,6 +1367,148 @@ pub(crate) fn clip_inset(s: &str) -> Option<crate::effects::ClipInset> {
         });
     }
     Some(clip)
+}
+
+/// `polygon()`'s arguments: optionally a fill rule, then the points, each
+/// two lengths or percentages.
+fn clip_polygon(args: &str) -> Option<ClipPath> {
+    let mut parts = split_top(args, ',');
+    let fill_rule = match parts[0] {
+        "nonzero" => Some(FillRule::NonZero),
+        "evenodd" => Some(FillRule::EvenOdd),
+        _ => None,
+    };
+    if fill_rule.is_some() {
+        parts.remove(0);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let points = parts
+        .into_iter()
+        .map(|part| match *words(part) {
+            [x, y] => {
+                let (x, y) = (linear_length(x)?, linear_length(y)?);
+                Some((point(x.1, y.1), point(x.0, y.0)))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ClipPath::Polygon {
+        fill_rule: fill_rule.unwrap_or_default(),
+        points: points.into(),
+    })
+}
+
+/// A length or a percentage, or a `calc()` that adds the two up: the length
+/// and the fraction it comes to.
+fn linear_length(s: &str) -> Option<(Points, Percentage)> {
+    if s.starts_with("calc(") {
+        let mut calc = Calc { rest: s, depth: 0 };
+        return match calc.value()? {
+            CalcValue::Length(length, fraction)
+                if calc.rest.is_empty() && length.is_finite() && fraction.is_finite() =>
+            {
+                Some((px(length), percentage(fraction)))
+            }
+            _ => None,
+        };
+    }
+    match length_or_percent(s)? {
+        DefiniteLength::Absolute(l) => Some((l.to_points(REM_SIZE), percentage(0.0))),
+        DefiniteLength::Fraction(f) => Some((Points::ZERO, f)),
+    }
+}
+
+/// What a part of a `calc()` comes to.
+#[derive(Clone, Copy)]
+enum CalcValue {
+    Number(f32),
+    /// Points, and a fraction of what percentages are of.
+    Length(f32, f32),
+}
+
+/// Reads a `calc()` of lengths and percentages, as CSS does: `+` and `-` have
+/// whitespace around them and take two of a kind, `*` and `/` need a number.
+struct Calc<'a> {
+    rest: &'a str,
+    /// The parentheses open.
+    depth: usize,
+}
+
+impl Calc<'_> {
+    const MAX_DEPTH: usize = 32;
+
+    fn sum(&mut self) -> Option<CalcValue> {
+        use CalcValue::{Length, Number};
+        let mut sum = self.product()?;
+        loop {
+            let at = self.rest.trim_start();
+            let sign = match at.as_bytes().first() {
+                Some(b'+') => 1.0,
+                Some(b'-') => -1.0,
+                _ => return Some(sum),
+            };
+            let after = &at[1..];
+            if at.len() == self.rest.len() || !after.starts_with(char::is_whitespace) {
+                return None;
+            }
+            self.rest = after;
+            sum = match (sum, self.product()?) {
+                (Number(a), Number(b)) => Number(a + sign * b),
+                (Length(a, b), Length(c, d)) => Length(a + sign * c, b + sign * d),
+                _ => return None,
+            };
+        }
+    }
+
+    fn product(&mut self) -> Option<CalcValue> {
+        use CalcValue::{Length, Number};
+        let mut product = self.value()?;
+        loop {
+            let at = self.rest.trim_start();
+            let divides = match at.as_bytes().first() {
+                Some(b'*') => false,
+                Some(b'/') => true,
+                _ => return Some(product),
+            };
+            self.rest = &at[1..];
+            product = match (product, self.value()?) {
+                (_, Number(0.0)) if divides => return None,
+                (Number(a), Number(b)) if divides => Number(a / b),
+                (Length(a, b), Number(n)) if divides => Length(a / n, b / n),
+                _ if divides => return None,
+                (Number(a), Number(b)) => Number(a * b),
+                (Length(a, b), Number(n)) | (Number(n), Length(a, b)) => Length(a * n, b * n),
+                (Length(..), Length(..)) => return None,
+            };
+        }
+    }
+
+    fn value(&mut self) -> Option<CalcValue> {
+        let at = self.rest.trim_start();
+        if let Some(inner) = at.strip_prefix("calc(").or_else(|| at.strip_prefix('(')) {
+            if self.depth == Self::MAX_DEPTH {
+                return None;
+            }
+            self.depth += 1;
+            self.rest = inner;
+            let sum = self.sum()?;
+            self.rest = self.rest.trim_start().strip_prefix(')')?;
+            self.depth -= 1;
+            return Some(sum);
+        }
+        let end = at
+            .find(|c: char| c.is_whitespace() || matches!(c, '*' | '/' | '(' | ')'))
+            .unwrap_or(at.len());
+        let (word, rest) = at.split_at(end);
+        self.rest = rest;
+        if let Some(n) = number(word) {
+            return Some(CalcValue::Number(n));
+        }
+        let (length, fraction) = linear_length(word)?;
+        Some(CalcValue::Length(length.0, fraction.0))
+    }
 }
 
 /// One to four values as CSS's box shorthands spread them: top, right,
@@ -1298,22 +1630,27 @@ fn filter(s: &str) -> Option<(Filter, bool)> {
         if arg.is_empty() {
             Some(default)
         } else {
-            amount(arg)
+            // CSS Filter Effects 1 §5 forbids negative filter amounts.
+            amount(arg).filter(|n| n.is_finite() && *n >= 0.0)
         }
     };
     let mut named = true;
     let filter = match name {
-        "blur" => Filter::Blur(px(if arg.is_empty() { 0.0 } else { length(arg)? })),
+        "blur" => Filter::Blur(px(if arg.is_empty() {
+            0.0
+        } else {
+            length(arg).filter(|n| n.is_finite() && *n >= 0.0)?
+        })),
         "brightness" => Filter::Brightness(factor(1.0)?),
         "contrast" => Filter::Contrast(factor(1.0)?),
-        "grayscale" => Filter::Grayscale(factor(1.0)?.clamp(0.0, 1.0)),
+        "grayscale" => Filter::Grayscale(factor(1.0)?.min(1.0)),
         "hue-rotate" => Filter::HueRotate(deg(if arg.is_empty() { 0.0 } else { angle(arg)? })),
-        "invert" => Filter::Invert(factor(1.0)?.clamp(0.0, 1.0)),
-        "opacity" => Filter::Opacity(factor(1.0)?.clamp(0.0, 1.0)),
+        "invert" => Filter::Invert(factor(1.0)?.min(1.0)),
+        "opacity" => Filter::Opacity(factor(1.0)?.min(1.0)),
         "saturate" => Filter::Saturate(factor(1.0)?),
-        "sepia" => Filter::Sepia(factor(1.0)?.clamp(0.0, 1.0)),
+        "sepia" => Filter::Sepia(factor(1.0)?.min(1.0)),
         "drop-shadow" => {
-            let (s, colored) = shadow_layer(arg)?;
+            let (s, colored) = shadow_layer(arg, false)?;
             named = colored;
             Filter::DropShadow {
                 offset_x: s.offset_x,
@@ -1476,6 +1813,80 @@ mod tests {
         assert_eq!(color("nope"), None);
     }
 
+    #[test]
+    fn oklch_rejects_an_invalid_hue() {
+        for bad in [
+            "oklch(0.7 0.1 banana)",
+            "oklch(0.7 0.1 30foo)",
+            "oklch(0.7 0.1 45%)",
+        ] {
+            assert_eq!(color(bad), None, "{bad}");
+        }
+        assert!(color("oklch(0.7 0.1 0.5turn)").is_some());
+        assert_eq!(color("oklch(0.7 0.1 none)"), color("oklch(0.7 0.1 0)"));
+        assert_eq!(color("oklch(0.7 0.1 NONE)"), color("oklch(0.7 0.1 0)"));
+        assert!(color("oklch(0.7 0.1 none)").is_some());
+    }
+
+    /// CSS Color 4 §9.2–9.3: lightness `L` clamps to `[0, 1]` (`0%..=100%`)
+    /// in both `oklab()` and `oklch()`, and chroma `C` in `oklch()` clamps
+    /// negative values to `0` without capping positive chroma above `0.4`.
+    #[test]
+    fn oklab_and_oklch_clamp_lightness_and_negative_chroma() {
+        // Negative chroma in oklch() must clamp to 0 (achromatic grey), not
+        // flip to the complementary hue 180deg away.
+        let grey = color("oklch(0.7 0 30)").unwrap();
+        assert_eq!(color("oklch(0.7 -0.2 30)"), Some(grey));
+        assert_eq!(color("oklch(0.7 -50% 30)"), Some(grey));
+        assert_ne!(color("oklch(0.7 -0.2 30)"), color("oklch(0.7 0.2 210)"));
+
+        // Positive chroma in oklch() is unbounded above 0.4 / 100%.
+        assert_eq!(color("oklch(0.7 125% 150)"), color("oklch(0.7 0.5 150)"));
+        assert_ne!(color("oklch(0.7 0.5 150)"), color("oklch(0.7 0.4 150)"));
+
+        // Lightness > 1 / 100% clamps to 1 in both oklab() and oklch().
+        assert_eq!(color("oklab(2 0 0.4)"), color("oklab(1 0 0.4)"));
+        assert_eq!(color("oklab(150% 0 0.4)"), color("oklab(100% 0 0.4)"));
+        assert_eq!(color("oklch(1.5 0.3 90)"), color("oklch(1 0.3 90)"));
+        assert_eq!(color("oklch(200% 0.3 90)"), color("oklch(100% 0.3 90)"));
+
+        // Lightness < 0 / 0% clamps to 0 in both oklab() and oklch().
+        assert_eq!(color("oklab(-0.5 0 0.4)"), color("oklab(0 0 0.4)"));
+        assert_eq!(color("oklab(-20% 0 0.4)"), color("oklab(0% 0 0.4)"));
+        assert_eq!(color("oklch(-0.5 0.3 90)"), color("oklch(0 0.3 90)"));
+        assert_eq!(color("oklch(-50% 0.3 90)"), color("oklch(0% 0.3 90)"));
+
+        // Negative a/b axes in oklab() stay signed (blue-green quadrant).
+        assert_ne!(color("oklab(0.6 -0.15 -0.1)"), color("oklab(0.6 0 0)"));
+    }
+
+    /// CSS Color 4: `none` is a missing component, read as 0, in the
+    /// space-separated syntax of every color function and its alpha; the
+    /// comma-separated legacy syntax does not take it.
+    #[test]
+    fn none_is_a_missing_component() {
+        for (with_none, zero) in [
+            ("rgb(none 128 255)", "rgb(0 128 255)"),
+            ("rgb(255 0 0 / none)", "rgb(255 0 0 / 0)"),
+            ("hsl(none 100% 50%)", "hsl(0 100% 50%)"),
+            ("hsl(120 none 50%)", "hsl(120 0% 50%)"),
+            ("hsl(120 100% 50% / NONE)", "hsl(120 100% 50% / 0)"),
+            ("oklab(none 0.1 0.1)", "oklab(0 0.1 0.1)"),
+            ("oklch(0.7 none 30)", "oklch(0.7 0 30)"),
+            ("oklch(0.7 0.1 30 / none)", "oklch(0.7 0.1 30 / 0)"),
+        ] {
+            assert!(color(with_none).is_some(), "{with_none}");
+            assert_eq!(color(with_none), color(zero), "{with_none}");
+        }
+        for legacy in [
+            "rgb(none, 0, 0)",
+            "rgba(255, 0, 0, none)",
+            "hsl(none, 100%, 50%)",
+        ] {
+            assert_eq!(color(legacy), None, "{legacy}");
+        }
+    }
+
     /// Whether two packed colors differ by at most one step per channel:
     /// mixes of polar colors go through 8-bit inputs and `f32` math.
     fn near(a: Option<Color>, b: Option<Color>) -> bool {
@@ -1576,6 +1987,49 @@ mod tests {
         ] {
             assert_eq!(color(css), None, "{css}");
         }
+    }
+
+    /// Color functions nested past [`MAX_EXPR_DEPTH`] are no color,
+    /// whichever color of a mix they are, instead of overflowing the stack.
+    #[test]
+    fn color_mix_nesting_is_limited() {
+        let nest = |open: &str, leaf: &str, close: &str, mixes: usize| {
+            format!("{}{leaf}{}", open.repeat(mixes), close.repeat(mixes))
+        };
+        // A small stack, as threads other than the main one may have.
+        let check = move || {
+            for (open, close) in [
+                ("color-mix(in srgb, ", ", red)"),
+                ("color-mix(in srgb, ", " 40%, red)"),
+                ("color-mix(in srgb, red, ", ")"),
+                ("color-mix(in srgb, red, 40% ", ")"),
+                // Unmatched closing ones hide the nesting from a count of
+                // the parentheses.
+                ("color-mix(in srgb, red, ))", ")"),
+                ("color-mix(in srgb, red, ]]", ")"),
+                ("color-mix(in srgb, red, ])", ")"),
+                ("color-mix(in srgb, red, )))", ")"),
+            ] {
+                let max = MAX_EXPR_DEPTH;
+                assert_eq!(color(&nest(open, "red", close, max)), color("red"));
+                assert_eq!(color(&nest(open, "red", close, max + 1)), None);
+                // The innermost function counts too.
+                let leaf = "rgb(255 0 0)";
+                assert_eq!(color(&nest(open, leaf, close, max - 1)), color("red"));
+                assert_eq!(color(&nest(open, leaf, close, max)), None);
+
+                assert_eq!(color(&nest(open, "red", close, 10_000)), None);
+            }
+            let deep = nest("color-mix(in srgb, ", "red", ", red)", 10_000);
+            assert_eq!(box_shadows(&format!("0 1px 2px {deep}")), None);
+            assert_eq!(gradient(&format!("linear-gradient({deep}, blue)")), None);
+        };
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(check)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -1697,6 +2151,82 @@ mod tests {
     }
 
     #[test]
+    fn longer_hue_gradient_with_equal_stops_sweeps_full_circle() {
+        // Equal chromatic stops with `longer hue` sweep 360° around the hue
+        // wheel, passing through the opposite hue at the midpoint.
+        let hsl = gradient("linear-gradient(in hsl longer hue, red, red)").unwrap();
+        assert!(hsl.stops.len() >= 5, "expected sampled hue sweep: {hsl:?}");
+        let mid = hsl
+            .stops
+            .iter()
+            .find(|s| s.position == Some(percentage(0.5).into()))
+            .expect("midpoint stop");
+        assert_eq!(mid.color, color("cyan").unwrap());
+
+        let oklch = gradient("conic-gradient(in oklch longer hue, red, red)").unwrap();
+        assert!(
+            oklch.stops.len() >= 5,
+            "expected sampled oklch sweep: {oklch:?}"
+        );
+        let oklch_mid = oklch
+            .stops
+            .iter()
+            .find(|s| s.position == Some(percentage(0.5).into()))
+            .expect("oklch midpoint stop");
+        assert_eq!(
+            oklch_mid.color,
+            color("color-mix(in oklch longer hue, red, red)").unwrap()
+        );
+
+        // An equal chromatic pair inside a multi-stop gradient also sweeps 360°.
+        let multi =
+            gradient("linear-gradient(in hsl longer hue, red 0%, red 50%, blue 100%)").unwrap();
+        let quarter = multi
+            .stops
+            .iter()
+            .find(|s| s.position == Some(percentage(0.25).into()))
+            .expect("quarter stop inside equal-color span");
+        assert_eq!(quarter.color, color("cyan").unwrap());
+
+        // Equal stops with `shorter hue`, achromatic stops, and single-stop
+        // solid gradients stay unsubdivided.
+        assert_eq!(
+            gradient("linear-gradient(in hsl shorter hue, red, red)")
+                .unwrap()
+                .stops
+                .len(),
+            2
+        );
+        assert_eq!(
+            gradient("linear-gradient(in hsl longer hue, gray, gray)")
+                .unwrap()
+                .stops
+                .len(),
+            2
+        );
+        assert_eq!(
+            gradient("linear-gradient(in hsl longer hue, red)")
+                .unwrap()
+                .stops
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn gradient_non_ascii() {
+        // A character that ends the three bytes read for `in ` is no
+        // keyword: the value is rejected, not a panic.
+        for css in [
+            "linear-gradient(90deg，red, blue)",
+            "linear-gradient(€, red, blue)",
+            "radial-gradient(aé, red, blue)",
+        ] {
+            assert_eq!(gradient(css), None, "{css}");
+        }
+    }
+
+    #[test]
     fn gradient_stop_positions() {
         let at = |g: &Gradient| g.stops.iter().map(|s| s.position).collect::<Vec<_>>();
         let fraction = |f: f32| DefiniteLength::from(percentage(f));
@@ -1735,6 +2265,343 @@ mod tests {
     }
 
     #[test]
+    fn gradient_negative_stop_fixup() {
+        let fraction = |f: f32| DefiniteLength::from(percentage(f));
+        let red = color("red").unwrap();
+        let yellow = color("yellow").unwrap();
+        let blue = color("blue").unwrap();
+
+        // CSS Images 4 §3.4.3: a negative first stop stays negative and an
+        // unplaced stop between -50% and 50% lands at 0%, not 25%.
+        let g = gradient("linear-gradient(in oklab, red -50%, yellow, blue 50%)").unwrap();
+        assert_eq!(g.stops[0].color, red);
+        assert_eq!(g.stops[0].position, Some(fraction(-0.5)));
+        let mid = g.stops.iter().find(|s| s.color == yellow).unwrap();
+        assert_eq!(mid.position, Some(fraction(0.0)));
+        let last = g.stops.last().unwrap();
+        assert_eq!(last.color, blue);
+        assert_eq!(last.position, Some(fraction(0.5)));
+        let pos: Vec<f32> = g
+            .stops
+            .iter()
+            .map(|s| match s.position {
+                Some(DefiniteLength::Fraction(f)) => f.0,
+                other => panic!("expected fraction stop, got {other:?}"),
+            })
+            .collect();
+        assert!(pos.iter().all(|p| p.is_finite()));
+        assert!(pos.windows(2).all(|w| w[0] <= w[1]));
+
+        // Step 2 clamps a decreasing negative stop to the preceding stop (-20%),
+        // not to 0%.
+        let g = gradient("linear-gradient(in oklab, red -20%, blue -50%)").unwrap();
+        assert_eq!(
+            g.stops,
+            [
+                ColorStop {
+                    color: red,
+                    position: Some(fraction(-0.2)),
+                },
+                ColorStop {
+                    color: blue,
+                    position: Some(fraction(-0.2)),
+                },
+            ]
+        );
+
+        // Unplaced stop between two negative stops stays negative (-30%).
+        let g = gradient("linear-gradient(in oklab, red -50%, yellow, blue -10%)").unwrap();
+        assert_eq!(g.stops[0].position, Some(fraction(-0.5)));
+        let Some(DefiniteLength::Fraction(mid_pos)) =
+            g.stops.iter().find(|s| s.color == yellow).unwrap().position
+        else {
+            panic!("expected fraction midpoint");
+        };
+        assert!((mid_pos.0 - (-0.3)).abs() < 1e-6, "got {}", mid_pos.0);
+        assert_eq!(g.stops.last().unwrap().position, Some(fraction(-0.1)));
+
+        // Regression guard: omitted first/last stops still default to 0% / 100%,
+        // and a negative stop after an omitted first stop clamps to 0%.
+        let g = gradient("linear-gradient(in oklab, red, yellow, blue)").unwrap();
+        assert_eq!(g.stops[0].position, Some(fraction(0.0)));
+        assert_eq!(
+            g.stops.iter().find(|s| s.color == yellow).unwrap().position,
+            Some(fraction(0.5))
+        );
+        assert_eq!(g.stops.last().unwrap().position, Some(fraction(1.0)));
+
+        let g = gradient("linear-gradient(in oklab, red, yellow -50%, blue)").unwrap();
+        assert_eq!(g.stops[0].color, red);
+        assert_eq!(g.stops[0].position, Some(fraction(0.0)));
+        assert_eq!(g.stops[1].color, yellow);
+        assert_eq!(g.stops[1].position, Some(fraction(0.0)));
+        assert_eq!(g.stops.last().unwrap().color, blue);
+        assert_eq!(g.stops.last().unwrap().position, Some(fraction(1.0)));
+
+        // Mixed absolute lengths bypass `spread_positions` without leaking non-finite values.
+        let g = gradient("linear-gradient(in oklab, red -20px, yellow, blue 50px)").unwrap();
+        assert_eq!(g.stops[0].position, Some(DefiniteLength::from(px(-20.0))));
+        assert_eq!(g.stops[1].position, None);
+        assert_eq!(g.stops[2].position, Some(DefiniteLength::from(px(50.0))));
+
+        // Direct empty-slice guard on `spread_positions`.
+        spread_positions(&mut []);
+    }
+
+    #[test]
+    fn gradient_interpolates_between_zero_and_absolute_length_stops() {
+        let mid_oklab = color("color-mix(in oklab, red, blue)").unwrap();
+
+        // `0px` (normalized to `Fraction(0.0)`) paired with a positive length stop.
+        let g = gradient("linear-gradient(in oklab, red 0px, blue 100px)").unwrap();
+        assert!(
+            g.stops.len() > 2,
+            "expected oklab samples, got {:?}",
+            g.stops
+        );
+        let half = g
+            .stops
+            .iter()
+            .find(|s| s.position == Some(DefiniteLength::from(px(50.0))))
+            .expect("midpoint at 50px");
+        assert_eq!(half.color, mid_oklab);
+
+        // Negative length stop paired with `0px`.
+        let g = gradient("linear-gradient(in oklab, red -50px, blue 0px)").unwrap();
+        assert!(
+            g.stops.len() > 2,
+            "expected oklab samples, got {:?}",
+            g.stops
+        );
+        let half = g
+            .stops
+            .iter()
+            .find(|s| s.position == Some(DefiniteLength::from(px(-25.0))))
+            .expect("midpoint at -25px");
+        assert_eq!(half.color, mid_oklab);
+
+        // Decreasing pair (`0px` then `-20px`) must not emit out-of-order samples.
+        let g = gradient("linear-gradient(in oklab, red 0px, blue -20px)").unwrap();
+        assert_eq!(g.stops.len(), 2);
+
+        // Non-zero fraction paired with an absolute length still cannot be resolved statically.
+        let g = gradient("linear-gradient(in oklab, red 50%, blue 100px)").unwrap();
+        assert_eq!(g.stops.len(), 2);
+    }
+
+    #[test]
+    fn radial_gradient_radii() {
+        use crate::geometry::size;
+
+        let bounds = size(px(200.0), px(100.0));
+        for shape in ["circle 50px", "50px circle", "50px"] {
+            let g = gradient(&format!("radial-gradient({shape}, red, blue)")).unwrap();
+            assert!(matches!(g.kind, GradientKind::Radial { circle: true, .. }));
+            assert_eq!(g.line_length(bounds), px(50.0));
+        }
+        let g = gradient("radial-gradient(66% 76% at 25% 75%, red, blue)").unwrap();
+        let GradientKind::Radial {
+            circle,
+            size: extent,
+            x,
+            y,
+        } = g.kind
+        else {
+            panic!();
+        };
+        assert!(!circle);
+        assert_eq!(point(x, y), point(percentage(0.25), percentage(0.75)));
+        assert_eq!(
+            extent.radii(circle, point(x, y), bounds),
+            size(px(132.0), px(76.0))
+        );
+
+        let g = gradient("repeating-radial-gradient(25% 2rem ellipse, red 10px, blue)").unwrap();
+        assert!(g.repeating);
+        assert_eq!(g.line_length(bounds), px(50.0));
+        assert_eq!(g.resolved_stops(bounds)[0].1, percentage(0.2));
+        assert_eq!(g.line_length(size(px(400.0), px(100.0))), px(100.0));
+
+        let g = gradient("radial-gradient(ellipse 0 12px, red, blue 10px)").unwrap();
+        assert_eq!(g.line_length(bounds), Points::ZERO);
+        assert!(g.resolved_stops(bounds)[1].1.0.is_finite());
+    }
+
+    #[test]
+    fn rejects_invalid_gradient_geometry_tokens() {
+        for bad in [
+            // Linear: empty, duplicate, contradictory, trailing, or unknown tokens.
+            "linear-gradient(to, red, blue)",
+            "linear-gradient(to nowhere, red, blue)",
+            "linear-gradient(to top top, red, blue)",
+            "linear-gradient(to top bottom, red, blue)",
+            "linear-gradient(to left right, red, blue)",
+            "linear-gradient(to top left right, red, blue)",
+            "linear-gradient(to top right bottom, red, blue)",
+            "linear-gradient(45deg garbage, red, blue)",
+            "linear-gradient(45deg to right, red, blue)",
+            "linear-gradient(45deg 90deg, red, blue)",
+            "linear-gradient(0 garbage, red, blue)",
+            "linear-gradient(45deg garbage in oklab, red, blue)",
+            "linear-gradient(to top bottom in oklch, red, blue)",
+            // Radial: trailing, invalid radii, duplicate shape/size, empty/bad `at`.
+            "radial-gradient(circle garbage, red, blue)",
+            "radial-gradient(circle 50%, red, blue)",
+            "radial-gradient(50%, red, blue)",
+            "radial-gradient(ellipse 50px, red, blue)",
+            "radial-gradient(circle 10px 20px, red, blue)",
+            "radial-gradient(10px 20px circle, red, blue)",
+            "radial-gradient(10px ellipse 20px, red, blue)",
+            "radial-gradient(10px 20px 30px, red, blue)",
+            "radial-gradient(-10px, red, blue)",
+            "radial-gradient(-10% 20px, red, blue)",
+            "radial-gradient(30% -20px, red, blue)",
+            "radial-gradient(closest-side 20px, red, blue)",
+            "radial-gradient(circle ellipse, red, blue)",
+            "radial-gradient(circle circle, red, blue)",
+            "radial-gradient(closest-side farthest-corner, red, blue)",
+            "radial-gradient(closest-side closest-side, red, blue)",
+            "radial-gradient(circle at, red, blue)",
+            "radial-gradient(at, red, blue)",
+            "radial-gradient(at 25% 75% circle, red, blue)",
+            "radial-gradient(circle at left right, red, blue)",
+            "radial-gradient(circle at top bottom, red, blue)",
+            "radial-gradient(circle at center garbage, red, blue)",
+            "radial-gradient(circle at 25% 75% 50%, red, blue)",
+            "radial-gradient(circle at top 25%, red, blue)",
+            "radial-gradient(circle at 25% left, red, blue)",
+            "radial-gradient(circle at center at top, red, blue)",
+            "radial-gradient(in oklab circle garbage, red, blue)",
+            "radial-gradient(circle red, blue)",
+            // Conic: trailing, duplicate `from`, invalid angle, empty/bad `at`.
+            "conic-gradient(from, red, blue)",
+            "conic-gradient(from garbage, red, blue)",
+            "conic-gradient(from 90deg garbage, red, blue)",
+            "conic-gradient(from 90deg 45deg, red, blue)",
+            "conic-gradient(from 90deg from 45deg, red, blue)",
+            "conic-gradient(from 90deg at, red, blue)",
+            "conic-gradient(at, red, blue)",
+            "conic-gradient(at center from 90deg, red, blue)",
+            "conic-gradient(from 90deg at left right, red, blue)",
+            "conic-gradient(from 90deg at center garbage, red, blue)",
+            "conic-gradient(in oklab from 90deg garbage, red, blue)",
+        ] {
+            assert!(gradient(bad).is_none(), "{bad}");
+        }
+        assert!(position(&[]).is_none());
+        assert!(position(&["left", "right"]).is_none());
+        assert!(position(&["top", "bottom"]).is_none());
+        assert!(position(&["top", "25%"]).is_none());
+        assert!(position(&["25%", "left"]).is_none());
+        assert!(position(&["center", "center", "center"]).is_none());
+    }
+
+    #[test]
+    fn gradient_geometry_valid_forms() {
+        let g = gradient("linear-gradient(in oklab, red, blue)").unwrap();
+        assert_eq!(g.kind, GradientKind::Linear { angle: deg(180.0) });
+        assert!(g.stops.len() > 2);
+
+        let g = gradient("linear-gradient(in oklch, red, blue)").unwrap();
+        assert_eq!(g.kind, GradientKind::Linear { angle: deg(180.0) });
+        assert!(g.stops.len() > 2);
+
+        for css in [
+            "linear-gradient(to top right, red, blue)",
+            "linear-gradient(to right top, red, blue)",
+        ] {
+            assert_eq!(
+                gradient(css).unwrap().kind,
+                GradientKind::LinearCorner {
+                    right: true,
+                    bottom: false,
+                },
+                "{css}"
+            );
+        }
+
+        assert_eq!(
+            gradient("linear-gradient(45deg, red, blue)").unwrap().kind,
+            GradientKind::Linear { angle: deg(45.0) }
+        );
+        assert_eq!(
+            gradient("linear-gradient(red, blue)").unwrap().stops.len(),
+            2
+        );
+
+        assert_eq!(
+            gradient("radial-gradient(circle closest-side at 25% 75%, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Radial {
+                circle: true,
+                size: GradientSize::ClosestSide,
+                x: percentage(0.25),
+                y: percentage(0.75),
+            }
+        );
+        assert_eq!(
+            gradient("radial-gradient(closest-side circle at top left, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Radial {
+                circle: true,
+                size: GradientSize::ClosestSide,
+                x: percentage(0.0),
+                y: percentage(0.0),
+            }
+        );
+        assert_eq!(
+            gradient("radial-gradient(circle at left 25%, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Radial {
+                circle: true,
+                size: GradientSize::FarthestCorner,
+                x: percentage(0.0),
+                y: percentage(0.25),
+            }
+        );
+        assert_eq!(
+            gradient("radial-gradient(circle at 25% top, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Radial {
+                circle: true,
+                size: GradientSize::FarthestCorner,
+                x: percentage(0.25),
+                y: percentage(0.0),
+            }
+        );
+        let g = gradient("radial-gradient(red 10%, blue)").unwrap();
+        assert_eq!(g.stops[0].position, Some(percentage(0.1).into()));
+
+        assert_eq!(
+            gradient("conic-gradient(from 90deg at center, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Conic {
+                from: deg(90.0),
+                x: percentage(0.5),
+                y: percentage(0.5),
+            }
+        );
+        assert_eq!(
+            gradient("conic-gradient(at 25% 75%, red, blue)")
+                .unwrap()
+                .kind,
+            GradientKind::Conic {
+                from: deg(0.0),
+                x: percentage(0.25),
+                y: percentage(0.75),
+            }
+        );
+        let g = gradient("conic-gradient(red 0deg, blue 180deg)").unwrap();
+        assert_eq!(g.stops.len(), 2);
+        assert_eq!(g.stops[1].position, Some(percentage(0.5).into()));
+    }
+
+    #[test]
     fn filter_lists() {
         let f = filters("blur(4px) brightness(120%) hue-rotate(90deg) drop-shadow(0 1px 2px #000)")
             .unwrap();
@@ -1751,11 +2618,169 @@ mod tests {
     }
 
     #[test]
+    fn filter_rejects_negative_and_non_finite_arguments() {
+        for bad in [
+            "blur(-4px)",
+            "blur(-0.5rem)",
+            "blur(-1)",
+            "blur(NaN)",
+            "blur(inf)",
+            "blur(3e38rem)",
+            "brightness(-1)",
+            "brightness(-50%)",
+            "brightness(NaN)",
+            "brightness(inf)",
+            "brightness(-inf)",
+            "contrast(-0.5)",
+            "contrast(-10%)",
+            "contrast(NaN%)",
+            "grayscale(-0.5)",
+            "grayscale(-10%)",
+            "invert(-0.1)",
+            "invert(-10%)",
+            "opacity(-0.2)",
+            "opacity(-20%)",
+            "opacity(inf%)",
+            "saturate(-2)",
+            "saturate(-100%)",
+            "sepia(-1)",
+            "sepia(-100%)",
+            "hue-rotate(NaNdeg)",
+            "hue-rotate(3e38turn)",
+            "blur(4px) brightness(-0.5)",
+        ] {
+            assert_eq!(filters(bad), None, "{bad}");
+        }
+
+        // `hue-rotate()` allows negative angles (CSS Filter Effects 1 §5).
+        assert_eq!(
+            filters("hue-rotate(-90deg)"),
+            Some(vec![Filter::HueRotate(deg(-90.0))])
+        );
+        assert_eq!(
+            filters("hue-rotate(-0.25turn)"),
+            Some(vec![Filter::HueRotate(deg(-90.0))])
+        );
+
+        // Zero, empty defaults, and >100% clamping stay valid.
+        assert_eq!(
+            filters("blur() blur(0px) brightness(0) contrast(0%) saturate(0)"),
+            Some(vec![
+                Filter::Blur(px(0.0)),
+                Filter::Blur(px(0.0)),
+                Filter::Brightness(0.0),
+                Filter::Contrast(0.0),
+                Filter::Saturate(0.0),
+            ])
+        );
+        assert_eq!(
+            filters("grayscale(0) grayscale(150%) invert(2) opacity(150%) sepia(200%)"),
+            Some(vec![
+                Filter::Grayscale(0.0),
+                Filter::Grayscale(1.0),
+                Filter::Invert(1.0),
+                Filter::Opacity(1.0),
+                Filter::Sepia(1.0),
+            ])
+        );
+        assert_eq!(filter_list(""), Some(Vec::new()));
+        assert_eq!(filter_list("none"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn shadow_syntax_validation() {
+        // `drop-shadow()` rejects `inset`, a 4th spread length (even `0px`),
+        // and negative blur radii (CSS Filter Effects 1 §5.4).
+        for bad in [
+            "drop-shadow(inset 2px 2px 4px red)",
+            "drop-shadow(inset 2px 2px 4px 8px red)",
+            "drop-shadow(2px 2px 4px 8px red)",
+            "drop-shadow(2px 2px 4px 0px red)",
+            "drop-shadow(2px 2px 4px 0 red)",
+            "drop-shadow(2px 2px -4px red)",
+            "drop-shadow(2px 2px 4px red) drop-shadow(2px 2px 4px 0px blue)",
+        ] {
+            assert_eq!(filters(bad), None, "{bad}");
+        }
+        assert_eq!(
+            filter_list("drop-shadow(-2px -3px 4px red)"),
+            Some(vec![(
+                Filter::DropShadow {
+                    offset_x: px(-2.0),
+                    offset_y: px(-3.0),
+                    blur: px(4.0),
+                    color: color("red").unwrap(),
+                },
+                true,
+            )])
+        );
+        assert_eq!(
+            filter_list("drop-shadow(2px 2px 0px)"),
+            Some(vec![(
+                Filter::DropShadow {
+                    offset_x: px(2.0),
+                    offset_y: px(2.0),
+                    blur: px(0.0),
+                    color: Color(0x0000_00ff),
+                },
+                false,
+            )])
+        );
+
+        // `text-shadow` rejects `inset`, a 4th spread length (even `0px`),
+        // and negative blur radii (CSS Text Decoration 3 §4).
+        for bad in [
+            "inset 0 1px 2px red",
+            "0 1px 2px 0px red",
+            "0 1px 2px 0 red",
+            "0 1px 2px 4px red",
+            "0 1px 2px red, 0 2px 4px 0px black",
+            "0 1px -2px red",
+        ] {
+            assert_eq!(text_shadows(bad), None, "{bad}");
+        }
+        assert_eq!(text_shadows("-2px -3px 0px red").unwrap().len(), 1);
+
+        // `box-shadow` still allows `inset`, 4 lengths, and negative spread,
+        // while rejecting negative blur radii and duplicate `inset`.
+        let valid = box_shadows("inset -2px 3px 0px -1px red").unwrap();
+        assert_eq!(valid.len(), 1);
+        assert!(valid[0].inset);
+        assert_eq!(
+            (
+                valid[0].offset_x,
+                valid[0].offset_y,
+                valid[0].blur,
+                valid[0].spread
+            ),
+            (px(-2.0), px(3.0), px(0.0), px(-1.0))
+        );
+        for bad in [
+            "0 1px -2px red",
+            "0 1px -2px 3px red",
+            "inset inset 0 1px red",
+        ] {
+            assert_eq!(box_shadows(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn units() {
         assert_eq!(length("0.5rem"), Some(8.0));
         // CSS's absolute units: 1pt is 1/72 of an inch, 4/3 of a pixel.
         assert_eq!(length("12pt"), Some(16.0));
         assert_eq!(angle("0.25turn"), Some(90.0));
+        // Units are ASCII case-insensitive, as CSS's keywords are.
+        assert_eq!(length("4PX"), Some(4.0));
+        assert_eq!(length("0.5Rem"), Some(8.0));
+        assert_eq!(length("12PT"), Some(16.0));
+        assert_eq!(angle("45DEG"), Some(45.0));
+        assert_eq!(angle("100Grad"), Some(90.0));
+        assert_eq!(angle("0.25TURN"), Some(90.0));
+        assert!(angle("1RAD").is_some());
+        assert_eq!(color("hsl(120DEG 100% 50%)"), color("hsl(120deg 100% 50%)"));
+        assert_eq!(length("4pxx"), None);
+        assert_eq!(length("é"), None);
         assert_eq!(words("a rgb(0 0 0) b"), ["a", "rgb(0 0 0)", "b"]);
         assert_eq!(split_top("a(1,2), b", ','), ["a(1,2)", "b"]);
     }

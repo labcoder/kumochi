@@ -8,11 +8,15 @@
 //! frame callback while it has something to do; other views carry
 //! nothing and cost nothing. The backend tells [`Live`] what changed
 //! ([`Live::appear`], [`Live::disappear`], [`Live::move_frame`],
-//! [`restyle`], [`recolor`]) and calls [`Live::step`] on every frame with the view's
-//! frame and style, which it writes the in-between values into: everything
-//! that draws reads the current value without knowing about transitions,
-//! and a change that arrives mid-animation starts from where the view is,
-//! as UIKit's `beginFromCurrentState`.
+//! [`restyle`], [`recolor`]) and calls [`Live::step_frame`] on every
+//! display frame (and [`Live::step`] at a deadline while none is drawn)
+//! with the view's frame and style, which it writes the in-between values
+//! into: everything that draws reads the current value without knowing
+//! about transitions, and a change that arrives mid-animation starts from
+//! where the view is, as UIKit's `beginFromCurrentState`. On a spring that
+//! interrupts a spring it also goes on at the speed each value moves at
+//! ([`Timing::take_over`]), so a panel sent back halfway slows down and
+//! turns instead of stopping dead; along a curve it starts from rest.
 //!
 //! A text's color is not in its style but in its typeset runs, which a
 //! new color replaces (laid out again, not measured again): while its
@@ -20,6 +24,18 @@
 //! over the runs' colors, as it does an animated color, so no frame
 //! typesets it again. iOS, whose other transitions are Core Animation's,
 //! steps the same [`TextColor`] on a display link of its own.
+//!
+//! A view that takes the place of one on its way (a shared element sent
+//! back, `MountItem::FrameFrom`) goes on with that one's move: the backend
+//! takes it from the old view's [`Live`] ([`CarriedFrames`]) and gives it to
+//! the new one's ([`Live::resume_frame`]), which the next move takes over
+//! from as if it were its own.
+//!
+//! A shared element's move (`MountItem::FrameContent`) also says how the
+//! view's children follow the frame while it moves: clipped to it
+//! ([`Live::clips_content`]), and maybe scaled to it
+//! ([`Live::content_scale`]), which the backend applies where it clips and
+//! places the children.
 //!
 //! Appearing / disappearing views and keyframes do not touch the style:
 //! they multiply the opacity ([`Live::opacity`]) and add a transform to the
@@ -30,10 +46,15 @@
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use crate::{
-    AttributedText, Bounds, BoxShadow, Color, Corners, Edges, Effects, Filter, Gradient,
-    KeyframeAnimation, Keyframes, LayoutCurve, LayoutProperty, LayoutTransition, Points, Transform,
-    TransformKind, Transition, TransitionProps, ViewStyle,
+    AttributedText, Bounds, BoxShadow, Color, Corners, Edges, Effects, Filter, FrameCarry,
+    Gradient, KeyframeAnimation, Keyframes, LayoutCurve, LayoutProperty, LayoutTransition, NodeId,
+    Points, SharedResize, Transform, TransformKind, TransformOp, Transition, TransitionProps,
+    ViewStyle,
+    animation::first_frame_stall,
+    element::spring_carry,
     geometry::{Percentage, Point, Radians, Size, deg},
 };
 
@@ -237,7 +258,7 @@ impl Live {
             value: 0.0,
             timing: Timing::layout(&t),
         };
-        self.opacity = 0.0;
+        self.opacity = presence.opacity();
         self.extra = presence.extra();
         self.presence = Some(presence);
     }
@@ -246,13 +267,19 @@ impl Live {
     /// appearance got to, and is [`Live::dying`] until done.
     pub fn disappear(&mut self, t: LayoutTransition) {
         let value = self.presence.as_ref().map_or(1.0, |p| p.value);
+        let mut timing = Timing::layout(&t);
+        if let Some(old) = self.presence.as_ref().filter(|p| p.property == t.property) {
+            timing.take_over(&old.timing, |mix| {
+                mix.number(old.from, old.to);
+            });
+        }
         self.dying = true;
         self.presence = Some(Presence {
             property: t.property,
             from: value,
             to: 0.0,
             value,
-            timing: Timing::layout(&t),
+            timing,
         });
     }
 
@@ -261,19 +288,76 @@ impl Live {
         self.frame.as_ref().map(|t| t.to)
     }
 
+    /// The style a running style transition is heading to, if any.
+    #[doc(hidden)]
+    pub fn style_target(&self) -> Option<&ViewStyle> {
+        self.style.as_ref().map(|t| &*t.to)
+    }
+
     /// Stops a running layout animation (the new frame applies at once).
     pub fn stop_frame(&mut self) {
         self.frame = None;
     }
 
     /// The frame moves from `from` to `to` as `t` describes (the view shows
-    /// `from` until the first step).
+    /// `from` until the first step). `from` is where the view is, which a
+    /// running move has brought it to.
     pub fn move_frame(&mut self, from: Bounds<Points>, to: Bounds<Points>, t: LayoutTransition) {
+        let mut timing = Timing::layout(&t);
+        if let Some(old) = &self.frame {
+            timing.take_over(&old.timing, |mix| {
+                mix_rect(old.from, old.to, mix);
+            });
+        }
         self.frame = Some(FrameTrack {
             from,
             to,
-            timing: Timing::layout(&t),
+            timing,
+            content: None,
         });
+    }
+
+    /// The view goes on with the move `carried` of another, whose place it
+    /// takes at `start` (where it would be had that move ended): it shows
+    /// [`CarriedFrame::shown`] and moves on to `start`, or to where
+    /// [`Live::move_frame`] sends it next, at the speeds it has.
+    pub fn resume_frame(&mut self, carried: CarriedFrame, start: Bounds<Points>) {
+        self.frame = Some(FrameTrack {
+            from: beside(start, carried.from),
+            to: start,
+            timing: carried.timing,
+            content: None,
+        });
+    }
+
+    /// The frame move just started ([`Live::move_frame`]) is a shared
+    /// element's (`MountItem::FrameContent`): until it ends, the view's
+    /// children are clipped to its moving bounds ([`Live::clips_content`]),
+    /// and with [`SharedResize::Scale`] drawn scaled from `size`, the size
+    /// they are laid out at, to them ([`Live::content_scale`]). Nothing
+    /// without a frame move.
+    pub fn follow_content(&mut self, resize: SharedResize, size: Size<Points>) {
+        if let Some(track) = &mut self.frame {
+            track.content = Some((resize, size));
+        }
+    }
+
+    /// True while a shared element's move clips the view's children to its
+    /// bounds, whatever its `overflow` says ([`Live::follow_content`]).
+    pub fn clips_content(&self) -> bool {
+        self.frame.as_ref().is_some_and(|t| t.content.is_some())
+    }
+
+    /// While a shared element's move scales the view's children
+    /// ([`SharedResize::Scale`]): their scale and where their top left
+    /// corner goes in the view, at its frame size `size` (the current one),
+    /// as [`SharedResize::scale_to`] places them. Applied after their own
+    /// place and transforms, before the view's.
+    pub fn content_scale(&self, size: Size<Points>) -> Option<(f32, Point<Points>)> {
+        match self.frame.as_ref()?.content? {
+            (SharedResize::Scale, content) => SharedResize::scale_to(content, size),
+            _ => None,
+        }
     }
 
     /// Stops a running style transition.
@@ -281,8 +365,15 @@ impl Live {
         self.style = None;
     }
 
-    /// Starts what [`restyle`] found.
-    pub fn restyle(&mut self, restyle: Restyle) {
+    /// Starts what [`restyle`] found, from the style a running transition
+    /// shows.
+    pub fn restyle(&mut self, mut restyle: Restyle) {
+        if let (Some(old), Some(new)) = (&self.style, &mut restyle.track) {
+            new.timing.take_over(&old.timing, |mix| {
+                mix_style(&mut old.to.clone(), &old.from, &old.to, old.props, mix);
+            });
+            new.realign_speeds();
+        }
         self.style = restyle.track;
         if let Some(animation) = restyle.keyframes {
             self.keyframes = animation.map(|animation| KeyframeRun {
@@ -319,6 +410,37 @@ impl Live {
         self.dying = false;
     }
 
+    /// [`Live::step`] for a display frame: a transition whose first step
+    /// came long before this frame (the UI thread held right after it, as
+    /// by laying out the change that started it) counts from about this
+    /// frame instead of having its beginning gone by unseen, as an
+    /// animated value does ([`Graph::tick_frame`]). Steps at a deadline
+    /// while no frames are drawn ([`Live::deadline`]) use [`Live::step`]:
+    /// they keep the real time, so a transition ends on time whatever
+    /// another one's deadline stepped it at. Keyframes count from their
+    /// first step either way.
+    ///
+    /// [`Graph::tick_frame`]: crate::animation::Graph::tick_frame
+    pub fn step_frame(
+        &mut self,
+        now: f64,
+        frame: &mut Bounds<Points>,
+        style: &mut Box<ViewStyle>,
+    ) -> Step {
+        for timing in [
+            self.frame.as_mut().map(|t| &mut t.timing),
+            self.style.as_mut().map(|t| &mut t.timing),
+            self.color.0.as_mut().map(|t| &mut t.timing),
+            self.presence.as_mut().map(|p| &mut p.timing),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            timing.commit_first_frame(now);
+        }
+        self.step(now, frame, style)
+    }
+
     /// One frame at `now` (ms): writes the animated frame and style into
     /// `frame` and `style` and updates [`Live::opacity`] and
     /// [`Live::extra`].
@@ -336,7 +458,7 @@ impl Live {
             let next = if done {
                 track.to
             } else {
-                lerp_rect(track.from, track.to, p)
+                mix_rect(track.from, track.to, &mut track.timing.mix(p))
             };
             step.resized = next.size.width.0 != frame.size.width.0
                 || next.size.height.0 != frame.size.height.0;
@@ -354,7 +476,8 @@ impl Live {
                 *style = std::mem::take(&mut track.to);
                 self.style = None;
             } else {
-                lerp_style(style, &track.from, &track.to, track.props, p);
+                let mix = &mut track.timing.mix(p);
+                mix_style(style, &track.from, &track.to, track.props, mix);
             }
         }
 
@@ -369,7 +492,8 @@ impl Live {
                 presence.value = if done {
                     presence.to
                 } else {
-                    lerp(presence.from, presence.to, p)
+                    let mix = &mut presence.timing.mix(p);
+                    mix.number(presence.from, presence.to)
                 };
             }
             if at.is_some_and(|(_, done)| done) {
@@ -404,6 +528,28 @@ impl Live {
         }
         step
     }
+}
+
+fn ms_to_duration(ms: f64) -> std::time::Duration {
+    if !ms.is_finite() || ms <= 0.0 {
+        return std::time::Duration::ZERO;
+    }
+    // `ms` is finite and positive, so `try_from_secs_f64` only fails when
+    // the duration exceeds `Duration::MAX`.
+    std::time::Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(std::time::Duration::MAX)
+}
+
+pub(crate) fn settle_time(style: &ViewStyle) -> std::time::Duration {
+    let transition = style
+        .transition
+        .filter(|t| t.properties.0 != 0)
+        .map_or(0.0, |t| f64::from(t.run_ms()) + f64::from(t.delay.max(0.0)));
+    let keyframes = style.animation.as_ref().map_or(0.0, |a| {
+        a.iterations.map_or(0.0, |n| {
+            f64::from(a.delay.max(0.0)) + f64::from(n) * f64::from(a.duration.max(0.0))
+        })
+    });
+    ms_to_duration(transition).max(ms_to_duration(keyframes))
 }
 
 /// What a style change starts, from [`restyle`] for [`Live::restyle`].
@@ -441,17 +587,24 @@ pub fn restyle_supported(
     reduce_motion: bool,
     supported: TransitionProps,
 ) -> Option<Restyle> {
+    static UNSTYLED: ViewStyle = ViewStyle::DEFAULT;
     // Keyframes restart only when the animation itself changes, as in CSS.
     let keyframes_changed = style.animation != old.animation;
     let transition = style.transition.and_then(|t| {
-        let props = TransitionProps(t.properties.0 & supported.0);
-        (!reduce_motion
-            && t.run_ms() + t.delay > 0.0
-            && props.0 != 0
-            && differs(old, style, props)
+        let mut props = TransitionProps(t.properties.0 & supported.0);
+        let runs = t.run_ms() + t.delay > 0.0;
+        if reduce_motion || !runs || props.0 == 0 {
+            return None;
+        }
+        // Decided once: the frames of the transition do not compare the lists.
+        let filters = props.has(TransitionProps::FILTER) && filters_change(old, style);
+        if !filters {
+            props.0 &= !TransitionProps::FILTER;
+        }
+        ((filters || differs(old, style, props))
             // A view's first style does not transition from the defaults.
-            && *old != ViewStyle::default())
-        .then_some((t, props))
+            && *old != UNSTYLED)
+            .then_some((t, props))
     });
     if transition.is_none() && !keyframes_changed {
         return None;
@@ -459,7 +612,7 @@ pub fn restyle_supported(
     let keyframes = keyframes_changed.then(|| style.animation.filter(|_| !reduce_motion));
     let track = transition.map(|(t, props)| {
         let to = style.clone();
-        lerp_style(style, old, &to, props, 0.0);
+        mix_style(style, old, &to, props, &mut Mix::at(0.0));
         StyleTrack {
             from: Box::new(old.clone()),
             to,
@@ -530,8 +683,17 @@ impl TextColor {
     /// transition from where it is.
     pub fn recolor(&mut self, recolor: Recolor) {
         match recolor.0 {
-            Recoloring::Start { from, to, timing } => {
+            Recoloring::Start {
+                from,
+                to,
+                mut timing,
+            } => {
                 let from = self.value().unwrap_or(from);
+                if let Some(old) = &self.0 {
+                    timing.take_over(&old.timing, |mix| {
+                        mix.color(old.from, old.to);
+                    });
+                }
                 self.0 = Some(ColorTrack {
                     from,
                     to,
@@ -548,6 +710,16 @@ impl TextColor {
         }
     }
 
+    /// [`TextColor::step`] for a display frame: a transition whose first
+    /// step came long before it counts from about this frame
+    /// ([`Live::step_frame`]).
+    pub fn step_frame(&mut self, now: f64) -> bool {
+        if let Some(track) = &mut self.0 {
+            track.timing.commit_first_frame(now);
+        }
+        self.step(now)
+    }
+
     /// One frame at `now` (ms, any clock that only goes forward; the
     /// first frame starts the transition): true if [`TextColor::value`]
     /// changed, the text is drawn again. A transition that ends stops
@@ -562,7 +734,7 @@ impl TextColor {
         if done {
             self.0 = None;
         } else {
-            track.value = lerp_color(track.from, track.to, p);
+            track.value = track.timing.mix(p).color(track.from, track.to);
         }
         true
     }
@@ -664,6 +836,22 @@ impl Curve {
             Curve::Physical(spring) => spring.progress(x * spring.settle_ms()),
         }
     }
+
+    /// The damping ratio and natural angular frequency (radians per
+    /// millisecond) of a spring that takes `duration` ms; `None` for the
+    /// curves, and a spring that is there at once.
+    fn oscillator(self, duration: f32) -> Option<(f32, f32)> {
+        match self {
+            Curve::Spring(damping) if duration > 0.0 => {
+                let (zeta, w) = fitted_spring(damping);
+                Some((zeta, w / duration))
+            }
+            Curve::Physical(spring) => spring
+                .oscillator()
+                .map(|(zeta, omega)| (zeta, omega / 1000.0)),
+            _ => None,
+        }
+    }
 }
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at `x` in `0..=1`.
@@ -725,37 +913,52 @@ fn spring(damping: f32, x: f32) -> f32 {
     if x >= 1.0 {
         return 1.0;
     }
-    // The envelope falls to 1/1000 by the end.
-    const SETTLE: f32 = 6.907_755; // ln(1000)
-    let zeta = damping.clamp(0.05, 1.0);
-    if zeta > 0.999 {
-        // Critically damped: (1 + w x) e^(-w x) reaches 1/1000 at w = 9.23.
-        let w = 9.233;
+    let (zeta, w) = fitted_spring(damping);
+    if zeta == 1.0 {
         return 1.0 - (1.0 + w * x) * (-w * x).exp();
     }
-    let w = SETTLE / zeta;
     let wd = w * (1.0 - zeta * zeta).sqrt();
     let envelope = (-zeta * w * x).exp();
     1.0 - envelope * ((wd * x).cos() + zeta * w / wd * (wd * x).sin())
 }
 
+/// [`spring`]'s damping ratio and its natural angular frequency (radians
+/// per duration), so that it settles by the end.
+fn fitted_spring(damping: f32) -> (f32, f32) {
+    let zeta = damping.clamp(0.05, 1.0);
+    let zeta = if zeta > 0.999 { 1.0 } else { zeta };
+    // At 1 radian per second, as many radians as it takes seconds.
+    let unit = crate::element::Spring::from_stiffness(1.0).damping_ratio(zeta);
+    (zeta, unit.settle_ms() / 1000.0)
+}
+
 /// When a change runs and how it eases.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Timing {
     /// Frame time (ms) of the first step.
     start: Option<f64>,
+    /// Frame time (ms) of the last step; before the first one, of the last
+    /// step of the change it took over from ([`Timing::take_over`]).
+    last: Option<f64>,
+    /// Its only step so far is its first ([`Timing::commit_first_frame`]).
+    first_frame: bool,
     delay: f32,
     duration: f32,
     curve: Curve,
+    /// How fast the values moved when it started: empty at rest.
+    speeds: Speeds,
 }
 
 impl Timing {
     fn new(delay: f32, duration: f32, curve: Curve) -> Self {
         Timing {
             start: None,
+            last: None,
+            first_frame: false,
             delay: delay.max(0.0),
             duration: duration.max(0.0),
             curve,
+            speeds: Speeds::new(),
         }
     }
 
@@ -771,18 +974,116 @@ impl Timing {
         Timing::new(t.delay, t.run_ms(), curve)
     }
 
+    /// It replaces `old` on its way: on a spring that takes over from a
+    /// spring, the values go on from `old`'s last frame at the speeds they
+    /// had there, which `mix` interpolates `old`'s two ends for. Anything
+    /// else starts from rest on its first step: a curve has no speed to
+    /// start with, and after a delay the values have stood still.
+    ///
+    /// It lasts as long as from rest: what the starting speed adds fades with
+    /// the same envelope, to a few thousandths of how far it carries a value.
+    fn take_over(&mut self, old: &Timing, mix: impl FnOnce(&mut Mix)) {
+        if self.delay > 0.0 {
+            return;
+        }
+        let (Some(_), Some((zeta, omega)), Some(_)) = (
+            self.curve.oscillator(self.duration),
+            old.curve.oscillator(old.duration),
+            old.last,
+        ) else {
+            return;
+        };
+        let elapsed = old.elapsed();
+        let Some((p, false)) = progress(old.curve, old.delay, old.duration, elapsed) else {
+            return;
+        };
+        // The rates of the two terms of a damped oscillator's motion, from
+        // its equation: x'' = -2 ζ ω x' - ω² x.
+        let carry = spring_carry(zeta, omega, (elapsed - old.delay).max(0.0));
+        let mut rates = Rates {
+            p: omega * omega * carry,
+            carry: 1.0 - p - 2.0 * zeta * omega * carry,
+            speeds: Speeds::new(),
+        };
+        mix(&mut Mix {
+            p,
+            speeds: Some(MixSpeeds {
+                started: &old.speeds,
+                carry,
+                next: (0, 0),
+                now: Some(&mut rates),
+            }),
+        });
+        self.speeds = rates.speeds;
+        self.last = old.last;
+    }
+
+    /// How long it had run (ms) at its last step.
+    fn elapsed(&self) -> f32 {
+        match (self.start, self.last) {
+            (Some(start), Some(last)) => (last - start) as f32,
+            _ => 0.0,
+        }
+    }
+
+    /// Interpolates its values at its last step, `p` of the way.
+    #[inline]
+    fn mix(&self, p: f32) -> Mix<'_> {
+        let mut mix = Mix::at(p);
+        if !self.speeds.is_empty()
+            && let Some((zeta, omega)) = self.curve.oscillator(self.duration)
+        {
+            mix.speeds = Some(MixSpeeds {
+                started: &self.speeds,
+                // Without a delay ([`Timing::take_over`]).
+                carry: spring_carry(zeta, omega, self.elapsed().max(0.0)),
+                next: (0, 0),
+                now: None,
+            });
+        }
+        mix
+    }
+
     /// When it ends (ms), `now` before its first step.
     fn end(&self, now: f64) -> f64 {
         self.start
             .map_or(now, |start| start + (self.delay + self.duration) as f64)
     }
 
+    /// A display frame at `now` (ms) comes after its first step: when that
+    /// took long ([`first_frame_stall`]), it counts from about this frame
+    /// ([`Live::step_frame`]). Only the display frame right after the
+    /// first step does: one that follows a deadline's step goes by the
+    /// clock.
+    fn commit_first_frame(&mut self, now: f64) {
+        if std::mem::take(&mut self.first_frame)
+            && let (Some(start), Some(last)) = (self.start, self.last)
+        {
+            self.start = Some(start + stall(last, now));
+        }
+    }
+
     /// Eased progress at `now` (ms): `None` while delayed, then the value
-    /// and whether it finished.
+    /// and whether it finished. The first step starts it: now, or where it
+    /// took over ([`Timing::take_over`]) at that change's last step, or
+    /// about a frame ago if that is long gone.
     fn at(&mut self, now: f64) -> Option<(f32, bool)> {
-        let start = *self.start.get_or_insert(now);
+        let first = self.start.is_none();
+        let start = *self
+            .start
+            .get_or_insert_with(|| self.last.map_or(now, |last| last + stall(last, now)));
+        self.last = Some(now);
+        // A step at its start's time (the same frame again) leaves it its
+        // first.
+        self.first_frame = first || start == now;
         progress(self.curve, self.delay, self.duration, (now - start) as f32)
     }
+}
+
+/// How much later (ms) a change that began at `last` counts from when its
+/// next step comes at `now`: 0 unless that took long ([`first_frame_stall`]).
+fn stall(last: f64, now: f64) -> f64 {
+    first_frame_stall(last / 1000.0, now / 1000.0, None).map_or(0.0, |by| by * 1000.0)
 }
 
 /// Eased progress `elapsed` ms after a change began.
@@ -801,6 +1102,114 @@ struct FrameTrack {
     from: Bounds<Points>,
     to: Bounds<Points>,
     timing: Timing,
+    /// A shared element's move: how its content follows the frame, and
+    /// the size it is laid out at ([`Live::follow_content`]).
+    content: Option<(SharedResize, Size<Points>)>,
+}
+
+/// The frame move of a view on its way, for the view that takes its place
+/// ([`Live::resume_frame`]).
+pub struct CarriedFrame {
+    /// Where it started and where it shows, from where it goes (`x`, `y`,
+    /// width, height).
+    from: [f32; 4],
+    shown: [f32; 4],
+    timing: Timing,
+}
+
+impl CarriedFrame {
+    /// Where the view shows, taking the other's place at `start`.
+    pub fn shown(&self, start: Bounds<Points>) -> Bounds<Points> {
+        beside(start, self.shown)
+    }
+}
+
+/// The frame moves the batch being applied hands on
+/// (`MountItem::FrameFrom`), by the view that goes on with each.
+#[derive(Default)]
+pub struct CarriedFrames(FxHashMap<NodeId, CarriedFrame>);
+
+impl CarriedFrames {
+    /// View `id` goes on with the move of the view that shows at `shown` and
+    /// animates as `live` says, its numbers carried over as `by` says.
+    /// Nothing when that one does not move.
+    pub fn carry(
+        &mut self,
+        id: NodeId,
+        by: FrameCarry,
+        shown: Bounds<Points>,
+        live: Option<&Live>,
+    ) {
+        let Some(track) = live.and_then(|live| live.frame.as_ref()) else {
+            return;
+        };
+        let mut timing = track.timing.clone();
+        let mut speeds = [0.0; 4];
+        for &((_, i), speed) in &timing.speeds {
+            if let Some(s) = speeds.get_mut(usize::from(i)) {
+                *s = speed;
+            }
+        }
+        if !timing.speeds.is_empty() {
+            timing.speeds = (0u16..)
+                .zip(by.carry(speeds))
+                .map(|(i, s)| ((0, i), s))
+                .collect();
+        }
+        let shown = by.carry(apart(shown, track.to));
+        if let Some(first) = self.0.get_mut(&id) {
+            for (sum, off) in first.shown.iter_mut().zip(shown) {
+                *sum += off;
+            }
+            return;
+        }
+        let from = by.carry(apart(track.from, track.to));
+        self.0.insert(
+            id,
+            CarriedFrame {
+                from,
+                shown,
+                timing,
+            },
+        );
+    }
+
+    /// The move view `id` goes on with, for its next frame.
+    pub fn take(&mut self, id: NodeId) -> Option<CarriedFrame> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.remove(&id)
+    }
+
+    /// The batch is applied.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// How far `a` is from `b`: `x`, `y`, width, height.
+fn apart(a: Bounds<Points>, b: Bounds<Points>) -> [f32; 4] {
+    [
+        a.origin.x.0 - b.origin.x.0,
+        a.origin.y.0 - b.origin.y.0,
+        a.size.width.0 - b.size.width.0,
+        a.size.height.0 - b.size.height.0,
+    ]
+}
+
+/// The frame `by` ([`apart`]) from `frame`.
+fn beside(frame: Bounds<Points>, by: [f32; 4]) -> Bounds<Points> {
+    Bounds {
+        origin: Point {
+            x: Points(frame.origin.x.0 + by[0]),
+            y: Points(frame.origin.y.0 + by[1]),
+        },
+        size: Size {
+            width: Points((frame.size.width.0 + by[2]).max(0.0)),
+            height: Points((frame.size.height.0 + by[3]).max(0.0)),
+        },
+    }
 }
 
 struct StyleTrack {
@@ -808,6 +1217,34 @@ struct StyleTrack {
     to: Box<ViewStyle>,
     props: TransitionProps,
     timing: Timing,
+}
+
+impl StyleTrack {
+    /// The speeds it took over ([`Timing::take_over`]) are those of the
+    /// numbers of the list it starts from: a transform list with other
+    /// entries around them moves them to their new places.
+    fn realign_speeds(&mut self) {
+        let (from, to) = (self.from.transform.ops(), self.to.transform.ops());
+        if self.timing.speeds.is_empty() || pair_by_position(from, to) {
+            return;
+        }
+        let Some(pairs) = align_transforms(from, to) else {
+            return;
+        };
+        let mut places = (0u16..)
+            .zip(pairs.iter().flatten())
+            .filter(|(_, (a, _))| a.is_some())
+            .map(|(place, _)| place)
+            .enumerate();
+        // Both in order: one pass moves them all, and keeps them in order.
+        for ((group, i), _) in &mut self.timing.speeds {
+            if *group == TransitionProps::TRANSFORM
+                && let Some((_, place)) = places.find(|(at, _)| at == &usize::from(*i))
+            {
+                *i = place;
+            }
+        }
+    }
 }
 
 struct ColorTrack {
@@ -904,35 +1341,159 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp_points(a: Points, b: Points, t: f32) -> Points {
-    Points(lerp(a.0, b.0, t))
+/// Which number of a change: its [`TransitionProps`] group (0 where there
+/// is only one) and its place in it, the same for the change that takes
+/// over.
+type Channel = (u8, u16);
+
+/// The speeds, per ms, of the numbers that move.
+type Speeds = Vec<(Channel, f32)>;
+
+/// Interpolates a change's numbers, each by how far along the change is,
+/// plus how far the speed it started at has carried it.
+pub(crate) struct Mix<'a> {
+    /// How much of the way is behind (past 1 it overshoots).
+    p: f32,
+    /// `None` for a change from rest that nothing replaces: its numbers
+    /// need no telling apart.
+    speeds: Option<MixSpeeds<'a>>,
 }
 
-/// Interpolates colors in premultiplied RGBA, as CSS does, so that
-/// transparent ends do not pass through black.
-pub(crate) fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    if a == b {
-        return a;
+/// The speeds of the numbers a [`Mix`] interpolates, one after the other in
+/// an order that depends only on what they belong to.
+struct MixSpeeds<'a> {
+    /// The speeds they started at, those of the numbers to come: a long clip
+    /// path has hundreds, which must not search the whole list each.
+    started: &'a [(Channel, f32)],
+    /// [`spring_carry`] by now.
+    carry: f32,
+    /// The number that comes next.
+    next: Channel,
+    /// Notes their speeds now.
+    now: Option<&'a mut Rates>,
+}
+
+/// How fast [`Mix::p`] and [`MixSpeeds::carry`] change (per ms), and the
+/// speeds that gives the numbers interpolated.
+struct Rates {
+    p: f32,
+    carry: f32,
+    speeds: Speeds,
+}
+
+impl Mix<'_> {
+    /// `t` of the way, from rest.
+    pub(crate) fn at(t: f32) -> Self {
+        Mix { p: t, speeds: None }
     }
-    let t = t.clamp(0.0, 1.0);
-    let parts = |c: Color| {
-        let (r, g, b, a) = c.to_f64();
-        let a = a as f32;
-        [r as f32 * a, g as f32 * a, b as f32 * a, a]
-    };
-    let (pa, pb) = (parts(a), parts(b));
-    let p: [f32; 4] = std::array::from_fn(|i| lerp(pa[i], pb[i], t));
-    let alpha = p[3];
-    if alpha <= 0.0 {
-        return Color::TRANSPARENT;
+
+    /// The numbers of `group` come next.
+    fn group(&mut self, group: u8) {
+        if let Some(speeds) = &mut self.speeds {
+            speeds.next = (group, 0);
+            // Noted in the order they are asked for, group by group.
+            if let Some(i) = speeds.started.iter().position(|((g, _), _)| *g == group) {
+                speeds.started = &speeds.started[i..];
+            }
+        }
     }
-    let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color::rgba(
-        channel(p[0] / alpha),
-        channel(p[1] / alpha),
-        channel(p[2] / alpha),
-        channel(alpha),
-    )
+
+    /// Passes over `n` numbers that do not change.
+    fn skip(&mut self, n: u16) {
+        if let Some(speeds) = &mut self.speeds {
+            speeds.next.1 += n;
+        }
+    }
+
+    /// Forgets the speeds noted in `group`, whose numbers do not move after
+    /// all.
+    fn forget(&mut self, group: u8) {
+        if let Some(rates) = self.speeds.as_mut().and_then(|s| s.now.as_deref_mut()) {
+            rates.speeds.retain(|((g, _), _)| *g != group);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn number(&mut self, a: f32, b: f32) -> f32 {
+        lerp(a, b, self.p) + self.carried(b - a, true)
+    }
+
+    pub(crate) fn points(&mut self, a: Points, b: Points) -> Points {
+        Points(self.number(a.0, b.0))
+    }
+
+    /// How far the speed the next number started at has carried it, the
+    /// way it goes being `way` long. `moving`: it follows `p` (a color's
+    /// parts do not overshoot).
+    #[inline]
+    fn carried(&mut self, way: f32, moving: bool) -> f32 {
+        match &mut self.speeds {
+            None => 0.0,
+            Some(speeds) => speeds.carried(way, moving),
+        }
+    }
+
+    /// Interpolates colors in premultiplied RGBA, as CSS does, so that
+    /// transparent ends do not pass through black.
+    pub(crate) fn color(&mut self, a: Color, b: Color) -> Color {
+        if a == b {
+            self.skip(4);
+            return a;
+        }
+        let t = self.p.clamp(0.0, 1.0);
+        let parts = |c: Color| {
+            let (r, g, b, a) = c.to_f64();
+            let a = a as f32;
+            [r as f32 * a, g as f32 * a, b as f32 * a, a]
+        };
+        let (pa, pb) = (parts(a), parts(b));
+        let p: [f32; 4] = std::array::from_fn(|i| {
+            lerp(pa[i], pb[i], t) + self.carried(pb[i] - pa[i], t == self.p)
+        });
+        let alpha = p[3];
+        if alpha <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        Color::rgba(
+            channel(p[0] / alpha),
+            channel(p[1] / alpha),
+            channel(p[2] / alpha),
+            channel(alpha),
+        )
+    }
+}
+
+impl MixSpeeds<'_> {
+    /// [`Mix::carried`].
+    fn carried(&mut self, way: f32, moving: bool) -> f32 {
+        let channel = self.next;
+        self.next.1 += 1;
+        // One that is where it goes stays there.
+        if way == 0.0 {
+            return 0.0;
+        }
+        while self
+            .started
+            .first()
+            .is_some_and(|(c, _)| c.0 == channel.0 && c.1 < channel.1)
+        {
+            self.started = &self.started[1..];
+        }
+        let started = self
+            .started
+            .first()
+            .filter(|(c, _)| *c == channel)
+            .map_or(0.0, |(_, speed)| *speed);
+        if let Some(rates) = self.now.as_deref_mut() {
+            let p = if moving { rates.p } else { 0.0 };
+            let speed = way * p + started * rates.carry;
+            if speed != 0.0 && speed.is_finite() {
+                rates.speeds.push((channel, speed));
+            }
+        }
+        started * self.carry
+    }
 }
 
 /// Total `(tx, ty)` when `t` evaluates to a pure 2D translation (no scale,
@@ -951,13 +1512,41 @@ fn pure_2d_translation(t: &Transform) -> Option<(f32, f32)> {
     Some((tx, ty))
 }
 
+/// Interpolates `TransformKind::Perspective` in reciprocal space (`-1 / d` is
+/// linear), which is what CSS Transforms 2's matrix interpolation gives for
+/// `perspective()` (§14, §13.1.2), with `none` / `0.0` at `1 / d = 0`.
+/// Interpolating `d` linearly from `0.0` produces `d = to * t`, shrinking the
+/// camera distance toward zero at the start or end of a transition and
+/// exploding or inverting 3D projections.
+fn mix_perspective(a: f32, b: f32, mix: &mut Mix) -> f32 {
+    let finite = |v: f32| if v > 0.0 && v.is_finite() { v } else { 0.0 };
+    let reciprocal = |v: f32| match finite(v) {
+        0.0 => 0.0,
+        v => 1.0 / f64::from(v),
+    };
+    let (pa, pb) = (reciprocal(a), reciprocal(b));
+    let carried = mix.carried((pb - pa) as f32, true);
+    if a == b || (carried == 0.0 && mix.p == 0.0) {
+        return a;
+    }
+    if carried == 0.0 && mix.p == 1.0 {
+        return b;
+    }
+    let p = pa + (pb - pa) * f64::from(mix.p) + f64::from(carried);
+    if p > 0.0 {
+        let d = (1.0 / p) as f32;
+        if d.is_finite() { d } else { 0.0 }
+    } else {
+        0.0
+    }
+}
+
 /// Interpolates transform lists entry by entry when their kinds match (an
-/// empty list stands for the identity of the other); `None` when they
-/// cannot be interpolated and the new list applies at once.
-fn lerp_transform(a: &Transform, b: &Transform, t: f32) -> Option<Transform> {
+/// empty list stands for the identity of the other); `None` when they do
+/// not ([`mix_unlike_transforms`]).
+fn mix_transform(a: &Transform, b: &Transform, mix: &mut Mix) -> Option<Transform> {
     let (ao, bo) = (a.ops(), b.ops());
-    let same_kinds = ao.iter().map(|o| o.kind).eq(bo.iter().map(|o| o.kind));
-    if !(ao.is_empty() || bo.is_empty() || same_kinds) {
+    if !pair_by_position(ao, bo) {
         return None;
     }
     let kinds = if ao.is_empty() { bo } else { ao };
@@ -965,9 +1554,132 @@ fn lerp_transform(a: &Transform, b: &Transform, t: f32) -> Option<Transform> {
     for (i, op) in kinds.iter().enumerate() {
         let va = ao.get(i).map_or(op.kind.identity(), |o| o.value);
         let vb = bo.get(i).map_or(op.kind.identity(), |o| o.value);
-        out.push(op.kind, lerp(va, vb, t));
+        out.push(op.kind, mix_step(op.kind, va, vb, mix));
     }
     Some(out)
+}
+
+/// Whether entry `i` of one list goes with entry `i` of the other: they
+/// have the same kinds, or one has no entries.
+#[inline]
+fn pair_by_position(a: &[TransformOp], b: &[TransformOp]) -> bool {
+    let same_kinds = a.iter().map(|o| o.kind).eq(b.iter().map(|o| o.kind));
+    a.is_empty() || b.is_empty() || same_kinds
+}
+
+/// Interpolates the amount of one transform entry.
+#[inline]
+fn mix_step(kind: TransformKind, a: f32, b: f32, mix: &mut Mix) -> f32 {
+    if kind == TransformKind::Perspective {
+        mix_perspective(a, b, mix)
+    } else {
+        mix.number(a, b)
+    }
+}
+
+/// [`mix_transform`] for lists of different kinds: entries one lacks stand
+/// at their identity there; `None` when they do not go together
+/// ([`align_transforms`]) and the new list applies at once. Those of `a`
+/// that `b` lacks are lent to the result ([`Transform::push_lent`]): the
+/// animated values bound to the view are the new style's, by their
+/// positions in `b`.
+#[cold]
+fn mix_unlike_transforms(a: &Transform, b: &Transform, mix: &mut Mix) -> Option<Transform> {
+    let mut out = Transform::IDENTITY;
+    for (a, b) in align_transforms(a.ops(), b.ops())?.into_iter().flatten() {
+        match (a, b) {
+            (a, Some(b)) => {
+                let from = a.map_or(b.kind.identity(), |a| a.value);
+                out.push(b.kind, mix_step(b.kind, from, b.value, mix))
+            }
+            (Some(a), None) => {
+                out.push_lent(a.kind, mix_step(a.kind, a.value, a.kind.identity(), mix))
+            }
+            (None, None) => unreachable!("an entry of one list or both"),
+        };
+    }
+    Some(out)
+}
+
+/// The entries of two transform lists that go together, `None` where a list
+/// has none of the other's.
+type AlignedTransforms =
+    [Option<(Option<TransformOp>, Option<TransformOp>)>; crate::MAX_TRANSFORMS];
+
+/// Pairs the entries of lists of different kinds, both in their order: what
+/// they end with first (the steps a component binds to animated values end
+/// both), then what they start with. Between those, one list's entries go
+/// in where the other has none, or both lists' do in the order CSS applies
+/// `translate`, `rotate` and `scale`, each a property of its own there. In
+/// another order, or past [`crate::MAX_TRANSFORMS`], they do not pair.
+fn align_transforms(a: &[TransformOp], b: &[TransformOp]) -> Option<AlignedTransforms> {
+    let paired = |(a, b): &(&TransformOp, &TransformOp)| a.kind == b.kind;
+    let end = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(paired)
+        .count();
+    let (a, a_end) = a.split_at(a.len() - end);
+    let (b, b_end) = b.split_at(b.len() - end);
+    let start = a.iter().zip(b).take_while(paired).count();
+    let (a_start, mut a) = a.split_at(start);
+    let (b_start, mut b) = b.split_at(start);
+
+    let mut out = [None; crate::MAX_TRANSFORMS];
+    let mut len = 0;
+    let mut push = |a: Option<&TransformOp>, b: Option<&TransformOp>| {
+        *out.get_mut(len)? = Some((a.copied(), b.copied()));
+        len += 1;
+        Some(())
+    };
+    for (a, b) in a_start.iter().zip(b_start) {
+        push(Some(a), Some(b))?;
+    }
+    if !(a.is_empty() || b.is_empty()) && !(in_css_order(a) && in_css_order(b)) {
+        return None;
+    }
+    loop {
+        let (x, y) = (a.first(), b.first());
+        let place = |op: Option<&TransformOp>| op.map(|op| css_place(op.kind));
+        let (x, y) = match (x, y) {
+            (None, None) => break,
+            (Some(_), Some(_)) if place(x) < place(y) => (x, None),
+            (Some(_), Some(_)) if place(x) > place(y) => (None, y),
+            pair => pair,
+        };
+        push(x, y)?;
+        a = &a[usize::from(x.is_some())..];
+        b = &b[usize::from(y.is_some())..];
+    }
+    for (a, b) in a_end.iter().zip(b_end) {
+        push(Some(a), Some(b))?;
+    }
+    Some(out)
+}
+
+/// Whether the entries are in the order CSS applies `translate`, `rotate`
+/// and `scale`, at most one of each kind.
+fn in_css_order(ops: &[TransformOp]) -> bool {
+    ops.iter().all(|op| css_place(op.kind).is_some())
+        && ops.is_sorted_by(|a, b| css_place(a.kind) < css_place(b.kind))
+}
+
+/// Where a step of `translate`, `rotate` or `scale` goes among them; `None`
+/// for one only `transform` has.
+fn css_place(kind: TransformKind) -> Option<u8> {
+    use TransformKind::*;
+    Some(match kind {
+        TranslateX => 0,
+        TranslateXFraction => 1,
+        TranslateY => 2,
+        TranslateYFraction => 3,
+        Rotate => 4,
+        Scale => 5,
+        ScaleX => 6,
+        ScaleY => 7,
+        _ => return None,
+    })
 }
 
 /// A shadow that draws nothing, to interpolate against `s`.
@@ -984,7 +1696,10 @@ fn none_like(s: &BoxShadow) -> BoxShadow {
 
 /// Interpolates box shadow lists, the shorter padded with empty shadows
 /// (CSS); `None` when an inset and an outer shadow meet.
-fn lerp_box_shadows(a: &[BoxShadow], b: &[BoxShadow], t: f32) -> Option<Vec<BoxShadow>> {
+fn mix_box_shadows(a: &[BoxShadow], b: &[BoxShadow], mix: &mut Mix) -> Option<Vec<BoxShadow>> {
+    if a.iter().zip(b).any(|(a, b)| a.inset != b.inset) {
+        return None;
+    }
     let n = a.len().max(b.len());
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -994,16 +1709,12 @@ fn lerp_box_shadows(a: &[BoxShadow], b: &[BoxShadow], t: f32) -> Option<Vec<BoxS
             (None, Some(y)) => (none_like(y), *y),
             (None, None) => unreachable!("i < the longer length"),
         };
-        if sa.inset != sb.inset {
-            return None;
-        }
-        let l = |a: Points, b: Points| Points(lerp(a.0, b.0, t));
         out.push(BoxShadow {
-            offset_x: l(sa.offset_x, sb.offset_x),
-            offset_y: l(sa.offset_y, sb.offset_y),
-            blur: l(sa.blur, sb.blur).max(Points::ZERO),
-            spread: l(sa.spread, sb.spread),
-            color: lerp_color(sa.color, sb.color, t),
+            offset_x: mix.points(sa.offset_x, sb.offset_x),
+            offset_y: mix.points(sa.offset_y, sb.offset_y),
+            blur: mix.points(sa.blur, sb.blur).max(Points::ZERO),
+            spread: mix.points(sa.spread, sb.spread),
+            color: mix.color(sa.color, sb.color),
             inset: sa.inset,
         });
     }
@@ -1014,17 +1725,103 @@ fn box_shadows(s: &ViewStyle) -> &[BoxShadow] {
     s.effects.as_deref().map_or(&[], |e| &e.box_shadows)
 }
 
-/// Only a lone `blur()` (or `none`) has a scalar radius here; other filter
-/// lists apply at once.
-fn blur_radius(style: &ViewStyle) -> Option<Points> {
-    match style
-        .effects
-        .as_deref()
-        .map_or(&[][..], |e| e.filters.as_slice())
-    {
-        [] => Some(Points::ZERO),
-        [Filter::Blur(radius)] => Some(*radius),
-        _ => None,
+fn filters(s: &ViewStyle) -> &[Filter] {
+    s.effects.as_deref().map_or(&[], |e| &e.filters)
+}
+
+/// The function standing in for `none` at the other end of a transition.
+fn filter_identity(f: Filter) -> Filter {
+    use Filter::*;
+    match f {
+        Blur(_) => Blur(Points::ZERO),
+        Brightness(_) => Brightness(1.0),
+        Contrast(_) => Contrast(1.0),
+        Grayscale(_) => Grayscale(0.0),
+        HueRotate(_) => HueRotate(Radians::ZERO),
+        Invert(_) => Invert(0.0),
+        Opacity(_) => Opacity(1.0),
+        Saturate(_) => Saturate(1.0),
+        Sepia(_) => Sepia(0.0),
+        DropShadow { .. } => DropShadow {
+            offset_x: Points::ZERO,
+            offset_y: Points::ZERO,
+            blur: Points::ZERO,
+            color: Color::TRANSPARENT,
+        },
+    }
+}
+
+/// An empty list matches any list. Otherwise each function must have
+/// the same kind in the same place, or the whole list changes at once.
+#[inline(always)]
+fn filters_change(a: &ViewStyle, b: &ViewStyle) -> bool {
+    // Often the same style with another opacity or color.
+    a.effects.as_ref().map(Arc::as_ptr) != b.effects.as_ref().map(Arc::as_ptr) && lists_change(a, b)
+}
+
+fn lists_change(a: &ViewStyle, b: &ViewStyle) -> bool {
+    use std::mem::discriminant;
+    match (filters(a), filters(b)) {
+        ([], fs) | (fs, []) => fs.iter().any(|&f| f != filter_identity(f)),
+        (a, b) => a != b && a.iter().map(discriminant).eq(b.iter().map(discriminant)),
+    }
+}
+
+fn mix_filter(a: Filter, b: Filter, mix: &mut Mix) -> Filter {
+    use Filter::*;
+    match (a, b) {
+        (Blur(a), Blur(b)) => Blur(mix.points(a, b).max(Points::ZERO)),
+        (Brightness(a), Brightness(b)) => Brightness(mix.number(a, b).max(0.0)),
+        (Contrast(a), Contrast(b)) => Contrast(mix.number(a, b).max(0.0)),
+        (Grayscale(a), Grayscale(b)) => Grayscale(mix.number(a, b).clamp(0.0, 1.0)),
+        (HueRotate(a), HueRotate(b)) => HueRotate(Radians(mix.number(a.0, b.0))),
+        (Invert(a), Invert(b)) => Invert(mix.number(a, b).clamp(0.0, 1.0)),
+        (Opacity(a), Opacity(b)) => Opacity(mix.number(a, b).clamp(0.0, 1.0)),
+        (Saturate(a), Saturate(b)) => Saturate(mix.number(a, b).max(0.0)),
+        (Sepia(a), Sepia(b)) => Sepia(mix.number(a, b).clamp(0.0, 1.0)),
+        (
+            DropShadow {
+                offset_x: ax,
+                offset_y: ay,
+                blur: ab,
+                color: ac,
+            },
+            DropShadow {
+                offset_x: bx,
+                offset_y: by,
+                blur: bb,
+                color: bc,
+            },
+        ) => DropShadow {
+            offset_x: mix.points(ax, bx),
+            offset_y: mix.points(ay, by),
+            blur: mix.points(ab, bb).max(Points::ZERO),
+            color: mix.color(ac, bc),
+        },
+        _ => unreachable!("filters_change checks the kinds"),
+    }
+}
+
+/// Writes the filters between two lists that [`filters_change`] into the
+/// list `out` had at the last frame, keeping the other effects.
+fn mix_filters(out: &mut Option<Arc<Effects>>, a: &[Filter], b: &[Filter], mix: &mut Mix) {
+    let effects = Arc::make_mut(out.get_or_insert_with(Default::default));
+    // `none` stays empty during a delay.
+    if a.is_empty() && mix.p == 0.0 {
+        effects.filters.clear();
+        if effects.is_empty() {
+            *out = None;
+        }
+        return;
+    }
+    let kinds = if a.is_empty() { b } else { a };
+    if effects.filters.len() != kinds.len() {
+        effects.filters = kinds.to_vec();
+    }
+    for (i, (f, &kind)) in effects.filters.iter_mut().zip(kinds).enumerate() {
+        let a = a.get(i).copied().unwrap_or_else(|| filter_identity(kind));
+        let b = b.get(i).copied().unwrap_or_else(|| filter_identity(kind));
+        *f = mix_filter(a, b, mix);
     }
 }
 
@@ -1032,15 +1829,19 @@ fn mask_images(s: &ViewStyle) -> &[Gradient] {
     s.effects.as_deref().map_or(&[], |e| &e.mask_images)
 }
 
-/// The mask layers `t` of the way from `a` to `b`, layer by layer; `None`
-/// when they do not interpolate (a different number of layers, or one
-/// pair that [`Gradient::lerp`] cannot mix) and `b` applies at once. To or
-/// from `none` (no layers) it changes at once, as in CSS.
-fn lerp_masks(a: &[Gradient], b: &[Gradient], t: f32) -> Option<Vec<Gradient>> {
+/// The mask layers between `a` and `b`, layer by layer; `None` when they do
+/// not interpolate (a different number of layers, or one pair that
+/// [`Gradient::lerp`] cannot mix) and `b` applies at once. To or from
+/// `none` (no layers) it changes at once, as in CSS.
+fn mix_masks(a: &[Gradient], b: &[Gradient], mix: &mut Mix) -> Option<Vec<Gradient>> {
     if a.is_empty() || a.len() != b.len() {
         return None;
     }
-    a.iter().zip(b).map(|(a, b)| a.lerp(b, t)).collect()
+    let mixed: Option<_> = a.iter().zip(b).map(|(a, b)| a.mix(b, mix)).collect();
+    if mixed.is_none() {
+        mix.forget(TransitionProps::MASK);
+    }
+    mixed
 }
 
 /// Whether the selected property groups have an interpolable change.
@@ -1053,16 +1854,15 @@ fn differs(a: &ViewStyle, b: &ViewStyle, props: TransitionProps) -> bool {
         || (props.has(TransitionProps::OPACITY) && a.opacity != b.opacity)
         || (props.has(TransitionProps::TRANSFORM) && a.transform != b.transform)
         || (props.has(TransitionProps::SHADOW) && box_shadows(a) != box_shadows(b))
-        || (props.has(TransitionProps::FILTER)
-            && matches!((blur_radius(a), blur_radius(b)), (Some(a), Some(b)) if a != b))
-        // To or from `none` it changes at once, as in CSS.
+        || (props.has(TransitionProps::FILTER) && filters_change(a, b))
+        // To or from `none`, or another kind of shape, it changes at once,
+        // as in CSS.
         || (props.has(TransitionProps::CLIP_PATH)
-            && a.clip_path().is_some()
-            && b.clip_path().is_some()
-            && a.clip_path() != b.clip_path())
+            && matches!((a.clip_path(), b.clip_path()),
+                (Some(a), Some(b)) if a != b && a.interpolates(b)))
         || (props.has(TransitionProps::MASK) && {
             let (ma, mb) = (mask_images(a), mask_images(b));
-            ma != mb && lerp_masks(ma, mb, 0.0).is_some()
+            ma != mb && mix_masks(ma, mb, &mut Mix::at(0.0)).is_some()
         })
         || (props.has(TransitionProps::SHAPE)
             && (a.border_radius != b.border_radius
@@ -1073,106 +1873,114 @@ fn differs(a: &ViewStyle, b: &ViewStyle, props: TransitionProps) -> bool {
 
 /// Writes the values between `from` and `to` that `props` animates into
 /// `out` (a copy of `to`).
-fn lerp_style(
+fn mix_style(
     out: &mut ViewStyle,
     from: &ViewStyle,
     to: &ViewStyle,
     props: TransitionProps,
-    t: f32,
+    mix: &mut Mix,
 ) {
     if props.has(TransitionProps::COLORS) {
-        out.background_color = lerp_color(from.background_color, to.background_color, t);
+        mix.group(TransitionProps::COLORS);
+        out.background_color = mix.color(from.background_color, to.background_color);
         out.borders.colors =
-            std::array::from_fn(|i| lerp_color(from.borders.colors[i], to.borders.colors[i], t));
-        out.outline.color = lerp_color(from.outline.color, to.outline.color, t);
+            std::array::from_fn(|i| mix.color(from.borders.colors[i], to.borders.colors[i]));
+        out.outline.color = mix.color(from.outline.color, to.outline.color);
         if let (Some(a), Some(b)) = (from.tint_color, to.tint_color) {
-            out.tint_color = Some(lerp_color(a, b, t));
+            out.tint_color = Some(mix.color(a, b));
         }
     }
     if props.has(TransitionProps::OPACITY) {
-        out.opacity = lerp(from.opacity, to.opacity, t).clamp(0.0, 1.0);
+        mix.group(TransitionProps::OPACITY);
+        out.opacity = mix.number(from.opacity, to.opacity).clamp(0.0, 1.0);
     }
-    if props.has(TransitionProps::TRANSFORM)
-        && let Some(transform) = lerp_transform(&from.transform, &to.transform, t)
-    {
-        out.transform = transform;
+    if props.has(TransitionProps::TRANSFORM) {
+        mix.group(TransitionProps::TRANSFORM);
+        if let Some(transform) = mix_transform(&from.transform, &to.transform, mix) {
+            out.transform = transform;
+        } else if let Some(transform) = mix_unlike_transforms(&from.transform, &to.transform, mix) {
+            out.transform = transform;
+        }
     }
     if props.has(TransitionProps::SHADOW) {
+        mix.group(TransitionProps::SHADOW);
         let (sa, sb) = (box_shadows(from), box_shadows(to));
         if sa != sb
-            && let Some(shadows) = lerp_box_shadows(sa, sb, t)
+            && let Some(shadows) = mix_box_shadows(sa, sb, mix)
         {
             let mut effects = to.effects.as_deref().cloned().unwrap_or_default();
             effects.box_shadows = shadows;
             out.effects = Some(Arc::new(effects));
         }
     }
-    if props.has(TransitionProps::FILTER)
-        && let (Some(a), Some(b)) = (blur_radius(from), blur_radius(to))
-        && a != b
-    {
-        // Preserve other effects already interpolated, including box shadows.
-        let radius = lerp_points(a, b, t).max(Points::ZERO);
-        if radius > Points::ZERO {
-            Arc::make_mut(out.effects.get_or_insert_with(Default::default)).filters =
-                vec![Filter::Blur(radius)];
-        } else if let Some(effects) = out.effects.as_mut() {
-            Arc::make_mut(effects).filters.clear();
-            if **effects == Effects::default() {
-                out.effects = None;
-            }
-        }
+    if props.has(TransitionProps::FILTER) {
+        mix.group(TransitionProps::FILTER);
+        mix_filters(&mut out.effects, filters(from), filters(to), mix);
     }
     if props.has(TransitionProps::CLIP_PATH)
         && let (Some(a), Some(b)) = (from.clip_path(), to.clip_path())
         && a != b
     {
-        let effects = Arc::make_mut(out.effects.get_or_insert_with(Default::default));
-        effects.clip_path = Some(a.lerp(b, t));
+        mix.group(TransitionProps::CLIP_PATH);
+        if let Some(clip) = a.mix(b, mix) {
+            let effects = Arc::make_mut(out.effects.get_or_insert_with(Default::default));
+            effects.clip_path = Some(clip);
+        }
     }
     if props.has(TransitionProps::MASK) {
         let (ma, mb) = (mask_images(from), mask_images(to));
+        mix.group(TransitionProps::MASK);
         if ma != mb
-            && let Some(masks) = lerp_masks(ma, mb, t)
+            && let Some(masks) = mix_masks(ma, mb, mix)
         {
             let effects = Arc::make_mut(out.effects.get_or_insert_with(Default::default));
             effects.mask_images = masks;
         }
     }
     if props.has(TransitionProps::SHAPE) {
-        out.border_radius = lerp_points(from.border_radius, to.border_radius, t).max(Points::ZERO);
+        mix.group(TransitionProps::SHAPE);
+        out.border_radius = mix
+            .points(from.border_radius, to.border_radius)
+            .max(Points::ZERO);
         let (ca, cb) = (from.corner_radius.to_array(), to.corner_radius.to_array());
         out.corner_radius = Corners::from(std::array::from_fn(|i| match (ca[i], cb[i]) {
-            (None, None) => None,
+            (None, None) => {
+                mix.skip(1);
+                None
+            }
             (a, b) => Some(
-                lerp_points(
+                mix.points(
                     a.unwrap_or(from.border_radius),
                     b.unwrap_or(to.border_radius),
-                    t,
                 )
                 .max(Points::ZERO),
             ),
         }));
         let (wa, wb) = (from.borders.widths.to_array(), to.borders.widths.to_array());
         out.borders.widths = Edges::from(std::array::from_fn(|i| {
-            lerp_points(wa[i], wb[i], t).max(Points::ZERO)
+            mix.points(wa[i], wb[i]).max(Points::ZERO)
         }));
-        out.outline.width = Points(lerp(from.outline.width.0, to.outline.width.0, t).max(0.0));
+        out.outline.width = mix
+            .points(from.outline.width, to.outline.width)
+            .max(Points::ZERO);
     }
 }
 
-fn lerp_rect(a: Bounds<Points>, b: Bounds<Points>, t: f32) -> Bounds<Points> {
+fn mix_rect(a: Bounds<Points>, b: Bounds<Points>, mix: &mut Mix) -> Bounds<Points> {
     Bounds {
         origin: Point {
-            x: Points(lerp(a.origin.x.0, b.origin.x.0, t)),
-            y: Points(lerp(a.origin.y.0, b.origin.y.0, t)),
+            x: mix.points(a.origin.x, b.origin.x),
+            y: mix.points(a.origin.y, b.origin.y),
         },
         size: Size {
-            width: Points(lerp(a.size.width.0, b.size.width.0, t).max(0.0)),
-            height: Points(lerp(a.size.height.0, b.size.height.0, t).max(0.0)),
+            width: mix.points(a.size.width, b.size.width).max(Points::ZERO),
+            height: mix.points(a.size.height, b.size.height).max(Points::ZERO),
         },
     }
 }
+
+#[cfg(test)]
+pub(crate) mod motion_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1183,8 +1991,37 @@ mod tests {
         geometry::{point, size},
     };
 
+    fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+        Mix::at(t).color(a, b)
+    }
+
+    fn lerp_rect(a: Bounds<Points>, b: Bounds<Points>, t: f32) -> Bounds<Points> {
+        mix_rect(a, b, &mut Mix::at(t))
+    }
+
+    fn lerp_transform(a: &Transform, b: &Transform, t: f32) -> Option<Transform> {
+        mix_transform(a, b, &mut Mix::at(t))
+            .or_else(|| mix_unlike_transforms(a, b, &mut Mix::at(t)))
+    }
+
+    /// Most tests step with [`Live::step`] and [`Timing::at`], which keep
+    /// the real time (a deadline's steps), so a first step followed by one
+    /// far later times by the clock; [`Live::step_frame`]'s first-frame
+    /// stall has tests of its own.
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    /// A 100 pt glide to the right over `ms`, linear, and where it starts.
+    fn glide(ms: f32) -> (Live, Bounds<Points>) {
+        let from = Bounds::new(
+            point(Points(0.0), Points(0.0)),
+            size(Points(100.0), Points(50.0)),
+        );
+        let to = Bounds::new(point(Points(100.0), Points(0.0)), from.size);
+        let mut live = Live::default();
+        live.move_frame(from, to, LayoutTransition::new(LayoutCurve::Linear, ms));
+        (live, from)
     }
 
     fn foreground_style(filter: &str) -> Box<ViewStyle> {
@@ -1203,16 +2040,135 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_move_clips_and_scales_its_content_until_it_settles() {
+        let from = Bounds::new(
+            point(Points(0.0), Points(0.0)),
+            size(Points(120.0), Points(80.0)),
+        );
+        let to = Bounds::new(
+            point(Points(200.0), Points(0.0)),
+            size(Points(340.0), Points(400.0)),
+        );
+        let mut live = Live::default();
+        // Without a frame move it does nothing.
+        live.follow_content(SharedResize::Scale, to.size);
+        assert!(!live.clips_content());
+        live.move_frame(from, to, LayoutTransition::new(LayoutCurve::Linear, 100.0));
+        assert!(
+            !live.clips_content(),
+            "a plain layout animation does not clip"
+        );
+        live.follow_content(SharedResize::Scale, to.size);
+        assert!(live.clips_content());
+        let (mut frame, mut style) = (from, Box::default());
+        live.step(0.0, &mut frame, &mut style);
+        live.step(50.0, &mut frame, &mut style);
+        // Halfway: 230 × 240, the content (340 × 400) scaled to its width
+        // and centered.
+        assert_eq!(frame.size, size(Points(230.0), Points(240.0)));
+        let (k, at) = live.content_scale(frame.size).unwrap();
+        assert!(close(k, 230.0 / 340.0));
+        assert!(close(at.x.0, 0.0));
+        assert!(close(at.y.0, (240.0 - 400.0 * k) / 2.0));
+        assert!(live.step(100.0, &mut frame, &mut style).finished);
+        assert_eq!(frame, to);
+        assert!(!live.clips_content(), "the content shows as its style says");
+        assert_eq!(live.content_scale(frame.size), None);
+    }
+
+    #[test]
+    fn a_clipping_shared_move_does_not_scale() {
+        let (mut live, from) = glide(100.0);
+        live.follow_content(SharedResize::Clip, from.size);
+        assert!(live.clips_content());
+        assert_eq!(live.content_scale(size(Points(50.0), Points(50.0))), None);
+        // A move without content replaces it.
+        live.move_frame(
+            from,
+            from,
+            LayoutTransition::new(LayoutCurve::Linear, 100.0),
+        );
+        assert!(!live.clips_content());
+    }
+
+    #[test]
+    fn foreground_filters_mix_matching_functions_and_reverse() {
+        let from = foreground_style("brightness(1) contrast(1)");
+        let mut style = foreground_style("brightness(0.5) contrast(2)");
+        let mut live = Live::default();
+        live.restyle(restyle(&from, &mut style, false).unwrap());
+        let mut frame = Bounds::default();
+        assert_eq!(style.effects, from.effects);
+        live.step(0.0, &mut frame, &mut style);
+        live.step(140.0, &mut frame, &mut style);
+        assert_eq!(
+            style.effects,
+            foreground_style("brightness(0.75) contrast(1.5)").effects
+        );
+
+        let mut reversed = foreground_style("none");
+        live.restyle(restyle(&style, &mut reversed, false).unwrap());
+        assert_eq!(reversed.effects, style.effects);
+        live.step(140.0, &mut frame, &mut reversed);
+        live.step(280.0, &mut frame, &mut reversed);
+        assert_eq!(
+            reversed.effects,
+            foreground_style("brightness(0.875) contrast(1.25)").effects
+        );
+        assert!(live.step(420.0, &mut frame, &mut reversed).finished);
+        assert!(reversed.effects.is_none());
+    }
+
+    #[test]
+    fn foreground_filters_start_at_their_own_identity() {
+        let old = foreground_style("none");
+        let mut style = foreground_style(
+            "grayscale(1) hue-rotate(180deg) invert(1) saturate(3) opacity(0.5) sepia(1) \
+             blur(6px) drop-shadow(-2px 4px 8px red)",
+        );
+        let mut live = Live::default();
+        live.restyle(restyle(&old, &mut style, false).unwrap());
+        assert!(style.effects.is_none());
+        let mut frame = Bounds::default();
+        live.step(0.0, &mut frame, &mut style);
+        live.step(140.0, &mut frame, &mut style);
+        let halfway = foreground_style(
+            "grayscale(0.5) hue-rotate(90deg) invert(0.5) saturate(2) opacity(0.75) sepia(0.5) \
+             blur(3px) drop-shadow(-1px 2px 4px #ff000080)",
+        );
+        assert_eq!(style.effects, halfway.effects);
+    }
+
+    #[test]
+    fn unlike_filters_change_at_once_while_the_opacity_animates() {
+        let mut old = foreground_style("blur(18px)");
+        old.opacity = 0.0;
+        for filter in ["brightness(0.5) blur(6px)", "blur(18px)"] {
+            let mut style = foreground_style(filter);
+            style.transition.as_mut().unwrap().properties = TransitionProps(TransitionProps::ALL);
+            let to = style.effects.clone();
+            let mut live = Live::default();
+            live.restyle(restyle(&old, &mut style, false).unwrap());
+            assert_eq!(style.effects, to);
+            let mut frame = Bounds::default();
+            live.step(0.0, &mut frame, &mut style);
+            live.step(140.0, &mut frame, &mut style);
+            assert!(style.opacity > 0.0 && style.opacity < 1.0);
+            assert_eq!(style.effects, to);
+        }
+    }
+
+    #[test]
     fn foreground_blur_reaches_none_in_280ms() {
         let old = foreground_style("blur(18px)");
         let mut style = foreground_style("none");
         let mut live = Live::default();
         live.restyle(restyle(&old, &mut style, false).unwrap());
         let mut frame = Bounds::default();
-        assert_eq!(blur_radius(&style), Some(Points(18.0)));
+        assert_eq!(crate::blur_radius(filters(&style)), Points(18.0));
         live.step(0.0, &mut frame, &mut style);
         live.step(140.0, &mut frame, &mut style);
-        assert!(close(blur_radius(&style).unwrap().0, 9.0));
+        assert!(close(crate::blur_radius(filters(&style)).0, 9.0));
         assert!(live.step(280.0, &mut frame, &mut style).finished);
         assert!(style.effects.is_none());
     }
@@ -1228,25 +2184,31 @@ mod tests {
         live.step(140.0, &mut frame, &mut style);
         let mut reversed = foreground_style("blur(18px)");
         live.restyle(restyle(&style, &mut reversed, false).unwrap());
-        assert!(close(blur_radius(&reversed).unwrap().0, 9.0));
+        assert!(close(crate::blur_radius(filters(&reversed)).0, 9.0));
         live.step(140.0, &mut frame, &mut reversed);
         live.step(280.0, &mut frame, &mut reversed);
-        assert!(close(blur_radius(&reversed).unwrap().0, 13.5));
+        assert!(close(crate::blur_radius(filters(&reversed)).0, 13.5));
         assert!(live.step(420.0, &mut frame, &mut reversed).finished);
-        assert_eq!(blur_radius(&reversed), Some(Points(18.0)));
+        assert_eq!(crate::blur_radius(filters(&reversed)), Points(18.0));
     }
 
     #[test]
-    fn foreground_blur_skips_motion_when_reduced_or_unchanged() {
+    fn foreground_filters_skip_reduced_unchanged_or_mismatched_motion() {
         let mut initial = foreground_style("blur(18px)");
         assert!(restyle(&ViewStyle::default(), &mut initial, false).is_none());
-        assert_eq!(blur_radius(&initial), Some(Points(18.0)));
+        assert_eq!(crate::blur_radius(filters(&initial)), Points(18.0));
         let old = foreground_style("blur(18px)");
         let mut style = foreground_style("none");
         assert!(restyle(&old, &mut style, true).is_none());
-        assert_eq!(blur_radius(&style), Some(Points::ZERO));
+        assert_eq!(crate::blur_radius(filters(&style)), Points::ZERO);
         let old = foreground_style("none");
         let mut style = foreground_style("blur(0px)");
+        assert!(restyle(&old, &mut style, false).is_none());
+        let mut style = foreground_style("brightness(1) blur(0px)");
+        assert!(restyle(&old, &mut style, false).is_none());
+
+        let old = foreground_style("blur(18px) brightness(0.5)");
+        let mut style = foreground_style("blur(6px)");
         assert!(restyle(&old, &mut style, false).is_none());
         let mut style = foreground_style("brightness(0.5) blur(18px)");
         assert!(restyle(&old, &mut style, false).is_none());
@@ -1283,7 +2245,7 @@ mod tests {
         let mut frame = Bounds::default();
         live.step(0.0, &mut frame, &mut style);
         live.step(100.0, &mut frame, &mut style);
-        assert!(close(blur_radius(&style).unwrap().0, 8.0));
+        assert!(close(crate::blur_radius(filters(&style)).0, 8.0));
         let shadow = &style.effects.as_ref().unwrap().box_shadows[0];
         assert!(close(shadow.offset_y.0, 6.0));
         assert!(close(shadow.blur.0, 12.0));
@@ -1438,6 +2400,65 @@ mod tests {
         }
     }
 
+    /// How far a move along `curve` is from its target just before it ends:
+    /// what it jumps on its last step.
+    fn last_step(curve: LayoutCurve) -> f32 {
+        let transition = LayoutTransition::new(curve, 300.0);
+        let mut t = Timing::layout(&transition);
+        t.at(0.0);
+        let (value, done) = t.at(f64::from(transition.run_ms()) - 0.01).unwrap();
+        assert!(!done, "{curve:?}");
+        (value - 1.0).abs()
+    }
+
+    #[test]
+    fn a_spring_comes_to_rest_without_a_jump() {
+        // The default spring (its damping ratio is 0.997), which jumped 0.75%.
+        let jump = last_step(LayoutCurve::Spring(Spring::default()));
+        assert!(jump < 1.05e-3, "{jump}");
+        // Whatever the damping: 0.05 to 3.
+        for i in 5..300 {
+            let damping_ratio = i as f32 / 100.0;
+            let spring = Spring::from_stiffness(170.0).damping_ratio(damping_ratio);
+            let jump = last_step(LayoutCurve::Spring(spring));
+            assert!(jump < 2e-3, "{damping_ratio}: {jump}");
+            let jump = last_step(LayoutCurve::FittedSpring { damping_ratio });
+            assert!(jump < 2e-3, "{damping_ratio}, fitted: {jump}");
+        }
+        // Close to 1, where the overshoot is too small to see: a thousandth.
+        for i in 950..1000 {
+            let damping_ratio = i as f32 / 1000.0;
+            let spring = Spring::from_stiffness(170.0).damping_ratio(damping_ratio);
+            let jump = last_step(LayoutCurve::Spring(spring));
+            assert!(jump < 1.05e-3, "{damping_ratio}: {jump}");
+        }
+    }
+
+    #[test]
+    fn a_spring_does_not_outlast_its_motion() {
+        // Damping ratio, and the settling time at a natural frequency of 1 rad/s.
+        for (damping_ratio, seconds) in [
+            // ln(1000) / ζ, with the overshoot in it.
+            (0.3, 23.026),
+            (0.6, 11.513),
+            (0.85, 8.127),
+            (0.9, 7.675),
+            // When it comes within a thousandth, past which it overshoots by less.
+            (0.95, 7.613),
+            (0.97, 8.308),
+            (0.99, 8.942),
+            (0.997, 9.147),
+            (1.0, 9.233),
+            // The slow root.
+            (1.1, 11.591),
+            (2.0, 26.058),
+        ] {
+            let spring = Spring::from_stiffness(1.0).damping_ratio(damping_ratio);
+            let off = spring.settle_ms() / 1000.0 / seconds;
+            assert!((0.995..1.02).contains(&off), "{damping_ratio}: {off}");
+        }
+    }
+
     #[test]
     fn a_spring_that_never_settles_is_there_at_once() {
         for spring in [
@@ -1584,8 +2605,8 @@ mod tests {
 
     #[test]
     fn a_clip_path_opens_out_of_a_corner() {
-        use crate::{ClipInset, geometry::percentage};
-        let clipped = |clip: Option<ClipInset>, properties: u8| {
+        use crate::{ClipInset, ClipPath, geometry::percentage};
+        let clipped = |clip: Option<ClipPath>, properties: u8| {
             let mut style = transitioning(properties);
             style.effects = crate::effects::shared(crate::Effects {
                 clip_path: clip,
@@ -1593,13 +2614,14 @@ mod tests {
             });
             style
         };
-        let shut = ClipInset::new()
+        let shut: ClipPath = ClipInset::new()
             .bottom(percentage(1.0))
             .left(percentage(1.0))
-            .rounded(Points(12.0));
-        let open = ClipInset::new().rounded(Points(12.0));
-        let old = clipped(Some(shut), TransitionProps::CLIP_PATH);
-        let mut style = Box::new(clipped(Some(open), TransitionProps::CLIP_PATH));
+            .rounded(Points(12.0))
+            .into();
+        let open: ClipPath = ClipInset::new().rounded(Points(12.0)).into();
+        let old = clipped(Some(shut.clone()), TransitionProps::CLIP_PATH);
+        let mut style = Box::new(clipped(Some(open.clone()), TransitionProps::CLIP_PATH));
         let mut live = Live::default();
         live.restyle(restyle(&old, &mut style, false).expect("it transitions"));
         // The old shape shows until the first frame, then each edge moves
@@ -1608,7 +2630,9 @@ mod tests {
         let mut frame = Bounds::default();
         live.step(1000.0, &mut frame, &mut style);
         live.step(1075.0, &mut frame, &mut style);
-        let half = style.clip_path().copied().unwrap();
+        let Some(ClipPath::Inset(half)) = style.clip_path().cloned() else {
+            panic!("no inset");
+        };
         assert_eq!(half.fractions.left, percentage(0.5));
         assert_eq!(half.fractions.bottom, percentage(0.5));
         assert_eq!(half.fractions.top, percentage(0.0));
@@ -1626,21 +2650,64 @@ mod tests {
         assert_eq!(style.clip_path(), Some(&open));
 
         // Not named, or to and from `none`, it changes at once, as in CSS.
-        let mut style = Box::new(clipped(Some(open), TransitionProps::SHAPE));
+        let mut style = Box::new(clipped(Some(open.clone()), TransitionProps::SHAPE));
         assert!(
             restyle(
-                &clipped(Some(shut), TransitionProps::SHAPE),
+                &clipped(Some(shut.clone()), TransitionProps::SHAPE),
                 &mut style,
                 false
             )
             .is_none()
         );
-        let mut style = Box::new(clipped(Some(open), TransitionProps::ALL));
+        let mut style = Box::new(clipped(Some(open.clone()), TransitionProps::ALL));
         let mut old = clipped(None, TransitionProps::ALL);
         old.opacity = 0.5;
         let restyled = restyle(&old, &mut style, false).expect("the opacity transitions");
         assert_eq!(style.clip_path(), Some(&open));
         drop(restyled);
+    }
+
+    #[test]
+    fn a_polygon_clip_path_moves_point_by_point() {
+        use crate::ClipPath;
+        let clipped = |clip: &ClipPath| {
+            let mut style = transitioning(TransitionProps::CLIP_PATH);
+            style.effects = crate::effects::shared(crate::Effects {
+                clip_path: Some(clip.clone()),
+                ..Default::default()
+            });
+            style
+        };
+        let shape = |css: &str| crate::css::clip_path(css).unwrap();
+        let corner = |cut: f32| {
+            shape(&format!(
+                "polygon(0 0, calc(100% - {cut}px) 0, 100% {cut}px, 100% 100%)"
+            ))
+        };
+        let (from, to) = (corner(0.0), corner(20.0));
+        let mut style = Box::new(clipped(&to));
+        let mut live = Live::default();
+        live.restyle(restyle(&clipped(&from), &mut style, false).expect("it transitions"));
+        let mut frame = Bounds::default();
+        live.step(1000.0, &mut frame, &mut style);
+        live.step(1075.0, &mut frame, &mut style);
+        assert_eq!(style.clip_path(), Some(&corner(10.0)), "halfway");
+        assert!(live.step(1200.0, &mut frame, &mut style).finished);
+        assert_eq!(style.clip_path(), Some(&to));
+
+        // Another shape, fill rule or number of points applies at once, as
+        // in CSS.
+        for other in [
+            "inset(0)",
+            "polygon(evenodd, 0 0, 100% 0, 100% 0, 100% 100%)",
+            "polygon(0 0, 100% 0, 100% 100%)",
+        ] {
+            let other = shape(other);
+            assert_eq!(other.lerp(&to, 0.5), None);
+            let mut style = Box::new(clipped(&to));
+            assert!(restyle(&clipped(&other), &mut style, false).is_none());
+            assert_eq!(style.clip_path(), Some(&to));
+        }
     }
 
     #[test]
@@ -1856,8 +2923,213 @@ mod tests {
         assert_eq!(m.ops()[0].value, 15.0);
         assert_eq!(m.ops()[1].value, 1.5);
         let mut c = Transform::IDENTITY;
-        c.push(TransformKind::Rotate, 90.0);
+        c.push(TransformKind::SkewX, 30.0);
         assert!(lerp_transform(&a, &c, 0.5).is_none());
+    }
+
+    fn list(ops: &[(TransformKind, f32)]) -> Transform {
+        let mut list = Transform::IDENTITY;
+        for &(kind, value) in ops {
+            list.push(kind, value).expect("room for it");
+        }
+        list
+    }
+
+    fn entries(t: &Transform) -> Vec<(TransformKind, f32)> {
+        t.ops().iter().map(|op| (op.kind, op.value)).collect()
+    }
+
+    #[test]
+    fn a_transform_list_lacking_entries_stands_at_their_identity() {
+        use TransformKind::*;
+        let bound = [(TranslateX, 0.0), (TranslateY, 0.0)];
+        let mid = |a: &Transform, b: &Transform| entries(&lerp_transform(a, b, 0.5).unwrap());
+        // A class ahead of the steps a component binds, coming and going.
+        let raised = list(&[(TranslateY, 16.0), bound[0], bound[1]]);
+        let rest = list(&bound);
+        let halfway = [(TranslateY, 8.0), bound[0], bound[1]];
+        assert_eq!(mid(&raised, &rest), halfway);
+        assert_eq!(mid(&rest, &raised), halfway);
+        // From one class to another: CSS's order of the properties.
+        let small = list(&[(Scale, 0.5), bound[0], bound[1]]);
+        let both = [(TranslateY, 8.0), (Scale, 0.75), bound[0], bound[1]];
+        assert_eq!(mid(&raised, &small), both);
+        assert_eq!(mid(&small, &raised), both);
+        // One entry more, first, between and last.
+        let moved = list(&[(TranslateX, 10.0), (Scale, 1.0)]);
+        for (at, kind) in [(0, Rotate), (1, SkewX), (2, RotateY)] {
+            let mut more = vec![(TranslateX, 30.0), (Scale, 3.0)];
+            more.insert(at, (kind, 40.0));
+            let mut halfway = vec![(TranslateX, 20.0), (Scale, 2.0)];
+            halfway.insert(at, (kind, 20.0));
+            assert_eq!(mid(&moved, &list(&more)), halfway, "{kind:?}");
+            assert_eq!(mid(&list(&more), &moved), halfway, "{kind:?}");
+        }
+        // Entries only `transform` has, in place of others: at once.
+        let skewed = list(&[(SkewX, 10.0), bound[0], bound[1]]);
+        assert!(lerp_transform(&raised, &skewed, 0.5).is_none());
+        // Two lists that need more room together than there is: at once.
+        let full = |kind| {
+            let mut ops = vec![(SkewX, 1.0); crate::MAX_TRANSFORMS - 1];
+            ops.push((kind, 1.0));
+            list(&ops)
+        };
+        assert!(lerp_transform(&full(Rotate), &full(Scale), 0.5).is_none());
+        let shorter = list(&entries(&full(Scale))[1..]);
+        assert!(lerp_transform(&shorter, &full(Scale), 0.5).is_some());
+    }
+
+    #[test]
+    fn animated_values_drive_their_entries_through_a_transition() {
+        use TransformKind::*;
+        let mut animated = [None; crate::MAX_TRANSFORMS];
+        (animated[0], animated[1]) = (Some(30.0), Some(4.0));
+        let rest = list(&[(TranslateX, 0.0), (TranslateY, 0.0)]);
+        let raised = list(&[(TranslateY, 16.0), (TranslateX, 0.0), (TranslateY, 0.0)]);
+        // On the way to `rest`, whose first two entries they are.
+        let mid = lerp_transform(&raised, &rest, 0.5).unwrap();
+        let now: Vec<_> = mid.animated_ops(&animated).map(|op| op.value).collect();
+        assert_eq!(now, [8.0, 30.0, 4.0]);
+        let at = crate::Matrix::of(TranslateX, 30.0).mul(&crate::Matrix::of(TranslateY, 12.0));
+        assert_eq!(mid.matrix(|i| animated[i]), at);
+        // A change on the way: to a list with an entry of its own first.
+        let small = list(&[(Scale, 0.5), (TranslateX, 0.0), (TranslateY, 0.0)]);
+        (animated[0], animated[1], animated[2]) = (None, Some(30.0), Some(4.0));
+        let next = lerp_transform(&mid, &small, 0.0).unwrap();
+        let now: Vec<_> = next.animated_ops(&animated).map(|op| op.value).collect();
+        assert_eq!(now, [8.0, 1.0, 30.0, 4.0]);
+        assert_eq!(next.matrix(|i| animated[i]), at);
+    }
+
+    #[test]
+    fn perspective_interpolates_reciprocally() {
+        let mut persp = Transform::IDENTITY;
+        persp.push(TransformKind::Perspective, 800.0);
+        persp.push(TransformKind::RotateY, 45.0);
+
+        // From identity (`d = ∞`, represented by 0.0): `a[11] = -1/d` ramps
+        // linearly from `0` to `-1/800` instead of shrinking `d` toward 0.
+        let at_0 = lerp_transform(&Transform::IDENTITY, &persp, 0.0).unwrap();
+        assert_eq!(at_0.ops()[0].value, 0.0);
+
+        let at_early = lerp_transform(&Transform::IDENTITY, &persp, 0.01).unwrap();
+        assert!(
+            (at_early.ops()[0].value - 80_000.0).abs() < 1.0,
+            "expected d = 800 / 0.01 = 80000, got {}",
+            at_early.ops()[0].value
+        );
+        let m_early = crate::Matrix::of(
+            TransformKind::Perspective,
+            f64::from(at_early.ops()[0].value),
+        );
+        assert!(
+            (m_early.0[11] - (-0.01_f64 / 800.0)).abs() < 1e-7,
+            "a[11] must be -0.01/800, got {}",
+            m_early.0[11]
+        );
+
+        let at_half = lerp_transform(&Transform::IDENTITY, &persp, 0.5).unwrap();
+        assert!(
+            close(at_half.ops()[0].value, 1600.0),
+            "expected d = 1600, got {}",
+            at_half.ops()[0].value
+        );
+
+        let at_1 = lerp_transform(&Transform::IDENTITY, &persp, 1.0).unwrap();
+        assert_eq!(at_1.ops()[0].value, 800.0);
+
+        // Two finite perspectives interpolate in 1/d: lerp(1/400, 1/1200, 0.5) = 1/600.
+        let mut p400 = Transform::IDENTITY;
+        p400.push(TransformKind::Perspective, 400.0);
+        let mut p1200 = Transform::IDENTITY;
+        p1200.push(TransformKind::Perspective, 1200.0);
+        let mid = lerp_transform(&p400, &p1200, 0.5).unwrap();
+        assert!(
+            (mid.ops()[0].value - 600.0).abs() < 1e-3,
+            "expected d = 600, got {}",
+            mid.ops()[0].value
+        );
+
+        // Equal finite perspectives preserve exact value without round-trip drift.
+        let mut p49 = Transform::IDENTITY;
+        p49.push(TransformKind::Perspective, 49.0);
+        assert_eq!(
+            lerp_transform(&p49, &p49, 0.37).unwrap().ops()[0].value,
+            49.0
+        );
+    }
+
+    #[test]
+    fn perspective_lerp_clamps_undershoot_and_overflow() {
+        let mut persp = Transform::IDENTITY;
+        persp.push(TransformKind::Perspective, 800.0);
+        let mut p400 = Transform::IDENTITY;
+        p400.push(TransformKind::Perspective, 400.0);
+
+        // Spring undershoot past identity clamps at 0.0 (identity), never negative.
+        let undershoot = lerp_transform(&Transform::IDENTITY, &persp, -0.05).unwrap();
+        assert_eq!(undershoot.ops()[0].value, 0.0);
+        let overshoot_past_none = lerp_transform(&p400, &Transform::IDENTITY, 1.2).unwrap();
+        assert_eq!(overshoot_past_none.ops()[0].value, 0.0);
+
+        // Spring overshoot past target stays smooth and finite.
+        let overshoot = lerp_transform(&Transform::IDENTITY, &persp, 1.1).unwrap();
+        assert!((overshoot.ops()[0].value - (800.0 / 1.1)).abs() < 1e-3);
+
+        // Subnormal t whose reciprocal overflows f32 falls back to identity (0.0), never inf.
+        let tiny = lerp_transform(&Transform::IDENTITY, &persp, 1e-38).unwrap();
+        assert!(tiny.ops()[0].value.is_finite() && tiny.ops()[0].value == 0.0);
+    }
+
+    #[test]
+    fn perspective_live_transition_ramps_projective_term_monotonically() {
+        // End-to-end Live transition (e.g. a child under `perspective-normal`
+        // transitioning from flat IDENTITY to composed parent perspective + rotateY):
+        // projective term `a[11] = -1/d` must ramp monotonically from 0 to -1/500.
+        let mut tilted_transform = Transform::IDENTITY;
+        for (kind, value) in [
+            (TransformKind::TranslateX, -40.0),
+            (TransformKind::TranslateY, -20.0),
+            (TransformKind::Perspective, 500.0),
+            (TransformKind::TranslateX, 40.0),
+            (TransformKind::TranslateY, 20.0),
+            (TransformKind::RotateY, 45.0),
+        ] {
+            tilted_transform.push(kind, value);
+        }
+        let make_style = |transform: Transform| ViewStyle {
+            transform,
+            transition: Some(Transition {
+                properties: TransitionProps(TransitionProps::TRANSFORM),
+                duration: 200.0,
+                delay: 0.0,
+                easing: [0.0, 0.0, 1.0, 1.0],
+                spring: None,
+            }),
+            ..ViewStyle::default()
+        };
+        let old = make_style(Transform::IDENTITY);
+        let mut style = Box::new(make_style(tilted_transform));
+        let mut live = Live::default();
+        live.restyle(restyle(&old, &mut style, false).expect("transform transitions"));
+        let mut frame = Bounds::default();
+        let mut prev_a11 = 0.0_f64;
+        for step_ms in [0.0, 2.0, 20.0, 100.0, 180.0, 200.0] {
+            live.step(step_ms, &mut frame, &mut style);
+            let p_op = style
+                .transform
+                .ops()
+                .iter()
+                .find(|op| op.kind == TransformKind::Perspective)
+                .expect("perspective op");
+            let a11 = crate::Matrix::of(TransformKind::Perspective, f64::from(p_op.value)).0[11];
+            assert!(
+                a11 <= prev_a11 + 1e-9 && a11 >= -1.0 / 500.0 - 1e-6,
+                "a[11] at {step_ms}ms must ramp monotonically in [-0.002, 0], got {a11} (prev {prev_a11})"
+            );
+            prev_a11 = a11;
+        }
+        assert!((prev_a11 - (-1.0 / 500.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -1874,12 +3146,12 @@ mod tests {
             ..ViewStyle::default()
         };
         let mut out = to.clone();
-        lerp_style(
+        mix_style(
             &mut out,
             &from,
             &to,
             TransitionProps(TransitionProps::OPACITY),
-            0.5,
+            &mut Mix::at(0.5),
         );
         assert_eq!(out.opacity, 0.5);
         assert_eq!(out.background_color, to.background_color);
@@ -1902,12 +3174,12 @@ mod tests {
             color: Color::rgba(0, 0, 0, 100),
             inset: false,
         };
-        let out = lerp_box_shadows(&[], &[s], 0.5).unwrap();
+        let out = mix_box_shadows(&[], &[s], &mut Mix::at(0.5)).unwrap();
         assert_eq!(out[0].offset_y, Points(5.0));
         assert_eq!(out[0].blur, Points(10.0));
         assert_eq!(out[0].color, Color::rgba(0, 0, 0, 50));
         let inset = BoxShadow { inset: true, ..s };
-        assert!(lerp_box_shadows(&[inset], &[s], 0.5).is_none());
+        assert!(mix_box_shadows(&[inset], &[s], &mut Mix::at(0.5)).is_none());
     }
 
     #[test]
@@ -1988,6 +3260,40 @@ mod tests {
         assert!(close(live.opacity(), 0.5));
         let step = live.step(2000.0, &mut frame, &mut style);
         assert!(step.removed && step.finished && !live.ticking());
+    }
+
+    #[test]
+    fn scale_appear_keeps_full_opacity_before_first_step() {
+        let t = LayoutTransition {
+            property: LayoutProperty::Scale,
+            delay_ms: 100.0,
+            ..LayoutTransition::new(LayoutCurve::Linear, 200.0)
+        };
+        let mut live = Live::default();
+        live.appear(t);
+        assert_eq!(live.opacity(), 1.0);
+        assert_eq!(live.extra().unwrap().scale, 0.01);
+
+        let (mut frame, mut style) = (Bounds::default(), Box::default());
+        live.step(0.0, &mut frame, &mut style);
+        assert_eq!(live.opacity(), 1.0);
+        assert_eq!(live.extra().unwrap().scale, 0.01);
+
+        // During delay, opacity remains 1.0 and scale stays at its start value.
+        live.step(50.0, &mut frame, &mut style);
+        assert_eq!(live.opacity(), 1.0);
+        assert_eq!(live.extra().unwrap().scale, 0.01);
+
+        // Halfway through the 200ms transition (at 100ms + 100ms), scale is 0.5 and opacity stays 1.0.
+        let step = live.step(200.0, &mut frame, &mut style);
+        assert!(!step.finished);
+        assert_eq!(live.opacity(), 1.0);
+        assert!(close(live.extra().unwrap().scale, 0.5));
+
+        let step = live.step(300.0, &mut frame, &mut style);
+        assert!(step.finished);
+        assert_eq!(live.opacity(), 1.0);
+        assert_eq!(live.extra(), None);
     }
 
     #[test]
@@ -2229,5 +3535,231 @@ mod tests {
         );
         live.move_frame(f0, f2, LayoutTransition::new(LayoutCurve::Linear, 200.0));
         assert_eq!(live.pure_translation(&from_style), None);
+    }
+
+    #[test]
+    fn a_stalled_first_frame_moves_a_layout_animation_start_up() {
+        let mut style = Box::default();
+        let (mut live, mut frame) = glide(200.0);
+        live.step_frame(0.0, &mut frame, &mut style);
+        assert_eq!(frame.origin.x.0, 0.0);
+        // The UI thread was held 100 ms: it counts from about this frame
+        // (one 60 Hz frame along), not from the first step.
+        live.step_frame(100.0, &mut frame, &mut style);
+        let one = 1000.0 / 60.0;
+        assert!(close(frame.origin.x.0, 100.0 * one / 200.0));
+        // Only the first frame: the next goes by the clock.
+        live.step_frame(150.0, &mut frame, &mut style);
+        assert!(close(frame.origin.x.0, 100.0 * (50.0 + one) / 200.0));
+        // Frames on time move nothing.
+        let (mut live, mut frame) = glide(200.0);
+        live.step_frame(0.0, &mut frame, &mut style);
+        live.step_frame(16.0, &mut frame, &mut style);
+        live.step_frame(100.0, &mut frame, &mut style);
+        assert!(close(frame.origin.x.0, 50.0));
+    }
+
+    #[test]
+    fn a_first_frame_stalled_past_the_duration_still_animates() {
+        let one = 1000.0 / 60.0;
+        for stall in [200.0, 500.0] {
+            let mut style = Box::default();
+            let (mut live, mut frame) = glide(200.0);
+            live.step_frame(0.0, &mut frame, &mut style);
+            let step = live.step_frame(stall, &mut frame, &mut style);
+            assert!(!step.finished, "{stall}");
+            assert!(close(frame.origin.x.0, 100.0 * one / 200.0), "{stall}");
+        }
+        // A text's color the same.
+        let mut color = TextColor::default();
+        let (red, blue) = (Color::rgba(255, 0, 0, 255), Color::rgba(0, 0, 255, 255));
+        color.recolor(Recolor(Recoloring::Start {
+            from: red,
+            to: blue,
+            timing: Timing::new(0.0, 100.0, Curve::Linear),
+        }));
+        color.step_frame(0.0);
+        assert!(color.step_frame(300.0));
+        assert!(color.running());
+    }
+
+    #[test]
+    fn a_deadline_step_is_not_a_frame() {
+        let mut style = Box::default();
+        // A 300 ms glide beside a 100 ms fade-in: the view's deadline (and
+        // so a hidden window's step) is the fade's end.
+        let (mut live, mut frame) = glide(300.0);
+        live.appear(LayoutTransition::new(LayoutCurve::Linear, 100.0));
+        live.step_frame(0.0, &mut frame, &mut style);
+        let at = live.deadline(0.0).unwrap();
+        assert_eq!(at, 101.0);
+        live.step(at, &mut frame, &mut style);
+        assert_eq!(live.opacity(), 1.0);
+        assert!(close(frame.origin.x.0, 100.0 * 101.0 / 300.0));
+        // The window shows again: its frames go by the clock, and the
+        // glide ends on time.
+        live.step_frame(150.0, &mut frame, &mut style);
+        assert!(close(frame.origin.x.0, 50.0));
+        assert!(live.step(301.0, &mut frame, &mut style).finished);
+        assert_eq!(frame.origin.x.0, 100.0);
+        // A deadline at its own end ends it on time.
+        let (mut live, mut frame) = glide(200.0);
+        live.step_frame(0.0, &mut frame, &mut style);
+        assert!(live.step(201.0, &mut frame, &mut style).finished);
+        assert_eq!(frame.origin.x.0, 100.0);
+    }
+
+    fn style_with_transition(duration: f32, delay: f32, spring: Option<Spring>) -> ViewStyle {
+        ViewStyle {
+            transition: Some(Transition {
+                properties: TransitionProps(TransitionProps::ALL),
+                duration,
+                delay,
+                easing: Transition::EASE,
+                spring,
+            }),
+            ..ViewStyle::default()
+        }
+    }
+
+    fn style_with_animation(duration: f32, delay: f32, iterations: Option<u32>) -> ViewStyle {
+        ViewStyle {
+            animation: Some(KeyframeAnimation {
+                keyframes: Keyframes::Spin,
+                duration,
+                delay,
+                easing: Transition::EASE,
+                iterations,
+                frame_rate: None,
+            }),
+            ..ViewStyle::default()
+        }
+    }
+
+    #[test]
+    fn settle_time_saturates_oversized_finite_durations() {
+        assert_eq!(
+            settle_time(&style_with_transition(1e25, 0.0, None)),
+            std::time::Duration::MAX
+        );
+        assert_eq!(
+            settle_time(&style_with_transition(0.0, 1e25, None)),
+            std::time::Duration::MAX
+        );
+        // Finite `f32` terms whose `f32` sum overflows still saturate rather
+        // than collapsing to zero.
+        assert_eq!(
+            settle_time(&style_with_transition(3e38, 3e38, None)),
+            std::time::Duration::MAX
+        );
+        assert_eq!(
+            settle_time(&style_with_animation(1e25, 0.0, Some(1))),
+            std::time::Duration::MAX
+        );
+        assert_eq!(
+            settle_time(&style_with_animation(1e35, 0.0, Some(100_000))),
+            std::time::Duration::MAX
+        );
+
+        let huge_spring = physics(1e-36, 1e-16, 1.0);
+        assert!(huge_spring.settle_ms().is_finite() && huge_spring.settle_ms() > 1e22);
+        assert_eq!(
+            settle_time(&style_with_transition(0.0, 0.0, Some(huge_spring))),
+            std::time::Duration::MAX
+        );
+    }
+
+    #[test]
+    fn settle_time_returns_zero_for_non_finite_zero_or_negative_durations() {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -200.0] {
+            assert_eq!(
+                settle_time(&style_with_transition(bad, 0.0, None)),
+                std::time::Duration::ZERO,
+                "transition duration {bad}"
+            );
+            assert_eq!(
+                settle_time(&style_with_animation(bad, 0.0, Some(1))),
+                std::time::Duration::ZERO,
+                "animation duration {bad}"
+            );
+        }
+
+        assert_eq!(
+            settle_time(&style_with_transition(0.0, -100.0, None)),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            settle_time(&style_with_transition(200.0, f32::INFINITY, None)),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            settle_time(&style_with_animation(f32::INFINITY, 0.0, Some(0))),
+            std::time::Duration::ZERO
+        );
+
+        let nan_spring = physics(1e-20, 1e10, 1.0);
+        assert!(nan_spring.settle_ms().is_nan());
+        assert_eq!(
+            settle_time(&style_with_transition(0.0, 0.0, Some(nan_spring))),
+            std::time::Duration::ZERO
+        );
+
+        let inf_spring = physics(1e-35, 1e-35, 1.0);
+        assert!(inf_spring.settle_ms().is_infinite());
+        assert_eq!(
+            settle_time(&style_with_transition(0.0, 0.0, Some(inf_spring))),
+            std::time::Duration::ZERO
+        );
+
+        // A non-finite transition does not erase a finite keyframe animation.
+        let mut mixed = style_with_transition(f32::INFINITY, 0.0, None);
+        mixed.animation = style_with_animation(200.0, 0.0, Some(1)).animation;
+        assert_eq!(settle_time(&mixed), std::time::Duration::from_millis(200));
+    }
+
+    #[test]
+    fn settle_time_returns_normal_transition_and_animation_durations() {
+        assert_eq!(
+            settle_time(&ViewStyle::default()),
+            std::time::Duration::ZERO
+        );
+
+        // A transition with no properties selected does not count.
+        let mut no_props = style_with_transition(300.0, 50.0, None);
+        no_props.transition.as_mut().unwrap().properties = TransitionProps(0);
+        assert_eq!(settle_time(&no_props), std::time::Duration::ZERO);
+
+        let transition_only = style_with_transition(250.0, 50.0, None);
+        assert_eq!(
+            settle_time(&transition_only),
+            std::time::Duration::from_millis(300)
+        );
+
+        // Endless keyframes count none.
+        assert_eq!(
+            settle_time(&style_with_animation(1000.0, 100.0, None)),
+            std::time::Duration::ZERO
+        );
+
+        let animation_only = style_with_animation(200.0, 50.0, Some(2));
+        assert_eq!(
+            settle_time(&animation_only),
+            std::time::Duration::from_millis(450)
+        );
+
+        // When both are present, the longer one wins.
+        let mut animation_longer = transition_only.clone();
+        animation_longer.animation = animation_only.animation;
+        assert_eq!(
+            settle_time(&animation_longer),
+            std::time::Duration::from_millis(450)
+        );
+
+        let mut transition_longer = style_with_transition(500.0, 100.0, None);
+        transition_longer.animation = animation_only.animation;
+        assert_eq!(
+            settle_time(&transition_longer),
+            std::time::Duration::from_millis(600)
+        );
     }
 }

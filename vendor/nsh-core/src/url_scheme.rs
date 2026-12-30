@@ -188,11 +188,22 @@ const RESERVED_SCHEMES: &[&str] = &[
     "nsh",
 ];
 
-/// Checks a scheme an app claims, as `nsh.json` writes it: a URL scheme
-/// (a letter, then letters, digits, `+`, `-` or `.`; RFC 3986) and none
-/// of the reserved ones (`http`, `https`, `file`, `mailto`, `tel`, ...).
-/// Upper case is accepted ([`schemes_from_json`] lowers it). The error
-/// says what is wrong.
+/// The reserved schemes an app may claim all the same: many apps open them,
+/// and the user chooses which. An app that claims one becomes one of those
+/// to choose from and leaves the user's choice alone.
+const SHARED_SCHEMES: &[&str] = &["mailto"];
+
+/// Whether many apps open `scheme` (lower case, one [`schemes_from_json`]
+/// gives), the user choosing which. Platform plumbing, not for apps.
+#[doc(hidden)]
+pub fn is_shared_scheme(scheme: &str) -> bool {
+    SHARED_SCHEMES.contains(&scheme)
+}
+
+/// Checks a scheme of the app's own: a URL scheme (a letter, then letters,
+/// digits, `+`, `-` or `.`; RFC 3986) and none of the reserved ones
+/// (`http`, `https`, `file`, `mailto`, `tel`, ...). Upper case is accepted
+/// ([`schemes_from_json`] lowers it). The error says what is wrong.
 pub fn check_scheme(scheme: &str) -> Result<(), String> {
     let mut chars = scheme.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -212,9 +223,10 @@ pub fn check_scheme(scheme: &str) -> Result<(), String> {
 }
 
 /// The schemes of `nsh.json`'s `"schemes"` (`["myapp"]`), checked
-/// ([`check_scheme`]), in lower case, each once. What it cannot claim (a
-/// scheme of the system or of other apps, a value of a form it does not
-/// know, a newer NSH's) is left out: an app claims less, never more.
+/// ([`check_scheme`], and `mailto` is taken too), in lower case, each once.
+/// What it cannot claim (a scheme of the system or of other apps, a value
+/// of a form it does not know, a newer NSH's) is left out: an app claims
+/// less, never more.
 pub fn schemes_from_json(value: &crate::JsonValue) -> Vec<String> {
     schemes_from_json_lenient(value).0
 }
@@ -235,11 +247,14 @@ pub fn schemes_from_json_lenient(value: &crate::JsonValue) -> (Vec<String>, Vec<
             ignored.push(format!("schemes: {scheme} is not a string"));
             continue;
         };
-        if let Err(e) = check_scheme(scheme) {
+        let lower = scheme.to_ascii_lowercase();
+        if !is_shared_scheme(&lower)
+            && let Err(e) = check_scheme(scheme)
+        {
             ignored.push(format!("schemes: {e}"));
             continue;
         }
-        let scheme = scheme.to_ascii_lowercase();
+        let scheme = lower;
         if schemes.contains(&scheme) {
             ignored.push(format!("schemes: `{scheme}` is listed twice"));
             continue;
@@ -308,9 +323,12 @@ impl WebLink {
     /// host, or under it for `*.`.
     fn has_host(&self, host: &str) -> bool {
         match self.host.strip_prefix("*.") {
+            // Every label before the parent is a name: `WHATWG` accepts empty
+            // labels (`a..example.com`), which no subdomain is.
             Some(parent) => host
                 .strip_suffix(parent)
-                .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.')),
+                .and_then(|sub| sub.strip_suffix('.'))
+                .is_some_and(|sub| sub.split('.').all(|label| !label.is_empty())),
             None => self.host == host,
         }
     }
@@ -818,6 +836,18 @@ mod tests {
     }
 
     #[test]
+    fn mailto_is_claimed_but_never_the_apps_own() {
+        assert_eq!(
+            schemes(r#"["myapp", "MailTo"]"#),
+            Ok(vec!["myapp".to_owned(), "mailto".to_owned()])
+        );
+        assert!(is_shared_scheme("mailto"));
+        assert!(!is_shared_scheme("myapp"));
+        // A web view does not serve it.
+        assert!(check_scheme("mailto").is_err());
+    }
+
+    #[test]
     fn other_schemes_are_refused() {
         for json in [
             r#"{}"#,
@@ -830,7 +860,8 @@ mod tests {
             r#"["myapp:"]"#,
             r#"["https"]"#,
             r#"["HTTP"]"#,
-            r#"["mailto"]"#,
+            r#"["tel"]"#,
+            r#"["sms"]"#,
             r#"["javascript"]"#,
             r#"["file"]"#,
             r#"["myapp", "MyApp"]"#,
@@ -1070,6 +1101,9 @@ mod tests {
             "https://evilexample.com/orders/7",
             "https://shop.example/",
             "https://evilshop.example/",
+            // Every label under a `*.` host is a name.
+            "https://..shop.example/",
+            "https://a..shop.example/",
             "https://192.0.2.1/",
             // No port or user: the systems open neither.
             "https://example.com:8443/orders/7",

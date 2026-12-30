@@ -5,13 +5,14 @@ use nsh_macros::PropEnum;
 
 use crate::{
     animation::{AnimationOp, AnimationProp},
-    geometry::{Bounds, Points, Size},
+    geometry::{Axis, Bounds, Point, Points, Size},
     ops::{
         AutoCapitalize, Command, EventMask, HeaderTitleAlign, ImageSource, KeyboardAppearance,
         KeyboardDismissMode, KeyboardTaps, KeyboardType, ModalAnimation, ModalPresentation, NodeId,
         PasteBehavior, ResizeMode, ReturnKeyType, ScreenAnimation, SnapAlignment, SubmitBehavior,
         WebSource,
     },
+    platform::Os,
     props::{EdgeInsets, GestureValues, LayoutAnimation, ViewProps},
     style::{Color, TextAlign, ViewStyle},
     text::{AttributedText, ResolvedTextStyle, TextLayout},
@@ -90,9 +91,11 @@ pub struct WebProps {
     /// Swipes go back and forward (iOS).
     pub back_forward_gestures: bool,
     /// Website data (cookies, storage, the cache) lives only as long as
-    /// the web view, apart from the app's other web views (Android: no
-    /// HTTP cache and no saved form data). Read when the platform makes the
-    /// web view: the core keeps it from changing afterwards.
+    /// the web view, apart from the app's other web views (Windows:
+    /// shared by the incognito ones open at the same time; Android: cookies
+    /// and storage stay the app's, only no HTTP cache and no saved form
+    /// data). Read when the platform makes the web view: the core keeps it
+    /// from changing afterwards.
     pub incognito: bool,
     /// The person can pinch to zoom the page, past its viewport's scale
     /// limits. Read when the platform makes the web view, as `incognito`.
@@ -220,7 +223,8 @@ pub struct ScrollBehavior {
     pub reader_focus: bool,
     /// Stops at multiples of this length (0: off).
     pub snap_interval: Points,
-    /// Stops at these offsets.
+    /// Stops at these offsets. A fling past the last or first one goes on to
+    /// that end of the content, except on the web.
     pub snap_offsets: Vec<Points>,
     /// Which point of a snap page aligns with the viewport.
     pub snap_alignment: SnapAlignment,
@@ -235,6 +239,8 @@ pub struct ScrollBehavior {
     pub scrolls_to_top: bool,
     /// A mouse wheel's notches glide (`smoothWheel`).
     pub smooth_wheel: bool,
+    /// They scroll with momentum instead (`wheelMomentum`).
+    pub wheel_momentum: bool,
     /// Points a mouse wheel's line scrolls; 0 for the platform's own
     /// (`wheelLineHeight`).
     pub wheel_line_height: Points,
@@ -246,6 +252,10 @@ pub struct ScrollBehavior {
     /// the right (bottom) one. Platforms add the room they keep for the
     /// keyboard to the bottom.
     pub scrollbar_inset: EdgeInsets,
+    /// How far the content fades out at each end of the axis
+    /// (`fadingEdgeLength`); the indicator is not faded. Each end fades by
+    /// [`crate::scroll::fading_edge_strength`] of the content beyond it.
+    pub fading_edge: crate::FadingEdge,
     /// Whether taps dismiss the keyboard.
     pub keyboard_taps: KeyboardTaps,
     /// A fling moves one snap point at most (`disableIntervalMomentum`).
@@ -288,9 +298,11 @@ impl Default for ScrollBehavior {
             bounces: true,
             scrolls_to_top: true,
             smooth_wheel: false,
+            wheel_momentum: false,
             wheel_line_height: Points::ZERO,
             content_inset: EdgeInsets::default(),
             scrollbar_inset: EdgeInsets::default(),
+            fading_edge: crate::FadingEdge::default(),
             keyboard_taps: KeyboardTaps::Never,
             one_step: false,
             min_zoom: 1.0,
@@ -331,6 +343,20 @@ impl ScrollBehavior {
     /// Whether flings end at snap points.
     pub fn snaps(&self) -> bool {
         self.snap_interval.0 > 0.0 || !self.snap_offsets.is_empty()
+    }
+
+    /// What the view takes of a touchpad scroll
+    /// ([`crate::input::touchpad_target`]).
+    #[doc(hidden)]
+    pub fn scroll_share(&self) -> crate::input::ScrollShare {
+        use crate::input::ScrollShare;
+        if self.zooms() {
+            ScrollShare::Both
+        } else if self.snaps() || self.paging {
+            ScrollShare::Alone
+        } else {
+            ScrollShare::Axis
+        }
     }
 
     /// The snap point a fling ends at, as in React Native: `offset` is
@@ -431,6 +457,28 @@ pub struct StickyCell {
     /// it from the animation graph whenever they pin, and pin again on the
     /// graph's frames.
     pub offset: Option<crate::animation::NodeId>,
+    /// Pinned to the scroll view's viewport on both axes rather than
+    /// sticky along its main axis: the whole content origin is cancelled,
+    /// at negative offsets and under insets too. Such a cell's `start` and
+    /// `end` are zero and it has no animated `offset`.
+    pub pinned: bool,
+}
+
+impl StickyCell {
+    /// Shift in content coordinates for a scroll container whose 2D content
+    /// origin is `origin` (`scroll - content_inset`), scrolling along `horizontal`.
+    pub fn shift(&self, origin: Point<Points>, horizontal: bool, extra: Points) -> Point<Points> {
+        if self.pinned {
+            return origin;
+        }
+        let along = if horizontal { origin.x.0 } else { origin.y.0 };
+        let t = crate::scroll::sticky_shift(Points(along + extra.0), self.start, self.end);
+        if horizontal {
+            crate::geometry::point(t, Points::ZERO)
+        } else {
+            crate::geometry::point(Points::ZERO, t)
+        }
+    }
 }
 
 /// The header heights a platform without a native header gives the core
@@ -440,6 +488,11 @@ pub struct StickyCell {
 /// out, and the content starts below it; the native header's options
 /// (`title`, `headerLeft`, `headerStyle`, ...) are ignored.
 pub const NO_NATIVE_HEADER: (Points, Points) = (Points::ZERO, Points::ZERO);
+
+/// Measures the platform's header bar, normal and with a large title
+/// ([`crate::Core::__set_header_heights_source`]).
+#[doc(hidden)]
+pub type HeaderHeightsSource = Box<dyn FnOnce() -> (Points, Points)>;
 
 /// Options of a screen: its header and transitions.
 ///
@@ -462,12 +515,12 @@ pub struct ScreenConfig {
     /// ignores this).
     pub title_align: HeaderTitleAlign,
     /// A transparent header shows its background once the content scrolls
-    /// under it (iOS).
+    /// under it (iOS and Android).
     pub header_background_on_scroll: bool,
     /// The system tab bar leaves while this page is on top.
     pub hides_bottom_bar_when_pushed: bool,
     /// The opaque background in the window's color under the page's content
-    /// (the desktops; on by default).
+    /// (the desktops and the web; on by default).
     pub content_background: bool,
     /// Color of the back button and bar buttons.
     pub tint_color: Option<Color>,
@@ -494,6 +547,27 @@ pub struct ScreenConfig {
     /// }}`, iOS 18+): the shared element of that key showing outside the
     /// page, as the core found it when it sent the options.
     pub zoom_source: Option<NodeId>,
+    /// The heroes of a page with `animation="shared"` and the views they go
+    /// back into when the page is popped, as the core pairs them for a pop
+    /// it makes, in the order they stack, the lowest first: a hero inside
+    /// another listed one above it, the others by the size their sources
+    /// end at, equal ones in their sources' tree order. The order is the
+    /// one when the links were last sent: sizes changing alone do not send
+    /// them again. A platform that pops the page itself, following the
+    /// user's back gesture or a back button, can move each hero into its
+    /// source along its own transition, and then tells the engine so before
+    /// the page's [`crate::EventKind::Dismiss`]
+    /// (`EngineControl::heroes_returned`):
+    /// the core does not move them again when the app takes the page out.
+    /// Empty on other pages, with reduced motion, and while no hero has a
+    /// source. Sent again when a key, a scope, a hero's or source's
+    /// `sharedResize` or `sharedBounds` changes, when a view with a hero's
+    /// key is taken out (or what holds it is) or is itself inserted, when
+    /// the pages under the page change, when reduced motion changes, and
+    /// when the page is put back after being taken out with what holds it;
+    /// not when views only change frames, nor when a view holding a source
+    /// (not the source itself, nor the page) is put back.
+    pub hero_links: Vec<HeroLink>,
     /// Leading header item view.
     pub left: Option<NodeId>,
     /// Trailing header item view.
@@ -549,6 +623,7 @@ impl Default for ScreenConfig {
             prevent_back: false,
             animation: ScreenAnimation::Default,
             zoom_source: None,
+            hero_links: Vec::new(),
             left: None,
             right: None,
             right_system_item: None,
@@ -560,6 +635,42 @@ impl Default for ScreenConfig {
             title_view: None,
             header_view: None,
             header_height: Points::ZERO,
+        }
+    }
+}
+
+/// A hero of a page with `animation="shared"` and the view of its key it
+/// goes back into when the page is popped ([`ScreenConfig::hero_links`]).
+/// A hero inside another listed hero whose source is inside that one's
+/// source is not listed: it moves with that one. One whose source is
+/// elsewhere is listed after it, to stack above it. The default links no
+/// views (both ids 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct HeroLink {
+    /// The shared element on the page.
+    pub hero: NodeId,
+    /// The view it goes back into, outside the page (on a page below it).
+    pub source: NodeId,
+    /// The source is keyed with `sharedBounds`: the bounds move, and the
+    /// hero's content fades out as the source's fades in.
+    pub bounds: bool,
+    /// How the hero's content follows the moving bounds (`sharedResize`).
+    pub hero_resize: crate::SharedResize,
+    /// How the source's content follows them.
+    pub source_resize: crate::SharedResize,
+}
+
+impl HeroLink {
+    /// Hero `hero` goes back into `source`; neither is keyed with
+    /// `sharedBounds`, and both lay their content out at both ends.
+    pub fn new(hero: NodeId, source: NodeId) -> Self {
+        Self {
+            hero,
+            source,
+            bounds: false,
+            hero_resize: crate::SharedResize::default(),
+            source_resize: crate::SharedResize::default(),
         }
     }
 }
@@ -612,6 +723,11 @@ pub struct ModalConfig {
     /// iOS sheets: up to this detent what is behind is not dimmed and
     /// takes touches (`largestUndimmedDetent`).
     pub largest_undimmed_detent: Option<crate::SheetDetent>,
+    /// Web: it is on its way out, mounted only for its component's own exit
+    /// motion ([`crate::ModalProp::Closing`]), so it is no page to go back
+    /// from any more.
+    #[doc(hidden)]
+    pub closing: bool,
 }
 
 impl Default for ModalConfig {
@@ -630,6 +746,7 @@ impl Default for ModalConfig {
             default_detent: None,
             grabber: false,
             largest_undimmed_detent: None,
+            closing: false,
         }
     }
 }
@@ -669,9 +786,13 @@ pub struct InputConfig {
     pub return_key: ReturnKeyType,
     /// Automatic capitalization.
     pub auto_capitalize: AutoCapitalize,
-    /// The system's corrections: spelling, smart quotes and dashes, text
-    /// replacement.
+    /// The system's automatic replacements and, on iOS and macOS, smart
+    /// quotes, dashes and text replacement.
     pub auto_correct: bool,
+    /// Whether misspelled words are underlined, with the system's
+    /// suggestions: `None` when the app left `spellCheck` unset
+    /// ([`InputConfig::checks_spelling`]).
+    pub spell_check: Option<bool>,
     /// Several lines (return inserts a line break).
     pub multiline: bool,
     /// The most characters the user's edits leave (`maxLength`), counted
@@ -741,13 +862,32 @@ impl InputConfig {
     /// ([`InputConfig::auto_fill`] `current-password` or `new-password`)
     /// but is not `secure`, as after a "show password" toggle. Platforms
     /// type it as it is: Android's visible password keyboard, iOS's ASCII
-    /// keyboard, never capitalized, suggested or corrected.
+    /// keyboard, never capitalized, suggested, corrected or spelling-checked.
     pub fn visible_password(&self) -> bool {
         !self.secure
             && matches!(
                 self.auto_fill,
                 crate::ops::AutoFill::Password | crate::ops::AutoFill::NewPassword
             )
+    }
+
+    /// Whether the config checks spelling for this field on `os`, for the
+    /// platform crates that consume it (macOS, iOS, web, Android and Windows):
+    /// `spellCheck` when set, else `autoCorrect`, except iOS, where unset is
+    /// true and the backend leaves the choice to UIKit. Linux has no caller:
+    /// GTK ignores `spellCheck` and draws no underline. Passwords and Windows
+    /// fields that cannot be edited never check. macOS single-line fields use
+    /// this result only when `spellCheck` is set or the field is a password;
+    /// otherwise they keep AppKit's own field-editor state.
+    #[doc(hidden)]
+    pub fn checks_spelling(&self, os: Os) -> bool {
+        if self.secure || self.visible_password() || (os == Os::Windows && !self.editable) {
+            return false;
+        }
+        match os {
+            Os::Ios => self.spell_check.unwrap_or(true),
+            _ => self.spell_check.unwrap_or(self.auto_correct),
+        }
     }
 }
 
@@ -765,6 +905,7 @@ impl Default for InputConfig {
             return_key: ReturnKeyType::Default,
             auto_capitalize: AutoCapitalize::Sentences,
             auto_correct: true,
+            spell_check: None,
             multiline: false,
             max_length: None,
             editable: true,
@@ -801,10 +942,43 @@ pub struct ImageOptions {
     /// `objectPosition`: where the image sits in its box once the resize
     /// mode has sized it ([`crate::ResizeMode::fit`]).
     pub position: crate::style::ObjectPosition,
+    /// `imageRendering`: how its pixels are scaled to the size it is drawn
+    /// at (smoothly, or as sharp squares).
+    #[doc(hidden)]
+    pub rendering: crate::style::ImageRendering,
     /// The color an SVG source's `currentColor` paints with: the element's
     /// text color, for an `svg()` the platform draws as an image (the web
     /// runtime); `None` for an image, whose `currentColor` stays the SVG's.
     pub current_color: Option<crate::style::Color>,
+}
+
+/// How far the frame of a view that goes on with another's move
+/// ([`MountItem::FrameFrom`]) is from its own place, by how far that one is
+/// from where its move goes. The same holds for their speeds.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameCarry {
+    /// `None`: each number by the same number of the other's. A side: all
+    /// four by that side alone (a view in the other's content, which its
+    /// size lays out).
+    pub side: Option<Axis>,
+    /// Of `x`, `y`, width and height.
+    pub rates: [f32; 4],
+}
+
+impl FrameCarry {
+    /// `[x, y, width, height]` (distances, or speeds) of the other's frame,
+    /// carried over.
+    pub fn carry(&self, by: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            self.rates[i]
+                * match self.side {
+                    None => by[i],
+                    Some(Axis::Horizontal) => by[2],
+                    Some(Axis::Vertical) => by[3],
+                }
+        })
+    }
 }
 
 /// One instruction for the platform backend.
@@ -831,7 +1005,10 @@ pub enum MountItem {
     /// `EngineControl::set_states`; 0 stops reporting. The states no
     /// longer tracked are forgotten on both sides (the core and the
     /// platform keep `states & tracked`), so the two never disagree about
-    /// a state the platform stopped reporting.
+    /// a state the platform stopped reporting. The core takes no state a
+    /// view does not track, as a report sent before the platform applied
+    /// this may name one: a platform that keeps it reports it again if the
+    /// view tracks it again.
     TrackStates {
         /// View id.
         id: NodeId,
@@ -876,6 +1053,43 @@ pub enum MountItem {
         id: NodeId,
         /// New frame.
         frame: Bounds<Points>,
+    },
+    /// `id` goes on with the frame move of `from`, whose place it takes (a
+    /// shared element sent back on its way): its next [`MountItem::Frame`]
+    /// in this batch, which does not animate, says where it would start had
+    /// that move ended. It starts as far from there as `from` shows from
+    /// where its move goes, and the frame after that, which animates, goes
+    /// on at the speeds `from` moves at. Before anything the batch changes,
+    /// so that `from` still shows and moves; nothing when it does not move.
+    /// Several for one view add up to where it starts (a view carried by
+    /// another on its way), with the speeds of the first that moves.
+    FrameFrom {
+        /// View.
+        id: NodeId,
+        /// The view whose move it goes on with (itself, when it is put in
+        /// another view on its way).
+        from: NodeId,
+        /// What that move's numbers are to its own.
+        by: FrameCarry,
+    },
+    /// How the content of a view follows its next [`MountItem::Frame`] in
+    /// this batch, which moves it as a shared element
+    /// ([`crate::SharedResize`]): while that frame animates, the view's
+    /// children are clipped to its moving bounds (with its corners), and
+    /// with [`crate::SharedResize::Scale`] drawn scaled from `size`, the
+    /// size they are laid out at, to those bounds
+    /// ([`crate::SharedResize::scale_to`]). Its own background, border and
+    /// drawing follow the bounds as they do without it. When the
+    /// animation ends (or a frame that does not animate replaces it), the
+    /// children show as its style says again. A frame that does not
+    /// animate drops it.
+    FrameContent {
+        /// View.
+        id: NodeId,
+        /// How the content follows.
+        resize: crate::SharedResize,
+        /// The size the children are laid out at.
+        size: Size<Points>,
     },
     /// The area the view's descendants cover outside its bounds, in its
     /// own coordinates (it contains the bounds), while overflow is visible;
@@ -1052,6 +1266,11 @@ pub enum MountItem {
         id: NodeId,
         /// How long it runs.
         duration: std::time::Duration,
+        /// The value went back to the one the running transition left: the
+        /// platform turns that run around from where it is (`nsh.progress`
+        /// back toward 0, its `sample_from` kept and its `sample_to` held as
+        /// it is) instead of starting a new one from what shows.
+        reverse: bool,
     },
     /// The shader a page or a dialog comes and goes through
     /// (`transitionShader`; `None`: its `animation`): when it is pushed,
@@ -1098,6 +1317,20 @@ pub enum MountItem {
         /// The properties (replace the previous ones).
         props: Box<ViewProps>,
     },
+    /// Which way views are laid out, for GTK and AppKit, which order Tab
+    /// along a row by a view's direction. Sent on Linux and macOS alone,
+    /// once a batch and after the items that make the views, and only for a
+    /// view that cannot be taken to go as the view it shows in: one with a
+    /// `direction`, what shows apart from the view it is in (a dialog, an
+    /// overlay, a `position: fixed` view), and a right-to-left list that is
+    /// not mirrored.
+    ///
+    /// Each is the view; right to left (`Some(true)`), left to right, or as
+    /// the view it shows in (`None`, again); and whether its own children go
+    /// from the left also right to left, unlike what they hold (the cells of
+    /// a list that is not mirrored).
+    #[doc(hidden)]
+    Directions(Vec<(NodeId, Option<bool>, bool)>),
     /// Change the accessibility label of a view whose [`ViewProps`] were
     /// mounted before, and nothing else: a label following app state
     /// changes alone, so the rest is not sent again.
@@ -1144,8 +1377,11 @@ pub enum MountItem {
         /// Content box relative to the view.
         content: Bounds<Points>,
     },
-    /// Configure a screen (sent before the screen is inserted into its
-    /// stack, and on every change).
+    /// Configure a screen: in the batch that inserts it into its stack, and
+    /// in each batch that changes its options. Its place in the batch is not
+    /// fixed (it may come after the screen's `Insert`, at the end of the
+    /// batch): a platform applies the stack's changes once the batch is
+    /// applied, with the options the batch left each screen.
     ScreenConfig {
         /// Screen.
         id: NodeId,
@@ -1327,5 +1563,61 @@ mod tests {
             ScrollBehavior::default().snap_target(px(10.0), px(10.0), 1.0, px(300.0), px(2000.0)),
             None
         );
+    }
+
+    #[test]
+    fn checks_spelling_resolves_unset_explicit_and_passwords() {
+        use crate::ops::AutoFill;
+        let cases = [
+            ("plain", false, AutoFill::Default),
+            ("masked", true, AutoFill::Default),
+            ("shown password", false, AutoFill::Password),
+            ("shown new password", false, AutoFill::NewPassword),
+        ];
+        for (name, secure, auto_fill) in cases {
+            let password =
+                secure || matches!(auto_fill, AutoFill::Password | AutoFill::NewPassword);
+            for auto_correct in [false, true] {
+                for spell_check in [None, Some(false), Some(true)] {
+                    let config = InputConfig {
+                        auto_correct,
+                        secure,
+                        auto_fill,
+                        spell_check,
+                        ..InputConfig::default()
+                    };
+                    let expected = if password {
+                        false
+                    } else {
+                        spell_check.unwrap_or(auto_correct)
+                    };
+                    for os in [Os::MacOs, Os::Windows, Os::Android, Os::Web] {
+                        assert_eq!(
+                            config.checks_spelling(os),
+                            expected,
+                            "{name}: {os:?}, autoCorrect={auto_correct}, spellCheck={spell_check:?}"
+                        );
+                    }
+                    let ios = if password {
+                        false
+                    } else {
+                        spell_check.unwrap_or(true)
+                    };
+                    assert_eq!(
+                        config.checks_spelling(Os::Ios),
+                        ios,
+                        "{name}: iOS, autoCorrect={auto_correct}, spellCheck={spell_check:?}"
+                    );
+                }
+            }
+        }
+        for spell_check in [None, Some(true)] {
+            let readonly = InputConfig {
+                editable: false,
+                spell_check,
+                ..InputConfig::default()
+            };
+            assert!(!readonly.checks_spelling(Os::Windows));
+        }
     }
 }

@@ -41,6 +41,7 @@ use crossbeam_channel::{Receiver, SendError, Sender};
 use nsh_core::host_channel::HostBridge;
 use nsh_core::{
     JsonValue,
+    element::Exception,
     host_channel::{HostError, HostInbox, HostRequest, ModuleFake, check_name},
 };
 
@@ -493,6 +494,7 @@ impl HostChannel {
             channel: self.clone(),
             id,
             rx,
+            kept: Vec::new(),
         }
     }
 
@@ -517,6 +519,19 @@ pub(crate) struct HostAttachment {
     id: u64,
     /// Events behind a shutdown message still belong to this channel.
     rx: Receiver<Message>,
+    /// Events the engine took off `rx` while it quit ([`HostAttachment::keep`]):
+    /// older than everything still on it.
+    kept: Vec<Message>,
+}
+
+impl HostAttachment {
+    /// Keeps `event`, which the engine read from its queue while the app
+    /// quit, for the next app: it came before whatever is still queued.
+    /// Keeping it as soon as it is read also covers events a nested flush or
+    /// clock move drains, whatever makes the quit loop leave.
+    pub(crate) fn keep(&mut self, event: Message) {
+        self.kept.push(event);
+    }
 }
 
 impl Drop for HostAttachment {
@@ -531,7 +546,8 @@ impl Drop for HostAttachment {
             // either waits here or is kept by `send` for the next app. The
             // events of its calls' senders (`Message::CallerEvent`) were for
             // this app alone: they go with the rest.
-            let mut messages: Vec<_> = self.rx.try_iter().collect();
+            let mut messages = std::mem::take(&mut self.kept);
+            messages.extend(self.rx.try_iter());
             for message in &mut messages {
                 if let Message::HostEvent(name, data) = message
                     && let Some((dropped, _)) = inner
@@ -692,6 +708,24 @@ impl HostCall {
         if let Some(reply) = self.reply.take() {
             reply.reply(result);
         }
+    }
+
+    /// Fails the call of a stand-in ([`HostChannel::handle_module_fake`])
+    /// with what the test's function threw, as the module's own error would.
+    /// `nsh test`'s hook, not part of the embedding API.
+    #[doc(hidden)]
+    pub fn throw(mut self, exception: Exception) {
+        let Some(mut reply) = self.reply.take() else {
+            return;
+        };
+        // Only JS calls stand-ins: the core takes a message.
+        if reply.to_core {
+            return reply.reject(exception.message);
+        }
+        if let Some(tx) = reply.tx.take() {
+            let _ = tx.send(Message::ModuleFakeThrew(reply.id, Box::new(exception)));
+        }
+        reply.answered();
     }
 
     /// The reply alone, to answer from elsewhere (`None` for a post).

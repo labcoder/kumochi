@@ -21,9 +21,6 @@ use crate::{
     NodeId, ScrollbarSetting, element::BuiltInScrollbar, geometry::Points, text::TextEngine,
 };
 
-/// How far a bar's sticky range reaches: past any content.
-const BAR_RANGE: f32 = 1.0e9;
-
 impl<M: TextEngine> Core<M> {
     /// The app draws the bar of every view whose `scrollbar` is `true` with
     /// the built-in one the source makes of the theme, or (`None`) with the
@@ -65,7 +62,10 @@ impl<M: TextEngine> Core<M> {
             };
             let own = match node.kind {
                 // A list in its parent's viewport scrolls with that view.
-                Kind::Scroll | Kind::List => node.list.as_ref().is_none_or(|l| !l.parent),
+                Kind::Scroll | Kind::List => {
+                    node.list.as_ref().is_none_or(|l| !l.parent)
+                        && !node.scroll.as_ref().is_some_and(|s| s.behavior.zooms())
+                }
                 // A multiline input's bar is its sibling, among a view's
                 // children (not a text's, nor a list's cells).
                 Kind::Input => {
@@ -122,6 +122,12 @@ impl<M: TextEngine> Core<M> {
         own: Option<ScrollbarSetting>,
         source: crate::element::ScrollbarSource,
     ) {
+        let node = &self.nodes[key as usize];
+        if node.kind == Kind::Input {
+            // The bar it had may still be listed after it, released: the
+            // new one goes before the sibling that is there.
+            self.flush_detached_node(node.parent);
+        }
         let node = &self.nodes[key as usize];
         let target = node.id;
         let horizontal = node.scroll.as_ref().is_some_and(|s| s.horizontal);
@@ -271,8 +277,9 @@ impl<M: TextEngine> Core<M> {
                 StickyRange {
                     cell: *cell,
                     start: 0.0,
-                    end: BAR_RANGE,
+                    end: 0.0,
                     offset: None,
+                    pinned: true,
                 },
             ))
         })

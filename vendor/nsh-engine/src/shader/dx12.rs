@@ -288,7 +288,7 @@ pub(super) fn independent(
         log::warn!("shaders: the adapter refused a replacement device");
         return None;
     };
-    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
+    let renderer = Renderer::from_device(format, device, queue, None, instance, adapter);
     let new = &renderer.dx12.as_ref()?.raw;
     // SAFETY: a read-only identity query on the new device.
     if unsafe { new.GetAdapterLuid() } != luid

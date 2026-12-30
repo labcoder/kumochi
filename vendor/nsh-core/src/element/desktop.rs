@@ -123,6 +123,9 @@ enum Target {
     Main,
     /// A window of the app's own: the dialog root carrying the ref.
     Own(ElementRef),
+    /// A window JS opened ([`js_window`]): its dialog root. The components
+    /// it is given to are JS's, which may show them in another window later.
+    Js(ElementRef),
 }
 
 /// A window (TS: `WindowRef`): the app root's ref ([`main_window`], the
@@ -219,9 +222,10 @@ pub fn current_window() -> WindowRef {
 }
 
 /// The ref of a window JS opened (`<Window>` of `nsh/desktop`) at node
-/// `node`, under its own owner, for the Rust components rendered inside it:
-/// [`current_window`] finds it as it finds a [`window`]'s, with the state
-/// and title bar area `reported` gives and [`WindowRef::report`] keeps.
+/// `node`, for the Rust components rendered inside it, with the owner of
+/// its signals: the state and title bar area `reported` gives and
+/// [`WindowRef::report`] keeps, and the close presses it passes on.
+/// [`WindowRef::provided_under`] makes it their [`current_window`].
 /// Commands go to the node; JS keeps its own handle of the window.
 pub(crate) fn js_window(
     id: &str,
@@ -235,22 +239,28 @@ pub(crate) fn js_window(
             if let Some(target) = element.target() {
                 target.attach(node);
             }
-            let this = WindowRef {
+            WindowRef {
                 id: Rc::from(id),
-                target: Target::Own(element),
+                target: Target::Js(element),
                 state: Some(super::signal(reported.0)),
                 title_bar: Some(super::signal(reported.1)),
                 close: None,
-                close_press: None,
+                close_press: Some(super::signal((0, CloseReason::default()))),
                 early: None,
-            };
-            super::provide_context(this.clone());
-            this
+            }
         })
     })
 }
 
 impl WindowRef {
+    /// A new owner whose context is `above`'s with this window as the
+    /// [`current_window`]; `above` does not dispose it.
+    pub(crate) fn provided_under(&self, above: Owner) -> Owner {
+        above
+            .run(|| super::create_root(|| super::provide_context(self.clone())))
+            .0
+    }
+
     /// Its id: the app's (`"main"` is a conventional first-window id, with
     /// no special behavior).
     pub fn id(&self) -> &str {
@@ -263,11 +273,15 @@ impl WindowRef {
         self.id.as_ref() == "main"
     }
 
-    /// The ref on a window of the app's own's dialog root (its node is the
-    /// window's root node); `None` for the app root's ref.
+    /// The ref on the dialog root of the window what is bound under it
+    /// stays in (its node is the window's root node): a [`window`]'s, whose
+    /// content goes with it. `None` for the app root's ref and for a window
+    /// JS opened: a component in it may move to another window, so its
+    /// bindings are where its host is
+    /// ([`ViewKey::window`](super::keys::ViewKey::window)).
     pub(crate) fn dialog_root(&self) -> Option<super::ElementRef> {
         match &self.target {
-            Target::Main => None,
+            Target::Main | Target::Js(_) => None,
             Target::Own(element) => Some(*element),
         }
     }
@@ -323,6 +337,7 @@ impl WindowRef {
                 }
                 _ => element.send(Command::Desktop(Box::new(command))),
             },
+            Target::Js(element) => element.send(Command::Desktop(Box::new(command))),
         }
     }
 
@@ -389,7 +404,8 @@ impl WindowRef {
     }
 
     /// What the platform reported of a window JS opened
-    /// ([`js_window`]): its state and title bar area follow.
+    /// ([`js_window`]): its state and title bar area follow, and what
+    /// listens to its close presses hears them.
     pub(crate) fn report(&self, event: &WindowEvent) {
         match event {
             WindowEvent::State(next) => {
@@ -402,7 +418,17 @@ impl WindowRef {
                     title_bar.try_set(*area);
                 }
             }
-            _ => {}
+            WindowEvent::ClosePress { reason } => {
+                if let Some(close_press) = self.close_press.filter(Signal::is_live) {
+                    close_press.update(|(count, last)| {
+                        *count += 1;
+                        *last = *reason;
+                    });
+                }
+            }
+            // The core drops the ref of a closed window; the others are the
+            // root's.
+            WindowEvent::Closed { .. } | WindowEvent::QuitRequest | WindowEvent::Reopen => {}
         }
     }
 
@@ -499,10 +525,11 @@ impl WindowRef {
         let signal = self
             .close_press
             .unwrap_or_else(super::ambient::main_close_press_signal);
-        let Some((count, _)) = super::untracked(|| signal.try_get()) else {
+        // Closed: no one presses it any more.
+        if !signal.is_live() {
             return;
-        };
-        let seen = super::stored(count);
+        }
+        let seen = super::stored(signal.with_untracked(|(count, _)| *count));
         super::effect(move || {
             let Some((count, reason)) = signal.try_get() else {
                 return;
@@ -1032,7 +1059,9 @@ impl PartialEq for Opened {
     }
 }
 
-thread_local!(static BUILTIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+crate::pooled_thread_local! {
+    static BUILTIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Runs `f`, in which [`open_window`] opens NSH's own windows rather than
 /// the app's: the update prompt `nsh-base` shows for `promptForUpdate`.
@@ -1086,7 +1115,9 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
     }
     let opened = super::global::<OpenedWindows>();
     if window.options.id.is_empty() {
-        thread_local!(static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+        crate::pooled_thread_local! {
+            static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
         let n = NEXT.with(|n| {
             n.set(n.get() + 1);
             n.get()
@@ -1257,10 +1288,11 @@ pub fn set_quit_request_options(options: desktop::QuitRequestOptions) {
 /// (TS: `Application.cancelQuitRequest`). For an intercepted system
 /// request, this cancels logout or shutdown too (on Windows, the user can
 /// still end the session anyway). Call [`quit`] to approve instead.
+/// On macOS, a script that asked the app to quit waits for the same answer.
 /// Repeated requests share the pending confirmation until answered.
-/// System requests left unanswered are cancelled after 110 seconds (on
-/// macOS, before AppKit's logout timeout). Removing the last listener also
-/// cancels them.
+/// Requests of the system or a script left unanswered are cancelled after
+/// 110 seconds (on macOS, before AppKit's logout timeout). Removing the last
+/// listener also cancels them.
 /// Nothing happens without a pending request or on other platforms.
 pub fn cancel_quit_request() {
     super::desktop_command(DesktopCommand::CancelQuitRequest);
@@ -1397,9 +1429,10 @@ pub fn on_quit_request(f: impl Fn() + 'static) {
 }
 
 /// Runs `f` each time the OS asks the app to show itself (TS:
-/// `Application.on("reopen", …)`): a macOS Dock or Finder reopen, or a
-/// later launch on Windows and Linux. The app opens or focuses the window
-/// it wants; nothing shows implicitly. Removed with the current owner.
+/// `Application.on("reopen", …)`): a macOS Dock or Finder reopen, a later
+/// launch on Windows and Linux, or a notification press on Linux. The app
+/// opens or focuses the window it wants; nothing shows implicitly. Removed
+/// with the current owner.
 pub fn on_reopen(f: impl Fn() + 'static) {
     let owner = Owner::current();
     let listener: super::quit::ReopenListener = Rc::new(move || owner.run(&f));
@@ -1472,6 +1505,16 @@ pub fn restart() {
     super::desktop_command(DesktopCommand::Restart);
 }
 
+/// The first launch of this desktop app (TS: `Application.launch()`), in
+/// the same form as [`super::next_second_instance`]. Empty in embedded
+/// views and on other platforms. Treat arguments as untrusted input.
+pub fn launch() -> crate::single_instance::SecondInstance {
+    super::engine_context::<crate::single_instance::SecondInstance>()
+        .as_deref()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Whether the system opens the app when the user logs in (TS:
 /// `Application.launchAtLogin()`), as the system has it now: ask again when
 /// the app shows it, as the user may change it in the system's settings.
@@ -1522,6 +1565,8 @@ pub fn set_launch_at_login(
 pub struct MenuItem {
     kind: Kind,
     label: String,
+    /// A second line under an action's label; see [`Self::subtitle`].
+    subtitle: Option<String>,
     role: Option<MenuRole>,
     /// The keystroke as written, checked.
     shortcut: Option<Rc<str>>,
@@ -1550,6 +1595,7 @@ impl MenuItem {
         MenuItem {
             kind,
             label,
+            subtitle: None,
             role: None,
             shortcut: None,
             when: When::Always,
@@ -1594,6 +1640,16 @@ impl MenuItem {
         self
     }
 
+    /// A second line under an action's label, on macOS 14.4 and later
+    /// (`NSMenuItem.subtitle`): how `nsh/base`'s `MenuButtonItem.subtitle`
+    /// reaches the desktops' context menu. Not part of `nsh/desktop`'s
+    /// menus; other desktops show the label alone.
+    #[doc(hidden)]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
     /// Its keyboard shortcut, as `nsh/keymap` writes keystrokes: `"mod+n"`,
     /// `"mod+shift+z"`, `"alt+f4"`, `"f11"` (`mod` is Command on macOS and
     /// Control elsewhere; [`Shortcut::parse`]).
@@ -1603,7 +1659,9 @@ impl MenuItem {
     /// On a keystroke that is not one, as TS's menus throw.
     #[track_caller]
     pub fn shortcut(mut self, keystroke: &str) -> Self {
-        if let Err(e) = Shortcut::parse(keystroke, false) {
+        // `mod` reads as the platform reads it (Command on macOS), as the
+        // menu and the keymap do: `ctrl+mod+s` is valid there (#5219).
+        if let Err(e) = Shortcut::parse(keystroke, cfg!(target_os = "macos")) {
             panic!("MenuItem::shortcut: {e}");
         }
         self.shortcut = Some(keystroke.into());
@@ -1636,8 +1694,9 @@ impl MenuItem {
     /// the color of the menu's text; a bitmap keeps its colors. It loads
     /// off the main thread and shows once it has (one that fails to load
     /// leaves the item without an icon, with a warning). GTK's menus show
-    /// no icons beside labels, and a terminal shows no images. For an SF
-    /// Symbol name for iOS header menus, use [`Self::symbol`] instead.
+    /// no icons beside labels, and a terminal shows no images. Android's
+    /// selection menu shows them in its overflow. For an SF Symbol
+    /// name for iOS header menus, use [`Self::symbol`] instead.
     pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
         self.icon = Some(src.into());
         self
@@ -1752,17 +1811,18 @@ fn decode(
                     icon: item.icon.as_ref().and_then(ImageSrc::menu_icon),
                     symbol: item.symbol,
                     destructive: item.destructive,
+                    subtitle: item.subtitle,
                 })
             }
         })
         .collect()
 }
 
-/// Decodes the items of a selectable view's selection menu
-/// ([`super::Element::selection_menu`]), keeping their handlers under a
+/// Decodes the items of a selectable view's context menu
+/// ([`super::Element::context_menu`]), keeping their handlers under a
 /// generation that a cleanup drops when the binding is replaced or the
 /// owner goes. Shown on every OS, not the desktops alone.
-pub(crate) fn register_selection_menu(items: Vec<MenuItem>) -> Vec<desktop::MenuItem> {
+pub(crate) fn register_context_menu(items: Vec<MenuItem>) -> Vec<desktop::MenuItem> {
     let menus = super::view_menus();
     let owner = Owner::current();
     let mut handlers = Vec::new();
@@ -1789,13 +1849,16 @@ fn desktop_os() -> bool {
 /// bar of each normal [`window`], not shown while its title bar is hidden
 /// (its shortcuts still work: a title bar of the app's own shows its menus
 /// with [`popup_menu`]), whose window roles act on that window. Linux does
-/// not show it yet: it belongs to the hidden app host. Call it again to change it; in an [`effect`] it follows
+/// not show it yet: it belongs to the hidden app host. On an iPad it is the
+/// app's main menu: the menu bar (iPadOS 26 and later), or the shortcuts
+/// listed while Command is held on a hardware keyboard. Call it again to change it; in an [`effect`] it follows
 /// the signals it reads. The items' handlers run while the current owner
 /// lives: the menu stays after it, inert, until it is set again.
 ///
 /// [`effect`]: super::effect
 pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
-    if !desktop_os() {
+    // iOS shows it on an iPad.
+    if !desktop_os() && super::os() != Os::Ios {
         return;
     }
     let menus = super::view_menus();
@@ -1812,7 +1875,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
     let mut handlers = Vec::new();
     let items = desktop::MenuItem::with_inline_expanded(&decode(
         items,
-        super::os() == Os::MacOs,
+        crate::keymap::apple_keys(super::os(), false),
         &owner,
         &mut handlers,
     ));
@@ -1938,7 +2001,7 @@ pub struct TrayClickEvent {
     /// The icon's frame on the screen, in points, in the coordinates of
     /// [`displays`] and [`WindowRef::set_bounds`]: where to place a window
     /// beside it. `None` when the system does not say where the icon is
-    /// (always on Linux).
+    /// (Linux on Wayland).
     pub bounds: Option<Bounds<Points>>,
     /// The clicked item for [`popup_tray_menu`], if it was attached.
     #[cfg(target_os = "macos")]
@@ -1957,6 +2020,7 @@ pub struct Tray {
     title_placement: TrayTitlePlacement,
     menu: Vec<MenuItem>,
     on_click: Option<TrayClick>,
+    on_menu_open: Option<MenuHandler>,
 }
 
 enum TrayIcon {
@@ -2032,6 +2096,13 @@ impl Tray {
         self.on_click = Some(Rc::new(f));
         self
     }
+
+    /// Runs before the tray menu opens. Call [`set_tray`] here to update
+    /// the menu for this opening. The platform does not await async work.
+    pub fn on_menu_open(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_menu_open = Some(Rc::new(f));
+        self
+    }
 }
 
 impl fmt::Debug for Tray {
@@ -2042,6 +2113,7 @@ impl fmt::Debug for Tray {
             .field("title_placement", &self.title_placement)
             .field("menu", &self.menu)
             .field("on_click", &self.on_click.is_some())
+            .field("on_menu_open", &self.on_menu_open.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -2081,6 +2153,11 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
     let owner = Owner::current();
     let mut handlers = Vec::new();
     let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
+    let menu_open = tray.on_menu_open.map_or(0, |f| {
+        let id = menus.borrow_mut().next_id();
+        handlers.push((id, Rc::new(move || owner.run(|| f()))));
+        id
+    });
     let click = tray.on_click.map(|f| {
         let id = menus.borrow_mut().next_id();
         let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
@@ -2099,6 +2176,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
         title_placement: tray.title_placement,
         menu: items.into(),
         click: click.as_ref().map_or(0, |(id, _)| *id),
+        menu_open,
     };
     let generation = {
         let mut m = menus.borrow_mut();
@@ -2124,6 +2202,63 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
         }
     });
     super::desktop_command(DesktopCommand::SetTray(Some(command)));
+}
+
+/// Sets the menu of the app's Dock icon on macOS (TS: `Menu.setDockMenu`),
+/// shown above the items the system adds (Options, Show All Windows, Hide,
+/// Quit), or with `None` removes it. Items are those of the application
+/// menu: a chosen one runs its handler in the running app, as a menu bar
+/// item does. Other platforms have no such menu: it does nothing there.
+/// Call it again to change it; in an [`effect`] it follows the signals it
+/// reads. The items' handlers run while the current owner lives: the menu
+/// stays after it, inert, until it is set again.
+///
+/// ```no_run
+/// use nsh_core::element::desktop::{MenuItem, set_dock_menu};
+///
+/// set_dock_menu(vec![MenuItem::new("New Window").on_select(|| {})]);
+/// ```
+///
+/// [`effect`]: super::effect
+pub fn set_dock_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+    if super::os() != Os::MacOs {
+        return;
+    }
+    let menus = super::view_menus();
+    let Some(items) = items.into() else {
+        let mut m = menus.borrow_mut();
+        m.dock_generation += 1;
+        let old = std::mem::take(&mut m.dock);
+        drop(m);
+        drop(old);
+        super::desktop_command(DesktopCommand::SetDockMenu(None));
+        return;
+    };
+    let owner = Owner::current();
+    let mut handlers = Vec::new();
+    let items =
+        desktop::MenuItem::with_inline_expanded(&decode(items, true, &owner, &mut handlers));
+    let generation = {
+        let mut m = menus.borrow_mut();
+        m.dock_generation += 1;
+        let old = std::mem::replace(&mut m.dock, handlers);
+        let generation = m.dock_generation;
+        drop(m);
+        drop(old);
+        generation
+    };
+    let weak = Rc::downgrade(&menus);
+    cleanup(move || {
+        if let Some(menus) = weak.upgrade() {
+            let mut m = menus.borrow_mut();
+            if m.dock_generation == generation {
+                let old = std::mem::take(&mut m.dock);
+                drop(m);
+                drop(old);
+            }
+        }
+    });
+    super::desktop_command(DesktopCommand::SetDockMenu(Some(items.into())));
 }
 
 /// Registers `keystroke` system-wide, heard whichever app has the keyboard
@@ -2212,6 +2347,18 @@ fn unregister_where(remove: impl Fn(&super::menus::Global) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `mod` is Command on macOS, so `ctrl+mod+s` is Control-Command-S
+    /// there; elsewhere it is Control twice (#5219).
+    #[test]
+    fn menu_shortcut_reads_mod_as_the_platform_does() {
+        let item = || MenuItem::new("Sidebar").shortcut("ctrl+mod+s");
+        if cfg!(target_os = "macos") {
+            assert_eq!(item().shortcut.as_deref(), Some("ctrl+mod+s"));
+        } else {
+            assert!(std::panic::catch_unwind(item).is_err());
+        }
+    }
 
     /// A keystroke that is not one answers `false` where the call was
     /// made, instead of ending the component that took it from user

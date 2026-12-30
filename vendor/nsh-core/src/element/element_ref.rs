@@ -23,13 +23,14 @@ use std::{
 };
 
 use super::{
-    Answer, Component,
+    Answer, Component, Listener, ReadSignal, cleanup, events,
     reactive::Kept,
+    signal,
     task::{Action, Executor},
 };
 use crate::{
-    Command, EditAction, JsonValue, LayoutAnimation, LayoutTransition, ListScrollPosition,
-    Measurement, NodeId,
+    Command, EditAction, EventKind, EventPayload, JsonValue, LayoutAnimation, LayoutTransition,
+    ListScrollPosition, Measurement, MouseEvent, NodeId, WheelEvent,
     geometry::{Bounds, Percentage, Point, Points},
 };
 
@@ -48,6 +49,7 @@ pub(crate) struct Target {
     /// The node, 0 while none carries it.
     node: Cell<NodeId>,
     executor: Weak<Executor>,
+    watches_direction: Cell<bool>,
 }
 
 /// What the element carrying a ref holds, to tell the ref where it is.
@@ -56,13 +58,28 @@ pub(crate) struct RefTarget(Rc<Target>);
 
 impl RefTarget {
     pub(crate) fn attach(&self, node: NodeId) {
-        self.0.node.set(node);
+        if self.0.node.replace(node) != node {
+            self.direction_changed();
+        }
     }
 
     /// Forgets `node` when it is the one carrying the ref.
     pub(crate) fn detach(&self, node: NodeId) {
         if self.0.node.get() == node {
             self.0.node.set(0);
+            self.direction_changed();
+        }
+    }
+
+    pub(crate) fn node(&self) -> Option<NodeId> {
+        Some(self.0.node.get()).filter(|&node| node != 0)
+    }
+
+    fn direction_changed(&self) {
+        if self.0.watches_direction.get()
+            && let Some(executor) = self.0.executor.upgrade()
+        {
+            executor.watches.borrow_mut().directions_dirty = true;
         }
     }
 }
@@ -90,7 +107,7 @@ pub struct FollowTarget(pub(crate) RefTarget);
 impl FollowTarget {
     /// The node carrying the ref now.
     pub(crate) fn node(&self) -> Option<NodeId> {
-        Some(self.0.0.node.get()).filter(|&n| n != 0)
+        self.0.node()
     }
 
     /// A target carried by `node`, with no ref behind it (the core's
@@ -100,6 +117,7 @@ impl FollowTarget {
         Self(RefTarget(Rc::new(Target {
             node: Cell::new(node),
             executor: Weak::new(),
+            watches_direction: Cell::new(false),
         })))
     }
 }
@@ -372,6 +390,7 @@ impl ElementRef {
         Self(Kept::new(Rc::new(Target {
             node: Cell::new(0),
             executor: Rc::downgrade(executor),
+            watches_direction: Cell::new(false),
         })))
     }
 
@@ -379,6 +398,92 @@ impl ElementRef {
     /// lives).
     pub fn node(&self) -> Option<NodeId> {
         self.0.with(|t| t.node.get()).filter(|&n| n != 0)
+    }
+
+    /// Watches whether the element carrying the ref lays out right to left.
+    /// A ref without an element has no direction.
+    #[doc(hidden)]
+    pub fn layout_rtl(&self) -> ReadSignal<Option<bool>> {
+        let rtl = signal(None);
+        if let Some(target) = self.target()
+            && let Some(executor) = target.0.executor.upgrade()
+        {
+            target.0.watches_direction.set(true);
+            let watches = executor.watches.clone();
+            let id = watches.borrow_mut().add_direction(target, rtl);
+            let weak = Rc::downgrade(&watches);
+            cleanup(move || {
+                if let Some(watches) = weak.upgrade() {
+                    watches
+                        .borrow_mut()
+                        .directions
+                        .retain(|watch| watch.id != id);
+                }
+            });
+        }
+        rtl.read_only()
+    }
+
+    /// The mouse's moves over the element carrying the ref, as
+    /// [`super::Interactive::on_mouse_move`], until the current owner is
+    /// disposed: for a component that needs them only in a passing state,
+    /// as the platform reports none the rest of the time. Does nothing
+    /// while no rendered element carries the ref.
+    #[doc(hidden)]
+    pub fn listen_mouse_move(&self, listener: impl Fn(&MouseEvent) + 'static) {
+        self.listen(
+            EventKind::MouseMove,
+            events::typed(listener.into(), events::mouse),
+        );
+    }
+
+    /// The scrolling of the scroll view or list carrying the ref, as
+    /// [`super::Scrollable::on_scroll`], for as long as
+    /// [`Self::listen_mouse_move`] listens.
+    #[doc(hidden)]
+    pub fn listen_scroll(&self, listener: impl Fn(&events::ScrollEvent) + 'static) {
+        self.listen(
+            EventKind::Scroll,
+            events::typed(listener.into(), events::scroll),
+        );
+    }
+
+    /// The wheel over the element carrying the ref, as
+    /// [`super::Interactive::on_wheel`], for as long as
+    /// [`Self::listen_mouse_move`] listens. On a scroll view or a list it
+    /// only observes: they scroll as ever.
+    #[doc(hidden)]
+    pub fn listen_wheel(&self, listener: impl Fn(&WheelEvent) + 'static) {
+        self.listen(
+            EventKind::Wheel,
+            events::typed(listener.into(), events::wheel),
+        );
+    }
+
+    /// `listener` hears `kind` on the element until the current owner is
+    /// disposed, after the element's own listeners.
+    fn listen(&self, kind: EventKind, listener: Listener<EventPayload>) {
+        let action = move |id: NodeId, on: bool| Action::Listen {
+            id,
+            kind,
+            listener: listener.clone(),
+            on,
+        };
+        let Some(target) = self.target() else {
+            return;
+        };
+        let Some(id) = self.reach(|node, executor| {
+            executor.act(action(node, true));
+            node
+        }) else {
+            return;
+        };
+        let executor = target.0.executor.clone();
+        cleanup(move || {
+            if let Some(executor) = executor.upgrade() {
+                executor.act(action(id, false));
+            }
+        });
     }
 
     /// What an element carrying the ref holds; `None` once its owner is
@@ -410,6 +515,15 @@ impl ElementRef {
     /// disabled or hidden stays unfocused.
     pub fn focus(&self) {
         self.send(Command::Focus);
+    }
+
+    /// [`Self::focus`] for a view the pointer moved onto, without
+    /// scrolling it into view: it is where the pointer is, and a list
+    /// scrolled under a still pointer would otherwise go on scrolling as
+    /// the pointer meets the next row (a menu's items).
+    #[doc(hidden)]
+    pub fn focus_in_place(&self) {
+        self.send(Command::FocusInPlace);
     }
 
     /// [`Self::focus`] as `from` closes, given way to any other move of the
@@ -509,7 +623,8 @@ impl ElementRef {
     /// moves in the next commit: its own and its subtree's, its siblings'
     /// and those of its ancestors' siblings, which its size pushes along
     /// (and the content of those that change size). The commit's other
-    /// frames change at once, as do its insertions and removals: a region
+    /// frames change at once, as do its insertions and removals and what
+    /// comes back into the tree with them: a region
     /// that grows (a reveal) springs, while a list updating in the same
     /// commit elsewhere does not. [`super::animate_layout`] animates the
     /// whole commit instead, and wins when both are asked for.
@@ -569,6 +684,19 @@ impl ElementRef {
             x: offset.x,
             y: offset.y,
             animated,
+        });
+    }
+
+    /// Moves a scroll view's content by `delta` (along its axis), keeping a
+    /// drag, a glide or an animation going on: they move along, where
+    /// [`ElementRef::scroll_to`] ends them. For a component that changes
+    /// the size of what is above the rows the user sees and must keep them
+    /// where they are. A list ignores it: it keeps its rows in place itself.
+    #[doc(hidden)]
+    pub fn scroll_by(&self, delta: Point<Points>) {
+        self.send(Command::ScrollBy {
+            x: delta.x,
+            y: delta.y,
         });
     }
 
@@ -702,8 +830,8 @@ impl ElementRef {
     }
 
     /// Gives a web view's page `input` as the user's own: its events are
-    /// trusted. Needs the `webview.input` capability; macOS delivers it,
-    /// the other platforms ignore it for now
+    /// trusted. Needs the `webview.input` capability; macOS, Windows and
+    /// Android deliver it, the other platforms ignore it for now
     /// ([`web_input_available`](super::web_input_available) tells).
     pub fn send_input(&self, input: crate::WebInput) {
         self.send(Command::SendInput(input));
@@ -712,7 +840,8 @@ impl ElementRef {
     /// Loads `load.src` in a web view with `load.headers` on the document
     /// request only (not its subresources, later navigations or reloads),
     /// as an `Authorization` header for a signed-in page. Its host must be
-    /// one the `webview` capability allows.
+    /// one the `webview` capability allows, or it a page of a scheme the
+    /// web view serves ([`WebView::url_scheme`](crate::element::WebView::url_scheme)).
     pub fn load(&self, load: crate::WebLoad) {
         self.send(Command::Load(load));
     }
@@ -772,10 +901,12 @@ impl ElementRef {
     /// Passes a press on into the element: the innermost, topmost view in
     /// it under `press.page_position` (in its root view, as a pointer's)
     /// that hears presses gets `onPress`, its `position` in that view, with
-    /// the layout of the commit this call goes out with. Answers whether a
-    /// view took it. For a component whose own hit layer lies over content
-    /// the app renders (a table's cells): that content's pressable views
-    /// get the presses on them. The element's own `pointerEvents` do not
+    /// the layout of the commit this call goes out with; an input there
+    /// takes the focus with its caret at the press instead, as under a
+    /// pointer (where the platform can place it). Answers whether a view
+    /// took it. For a component whose own hit layer lies over content the
+    /// app renders (a table's cells): that content's pressable views and
+    /// inputs get the presses on them. The element's own `pointerEvents` do not
     /// count; press states stay the hit layer's, hovers are passed on with
     /// [`Self::hover_at`]. Await it in a task.
     pub fn press_at(&self, press: crate::PressEvent) -> Answer<bool> {
@@ -816,13 +947,15 @@ impl ElementRef {
         answer
     }
 
-    /// How long the element's transitions run (`transition*`: the
-    /// longest duration plus its delay), with the styles of the commit
-    /// this call goes out with, so a class or style set before it counts;
-    /// zero when it has none or no rendered element carries the ref. The
-    /// platforms run transitions without reporting their end: a component
-    /// that keeps an element through its exit (a popup's ending style)
-    /// waits this long. Await it in a task.
+    /// How long the element's transitions run (`transition*`: the longest
+    /// duration plus its delay) and its keyframe animation with an end
+    /// (`animation*`: its delay and iterations; an endless one counts none),
+    /// whichever ends last, with the styles of the commit this call goes out
+    /// with, so a class or style set before it counts; zero when it has none or
+    /// no rendered element carries the ref. An animation still set then counts
+    /// in full, even one that has already run. The platforms run transitions
+    /// without reporting their end: a component that keeps an element through
+    /// its exit (a popup's ending style) waits this long. Await it in a task.
     pub fn transition_time(&self) -> Answer<std::time::Duration> {
         let (answer, slot) = Answer::new();
         let pending = slot.clone();
@@ -899,6 +1032,8 @@ impl<C: Component> ComponentRef<C> {
     /// ([`super::Scope::methods`]), while one is mounted: Rust calls its
     /// methods directly (`stepper.api::<StepperApi>()?.set_value(5.0)`).
     pub fn api<A: super::Api>(&self) -> Option<Rc<A>> {
+        // Before the node: the handler's writes may have remounted it.
+        crate::reactive::flush(super::reactive::Rust);
         super::reactive::api_of::<A>(self.node()?)
     }
 }

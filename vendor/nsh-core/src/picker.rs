@@ -1,6 +1,8 @@
-//! The system's pickers (`nsh/picker`'s `Picker.pickImages` and
+//! The system's pickers (`nsh`'s `Picker.pickImages` and
 //! `Picker.pickFiles`): the user picks photos or files of any type, which
-//! reach the app as `File`s whose bytes stay native.
+//! reach the app as `File`s whose bytes stay native. Folders are picked by
+//! path with [`crate::file_dialog::FileDialog`] (`nsh/desktop`'s
+//! `FileDialog.openFolder`) and read with the file system APIs.
 //!
 //! A pick is a [`Command::PickImages`](crate::Command::PickImages) on the
 //! root with a [`PickRequest`]; the platform shows its picker (iOS
@@ -230,19 +232,23 @@ impl FilePickRequest {
         self
     }
 
-    /// Whether the user may pick several.
+    /// Whether the user may pick several files.
     pub fn multiple(&self) -> bool {
         self.limit > 1
     }
 
     /// The open dialog that shows this request on a desktop.
     pub fn dialog(&self) -> OpenDialog {
-        self.filters
-            .iter()
-            .cloned()
-            .fold(OpenDialog::files().multiple(self.multiple()), |d, f| {
-                d.filter(f)
-            })
+        OpenDialog {
+            multiple: self.multiple(),
+            filters: self
+                .filters
+                .iter()
+                .filter(|f| !f.extensions.is_empty())
+                .cloned()
+                .collect(),
+            ..OpenDialog::default()
+        }
     }
 }
 
@@ -282,9 +288,8 @@ pub struct PickedFile {
     /// When it was last changed (`File.lastModified`); `None`: when the
     /// app gets it.
     pub last_modified: Option<SystemTime>,
-    /// Its size in bytes: its bytes' length, or for a file not read, the
-    /// size its system gave (a pick of files fills it in,
-    /// [`finish_files`]).
+    /// Its size in bytes: its bytes' length ([`Self::fill_in`]), or for a
+    /// file not read, the size its system gave.
     pub len: u64,
     /// Whether its bytes were read.
     pub status: PickedStatus,
@@ -317,8 +322,8 @@ impl std::fmt::Debug for PickedFile {
 }
 
 impl PickedFile {
-    /// The file `name` of type `mime` holding `data` (its size read from
-    /// the bytes).
+    /// The file `name` of type `mime` holding `data`, completed from the
+    /// bytes ([`Self::fill_in`]).
     pub fn new(name: impl Into<String>, mime: impl Into<String>, data: ImageData) -> Self {
         let mut file = Self {
             name: name.into(),
@@ -343,9 +348,14 @@ impl PickedFile {
         }
     }
 
-    /// Completes what the platform left out: the size from the bytes, the
-    /// type from them or the name, and an extension matching the type.
+    /// Completes what the platform left out: the sizes (in bytes, and an
+    /// image's in pixels) from the bytes, the type from them or the name,
+    /// and an extension matching the type. A file not read keeps the size
+    /// its system gave.
     pub fn fill_in(&mut self) {
+        if self.status == PickedStatus::Read {
+            self.len = self.data.len() as u64;
+        }
         if self.mime.is_empty() {
             self.mime = sniff(&self.data)
                 .or_else(|| mime_for_name(&self.name))
@@ -379,7 +389,7 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
 pub fn mime_for_name(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "jpg" | "jpeg" | "jpe" => "image/jpeg",
+        "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "pjp" => "image/jpeg",
         "png" => "image/png",
         "gif" => "image/gif",
         "webp" => "image/webp",
@@ -387,7 +397,7 @@ pub fn mime_for_name(name: &str) -> Option<&'static str> {
         "heif" => "image/heif",
         "avif" => "image/avif",
         "tif" | "tiff" => "image/tiff",
-        "bmp" => "image/bmp",
+        "bmp" | "dib" => "image/bmp",
         _ => return None,
     })
 }
@@ -501,8 +511,8 @@ pub trait PickerBackend: Send + Sync {
 
 /// One picked image as a platform's codec reads it, for [`prepare_image`]:
 /// the platform decodes and encodes, the core decides what to do with it.
-/// Made by the backends that encode (Android, iOS, macOS), no API of apps':
-/// hidden from the docs, so it stays out of what NSH keeps compatible.
+/// Made by the backends that encode (Android, iOS, macOS, Windows), no API of
+/// apps': hidden from the docs, so it stays out of what NSH keeps compatible.
 #[doc(hidden)]
 pub trait PickedSource: Sized {
     /// Its media type (`image/heic`).
@@ -531,7 +541,7 @@ pub trait PickedSource: Sized {
 /// scaled to [`PickRequest::scaled_size`] and encoded again as a PNG or a
 /// JPEG of [`PickRequest::jpeg_quality`]. One whose size the platform
 /// cannot tell stays as it is. `None` when it cannot be encoded. The flow
-/// every backend that encodes shares (Android, iOS, macOS), no API of
+/// every backend that encodes shares (Android, iOS, macOS, Windows), no API of
 /// apps': hidden from the docs, so it stays out of what NSH keeps
 /// compatible.
 #[doc(hidden)]
@@ -627,7 +637,8 @@ pub fn mime_for_file(name: &str, bytes: &[u8]) -> &'static str {
                 "js" | "mjs" => "text/javascript",
                 "json" => "application/json",
                 "xml" => "application/xml",
-                "svg" => "image/svg+xml",
+                "svg" | "svgz" => "image/svg+xml",
+                "ico" => "image/x-icon",
                 "zip" => "application/zip",
                 "gz" => "application/gzip",
                 "tar" => "application/x-tar",
@@ -659,16 +670,18 @@ pub fn mime_for_file(name: &str, bytes: &[u8]) -> &'static str {
 /// [`PickFormat::Compatible`], only the formats browsers show.
 pub fn dialog_extensions(request: &PickRequest) -> &'static [&'static str] {
     match request.format {
-        PickFormat::Compatible => &["jpg", "jpeg", "jpe", "png", "gif", "webp"],
+        PickFormat::Compatible => &[
+            "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp", "png", "gif", "webp",
+        ],
         PickFormat::Current => &[
-            "jpg", "jpeg", "jpe", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff",
-            "bmp",
+            "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp", "png", "gif", "webp", "heic", "heif",
+            "avif", "tif", "tiff", "bmp", "dib",
         ],
     }
 }
 
 /// The files at `paths`, read as they are (the backends without an image
-/// encoder: Windows, Linux, GPUI), at most the request's limit; those that
+/// encoder: Linux, GPUI), at most the request's limit; those that
 /// cannot be read are left out.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_files(paths: &[std::path::PathBuf], request: &PickRequest) -> Vec<PickedFile> {
@@ -711,6 +724,7 @@ fn read_paths(
         .iter()
         .take(request.limit.max(1) as usize)
         .filter_map(|path| {
+            let path = path.as_path();
             let metadata = std::fs::metadata(path)
                 .inspect_err(|e| log::warn!("cannot read the picked {}: {e}", path.display()))
                 .ok()?;
@@ -890,6 +904,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_bytes_says_their_length() {
+        // Built from its bytes, as a drop on the web delivers it.
+        let file = PickedFile::new("a.txt", "text/plain", ImageData::new(b"hello".to_vec()));
+        assert_eq!(file.len, 5);
+        // Built by a picker backend field by field, and completed by a pick.
+        let backend = PickedFile {
+            data: ImageData::new(b"hello".to_vec()),
+            ..PickedFile::default()
+        };
+        let picked = finish(&PickRequest::default(), vec![backend]);
+        assert_eq!(picked[0].len, 5);
+        // One not read has no bytes: it keeps the size its system gave.
+        let mut unread = PickedFile::too_large("film.mov", "", 1 << 40);
+        unread.fill_in();
+        assert_eq!(unread.len, 1 << 40);
+    }
+
+    #[test]
     fn a_backend_without_file_picks_cancels_them() {
         struct Images;
         impl PickerBackend for Images {
@@ -913,7 +945,7 @@ mod tests {
         let request = FilePickRequest::new(true, 2).filter(FileFilter::new("Docs", ["pdf", ".MD"]));
         assert!(request.multiple());
         let dialog = request.dialog();
-        assert!(dialog.multiple && dialog.picks_files() && !dialog.picks_folders());
+        assert!(dialog.multiple && dialog.kind == crate::file_dialog::OpenDialogKind::Files);
         assert_eq!(dialog.filters[0].extensions, ["pdf", "md"]);
         assert!(FilePickRequest::new(false, 0).dialog().filters.is_empty());
     }
@@ -926,6 +958,33 @@ mod tests {
             "image/jpeg"
         );
         assert_eq!(mime_for_file("a.bin", b"x"), "application/octet-stream");
+        assert_eq!(mime_for_file("a.svgz", b"\x1f\x8b"), "image/svg+xml");
+        assert_eq!(mime_for_file("a.ico", b"\0\0\x01\0"), "image/x-icon");
+    }
+
+    /// An image under another of its format's extensions (Windows saves the
+    /// JPEGs of web pages as `.jfif`) can be picked, and keeps its name.
+    #[test]
+    fn images_are_known_by_every_extension_a_dialog_offers() {
+        for format in [PickFormat::Compatible, PickFormat::Current] {
+            let request = PickRequest {
+                format,
+                ..PickRequest::default()
+            };
+            let offered = dialog_extensions(&request);
+            for ext in ["jfif", "pjpeg", "pjp"] {
+                assert!(offered.contains(&ext), "{format:?}: {ext}");
+            }
+            for ext in offered {
+                let name = format!("photo.{ext}");
+                let mime = mime_for_name(&name).expect(ext);
+                assert_eq!(file_name(&name, mime), name);
+                // A file dropped on a view has the same type.
+                assert_eq!(crate::platform::file_mime_type(&name), mime);
+            }
+        }
+        assert_eq!(mime_for_name("shot.DIB"), Some("image/bmp"));
+        assert_eq!(file_name("photo.jfif", "image/png"), "photo.png");
     }
 
     #[test]
