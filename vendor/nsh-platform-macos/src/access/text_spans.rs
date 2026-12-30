@@ -38,88 +38,112 @@ define_class!(
     impl TextSpan {
         #[unsafe(method_id(accessibilityParent))]
         fn parent(&self) -> Option<Retained<AnyObject>> {
-            self.ivars().view.load().and_then(|view| {
-                // SAFETY: the owner is an NSView implementing NSAccessibility.
-                unsafe { objc2_app_kit::NSAccessibilityUnignoredAncestor(&view) }
+            crate::access::on_main(|| {
+                self.ivars().view.load().and_then(|view| {
+                    // SAFETY: the owner is an NSView implementing NSAccessibility.
+                    unsafe { objc2_app_kit::NSAccessibilityUnignoredAncestor(&view) }
+                })
             })
         }
 
         #[unsafe(method_id(accessibilityLabel))]
         fn label(&self) -> Option<Retained<NSString>> {
-            self.resolve().and_then(|(_, snapshot, index)|
-                self.ivars().identity.0.map(|_| NSString::from_str(&snapshot.spans[index].1)))
+            crate::access::on_main(|| {
+                self.resolve().and_then(|(_, snapshot, index)|
+                    self.ivars().identity.0.map(|_| NSString::from_str(&snapshot.spans[index].1)))
+            })
         }
 
         #[unsafe(method_id(accessibilityValue))]
         fn value(&self) -> Option<Retained<AnyObject>> {
-            self.resolve().map(|(_, snapshot, index)| NSString::from_str(&snapshot.spans[index].1).into_super().into_super())
+            crate::access::on_main(|| {
+                self.resolve().map(|(_, snapshot, index)| NSString::from_str(&snapshot.spans[index].1).into_super().into_super())
+            })
         }
 
         #[unsafe(method(setAccessibilitySelectedTextRange:))]
         fn select_range(&self, selected: NSRange) {
-            let Some((view, snapshot, index)) = self.resolve() else { return; };
-            select(&view, snapshot.spans[index].0.clone(), selected);
+            crate::access::on_main(|| {
+                let Some((view, snapshot, index)) = self.resolve() else { return; };
+                select(&view, snapshot.spans[index].0.clone(), selected);
+            })
         }
 
         #[unsafe(method(accessibilitySelectedTextRange))]
         fn selected_range(&self) -> NSRange {
-            self.resolve().and_then(|(view, snapshot, index)| selection(&view, snapshot.spans[index].0.clone()))
-                .map_or(NSRange::new(objc2_foundation::NSNotFound as usize, 0), |(range, _)| range)
+            crate::access::on_main(|| {
+                self.resolve().and_then(|(view, snapshot, index)| selection(&view, snapshot.spans[index].0.clone()))
+                    .map_or(NSRange::new(objc2_foundation::NSNotFound as usize, 0), |(range, _)| range)
+            })
         }
 
         #[unsafe(method_id(accessibilitySelectedText))]
         fn selected_text(&self) -> Option<Retained<NSString>> {
-            self.resolve().and_then(|(view, snapshot, index)| selection(&view, snapshot.spans[index].0.clone()))
-                .map(|(_, text)| NSString::from_str(&text))
+            crate::access::on_main(|| {
+                self.resolve().and_then(|(view, snapshot, index)| selection(&view, snapshot.spans[index].0.clone()))
+                    .map(|(_, text)| NSString::from_str(&text))
+            })
         }
 
         #[unsafe(method(isAccessibilityEnabled))]
         fn enabled(&self) -> bool {
-            if self.ivars().identity.0.is_some() { self.press_events().is_some() } else { self.resolve().is_some() }
+            crate::access::on_main(|| {
+                if self.ivars().identity.0.is_some() { self.press_events().is_some() } else { self.resolve().is_some() }
+            })
         }
 
         #[unsafe(method(accessibilityFrame))]
         fn frame(&self) -> NSRect {
-            let Some((view, snapshot, index)) = self.resolve() else { return NSRect::ZERO; };
-            let range = &snapshot.spans[index].0;
-            let rect = crate::text::range_box(&view.state(), range.start, range.end);
-            rect.and_then(|rect| super::frame_of(view.ns(), rect)).unwrap_or(NSRect::ZERO)
+            crate::access::on_main(|| {
+                let Some((view, snapshot, index)) = self.resolve() else { return NSRect::ZERO; };
+                let range = &snapshot.spans[index].0;
+                let rect = crate::text::range_box(&view.state(), range.start, range.end);
+                rect.and_then(|rect| super::frame_of(view.ns(), rect)).unwrap_or(NSRect::ZERO)
+            })
         }
 
         #[unsafe(method(isAccessibilityFocused))]
         fn is_focused(&self) -> bool {
-            self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))|
-                crate::input::has_key_focus(&view) && crate::input::focused_link(&view) == Some(node))
+            crate::access::on_main(|| {
+                self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))|
+                    crate::input::has_key_focus(&view) && crate::input::focused_link(&view) == Some(node))
+            })
         }
 
         #[unsafe(method(setAccessibilityFocused:))]
         fn set_focused(&self, focused: bool) {
-            if focused && self.takes_focus()
-                && let Some((node, (view, _, _))) = self.ivars().identity.0.zip(self.resolve())
-                && let Some(window) = view.key_window()
-            {
-                crate::input::focus_stop(&window, &view, Some(node));
-            }
+            crate::access::on_main(|| {
+                if focused && self.takes_focus()
+                    && let Some((node, (view, _, _))) = self.ivars().identity.0.zip(self.resolve())
+                    && let Some(window) = view.key_window()
+                {
+                    crate::input::focus_stop(&window, &view, Some(node));
+                }
+            })
         }
 
         #[unsafe(method(accessibilityPerformPress))]
         fn press(&self) -> bool {
-            self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))|
-                view.surface().is_some_and(|surface| crate::input::accessibility_span_press(&surface, &view, node)))
+            crate::access::on_main(|| {
+                self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))|
+                    view.surface().is_some_and(|surface| crate::input::accessibility_span_press(&surface, &view, node)))
+            })
         }
 
         #[unsafe(method(isAccessibilitySelectorAllowed:))]
         fn allowed(&self, selector: Sel) -> bool {
-            if selector == sel!(accessibilityPerformPress) {
-                self.press_events().is_some()
-            } else if selector == sel!(setAccessibilityFocused:) {
-                self.takes_focus()
-            } else if selection_selector(selector) {
-                self.resolve().is_some_and(|(view, _, _)| selectable(&view))
-            } else {
-                // SAFETY: NSAccessibilityElement's own answer.
-                unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] }
-            }
+            crate::access::on_main(|| {
+                if selector == sel!(accessibilityPerformPress) {
+                    self.press_events().is_some()
+                } else if selector == sel!(setAccessibilityFocused:) {
+                    self.takes_focus()
+                } else if selection_selector(selector) {
+                    self.resolve().is_some_and(|(view, _, _)| selectable(&view))
+                } else {
+                    // SAFETY: NSAccessibilityElement's own answer.
+                    unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] }
+                }
+            })
         }
     }
 );
@@ -265,7 +289,10 @@ fn copied_range(text: &AttributedText, range: Range<u32>, selected: NSRange) -> 
         if at >= range.end {
             break;
         }
+        // What the label leaves out (`text_without_attachments`):
+        // attachments, the glue of span padding and hidden runs.
         if character == nsh_core::ATTACHMENT_CHAR
+            || text.is_padding_glue(at, character)
             || text.span_at(at).is_some_and(|s| s.style.hidden)
         {
             continue;
@@ -365,12 +392,11 @@ pub(crate) fn children(
         .collect();
     // Inline images and hosted controls keep their own native AX elements.
     // Their direct child's location identifies their placeholder in the text.
-    let container = view.container();
     for element in native.iter().flat_map(|array| array.iter()) {
         let at = element
             .downcast_ref::<NSView>()
-            .and_then(|child| super::child_origin(&container, child))
-            .map(|origin| crate::text::caret_at(&view.state(), origin.x.0, origin.y.0))
+            .and_then(|child| super::child_frame(view, child))
+            .map(|frame| crate::text::caret_at(&view.state(), frame.origin.x.0, frame.origin.y.0))
             .unwrap_or(u32::MAX);
         ordered.push((at, element));
     }
@@ -423,5 +449,26 @@ mod tests {
         let mut text = AttributedText::default();
         text.push("before\u{fffc} 😀hello after", ResolvedTextStyle::default());
         assert_eq!(copied_range(&text, 6..15, NSRange::new(1, 2)), 8..10);
+    }
+
+    #[test]
+    fn selecting_a_label_skips_span_padding_and_its_glue() {
+        // `a <Text px-1 href>link</Text> b` as the core builds it: the
+        // label reads "link"; the padding and its word joiners are not in it.
+        let style = ResolvedTextStyle::default();
+        let pad = nsh_core::Size {
+            width: nsh_core::Points(4.0),
+            height: nsh_core::Points::ZERO,
+        };
+        let mut text = AttributedText::default();
+        text.push("a ", style);
+        text.push_attachment(pad, style);
+        text.push("\u{2060}link\u{2060}", style);
+        text.push_attachment(pad, style);
+        text.push(" b", style);
+        assert_eq!(text.text_without_attachments(2..10), "link");
+        // "in" of the label: "l" is at 4, after the padding and its glue.
+        assert_eq!(copied_range(&text, 2..10, NSRange::new(1, 2)), 5..7);
+        assert_eq!(copied_range(&text, 2..10, NSRange::new(0, 4)), 4..8);
     }
 }

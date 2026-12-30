@@ -9,10 +9,17 @@ use std::{
     rc::Rc,
 };
 
-use nsh_core::{Command, LayoutAnimation, MountItem, NodeId, ROOT_ID, ViewKind, canvas::Damage};
+use nsh_core::{
+    Command, EventKind, EventPayload, LayoutAnimation, MountItem, NodeId, ROOT_ID, ViewKind,
+    canvas::Damage,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{sight::Sights, surface::Surface, view::NshView};
+use crate::{
+    sight::Sights,
+    surface::Surface,
+    view::{Directions, Moved, NshView},
+};
 
 /// The views of a surface.
 pub(crate) struct Mounter {
@@ -23,6 +30,17 @@ pub(crate) struct Mounter {
     /// Animates the frame changes, insertions and removals of the rest of
     /// the batch.
     pub(crate) layout_animation: Option<LayoutAnimation>,
+    /// How the content of a view follows its next frame
+    /// (`MountItem::FrameContent`): the view, the mode and the size its
+    /// children are laid out at.
+    frame_content: Option<(
+        NodeId,
+        nsh_core::SharedResize,
+        nsh_core::Size<nsh_core::Points>,
+    )>,
+    /// The moves views go on with (`MountItem::FrameFrom`), until their next
+    /// frames.
+    carried: nsh_core::transition::CarriedFrames,
     /// The surface lays out right to left.
     pub(crate) rtl: bool,
     /// Views whose drawing changed while they could not be seen
@@ -42,6 +60,9 @@ pub(crate) struct Mounter {
     /// The views the batch being applied deletes
     /// ([`Mounter::begin_batch`]).
     deleting: FxHashSet<NodeId>,
+    /// The views the batch being applied removed and has not put back: one
+    /// JS still refers to is deleted later.
+    removed: FxHashSet<NodeId>,
     /// A batch is being applied: [`Mounter::draw_when_shown`] keeps its
     /// views in `drawn` for [`Mounter::end_batch`].
     batching: Cell<bool>,
@@ -51,18 +72,283 @@ pub(crate) struct Mounter {
     drawn: RefCell<Vec<(NshView, Damage)>>,
     /// Views the batches deleted, out of their window and the table, whose
     /// release waits for the frames after the batch ([`release_later`]).
-    released: Rc<RefCell<Vec<NshView>>>,
+    released: Rc<Released>,
     /// The pictures of the batch's texts the engine thread painted
-    /// ([`crate::text::prerender`]), until their items are applied.
+    /// ([`crate::text::prerender_into`]), until their items are applied.
     pub(crate) rasters: crate::text::Rasters,
     /// The inputs whose value from JS this batch dropped as stale: a
     /// selection JS set with it in the batch is stale too (its offsets are
     /// for the text JS had, not for what the user typed since).
     stale_values: Vec<NodeId>,
+    /// Scroll views whose children or sticky list changed in this batch and
+    /// need [`crate::scroll::front_sticky`] once the batch is applied.
+    dirty_sticky: FxHashSet<NodeId>,
+    /// Whether this batch mutated tree structure, geometry, scrolling, text, or
+    /// selectability in a way that could affect an active area selection.
+    selection_dirty: Cell<bool>,
+    /// The views that lost the keyboard focus as this batch took them out
+    /// of their window, and whether it put them in a parent again
+    /// ([`Mounter::report_moved_blurs`]).
+    unfocused: RefCell<Vec<(NshView, bool)>>,
 }
 
-/// The time a frame spends releasing deleted views ([`release_later`]).
+/// Whether `a` and `b` are identical in every field except `transform` and
+/// `opacity`, and carry no transitions, keyframe animations, or backface
+/// hiding. Exhaustive destructuring guarantees any future `ViewStyle` field
+/// cannot silently bypass the full path.
+fn transform_or_opacity_only(a: &nsh_core::ViewStyle, b: &nsh_core::ViewStyle) -> bool {
+    let nsh_core::ViewStyle {
+        background_color,
+        border_radius,
+        corner_radius,
+        continuous_corners,
+        borders,
+        opacity: _,
+        overflow_hidden,
+        transform: _,
+        tint_color,
+        accent_color,
+        elevation,
+        transform_origin,
+        object_position,
+        image_rendering,
+        backface_hidden,
+        effects,
+        blend_mode,
+        backdrop_material,
+        glass_effect,
+        glass_tint_color,
+        glass_interactive,
+        macos_backdrop,
+        windows_backdrop,
+        outline,
+        hidden,
+        cursor,
+        transition,
+        animation,
+        shows_label,
+        label_arrow_only,
+    } = a;
+    transition.is_none()
+        && b.transition.is_none()
+        && animation.is_none()
+        && b.animation.is_none()
+        && !*backface_hidden
+        && !b.backface_hidden
+        && *background_color == b.background_color
+        && *border_radius == b.border_radius
+        && *corner_radius == b.corner_radius
+        && *continuous_corners == b.continuous_corners
+        && *borders == b.borders
+        && *overflow_hidden == b.overflow_hidden
+        && *tint_color == b.tint_color
+        && *accent_color == b.accent_color
+        && *elevation == b.elevation
+        && *transform_origin == b.transform_origin
+        && *object_position == b.object_position
+        && *image_rendering == b.image_rendering
+        && *effects == b.effects
+        && *blend_mode == b.blend_mode
+        && *backdrop_material == b.backdrop_material
+        && *glass_effect == b.glass_effect
+        && *glass_tint_color == b.glass_tint_color
+        && *glass_interactive == b.glass_interactive
+        && *macos_backdrop == b.macos_backdrop
+        && *windows_backdrop == b.windows_backdrop
+        && *outline == b.outline
+        && *hidden == b.hidden
+        && *cursor == b.cursor
+        && *shows_label == b.shows_label
+        && *label_arrow_only == b.label_arrow_only
+}
+
+/// Whether `a` and `b` are identical in every field except `background_color`,
+/// with no transitions or keyframe animations.
+fn background_color_only(a: &nsh_core::ViewStyle, b: &nsh_core::ViewStyle) -> bool {
+    let nsh_core::ViewStyle {
+        background_color: _,
+        border_radius,
+        corner_radius,
+        continuous_corners,
+        borders,
+        opacity,
+        overflow_hidden,
+        transform,
+        tint_color,
+        accent_color,
+        elevation,
+        transform_origin,
+        object_position,
+        image_rendering,
+        backface_hidden,
+        effects,
+        blend_mode,
+        backdrop_material,
+        glass_effect,
+        glass_tint_color,
+        glass_interactive,
+        macos_backdrop,
+        windows_backdrop,
+        outline,
+        hidden,
+        cursor,
+        transition,
+        animation,
+        shows_label,
+        label_arrow_only,
+    } = a;
+    transition.is_none()
+        && b.transition.is_none()
+        && animation.is_none()
+        && b.animation.is_none()
+        && *border_radius == b.border_radius
+        && *corner_radius == b.corner_radius
+        && *continuous_corners == b.continuous_corners
+        && *borders == b.borders
+        && *opacity == b.opacity
+        && *overflow_hidden == b.overflow_hidden
+        && *transform == b.transform
+        && *tint_color == b.tint_color
+        && *accent_color == b.accent_color
+        && *elevation == b.elevation
+        && *transform_origin == b.transform_origin
+        && *object_position == b.object_position
+        && *image_rendering == b.image_rendering
+        && *backface_hidden == b.backface_hidden
+        && *effects == b.effects
+        && *blend_mode == b.blend_mode
+        && *backdrop_material == b.backdrop_material
+        && *glass_effect == b.glass_effect
+        && *glass_tint_color == b.glass_tint_color
+        && *glass_interactive == b.glass_interactive
+        && *macos_backdrop == b.macos_backdrop
+        && *windows_backdrop == b.windows_backdrop
+        && *outline == b.outline
+        && *hidden == b.hidden
+        && *cursor == b.cursor
+        && *shows_label == b.shows_label
+        && *label_arrow_only == b.label_arrow_only
+}
+
+/// Items known never to change tree structure, layout geometry, scroll
+/// offsets, visibility, transforms, text content, or `selectable_view`.
+/// Everything else — including any future `MountItem` variant — marks the
+/// active area selection dirty so cached hit-test geometry cannot go stale.
+fn item_keeps_selection_geometry(item: &MountItem) -> bool {
+    matches!(
+        item,
+        MountItem::TrackStates { .. }
+            | MountItem::ProjectStates { .. }
+            | MountItem::Directions(_)
+            | MountItem::Events { .. }
+            | MountItem::Image { .. }
+            | MountItem::Refreshing { .. }
+            | MountItem::Canvas { .. }
+            | MountItem::Shader { .. }
+            | MountItem::GpuView { .. }
+            | MountItem::ShaderTransition { .. }
+            | MountItem::NavShader { .. }
+            | MountItem::ShaderInput { .. }
+            | MountItem::Appearance { .. }
+            | MountItem::Keymap(_)
+            | MountItem::AccessibilityLabel { .. }
+            | MountItem::LayoutAnimation(_)
+            | MountItem::Animation(_)
+            | MountItem::AnimationBindings { .. }
+            | MountItem::Gestures { .. }
+            | MountItem::InputValue { .. }
+            | MountItem::ComponentPropSlots { .. }
+            | MountItem::ComponentProps { .. }
+            | MountItem::ViewStyle { .. }
+            | MountItem::ViewProps { .. }
+    )
+}
+
+/// The deleted views waiting to be freed, and what is left of those that were.
+#[derive(Default)]
+struct Released {
+    views: RefCell<Vec<NshView>>,
+    /// Those of them something else still held when their turn came, for the
+    /// most part their parent, deleted too: they go after all of `views`,
+    /// parents first, whatever order the core deleted them in.
+    held: RefCell<Vec<NshView>>,
+    /// Texts to use again for new nodes ([`NshView::recycle`]).
+    spare: RefCell<Vec<NshView>>,
+}
+
+impl Released {
+    /// How many views wait to be freed.
+    fn waiting(&self) -> usize {
+        self.views.borrow().len() + self.held.borrow().len()
+    }
+}
+
+/// The most texts kept to use again: a dense page's, about 1 KB each.
+const SPARE_TEXTS: usize = 1024;
+
+/// The time a frame spends releasing deleted views ([`release_later`]),
+/// more only once it falls behind ([`Pace`]).
 const RELEASE_TIME: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// How often to look whether freeing at [`RELEASE_TIME`] a frame gets ahead
+/// of what is deleted, and once it does not, the time whose deletions may
+/// wait, in seconds.
+const RELEASE_WITHIN: f64 = 4.0;
+
+/// The most of the waiting views a display frame frees because it is
+/// behind, however late it comes: about what [`RELEASE_TIME`] frees anyway
+/// while less than a few large pages wait. A frame of the deadline timer has
+/// no such limit even if the window shows: one said to show may get no
+/// display frames at all.
+const BEHIND_DRAWN: f64 = 1.0 / 60.0;
+
+/// Whether the views waiting to be freed get fewer.
+struct Pace {
+    /// When that was last looked at, and how many waited: `None` the first
+    /// time, when batches may just have deleted them.
+    looked: f64,
+    waited: Option<usize>,
+    /// They did not. Stays so until none wait.
+    behind: bool,
+}
+
+impl Pace {
+    fn new(now: f64) -> Self {
+        Self {
+            looked: now,
+            waited: None,
+            behind: false,
+        }
+    }
+
+    /// How many of the `waiting` views a frame at `now` frees whatever time
+    /// that takes, `last` seconds after the frame before it: none while they
+    /// get fewer, so a page however large is freed at [`RELEASE_TIME`] a
+    /// frame. Once behind, the share of them that `last` is of
+    /// [`RELEASE_WITHIN`]: what waits then stays at about what is deleted in
+    /// that time, however rarely frames come and however long freeing one
+    /// view takes. `drawn`: a display frame ([`BEHIND_DRAWN`]).
+    fn owed(&mut self, waiting: usize, now: f64, last: f64, drawn: bool) -> usize {
+        if !self.behind && now - self.looked >= RELEASE_WITHIN {
+            self.behind = self.waited.is_some_and(|before| waiting >= before);
+            self.waited = Some(waiting);
+            self.looked = now;
+        }
+        if !self.behind {
+            return 0;
+        }
+        let most = if drawn { BEHIND_DRAWN } else { 1.0 };
+        (waiting as f64 * (last / RELEASE_WITHIN).clamp(0.0, most)).ceil() as usize
+    }
+}
+
+/// The batch moves `view`: bars of scroll views in it are placed again once
+/// it is applied ([`crate::scroll::pin_moved_bars`]).
+fn bars_moved(surface: &Surface, view: &NshView) {
+    if view.scroll_count() > 0 {
+        surface.moved_bars.borrow_mut().moved(view.id());
+    }
+}
 
 impl Mounter {
     pub(crate) fn new(root: NshView) -> Self {
@@ -72,6 +358,8 @@ impl Mounter {
             views,
             root,
             layout_animation: None,
+            frame_content: None,
+            carried: Default::default(),
             rtl: false,
             stale: RefCell::default(),
             unplaced: RefCell::default(),
@@ -79,11 +367,15 @@ impl Mounter {
             sights: RefCell::default(),
             planned_sights: RefCell::default(),
             deleting: FxHashSet::default(),
+            removed: FxHashSet::default(),
             batching: Cell::new(false),
             drawn: RefCell::default(),
             released: Rc::default(),
             rasters: crate::text::Rasters::default(),
             stale_values: Vec::new(),
+            dirty_sticky: FxHashSet::default(),
+            selection_dirty: Cell::new(false),
+            unfocused: RefCell::default(),
         }
     }
 
@@ -100,7 +392,10 @@ impl Mounter {
         }
         self.views.insert(ROOT_ID, root);
         self.layout_animation = None;
+        self.frame_content = None;
+        self.carried.clear();
         self.stale.borrow_mut().clear();
+        self.dirty_sticky.clear();
     }
 
     /// `view`'s drawing changed in `damage` (on every frame of an animation
@@ -144,8 +439,11 @@ impl Mounter {
             // to a later one: only a text's first drawing may show it.
             crate::text::drop_raster(view);
         } else {
-            // Drawn when it shows, if ever: no picture waits for it.
+            // Drawn when it shows, if ever: no pending raster waits for it,
+            // and a stale text drops its old picture so an unscaled
+            // `kCAGravityBottomLeft` bitmap cannot protrude past a resized box.
             crate::text::drop_raster(view);
+            view.drop_stale_content();
             if view.set_stale(true) {
                 self.stale.borrow_mut().push(view.clone());
             }
@@ -250,6 +548,7 @@ impl Mounter {
                 crate::shader::ui_changed(&view);
                 crate::shader::shown(&view);
                 crate::gpu_view::shown(&view);
+                crate::transition::shown(&view);
             }
         }
         true
@@ -268,7 +567,9 @@ impl Mounter {
 
     /// Places the views whose frames waited and that can be seen now, where
     /// they are or where they go: left where it is, a view whose new frame is
-    /// out of sight would stay on screen over what took its place. A window's
+    /// out of sight would stay on screen over what took its place. Seen
+    /// counts what overflows a view, which moves with it: a label on a
+    /// zero-width anchor shows though the anchor has no area. A window's
     /// live resize changes the frame of every view of a long page on every
     /// size, and moving a view costs the main thread and Core Animation's
     /// commit whether it shows or not.
@@ -293,8 +594,8 @@ impl Mounter {
             .extract_if(.., |v| {
                 let id = v.id();
                 self.views.get(&id) != Some(v)
-                    || planned.shows(&planned_tree, &id)
-                    || sights.shows(&tree, &id)
+                    || planned.tree_shows(&planned_tree, &id)
+                    || sights.tree_shows(&tree, &id)
             })
             .collect();
         sights.clear();
@@ -324,10 +625,30 @@ impl Mounter {
         self.views.get(&view.state().id) == Some(view)
     }
 
+    /// Whether the batch being applied removed or deleted `view` or a view
+    /// around it, though its removal may still animate.
+    fn taken_out(&self, view: &NshView) -> bool {
+        let mut at = Some(view.clone());
+        while let Some(view) = at {
+            let id = view.id();
+            if self.deleting.contains(&id) || self.removed.contains(&id) {
+                return true;
+            }
+            at = view.parent_view();
+        }
+        false
+    }
+
     /// A batch is about to be applied: notes what it deletes, so a
     /// subtree leaves its window with its root alone.
     pub(crate) fn begin_batch(&mut self, items: &[MountItem]) {
         self.batching.set(true);
+        crate::view::begin_bare_leaves();
+        self.selection_dirty.set(
+            items
+                .iter()
+                .any(|item| !item_keeps_selection_geometry(item)),
+        );
         // The cells of the batch (#2066): their role comes after their
         // `Insert`, as the mount is bottom-up.
         crate::view::CELL_IDS.with_borrow_mut(|ids| {
@@ -344,15 +665,49 @@ impl Mounter {
         });
         crate::view::VIEW_IDS.with_borrow_mut(|ids| {
             ids.clear();
+            let mut texts = rustc_hash::FxHashSet::default();
             for item in items {
                 let (id, view) = match item {
-                    MountItem::Events { id, events } => (id, *events != Default::default()),
+                    MountItem::Create {
+                        id,
+                        kind: ViewKind::Text,
+                    } => {
+                        texts.insert(*id);
+                        continue;
+                    }
+                    MountItem::ViewStyle { id, style } => (
+                        id,
+                        if texts.contains(id) {
+                            !crate::decor::bare_style(style)
+                        } else {
+                            !crate::decor::boxable_style(style)
+                        },
+                    ),
+                    MountItem::Events { id, events } => (
+                        id,
+                        if texts.contains(id) {
+                            !crate::view::leaf_events(*events)
+                        } else {
+                            *events != Default::default()
+                        },
+                    ),
                     MountItem::TrackStates { id, states } => (id, *states != 0),
+                    MountItem::Shader { id, layer } => (id, layer.is_some()),
+                    MountItem::GpuView { id, source } => (id, source.is_some()),
                     MountItem::ViewProps { id, props } => (id, {
-                        let mut props = (**props).clone();
-                        props.accessibility = Default::default();
-                        props.test_id = None;
-                        props != Default::default()
+                        if props.accessibility.role == nsh_core::AccessibilityRole::Cell {
+                            let mut props = (**props).clone();
+                            props.accessibility = Default::default();
+                            props.test_id = None;
+                            props.selection_margins = Default::default();
+                            props != Default::default()
+                        } else if props.selection_margins != Default::default() {
+                            let mut props = (**props).clone();
+                            props.selection_margins = Default::default();
+                            props != Default::default()
+                        } else {
+                            **props != Default::default()
+                        }
                     }),
                     _ => continue,
                 };
@@ -369,30 +724,88 @@ impl Mounter {
             }));
     }
 
-    /// The batch is applied.
-    pub(crate) fn end_batch(&mut self, surface: &Rc<Surface>) {
-        self.batching.set(false);
-        crate::view::CELL_IDS.with_borrow_mut(|ids| ids.clear());
-        crate::view::VIEW_IDS.with_borrow_mut(|ids| ids.clear());
-        // Texts the batch left alone, painted again out of sparse atlases.
-        for (id, moved, from) in self.rasters.take_moved() {
+    /// Shows the texts `rasters` painted again out of sparse atlases
+    /// ([`crate::text::Rasters::take_moved`]) in their views, which let go
+    /// of the old atlases.
+    pub(crate) fn show_moved(&self, mut rasters: crate::text::Rasters) {
+        for (id, moved, from) in rasters.take_moved() {
             if let Some(view) = self.get(id) {
                 view.show_moved(moved, from);
             }
         }
-        // Pictures of items the batch did not apply (their views gone).
-        self.rasters = crate::text::Rasters::default();
+    }
+
+    /// The focused views the batch moved, taken out of their window and put
+    /// back in one, hear their blur. The core blurs a view left out of any
+    /// window itself (one still in it only as its removal animates too), and
+    /// a deleted one hears none.
+    fn report_moved_blurs(&self, surface: &Surface) {
+        let moved: Vec<NshView> = self
+            .unfocused
+            .borrow_mut()
+            .extract_if(.., |(view, moved)| {
+                *moved && view.key_window().is_some() && !crate::transition::animating_out(view)
+            })
+            .map(|(view, _)| view)
+            .collect();
+        for view in moved.iter().filter(|view| self.alive(view)) {
+            surface.event(view.id(), EventKind::Blur, EventPayload::None);
+        }
+    }
+
+    /// The batch is applied.
+    pub(crate) fn end_batch(&mut self, surface: &Rc<Surface>) {
+        self.batching.set(false);
+        crate::transition::end_batch(surface, |p| self.views.get(&p.id()) == Some(p));
+        self.report_moved_blurs(surface);
+        self.unfocused.get_mut().clear();
+        crate::view::CELL_IDS.with_borrow_mut(|ids| ids.clear());
+        crate::view::VIEW_IDS.with_borrow_mut(|ids| ids.clear());
+        if !self.dirty_sticky.is_empty() {
+            for id in self.dirty_sticky.drain() {
+                if let Some(view) = self.views.get(&id) {
+                    crate::scroll::front_sticky(view);
+                }
+            }
+        }
+        // Texts the batch left alone, painted again out of sparse atlases;
+        // the pictures of items it did not apply (their views gone) go.
+        let mut rasters = std::mem::take(&mut self.rasters);
+        let painting = rasters.painting();
+        self.show_moved(rasters);
         self.draw_shown();
+        crate::view::dress_shown_leaves();
+        // The engine thread may still paint the pictures just shown: they
+        // are done before anything below, or Core Animation's commit, reads
+        // them. A text it could not paint draws here.
+        for id in painting
+            .map(crate::text::Painting::wait)
+            .unwrap_or_default()
+        {
+            if let Some(view) = self.get(id) {
+                self.draw_when_shown(view, Damage::All);
+            }
+        }
         crate::view::compact_gone_leaves();
-        self.deleting.clear();
         self.layout_animation = None;
+        self.frame_content = None;
+        self.carried.clear();
         self.stale_values.clear();
         crate::navigation::end_batch(surface);
         crate::text_input::focus_after_navigation(surface);
         crate::input::release_hidden_focus(surface);
         crate::system::end_batch(surface);
         crate::input::content_moved(surface, None);
-        crate::selectable_view::end_batch(surface);
+        // The views the batch took out live on, until `release_later` frees
+        // them or JS lets go of them: a selection in one ends here, or it
+        // could still be copied.
+        if self.selection_dirty.replace(false) {
+            let gone = |view: &NshView| self.taken_out(view);
+            crate::text::end_batch(surface, gone);
+            crate::selectable_view::end_batch(surface, gone);
+        }
+        self.deleting.clear();
+        self.removed.clear();
         release_later(surface, &self.released);
     }
 
@@ -410,6 +823,12 @@ impl Mounter {
             .lent_views
             .take()
             .expect("the views lent to the surface");
+    }
+
+    /// How many deleted views wait to be freed.
+    #[cfg(test)]
+    pub(crate) fn waiting_to_be_freed(&self) -> usize {
+        self.released.waiting()
     }
 
     fn get(&self, id: NodeId) -> Option<&NshView> {
@@ -446,16 +865,19 @@ impl Mounter {
         }
         match item {
             MountItem::Create { id, kind } => {
-                let view = NshView::mounted(surface.mtm, *id, *kind);
-                // The mounter places it by its frame alone. Once its window
-                // lays out with Auto Layout, AppKit gives a view that
-                // translates its autoresizing mask constraints, anchors and
-                // layout storage that nothing here reads: hundreds of bytes
-                // per view. The host root keeps them, and app windows re-enable
-                // them in `window::open_window`.
-                view.ns()
-                    .setTranslatesAutoresizingMaskIntoConstraints(false);
-                crate::access::created(&view);
+                let spare = (*kind == ViewKind::Text)
+                    .then(|| self.released.spare.borrow_mut().pop())
+                    .flatten();
+                let view = match spare {
+                    Some(view) => view.reused(*id),
+                    None => NshView::mounted(surface.mtm, *id, *kind),
+                };
+                // `insert_view` sets autoresizing mask translation right
+                // before attaching a view to an `NSView` hierarchy. Setting it
+                // here eagerly allocates AppKit's ~448-byte `_NSViewLayoutAux`
+                // on every leaf `View` and `Text` even though leaves live only
+                // as `CALayer` sublayers and never enter an `NSView` tree.
+                crate::access::created();
                 match kind {
                     ViewKind::Input => crate::text_input::create(surface, &view),
                     ViewKind::Canvas => crate::canvas::create(&view),
@@ -477,23 +899,31 @@ impl Mounter {
                 child,
                 before,
             } => {
-                let (Some(parent), Some(child)) = (self.get(*parent), self.get(*child)) else {
+                let parent_id = *parent;
+                if !self.removed.is_empty() {
+                    self.removed.remove(child);
+                }
+                let (Some(parent), Some(child)) = (self.get(parent_id), self.get(*child)) else {
                     return;
                 };
                 let returning =
                     child.state().input_count != 0 && !crate::text_input::admitted(child);
                 let inserted = || {
-                    child.state_mut().removed = false;
+                    child.set_removed(false);
                     if returning && crate::text_input::admitted(child) {
                         crate::text_input::clear_sensitive(child);
                     }
                 };
+                for (view, moved) in self.unfocused.borrow_mut().iter_mut() {
+                    *moved |= view.is_within(child.ns());
+                }
                 match child.kind() {
                     ViewKind::Modal => {
                         crate::navigation::present(surface, child);
                         return inserted();
                     }
                     ViewKind::HeaderItem => {
+                        crate::transition::moving(surface, child, Some(parent));
                         crate::navigation::header_item(surface, parent, child);
                         return inserted();
                     }
@@ -505,6 +935,7 @@ impl Mounter {
                 let before = before
                     .and_then(|b| self.views.get(&b))
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
+                crate::transition::moving(surface, child, Some(parent));
                 // A move within the parent keeps the focus it holds.
                 if child.parent_view().as_ref() == Some(parent) && child.restack(parent, before) {
                     if parent.kind() == ViewKind::Stack && child.kind() == ViewKind::Screen {
@@ -512,24 +943,45 @@ impl Mounter {
                     }
                     return inserted();
                 }
-                if child.has_parent() {
+                if child.has_parent() && !child.detach_for_same_window_insert(parent) {
+                    // It leaves the window, if for a moment, and the focus
+                    // does not go with it.
+                    if let Some(view) = crate::input::end_focus(surface, child) {
+                        self.unfocused.borrow_mut().push((view, true));
+                    }
                     child.unparent();
                 }
                 child.insert_before(parent, before);
+                bars_moved(surface, child);
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                 inserted();
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
                 }
-                if parent.kind() == ViewKind::Scroll {
-                    crate::scroll::child_inserted(parent);
+                let mark_sticky =
+                    parent.kind() == ViewKind::Scroll && crate::scroll::has_sticky(parent);
+                if mark_sticky {
+                    self.dirty_sticky.insert(parent_id);
                 }
             }
             MountItem::Remove { id } => {
+                self.removed.insert(*id);
                 if let Some(view) = self.get(*id) {
-                    crate::input::removed(surface, view);
+                    if let Some(focused) = crate::input::removed(surface, view) {
+                        self.unfocused.borrow_mut().push((focused, false));
+                    }
                     // A removal animation detaches the view when it ends.
-                    if !crate::transition::removing(surface, view, self.layout_animation.as_ref()) {
+                    let animates = self.layout_animation.is_some() || surface.removals.any();
+                    if !(animates
+                        && crate::transition::removing(
+                            surface,
+                            view,
+                            self.layout_animation.as_ref(),
+                        ))
+                    {
+                        if animates {
+                            crate::transition::moving(surface, view, None);
+                        }
                         self.detach(surface, view);
                     }
                 }
@@ -538,28 +990,36 @@ impl Mounter {
                 crate::file_drop::deleted(surface, *id);
                 crate::input::deleted(surface, *id);
                 if let Some(view) = self.views.remove(id) {
+                    if view.kind() == ViewKind::Scroll {
+                        surface.moved_bars.borrow_mut().deleted(*id);
+                    }
                     crate::access::deleted(&view);
                     crate::text_input::deleted(&view);
                     crate::native::deleted(surface, &view);
                     crate::shader::deleted(surface, &view);
                     crate::gpu_view::deleted(surface, &view);
                     crate::scroll::deleted(&view);
+                    crate::image::deleted(&view);
                     // A view whose parent the batch deletes too stays in it:
                     // the subtree leaves the window with its root, in one
                     // `removeFromSuperview`, not one per view while still
                     // in the window. A modal or a header item is shown
-                    // elsewhere and its detach takes it down.
-                    let inside = !matches!(view.kind(), ViewKind::Modal | ViewKind::HeaderItem)
-                        && view
-                            .parent_view()
-                            .is_some_and(|p| self.deleting.contains(&p.id()));
+                    // elsewhere and its detach takes it down. One in a view
+                    // that animates out stays in it too, whatever the batch
+                    // deletes with it.
+                    let parent = (!matches!(view.kind(), ViewKind::Modal | ViewKind::HeaderItem))
+                        .then(|| view.parent_view())
+                        .flatten();
+                    let inside = (parent.as_ref()).is_some_and(|p| self.deleting.contains(&p.id()))
+                        || crate::transition::leaves_with_ancestor(surface, &view, parent, |p| {
+                            self.views.get(&p.id()) == Some(p)
+                        });
                     // Inside, it leaves with its root.
-                    if !inside {
-                        crate::input::removed(surface, &view);
+                    if !inside && let Some(focused) = crate::input::removed(surface, &view) {
+                        self.unfocused.borrow_mut().push((focused, false));
                     }
                     if inside {
-                        // Its running layout animation ends with it.
-                        crate::transition::deleted(&view);
+                        crate::transition::deleted_inside(&view);
                     } else if !crate::transition::removing(
                         surface,
                         &view,
@@ -567,7 +1027,7 @@ impl Mounter {
                     ) {
                         // No removal animation, which detaches the view
                         // when it ends.
-                        crate::transition::deleted(&view);
+                        crate::transition::deleted(surface, &view);
                         self.detach(surface, &view);
                     }
                     // After the detach: a dialog closing through its shader
@@ -576,10 +1036,25 @@ impl Mounter {
                     crate::navigation::deleted(surface, &view, inside);
                     // Out of its window and of every table: what is left is
                     // freeing it, which waits ([`release_later`]).
-                    self.released.borrow_mut().push(view);
+                    self.released.views.borrow_mut().push(view);
+                }
+            }
+            MountItem::FrameContent { id, resize, size } => {
+                self.frame_content = Some((*id, *resize, *size));
+            }
+            MountItem::FrameFrom { id, from, by } => {
+                if let Some(view) = self.views.get(from) {
+                    let s = view.state();
+                    self.carried.carry(*id, *by, s.frame, s.live.as_deref());
                 }
             }
             MountItem::Frame { id, frame } => {
+                // What `FrameContent` said holds for this frame alone.
+                let content = self
+                    .frame_content
+                    .take_if(|(v, ..)| v == id)
+                    .map(|(_, resize, size)| (resize, size));
+                let carried = self.carried.take(*id);
                 let Some(view) = self.get(*id) else { return };
                 // The root and a window's root fill their window: the
                 // platform reports their size (`set_root_size`), and the
@@ -596,15 +1071,29 @@ impl Mounter {
                     let old = view.state().frame;
                     (frame.origin.x.0, frame.origin.y.0) = (old.origin.x.0, old.origin.y.0);
                 }
+                let start = frame;
+                if let Some(carried) = &carried {
+                    frame = carried.shown(start);
+                }
                 let frame = &frame;
                 // Compared with where a running layout animation is headed,
                 // not with the in-between frame it shows: a frame set back
                 // to the shown one must still stop the animation.
                 let target = crate::transition::frame_target(view);
-                if target.unwrap_or(view.state().frame) == *frame {
+                if carried.is_none() && target.unwrap_or(view.state().frame) == *frame {
+                    // It goes on with the move it took over, its content
+                    // following as the batch says.
+                    if let Some((resize, size)) = content {
+                        crate::transition::follow_content(view, resize, size);
+                    }
                     return;
                 }
                 let old = std::mem::replace(&mut view.state_mut().frame, *frame);
+                if view.scroll_count() > 0
+                    && (carried.is_some() || view.state().moves_bars(target.unwrap_or(old), *frame))
+                {
+                    bars_moved(surface, view);
+                }
                 // Plain views go through `place_shown`, which needs no
                 // answer from anything they contain. Not a view never
                 // placed: left at its parent's origin, what it holds would
@@ -621,19 +1110,28 @@ impl Mounter {
                     }
                     crate::sight::moved();
                 } else {
-                    view.moved();
+                    let changed = if old.size == frame.size {
+                        Moved::Origin
+                    } else {
+                        Moved::Any
+                    };
+                    view.moved_among(&self.views, changed);
                 }
                 crate::transition::frame_changed(
                     surface,
                     view,
                     old,
                     self.layout_animation.as_ref(),
+                    content,
                 );
+                if let Some(carried) = carried {
+                    crate::transition::resume_frame(surface, view, carried, start);
+                }
                 // A scroll area's bar reads its position against the
                 // viewport.
                 if old.size != frame.size {
-                    crate::scroll::resized(surface, view);
                     crate::access::scroll_bar::moved(view);
+                    crate::scroll::resized(surface, view);
                 }
                 match view.kind() {
                     ViewKind::Stack => crate::navigation::stack_resized(surface, view),
@@ -650,18 +1148,44 @@ impl Mounter {
             }
             MountItem::ViewStyle { id, style } => {
                 let Some(view) = self.get(*id) else { return };
+                if view.scroll_count() > 0 && view.state().rests_elsewhere(style) {
+                    bars_moved(surface, view);
+                }
                 let next =
                     (**style != *crate::view::ViewState::default_style()).then(|| style.clone());
-                let old = std::mem::replace(&mut view.state_mut().style, next);
+                let (old, has_live, has_natives) = {
+                    let mut s = view.state_mut();
+                    let old = std::mem::replace(&mut s.style, next);
+                    (old, s.live.is_some(), !s.natives().is_empty())
+                };
                 let old = old
                     .as_deref()
                     .unwrap_or(crate::view::ViewState::default_style());
+                // Fast path: transform / opacity only on a view with no active
+                // transitions or keyframe animations (e.g. animated cards).
+                if !has_live && transform_or_opacity_only(old, style) {
+                    if old.transform != style.transform && crate::text::can_copy(surface) {
+                        self.selection_dirty.set(true);
+                    }
+                    view.apply_transform_opacity();
+                    return;
+                }
+                // Fast path: solid background color update on an already-boxed
+                // plain leaf layer (e.g. ticking grid cells).
+                if !has_live
+                    && !has_natives
+                    && background_color_only(old, style)
+                    && view.apply_leaf_bg()
+                {
+                    return;
+                }
                 // A decoration a box cannot draw (a border, a shadow,
                 // effects) needs its layer.
                 if !crate::decor::boxable(&view.state()) {
                     view.ensure_backed();
                 }
                 if old.hidden != style.hidden {
+                    self.selection_dirty.set(true);
                     // The focus inside goes to the root, as when a batch
                     // hides it otherwise, not to AppKit's next key view.
                     if style.hidden {
@@ -669,13 +1193,23 @@ impl Mounter {
                     }
                     view.sync_hidden();
                 }
+                if old.transform != style.transform && crate::text::can_copy(surface) {
+                    self.selection_dirty.set(true);
+                }
                 crate::input::style_changed(surface, view, old);
                 crate::transition::style_changed(surface, view, old);
                 view.moved();
                 crate::decor::style_changed(view, old);
+                // `backgroundClip: "text"` paints in the text's own picture.
+                if view.state().text.is_some() && text_background_changed(old, style) {
+                    self.draw_when_shown(view, Damage::All);
+                }
                 // A leaf that gets a decoration becomes a view (#2066).
                 view.settle_leaf();
                 crate::access::style_changed(view, old);
+                if old.background_color != style.background_color {
+                    crate::native::style_changed(surface, view);
+                }
             }
             MountItem::Text {
                 id,
@@ -685,7 +1219,14 @@ impl Mounter {
             } => {
                 let raster = self.rasters.take(*id, text, layout);
                 if let Some(view) = self.get(*id) {
-                    let old = view.state().text.as_ref().map(|t| t.text.clone());
+                    let old = {
+                        let s = view.state();
+                        let needs_transition = s.live.is_some()
+                            || s.style.as_deref().is_some_and(|st| st.transition.is_some());
+                        needs_transition
+                            .then(|| s.text.as_ref().map(|t| t.text.clone()))
+                            .flatten()
+                    };
                     let damage = crate::text::damage(view, text, layout, *content);
                     // A text that draws the same keeps its picture.
                     let raster = raster.filter(|_| damage != Damage::None);
@@ -703,11 +1244,15 @@ impl Mounter {
             }
             MountItem::Events { id, events } => {
                 if let Some(view) = self.get(*id) {
+                    let was = view.state().events.contains(nsh_core::EventKind::TextInput);
                     view.state_mut().events = *events;
                     view.settle_leaf();
                     crate::file_drop::events_changed(surface, view);
                     crate::input::events_changed(surface, view);
                     crate::access::events_changed(view);
+                    if was != events.contains(nsh_core::EventKind::TextInput) {
+                        crate::text_input::custom_events_changed(surface, view);
+                    }
                 }
             }
             MountItem::Image {
@@ -768,9 +1313,13 @@ impl Mounter {
             }
             MountItem::StickyCells { id, cells } => {
                 if let Some(view) = self.get(*id).cloned() {
+                    let mut has_sticky = false;
                     self.lend_views(surface, || {
-                        crate::scroll::sticky(surface, &view, cells);
+                        has_sticky = crate::scroll::sticky(surface, &view, cells);
                     });
+                    if has_sticky {
+                        self.dirty_sticky.insert(*id);
+                    }
                 }
             }
             MountItem::ScrollBehavior { id, behavior } => {
@@ -795,9 +1344,13 @@ impl Mounter {
                     self.draw_when_shown(view, Damage::All);
                 }
             }
-            MountItem::ShaderTransition { id, duration } => {
+            MountItem::ShaderTransition {
+                id,
+                duration,
+                reverse,
+            } => {
                 if let Some(view) = self.get(*id) {
-                    crate::shader::start_transition(surface, view, *duration);
+                    crate::shader::start_transition(surface, view, *duration, *reverse);
                 }
             }
             MountItem::ShaderInput { id } => {
@@ -812,17 +1365,30 @@ impl Mounter {
             }
             MountItem::GpuView { id, source } => {
                 if let Some(view) = self.get(*id) {
+                    if source.is_some() && view.is_leaf_layer() {
+                        view.materialize_cell();
+                    }
                     crate::gpu_view::set(surface, view, source.clone());
                 }
             }
             MountItem::Shader { id, layer } => {
                 if let Some(view) = self.get(*id) {
+                    if layer.is_some() && view.is_leaf_layer() {
+                        view.materialize_cell();
+                    }
                     crate::shader::set(surface, view, layer.clone());
                 }
             }
             MountItem::Gestures { id, values } => {
                 if let Some(view) = self.get(*id) {
                     crate::input::gestures(surface, view, *values);
+                }
+            }
+            MountItem::Directions(directions) => {
+                for &(id, rtl, from_left) in directions {
+                    if let Some(view) = self.get(id) {
+                        view.state_mut().directions = Directions::new(rtl, from_left);
+                    }
                 }
             }
             MountItem::ViewProps { id, props } => {
@@ -833,6 +1399,12 @@ impl Mounter {
                 let old = old
                     .as_deref()
                     .unwrap_or(crate::view::ViewState::default_props());
+                if old.selectable_view != props.selectable_view
+                    || old.selection_document != props.selection_document
+                    || old.selection_margins != props.selection_margins
+                {
+                    self.selection_dirty.set(true);
+                }
                 view.settle_leaf();
                 crate::input::props_changed(surface, view, old);
                 crate::access::props_changed(view);
@@ -894,7 +1466,11 @@ impl Mounter {
                     crate::native::component_props(surface, view, props);
                 }
             }
-            MountItem::Command { id, command } => self.command(surface, *id, command),
+            MountItem::Command { id, command } => {
+                // Before the focus it may give one of them again.
+                self.report_moved_blurs(surface);
+                self.command(surface, *id, command);
+            }
             // The animator's (`Surface::apply`).
             MountItem::Animation(_)
             | MountItem::AnimationBindings { .. }
@@ -906,32 +1482,36 @@ impl Mounter {
 
     /// Takes `view` out of its parent (a modal is dismissed).
     pub(crate) fn detach(&self, surface: &Rc<Surface>, view: &NshView) {
-        match view.kind() {
-            ViewKind::Modal => return crate::navigation::dismiss(surface, view),
-            ViewKind::HeaderItem => return crate::navigation::header_item_removed(surface, view),
-            _ => {}
-        }
-        let parent = view.parent_view();
-        if view.has_parent() {
-            view.unparent();
-        }
-        if let Some(parent) = parent
-            && parent.kind() == ViewKind::Stack
-        {
-            crate::navigation::stack_changed(surface, &parent, None);
-        }
+        detach(surface, view);
     }
 
     fn command(&mut self, surface: &Rc<Surface>, id: NodeId, command: &Command) {
         let view = self.views.get(&id);
+        if matches!(
+            command,
+            Command::Focus | Command::FocusInPlace | Command::Blur
+        ) {
+            crate::native::end_waiting_focus(surface, id, view, command);
+        }
         match command {
-            // An input edits; a pressable takes the keyboard focus as Tab
-            // gives it.
+            // An input edits; a web view hands the keyboard to its page; a
+            // pressable takes the keyboard focus as Tab gives it.
             Command::Focus => match view {
                 Some(view) if view.kind() == ViewKind::Input => {
                     crate::text_input::request_focus(surface, view)
                 }
+                Some(view) if view.kind() == ViewKind::WebView => {
+                    crate::native::command(surface, view, command);
+                }
                 Some(view) if id != ROOT_ID => crate::input::focus_control(surface, view),
+                _ => {}
+            },
+            Command::FocusInPlace => match view {
+                Some(view) if view.kind() == ViewKind::Input => crate::text_input::focus(view),
+                Some(view) if view.kind() == ViewKind::WebView => {
+                    crate::native::command(surface, view, command);
+                }
+                Some(view) if id != ROOT_ID => crate::input::focus_control_in_place(surface, view),
                 _ => {}
             },
             // A view that is not an input lets go of its own focus only: an
@@ -949,6 +1529,11 @@ impl Mounter {
                     && !self.stale_values.contains(&id)
                 {
                     crate::text_input::set_selection(view, *start, *end);
+                }
+            }
+            Command::SetSelectionAt(at) => {
+                if let Some(view) = view {
+                    crate::text_input::set_selection_at(view, *at);
                 }
             }
             Command::InsertText(text) => {
@@ -996,7 +1581,7 @@ impl Mounter {
                 crate::window::command(surface, id, view, desktop);
             }
             Command::SetJsResponder { .. } | Command::ClearJsResponder => {
-                crate::input::command(surface, id, command);
+                crate::input::command(surface, view, command);
             }
             Command::ClearSelection => {
                 if let Some(view) = view {
@@ -1075,6 +1660,10 @@ impl crate::sight::Tree for MounterViews<'_> {
             .get(node)
             .map_or(((0.0, 0.0), 1.0, false), NshView::sight_content)
     }
+
+    fn overflow(&self, node: &NodeId) -> Option<crate::sight::Span> {
+        self.0.get(node)?.sight_overflow()
+    }
 }
 
 /// [`MounterViews`] with planned frames (placed or waiting to be placed) for
@@ -1113,9 +1702,13 @@ impl crate::sight::Tree for MounterPlanned<'_> {
     fn content(&self, node: &NodeId) -> ((f32, f32), f32, bool) {
         MounterViews(self.0).content(node)
     }
+
+    fn overflow(&self, node: &NodeId) -> Option<crate::sight::Span> {
+        MounterViews(self.0).overflow(node)
+    }
 }
 
-/// Frees the views the batch deleted over the frames after it, at most
+/// Frees the views the batch deleted over the frames after it,
 /// [`RELEASE_TIME`] a frame. A page replaced by another deletes thousands
 /// of views: they left their window with their subtree's root in one
 /// `removeFromSuperview`, but freeing each (its layer tree, its state, the
@@ -1123,30 +1716,112 @@ impl crate::sight::Tree for MounterPlanned<'_> {
 /// new page. Nothing reads them any longer: they are out of the view table
 /// and their window, and every module let go of them in
 /// [`MountItem::Delete`].
-fn release_later(surface: &Rc<Surface>, released: &Rc<RefCell<Vec<NshView>>>) {
+///
+/// An app can delete views faster than that: a window that does not show
+/// gets a frame about every 54 ms, rarer still once the system slows the
+/// app down (App Nap), and batches do not wait for the freeing. Left to pile
+/// up, AppKit takes longer to make and to free each, until no frame comes at
+/// all (#8563). So once what waits does not get fewer, a frame frees what is
+/// [owed](Pace::owed) as well.
+fn release_later(surface: &Rc<Surface>, released: &Rc<Released>) {
     // None deleted, or already waiting for a frame callback.
-    if released.borrow().is_empty() || Rc::strong_count(released) > 1 {
+    if released.views.borrow().is_empty() || Rc::strong_count(released) > 1 {
         return;
     }
     let released = released.clone();
-    let after = objc2_quartz_core::CACurrentMediaTime();
-    surface.add_frame_callback(move |_, now| {
+    let after = surface.now();
+    let (mut last, mut pace) = (after, Pace::new(after));
+    surface.add_release_callback(move |surface, now| {
         // Not in the frame that applied the batch.
         if now <= after {
             return crate::surface::Next::At(after + 0.004);
         }
+        let drawn = surface.display_frame();
+        let mut owed = pace.owed(released.waiting(), now, now - last, drawn);
+        last = now;
         let start = std::time::Instant::now();
         loop {
             // Never borrowed while a view is freed: freeing may run code
             // that deletes views.
-            let view = released.borrow_mut().pop();
-            let Some(view) = view else {
-                return crate::surface::Next::Done;
+            let view = released.views.borrow_mut().pop();
+            let view = match view {
+                Some(view) if !view.sole_owner() => {
+                    released.held.borrow_mut().push(view);
+                    continue;
+                }
+                Some(view) => view,
+                None => {
+                    let held = released.held.borrow_mut().pop();
+                    let Some(view) = held else {
+                        return crate::surface::Next::Done;
+                    };
+                    view
+                }
             };
-            drop(view);
-            if start.elapsed() >= RELEASE_TIME {
+            let mut spare = released.spare.take();
+            view.recycle(&mut spare, SPARE_TEXTS);
+            released.spare.replace(spare);
+            owed = owed.saturating_sub(1);
+            if owed == 0 && start.elapsed() >= RELEASE_TIME {
                 return crate::surface::Next::At(now + 0.004);
             }
         }
     });
+}
+
+/// Whether what `backgroundClip: "text"` paints inside a text changed.
+fn text_background_changed(old: &nsh_core::ViewStyle, new: &nsh_core::ViewStyle) -> bool {
+    fn clipped(s: &nsh_core::ViewStyle) -> Option<(nsh_core::Color, &[nsh_core::Gradient])> {
+        let e = s.effects.as_deref().filter(|e| e.background_clip_text)?;
+        Some((s.background_color, &e.background_images[..]))
+    }
+    clipped(old) != clipped(new)
+}
+
+/// [`Mounter::detach`].
+pub(crate) fn detach(surface: &Rc<Surface>, view: &NshView) {
+    match view.kind() {
+        ViewKind::Modal => return crate::navigation::dismiss(surface, view),
+        ViewKind::HeaderItem => return crate::navigation::header_item_removed(surface, view),
+        _ => {}
+    }
+    let parent = view.parent_view();
+    if view.has_parent() {
+        view.unparent();
+    }
+    if let Some(parent) = parent
+        && parent.kind() == ViewKind::Stack
+    {
+        crate::navigation::stack_changed(surface, &parent, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_gets_freed_is_never_behind() {
+        // Six pages replaced at once, freed at 1 ms a hidden frame.
+        let mut pace = Pace::new(0.0);
+        for frame in 1..=180 {
+            let waiting = 18_000 - 100 * (frame - 1);
+            let now = frame as f64 * 0.054;
+            assert_eq!(pace.owed(waiting, now, 0.054, false), 0);
+        }
+    }
+
+    #[test]
+    fn a_frame_frees_its_share_of_a_backlog_that_does_not_shrink() {
+        let mut pace = Pace::new(0.0);
+        assert_eq!(pace.owed(1_000, 4.0, 0.4, false), 0);
+        // Not fewer 4 s later: 0.4 s of 4 s, all of them after 4 s or more.
+        assert_eq!(pace.owed(1_000, 8.0, 0.4, false), 100);
+        assert_eq!(pace.owed(900, 8.4, 0.4, false), 90);
+        assert_eq!(pace.owed(1_000, 23.4, 15.0, false), 1_000);
+        // A display frame that comes late still frees little.
+        assert_eq!(pace.owed(6_000, 38.4, 15.0, true), 100);
+        // A timestamp before the last frame's.
+        assert_eq!(pace.owed(1_000, 38.3, -0.1, false), 0);
+    }
 }

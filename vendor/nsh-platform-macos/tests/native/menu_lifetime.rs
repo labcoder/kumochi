@@ -14,12 +14,11 @@ use nsh_core::{
 use nsh_platform_macos as platform;
 use platform::{
     objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained},
-    objc2_app_kit::{
-        NSAccessibility, NSApplication, NSBackingStoreType, NSMenu, NSView, NSWindow,
-        NSWindowStyleMask,
-    },
-    objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
+    objc2_app_kit::{NSApplication, NSBackingStoreType, NSMenu, NSWindow, NSWindowStyleMask},
+    objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize},
 };
+
+use super::menu_labels::shows;
 
 /// The times the new app's selection menu item ran.
 static MARKED: AtomicU32 = AtomicU32::new(0);
@@ -34,14 +33,14 @@ fn OldMenu() -> impl IntoElement {
     view().flex_1()
 }
 
-/// Sets no menu bar; its selection menu's item has the engine's first menu
+/// Sets no menu bar; its context menu's item has the engine's first menu
 /// id, the old app's item's.
 #[component]
 fn Marked() -> impl IntoElement {
     view()
         .flex_1()
         .selectable(true)
-        .selection_menu(vec![MenuItem::new("Mark").on_select(|| {
+        .context_menu(vec![MenuItem::new("Mark").on_select(|| {
             MARKED.fetch_add(1, Ordering::SeqCst);
         })])
         .child(text("New app"))
@@ -52,15 +51,6 @@ fn Marked() -> impl IntoElement {
 fn NoMenu() -> impl IntoElement {
     set_application_menu(None::<Vec<MenuItem>>);
     view().flex_1().child(text("No menu"))
-}
-
-fn shows(view: &NSView, text: &str) -> bool {
-    view.accessibilityValue()
-        .and_then(|value: Retained<platform::objc2::runtime::AnyObject>| {
-            value.downcast::<NSString>().ok()
-        })
-        .is_some_and(|value| value.to_string() == text)
-        || view.subviews().iter().any(|child| shows(&child, text))
 }
 
 /// The menu holding the item titled `title` among `menu`'s, and its index.

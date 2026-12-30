@@ -388,7 +388,7 @@ pub(super) fn configure(
         if let Some((text, _, _)) = input.pending_value.take() {
             drop(SensitiveText::new(text));
         }
-        if let Some(text) = input.composition.take() {
+        if let Some((_, text)) = input.composition.take() {
             drop(SensitiveText::new(text));
         }
         input.pending_selection.take();

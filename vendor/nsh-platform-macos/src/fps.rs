@@ -25,7 +25,8 @@
 //! green, amber or red as the frames' 95th percentile cost is within half
 //! the frame budget, within it, or over it (as the trace colors frames);
 //! another click expands it again. The panel takes only its own clicks:
-//! the rest of the view gets the mouse as without it. The app sets how it
+//! the rest of the view gets the mouse as without it. Test agent input
+//! passes through the entire panel to the app. The app sets how it
 //! shows (`setFpsMode`, [`crate::AppView::set_fps_mode`], `NSH_FPS=collapsed`
 //! or `hidden` at launch): `hidden` shows nothing and measures and logs all
 //! the same. It measures nothing while turned off: the surface's monitor is
@@ -36,7 +37,7 @@
 //!
 //! `fps 120/120 frame 1.21/1.10/2.40/3.90 gap 8.33/8.33/8.40/16.70 over 0%
 //! tick 0.40/… drain 0.30/… canvas 0.20/… commits 20 js 0.30/… core 0.50/…
-//! items 42 engine 3% cpu 24% gpu 9% mem 92.4 MB … gc 2/94.1`: frames shown in the
+//! items 42 engine 3% cpu 24% gpu 9% mem 92.4 MB … gc 2/94.1 auto 0/0.0`: frames shown in the
 //! second over the display's rate, the main thread's time per shown frame,
 //! the gaps between shown frames (one refresh while something moves), the
 //! share of frames over one refresh; its phases: `tick` (the display link:
@@ -154,7 +155,8 @@ define_class!(
                 && point.x < frame.origin.x + frame.size.width
                 && point.y >= frame.origin.y
                 && point.y < frame.origin.y + frame.size.height;
-            (inside && !self.isHidden()).then(|| Retained::into_super(self.retain()))
+            (inside && !self.isHidden() && !for_agent(self.mtm()))
+                .then(|| Retained::into_super(self.retain()))
         }
 
         /// A click in a window that is not key acts at once.
@@ -171,11 +173,31 @@ define_class!(
         /// VoiceOver's press: as a click.
         #[unsafe(method(accessibilityPerformPress))]
         fn accessibility_press(&self) -> bool {
-            toggle(self.ivars().get());
-            true
+            crate::access::on_main(|| {
+                toggle(self.ivars().get());
+                true
+            })
         }
     }
 );
+
+/// Whether the hit test is for the test agent's mouse, which aims at the
+/// app's content even where the panel covers it. A direct hit test (the
+/// inactive web view's) runs under `scripted()`; a posted mouse event is the
+/// application's current event.
+#[cfg(feature = "dev")]
+fn for_agent(mtm: MainThreadMarker) -> bool {
+    crate::view::scripted_type().is_some()
+        || objc2_app_kit::NSApplication::sharedApplication(mtm)
+            .currentEvent()
+            .is_some_and(|event| crate::synth::from_agent(&event))
+}
+
+/// No test drives an app without the development support.
+#[cfg(not(feature = "dev"))]
+fn for_agent(_: MainThreadMarker) -> bool {
+    false
+}
 
 /// Attaches any active HUD belonging to `surface` once a new `<Window>` opens.
 pub(crate) fn attach_for_surface(surface: &Surface) {
@@ -582,7 +604,7 @@ fn log_line(s: &PerfSnapshot, phases: &[Stat; 3]) -> String {
     let percent = |v: Option<f32>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}%"));
     format!(
         "fps {:.0}/{:.0} frame {} gap {} over {:.0}% tick {} drain {} canvas {} commits {:.0} js {} core {} \
-         items {:.0} engine {:.0}% cpu {} gpu {} mem {} {} gc {}/{:.1}",
+         items {:.0} engine {:.0}% cpu {} gpu {} mem {} {} gc {}/{:.1} auto {}/{:.1}",
         s.fps,
         s.refresh_rate.unwrap_or(0.0),
         st(&s.frame),
@@ -601,18 +623,11 @@ fn log_line(s: &PerfSnapshot, phases: &[Stat; 3]) -> String {
         s.process
             .memory
             .map_or_else(|| "-".to_owned(), |m| format!("{:.1} MB", m as f64 / 1e6)),
-        s.memory.map_or_else(
-            || "heap - objects - nodes - ids -".to_owned(),
-            |m| format!(
-                "heap {:.1} MB objects {} nodes {} ids {}",
-                m.js_heap as f64 / 1e6,
-                m.js_objects,
-                m.nodes,
-                m.node_ids
-            ),
-        ),
+        nsh_engine::perf::memory_fields(s.memory.as_ref()),
         s.gc.count,
         ms(s.gc.longest),
+        s.gc.auto,
+        ms(s.gc.auto_longest),
     )
 }
 
@@ -698,7 +713,7 @@ fn readings(s: &PerfSnapshot) -> String {
          HOP  {}  eng {:.0}%\n\
          CPU {}  GPU {}  MEM {memory}\n\
          HEAP {heap}\n\
-         GC   {} in 10s  longest {:.1}",
+         GC   {} in 10s  longest {:.1}  auto {}/{:.1}",
         s.fps,
         s.max_fps,
         stat(&s.tick_interval),
@@ -715,6 +730,8 @@ fn readings(s: &PerfSnapshot) -> String {
         percent(s.process.gpu),
         s.gc.count,
         ms(s.gc.longest),
+        s.gc.auto,
+        ms(s.gc.auto_longest),
     )
 }
 
@@ -758,7 +775,7 @@ mod tests {
         assert!(text.starts_with("   0 FPS   max 0 · -"));
         assert!(text.contains("CPU -  GPU -  MEM -"));
         assert!(text.contains("HEAP -\n"));
-        assert!(text.ends_with("GC   0 in 10s  longest 0.0"));
+        assert!(text.ends_with("GC   0 in 10s  longest 0.0  auto 0/0.0"));
     }
 
     #[test]
@@ -775,7 +792,9 @@ mod tests {
         assert!(readings(&snapshot).contains("HEAP 85 MB  640.0k obj  NODES 6.1k/2.1M\n"));
         let line = log_line(&snapshot, &Default::default());
         assert!(
-            line.ends_with("heap 85.0 MB objects 640000 nodes 6100 ids 2097152 gc 0/0.0"),
+            line.ends_with(
+                "heap 85.0 MB objects 640000 nodes 6100 ids 2097152 gc 0/0.0 auto 0/0.0"
+            ),
             "{line}"
         );
     }
@@ -786,10 +805,11 @@ mod tests {
             gc: nsh_engine::perf::GcSample {
                 count: 2,
                 longest: Duration::from_micros(94_150),
+                ..Default::default()
             },
             ..PerfSnapshot::default()
         };
-        assert!(readings(&snapshot).ends_with("GC   2 in 10s  longest 94.2"));
-        assert!(log_line(&snapshot, &Default::default()).ends_with(" gc 2/94.2"));
+        assert!(readings(&snapshot).ends_with("GC   2 in 10s  longest 94.2  auto 0/0.0"));
+        assert!(log_line(&snapshot, &Default::default()).ends_with(" gc 2/94.2 auto 0/0.0"));
     }
 }

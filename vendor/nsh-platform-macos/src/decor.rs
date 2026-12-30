@@ -30,19 +30,23 @@
 //! only sets the colors when nothing else changed.
 
 use nsh_core::{
-    BorderStyle, Borders, Color, CornerRadii, Edges, ObjectPosition, Points, ResizeMode, ViewKind,
-    ViewStyle,
+    BorderStyle, Borders, Color, CornerRadii, Edges, ImageRendering, ObjectPosition, Points,
+    ResizeMode, ViewKind, ViewStyle,
     geometry::{px, size},
 };
-use nsh_platform_apple::border_parts::{self, parts_path};
+pub(crate) use nsh_platform_apple::outline::{add_rounded, inset, rounded};
+use nsh_platform_apple::{
+    border_parts::{self, parts_path},
+    outline,
+};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGMutablePath};
+use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, ns_string};
 use objc2_quartz_core::{
     CAKeyframeAnimation, CALayer, CAMediaTiming, CAShapeLayer, CATransition, kCAAnimationDiscrete,
-    kCACornerCurveCircular, kCACornerCurveContinuous, kCAFillRuleEvenOdd, kCAGravityResize,
-    kCALineCapButt, kCALineCapRound, kCATransitionFade,
+    kCACornerCurveCircular, kCACornerCurveContinuous, kCAFilterLinear, kCAFilterNearest,
+    kCAGravityResize, kCATransitionFade,
 };
 
 use crate::{
@@ -140,9 +144,15 @@ struct ImageDecor {
     mode: ResizeMode,
     /// Where the fitted image sits.
     position: ObjectPosition,
+    /// `imageRendering`: how the picture is magnified.
+    rendering: ImageRendering,
     /// `tintColor`: the image layer shows this color through a mask of the
     /// image.
     tint: Option<(Color, Retained<CALayer>)>,
+    /// When the image's fade-in ends (`CACurrentMediaTime`), for a test's
+    /// screenshot ([`Decor::fading`]).
+    #[cfg(any(feature = "dev", test))]
+    fade_end: f64,
 }
 
 /// The layers decoration added to a view, created on demand.
@@ -157,7 +167,7 @@ pub(crate) struct Decor {
     /// A shader draws instead of the children: their container's mask
     /// hides them ([`hide_children`]) in place of the clip shape.
     hidden: bool,
-    /// Borders whose sides differ: one even-odd ring per color.
+    /// Borders whose sides differ: one ring per color.
     ring: Vec<Retained<CAShapeLayer>>,
     /// Image-only layers and fit state (image views only).
     image: Option<Box<ImageDecor>>,
@@ -177,6 +187,17 @@ impl Decor {
     /// active interactive Liquid Glass (macOS 27+).
     pub(crate) fn interactive_glass_content(&self) -> Option<&objc2_app_kit::NSView> {
         self.visual.as_ref()?.interactive_glass_content()
+    }
+
+    /// A shader draws instead of the children: their container's mask
+    /// hides them ([`hide_children`]), and nothing else may take its place.
+    pub(crate) fn hides_children(&self) -> bool {
+        self.hidden
+    }
+
+    #[cfg(test)]
+    pub(crate) fn picture_layer(&self) -> &CALayer {
+        self.image.as_ref().unwrap().picture.as_deref().unwrap()
     }
 
     /// The image layer of an image view, made on first use (clipped on its
@@ -201,7 +222,7 @@ impl Decor {
     }
 
     /// Shows `image` (natural size `natural` in points), fading in over
-    /// `fade` seconds; an animated image plays its frames, forever.
+    /// `fade` seconds. A finite animation rests on its last frame.
     pub(crate) fn set_image(&mut self, image: Option<(&Picture, (f32, f32))>, fade: f64) {
         self.image.get_or_insert_with(Box::default).contents = image.map(|(d, n)| (d.clone(), n));
         self.image_layer();
@@ -210,6 +231,10 @@ impl Decor {
         };
         let key = ns_string!("frames");
         layer.removeAnimationForKey(key);
+        #[cfg(any(feature = "dev", test))]
+        if let Some(img) = self.image.as_deref_mut() {
+            img.fade_end = objc2_quartz_core::CACurrentMediaTime() + fade.max(0.0);
+        }
         if fade > 0.0 {
             // A crossfade from what was shown (nothing or a placeholder).
             let transition = CATransition::animation();
@@ -237,16 +262,40 @@ impl Decor {
                 .map(|t| NSNumber::new_f64(*t))
                 .collect();
             let animation = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("contents")));
-            // SAFETY: an array of CGImages, valid `contents` values.
+            // SAFETY: an array of IOSurfaces or CGImages, valid `contents` values.
             unsafe { animation.setValues(Some(&NSArray::from_retained_slice(&values))) };
             animation.setKeyTimes(Some(&NSArray::from_retained_slice(&times)));
             // SAFETY: an immutable Core Animation constant.
             animation.setCalculationMode(unsafe { kCAAnimationDiscrete });
             animation.setDuration(decoded.duration);
-            animation.setRepeatCount(f32::INFINITY);
+            // The view may enter its window later. Until then Core Animation
+            // takes the animation for ended, and the next commit of any
+            // thread (a GPU view's frame) would remove it.
             animation.setRemovedOnCompletion(false);
+            if decoded.plays == 0 {
+                animation.setRepeatCount(f32::INFINITY);
+            } else {
+                animation.setRepeatCount(decoded.plays as f32);
+                // The model layer holds the last frame, which shows once the
+                // animation ended. Tint masks still use the first frame.
+                quiet(|| {
+                    // SAFETY: each value is an IOSurface or a CGImage, valid layer contents.
+                    unsafe { layer.setContents(values.last().map(|frame| &**frame)) };
+                });
+            }
             layer.addAnimation_forKey(&animation, Some(key));
         }
+    }
+
+    /// Whether its image still fades in ([`Decor::set_image`]). Core
+    /// Animation runs the fade on its own clock, and leaves a transition
+    /// that ended on the layer until something commits again: an idle
+    /// app's still lists it seconds later. So the time it ends is kept.
+    #[cfg(any(feature = "dev", test))]
+    pub(crate) fn fading(&self) -> bool {
+        self.image
+            .as_deref()
+            .is_some_and(|i| objc2_quartz_core::CACurrentMediaTime() < i.fade_end)
     }
 
     /// Puts the image into the picture layer, or into the tint mask.
@@ -279,13 +328,23 @@ impl Decor {
             .map_or(ResizeMode::default(), |i| i.mode)
     }
 
-    /// How an image view fits its image (`objectFit`) and where it places
-    /// it (`objectPosition`).
-    pub(crate) fn set_fit(&mut self, mode: ResizeMode, position: ObjectPosition) {
+    /// How an image view fits its image (`objectFit`), where it places
+    /// it (`objectPosition`) and how it scales its pixels (`imageRendering`).
+    pub(crate) fn set_fit(
+        &mut self,
+        mode: ResizeMode,
+        position: ObjectPosition,
+        rendering: ImageRendering,
+    ) {
         let img = self.image.get_or_insert_with(Box::default);
-        if img.mode != mode || img.position != position || img.image.is_none() {
+        if img.mode != mode
+            || img.position != position
+            || img.rendering != rendering
+            || img.image.is_none()
+        {
             img.mode = mode;
             img.position = position;
+            img.rendering = rendering;
             self.image_layer();
             quiet(|| self.fit_contents());
         }
@@ -318,6 +377,18 @@ impl Decor {
                 fitted.size.height.0 as CGFloat,
             ),
         );
+        // SAFETY: immutable Core Animation constants.
+        let filter = unsafe {
+            if img.rendering.is_pixelated() {
+                kCAFilterNearest
+            } else {
+                kCAFilterLinear
+            }
+        };
+        picture.setMagnificationFilter(filter);
+        if let Some(mask) = img.tint.as_ref().and_then(|(_, t)| t.mask()) {
+            mask.setMagnificationFilter(filter);
+        }
         picture.setFrame(frame);
         // Pixels per point of the decoded image at its natural size.
         let scale = natural.map_or(1.0, |(d, (w, _))| {
@@ -530,7 +601,7 @@ impl Decor {
                 radii.inset(px(bw / 2.0)),
             )));
             st.setLineWidth(bw as CGFloat);
-            set_dashes(st, borders.style, bw);
+            border_parts::set_dashes(st, borders.style, bw as CGFloat);
         }
         self.set_ring(paint, ring.then_some(&borders), local, radii, border_behind);
         let ca_border = border && !stroke;
@@ -558,24 +629,26 @@ impl Decor {
         }
         // A text view with odd corners is masked even when it does not clip.
         let masks = shared.is_none() && (clips || kind == Kind::Text);
-        // Text and canvas views clip their drawing to their bounds (as
-        // UIKit's `drawRect:` does): AppKit otherwise backs what such a
-        // view could draw outside them, up to what its ancestors show, and
-        // draws it again whenever that changes: every text in a scroll
-        // view on every scroll step. Not with a shadow or anything drawn
-        // outside, which the mask would cut.
-        let contained = kind == Kind::Text
-            && !crate::visual::draws_outside(style)
-            && crate::visual::drop_shadow(style).is_none();
+        // A text that does not clip leaves its layer unclipped: it draws in
+        // a content layer of its own no larger than what it shows (`view.rs`
+        // `desired_content_bounds`, past its box only for a `nowrap` line,
+        // which shows there as a leaf text's does). Every clipping layer is
+        // a scissor rectangle of the window server's render pass: a dense
+        // table of interactive text cells on a large display made over a
+        // thousand, past what the GPU allows, and the window flashed
+        // (#5335).
         if let Some(cl) = clip_layer {
-            cl.setMasksToBounds((clips && shared.is_some()) || (contained && container.is_none()));
+            cl.setMasksToBounds(clips && shared.is_some());
             let mask = if masks {
                 Some(shape_mask(&mut self.mask, local, radii))
             } else {
                 self.mask = None;
                 None
             };
-            let mask: Option<&CALayer> = mask.as_deref().map(|m| &**m);
+            // A scroll view's fading edges mask its container in place of
+            // a clip shape, which it never has (it takes one radius).
+            let fade = container.and_then(|_| crate::scroll::fade_mask(s));
+            let mask: Option<&CALayer> = mask.as_deref().map(|m| &**m).or(fade.as_deref());
             set_clip_mask(cl, mask, self.hidden && container.is_some());
         }
 
@@ -623,17 +696,7 @@ impl Decor {
             }
         }
 
-        if let Some((x, y, blur, color)) = crate::visual::drop_shadow(style) {
-            // `drop-shadow()`: follows the content's shape (no path).
-            layer.setShadowColor(cg_color(Color(color.0 | 0xff)).as_deref());
-            layer.setShadowOpacity((color.0 & 0xff) as f32 / 255.0);
-            layer.setShadowOffset(CGSize::new(x as CGFloat, y as CGFloat));
-            layer.setShadowRadius(blur as CGFloat / 2.0);
-            layer.setShadowPath(None);
-        } else {
-            layer.setShadowOpacity(0.0);
-            layer.setShadowPath(None);
-        }
+        sync_drop_shadow(layer, style);
         let covered = covers_shadows && kind != Kind::Text;
         // The corner mask sits on the view's own layer when there is no
         // container: the visual masks that layer too, and chains its masks
@@ -711,8 +774,12 @@ impl Decor {
             }
             return;
         };
-        let [top, right, bottom, left] = b.widths.to_array().map(|w| w.0 as CGFloat);
-        let ring = ring_path(local, radii, [top, right, bottom, left]);
+        let widths = b.widths.to_array().map(|w| w.0 as CGFloat);
+        let ring = if radii.is_zero() {
+            outline::bars(local, widths)
+        } else {
+            outline::ring(local, radii, widths)
+        };
         let same_color = b.colors.iter().all(|&c| c == b.colors[0]);
         let count = if same_color && b.style == BorderStyle::Solid {
             1
@@ -726,89 +793,39 @@ impl Decor {
         }
         while self.ring.len() < count {
             let r = CAShapeLayer::new();
-            // SAFETY: an immutable Core Animation constant.
-            r.setFillRule(unsafe { kCAFillRuleEvenOdd });
             layer.addSublayer(&r);
             self.ring.push(r);
         }
         let (w, h) = (local.size.width, local.size.height);
-        let widths = [top, right, bottom, left];
         let solid = b.style == BorderStyle::Solid;
         for (i, r) in self.ring.iter().enumerate() {
             r.setZPosition(if behind { BORDER_BEHIND } else { IN_FRONT });
             r.setFrame(local);
-            if solid {
-                // The sides of one color share the layer of the first: no
-                // seam where they meet.
-                let first = count == 1 || (0..i).all(|k| b.colors[k] != b.colors[i]);
-                r.setPath(Some(&ring));
-                r.setHidden(!first);
-                if !first {
-                    continue;
+            if !solid {
+                r.setHidden(widths[i] <= 0.0);
+                if widths[i] > 0.0 {
+                    border_parts::stroke_side(r, local, radii, b, i);
                 }
-            } else {
-                // Stroke each side at its own width, then keep only its
-                // part. Merely dashing the filled ring has no effect.
-                let width = b.widths.to_array()[i].0;
-                r.setHidden(width <= 0.0);
-                if width <= 0.0 {
-                    continue;
-                }
-                r.setPath(Some(&side_stroke(local, radii, i, width)));
-                r.setLineWidth(width as CGFloat);
-                set_dashes(r, b.style, width);
+                continue;
+            }
+            // The sides of one color share the layer of the first: no
+            // seam where they meet.
+            let first = count == 1 || (0..i).all(|k| b.colors[k] != b.colors[i]);
+            r.setPath(Some(&ring));
+            r.setHidden(!first);
+            if !first {
+                continue;
             }
             if count == 1 {
                 // SAFETY: clearing the mask.
                 unsafe { r.setMask(None) };
                 continue;
             }
-            let path = if solid {
-                let color = b.colors[i];
-                parts_path(w, h, widths, (i..4).filter(|&j| b.colors[j] == color))
-            } else {
-                parts_path(
-                    w,
-                    h,
-                    border_parts::pattern_widths(widths),
-                    std::iter::once(i),
-                )
-            };
-            let mask = CAShapeLayer::new();
-            mask.setFrame(local);
-            mask.setPath(Some(&path));
-            // SAFETY: a fresh mask layer owned by the ring layer.
-            unsafe { r.setMask(Some(&mask)) };
+            let color = b.colors[i];
+            let sides = (i..4).filter(|&j| b.colors[j] == color);
+            border_parts::set_mask(r, local, &parts_path(w, h, widths, sides));
         }
     }
-}
-
-/// Square sides use an open line: a closed rectangle would double back
-/// over itself on a one-point separator, filling the dash gaps.
-fn side_stroke(
-    rect: CGRect,
-    radii: CornerRadii,
-    side: usize,
-    width: f32,
-) -> CFRetained<CGMutablePath> {
-    let half = width as CGFloat / 2.0;
-    if radii.to_array().iter().any(|r| r.0 > 0.0) {
-        return rounded(inset(rect, half), radii.inset(px(width / 2.0)));
-    }
-    let (w, h) = (rect.size.width, rect.size.height);
-    let (start, end) = match side {
-        0 => ((0.0, half), (w, half)),
-        1 => ((w - half, 0.0), (w - half, h)),
-        2 => ((w, h - half), (0.0, h - half)),
-        _ => ((half, h), (half, 0.0)),
-    };
-    let path = CGMutablePath::new();
-    // SAFETY: a valid mutable path and a null transform.
-    unsafe {
-        CGMutablePath::move_to_point(Some(&path), std::ptr::null(), start.0, start.1);
-        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), end.0, end.1);
-    }
-    path
 }
 
 /// Clips the children with `mask` (corners of different radii) or none on
@@ -848,6 +865,43 @@ pub(crate) fn hide_children(view: &NshView, hidden: bool) {
     }
 }
 
+/// Sets the shadow of `style`'s `drop-shadow()` on the view's own layer.
+fn sync_drop_shadow(layer: &CALayer, style: &ViewStyle) {
+    if let Some((x, y, blur, color)) = crate::visual::drop_shadow(style) {
+        // `drop-shadow()`: follows the content's shape (no path).
+        layer.setShadowColor(cg_color(Color(color.0 | 0xff)).as_deref());
+        layer.setShadowOpacity((color.0 & 0xff) as f32 / 255.0);
+        layer.setShadowOffset(CGSize::new(x as CGFloat, y as CGFloat));
+        layer.setShadowRadius(blur as CGFloat / 2.0);
+        layer.setShadowPath(None);
+    } else {
+        layer.setShadowOpacity(0.0);
+        layer.setShadowPath(None);
+    }
+}
+
+/// AppKit clears a view layer's `shadowOpacity` when its appearance changes
+/// (`-[NSView _viewDidChangeAppearance:]`); re-apply the view's `drop-shadow()`
+/// without waiting for a shape change that the decor cache would skip.
+pub(crate) fn apply_drop_shadow(view: &NshView) {
+    if let Some(layer) = view.ns().layer() {
+        sync_drop_shadow(&layer, view.state().style());
+    }
+}
+
+/// Applies the decoration of a view that was a leaf if its background, all
+/// that its box takes alone ([`NshView::apply_leaf_bg`]), changed meanwhile.
+pub(crate) fn apply_after_leaf(view: &NshView) {
+    let current = {
+        let s = view.state();
+        let shown = s.decor().and_then(|d| d.colors);
+        shown.is_some_and(|c| c.background == s.background())
+    };
+    if !current {
+        apply(view);
+    }
+}
+
 /// Applies a view's decoration (background, corners, borders, shadows,
 /// clipping, effects) to its layers. Cheap when nothing changed.
 pub(crate) fn apply(view: &NshView) {
@@ -862,12 +916,16 @@ pub(crate) fn apply(view: &NshView) {
     let kind = Kind::of(&view.state());
     // A view that clips its children and draws outside its box (a shadow,
     // an outline) clips them in a container instead; so does one with a
-    // clip path, whose mask takes the view's own layer.
+    // clip path, whose mask takes the view's own layer, and one whose
+    // children a shared element's move scales, by their container's
+    // sublayer transform ([`NshView::moved`]).
     let needs_container = {
         let s = view.state();
         kind == Kind::View
             && s.clips()
-            && (crate::visual::draws_outside(s.style()) || s.style().clip_path().is_some())
+            && (crate::visual::draws_outside(s.style())
+                || s.style().clip_path().is_some()
+                || s.content_scale().is_some())
     };
     if needs_container && view.container_view().is_none() {
         view.ensure_container();
@@ -939,16 +997,7 @@ pub(crate) fn apply(view: &NshView) {
 /// Whether `s` draws nothing on its view's own layer: no background,
 /// border, outline, effects, glass, backdrop, clipping or blending (#2066).
 pub(crate) fn bare(s: &ViewState) -> bool {
-    let style = s.style();
-    s.background().is_transparent()
-        && !s.borders().is_visible()
-        && style.outline.width.0 <= 0.0
-        && style.effects.is_none()
-        && style.glass_effect == Default::default()
-        && style.macos_backdrop.is_none()
-        && style.tint_color.is_none()
-        && style.clip_path().is_none()
-        && style.blend_mode == Default::default()
+    bare_style(s.style())
         && !s.clips()
         && s.anim().background.is_none()
         && s.anim().border_color.is_none()
@@ -956,25 +1005,44 @@ pub(crate) fn bare(s: &ViewState) -> bool {
         && s.gpu.is_none()
 }
 
-/// [`bare`] but for what a leaf's box draws itself (#2066): a clip, a
-/// solid background and corners sharing one radius, which its `CALayer`
-/// carries as `masksToBounds`, `backgroundColor` and `cornerRadius`
-/// ([`box_paint`]). Borders, shadows, gradients and the rest need its view.
-pub(crate) fn boxable(s: &ViewState) -> bool {
-    let style = s.style();
-    shared(&style.radii()).is_some()
-        && !s.borders().is_visible()
-        && style.outline.width.0 <= 0.0
+/// What [`bare`] asks of the style alone.
+pub(crate) fn bare_style(style: &ViewStyle) -> bool {
+    undecorated(style)
+        && !style.overflow_hidden
+        && !style.borders.is_visible()
+        && style.background_color.is_transparent()
+}
+
+/// No outline, effects, glass, tint, clip path or blend mode, none of which
+/// a leaf's layer shows.
+fn undecorated(style: &ViewStyle) -> bool {
+    style.outline.width.0 <= 0.0
         && style.effects.is_none()
         && style.glass_effect == Default::default()
         && style.macos_backdrop.is_none()
         && style.tint_color.is_none()
         && style.clip_path().is_none()
         && style.blend_mode == Default::default()
+}
+
+/// [`bare`] but for what a leaf's box draws itself (#2066): a clip, a
+/// solid background and corners sharing one radius, which its `CALayer`
+/// carries as `masksToBounds`, `backgroundColor` and `cornerRadius`
+/// ([`box_paint`]), and a plain border ([`box_border`]). Other borders,
+/// shadows, gradients and the rest need its view.
+pub(crate) fn boxable(s: &ViewState) -> bool {
+    boxable_style(s.style())
         && s.anim().background.is_none()
         && s.anim().border_color.is_none()
         && s.shader.is_none()
         && s.gpu.is_none()
+}
+
+/// What [`boxable`] asks of the style alone.
+pub(crate) fn boxable_style(style: &ViewStyle) -> bool {
+    undecorated(style)
+        && shared(&style.radii()).is_some()
+        && (!style.borders.is_visible() || plain_border(style, false).is_some())
 }
 
 /// What a leaf's box shows of a [`boxable`] view `w` × `h` points large:
@@ -1008,6 +1076,118 @@ impl BoxPaint {
         }
         if self.radius != old.radius || self.continuous != old.continuous {
             set_corners(layer, self.radius as CGFloat, self.continuous);
+        }
+    }
+}
+
+/// A border a leaf's box draws: one solid side, or two facing ones, of one
+/// color (a row's `border-b`, a table's rules), each a plain layer filled
+/// with the color. Sides that meet are one shape, as two layers would show
+/// a seam between device pixels. A ring's shape layer costs Core Animation a path to
+/// encode and rasterize, and its view a backing layer and an `NSView` in
+/// the hierarchy; a page of ruled rows has one of each per row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct BoxBorder {
+    /// Top, right, bottom, left; 0 for a side that draws nothing.
+    widths: [f32; 4],
+    color: Color,
+    /// Drawn over the children, as [`Decor::shape`] does where they are
+    /// clipped.
+    in_front: bool,
+}
+
+/// The visible border of `s` a box can draw ([`BoxBorder`]), if it is one.
+pub(crate) fn box_border(s: &ViewState) -> Option<BoxBorder> {
+    plain_border(s.style(), s.clips())
+}
+
+/// The visible border of `style` if a box can draw it. Not one whose color
+/// may animate, which its view's layer shows.
+fn plain_border(style: &ViewStyle, in_front: bool) -> Option<BoxBorder> {
+    let b = &style.borders;
+    if !b.is_visible()
+        || b.style != BorderStyle::Solid
+        || style.animation.is_some()
+        || style.transition.is_some()
+        || shared(&style.radii()).is_none_or(|r| r > 0.0)
+    {
+        return None;
+    }
+    let widths = b.widths.to_array().map(|w| w.0.max(0.0));
+    let [top, right, bottom, left] = widths.map(|w| w > 0.0);
+    if (top || bottom) && (left || right) {
+        return None;
+    }
+    let mut colors = (0..4).filter(|&i| widths[i] > 0.0).map(|i| b.colors[i]);
+    let color = colors.next()?;
+    colors.all(|c| c == color).then_some(BoxBorder {
+        widths,
+        color,
+        in_front,
+    })
+}
+
+/// The layers a box shows its border with ([`BoxBorder`]), and what they
+/// show.
+#[derive(Default)]
+pub(crate) struct BoxSides {
+    shown: Option<(BoxBorder, (f32, f32))>,
+    layers: Vec<Retained<CALayer>>,
+}
+
+impl BoxSides {
+    /// Shows `border` (none: takes its layers out) in `host`, a box
+    /// `w` × `h` points large.
+    pub(crate) fn show(&mut self, border: Option<BoxBorder>, host: &CALayer, w: f32, h: f32) {
+        let next = border.map(|b| (b, (w, h)));
+        if self.shown == next {
+            return;
+        }
+        self.shown = next;
+        let Some(b) = border else {
+            return self.clear();
+        };
+        let [top, right, bottom, left] = b.widths;
+        // Facing sides share a box smaller than both: no pixel is painted
+        // twice, which a translucent color would show.
+        let (top, left) = (top.min(h), left.min(w));
+        let (bottom, right) = (bottom.min(h - top), right.min(w - left));
+        let sides = [
+            (0.0, 0.0, w, top),
+            (w - right, 0.0, right, h),
+            (0.0, h - bottom, w, bottom),
+            (0.0, 0.0, left, h),
+        ];
+        let color = cg_color(b.color);
+        let mut used = 0;
+        for (x, y, w, h) in sides.into_iter().filter(|s| s.2 > 0.0 && s.3 > 0.0) {
+            if used == self.layers.len() {
+                let layer = CALayer::new();
+                layer.setAnchorPoint(CGPoint::ZERO);
+                host.addSublayer(&layer);
+                self.layers.push(layer);
+            }
+            let layer = &self.layers[used];
+            layer.setZPosition(if b.in_front { IN_FRONT } else { BORDER_BEHIND });
+            layer.setBackgroundColor(color.as_deref());
+            layer.setBounds(CGRect::new(
+                CGPoint::ZERO,
+                CGSize::new(w as CGFloat, h as CGFloat),
+            ));
+            layer.setPosition(CGPoint::new(x as CGFloat, y as CGFloat));
+            used += 1;
+        }
+        for layer in self.layers.drain(used..) {
+            layer.removeFromSuperlayer();
+        }
+    }
+
+    /// Takes its layers out of the box, before the box's other layers go
+    /// to its view's or the view draws the border itself.
+    pub(crate) fn clear(&mut self) {
+        self.shown = None;
+        for layer in self.layers.drain(..) {
+            layer.removeFromSuperlayer();
         }
     }
 }
@@ -1086,33 +1266,6 @@ pub(crate) fn surface_object(surface: &objc2_io_surface::IOSurfaceRef) -> Retain
     unsafe { Retained::retain(ptr) }.expect("surface")
 }
 
-/// Sets the dash pattern of a stroke `width` wide in `style`.
-pub(crate) fn set_dashes(layer: &CAShapeLayer, style: BorderStyle, width: f32) {
-    let w = width as f64;
-    let pattern: Option<Retained<NSArray<NSNumber>>> = match style {
-        BorderStyle::Solid => None,
-        BorderStyle::Dashed => Some(NSArray::from_retained_slice(&[
-            NSNumber::new_f64(w * 3.0),
-            NSNumber::new_f64(w * 3.0),
-        ])),
-        // A tiny positive dash keeps Core Animation from dropping dots on
-        // an open, straight path. Round caps supply the visible circle.
-        BorderStyle::Dotted => Some(NSArray::from_retained_slice(&[
-            NSNumber::new_f64(w * 0.001),
-            NSNumber::new_f64(w * 2.0),
-        ])),
-    };
-    layer.setLineDashPattern(pattern.as_deref());
-    // SAFETY: immutable Core Animation constants.
-    layer.setLineCap(unsafe {
-        if style == BorderStyle::Dotted {
-            kCALineCapRound
-        } else {
-            kCALineCapButt
-        }
-    });
-}
-
 fn shape_mask(
     slot: &mut Option<Retained<CAShapeLayer>>,
     rect: CGRect,
@@ -1122,293 +1275,6 @@ fn shape_mask(
     mask.setFrame(rect);
     mask.setPath(Some(&rounded(rect, radii)));
     mask
-}
-
-/// `rect` shrunk by `d` on every side.
-pub(crate) fn inset(rect: CGRect, d: CGFloat) -> CGRect {
-    CGRect::new(
-        CGPoint::new(rect.origin.x + d, rect.origin.y + d),
-        CGSize::new(
-            (rect.size.width - 2.0 * d).max(0.0),
-            (rect.size.height - 2.0 * d).max(0.0),
-        ),
-    )
-}
-
-/// The area between the outer edge (corners `radii`) and the inner edge of
-/// borders `[top, right, bottom, left]` wide, for an even-odd fill. Inner
-/// corners are elliptical where the adjacent sides differ.
-fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetained<CGMutablePath> {
-    let [top, right, bottom, left] = widths;
-    let [tl, tr, br, bl] = radii.to_array().map(|r| r.0 as CGFloat);
-    let inner = CGRect::new(
-        CGPoint::new(rect.origin.x + left, rect.origin.y + top),
-        CGSize::new(
-            rect.size.width - left - right,
-            rect.size.height - top - bottom,
-        ),
-    );
-    if inner.size.width <= 0.0 || inner.size.height <= 0.0 {
-        return rounded(rect, radii);
-    }
-    // Without rounded corners, emit only the sides that have thickness: two
-    // concentric rectangles share collinear edges on 0-width sides, which Core
-    // Animation's Metal rasterizer antialiases into a 1px seam across cells at
-    // fractional scroll offsets.
-    if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
-        let path = CGMutablePath::new();
-        let (x0, y0, w, h) = (
-            rect.origin.x,
-            rect.origin.y,
-            rect.size.width,
-            rect.size.height,
-        );
-        let add_rect = |x: CGFloat, y: CGFloat, rw: CGFloat, rh: CGFloat| {
-            if rw > 0.0 && rh > 0.0 {
-                // SAFETY: `path` is a live mutable path and the transform is null.
-                unsafe {
-                    CGMutablePath::add_rect(
-                        Some(&path),
-                        std::ptr::null(),
-                        CGRect::new(CGPoint::new(x, y), CGSize::new(rw, rh)),
-                    );
-                }
-            }
-        };
-        add_rect(x0, y0, w, top);
-        add_rect(x0, y0 + h - bottom, w, bottom);
-        add_rect(x0, y0 + top, left, h - top - bottom);
-        add_rect(x0 + w - right, y0 + top, right, h - top - bottom);
-        return path;
-    }
-    // (horizontal, vertical) radii of each inner corner.
-    let corner = |r: CGFloat, h: CGFloat, v: CGFloat| ((r - h).max(0.0), (r - v).max(0.0));
-    let corners = [
-        corner(tl, left, top),
-        corner(tr, right, top),
-        corner(br, right, bottom),
-        corner(bl, left, bottom),
-    ];
-    // One open flat edge opposite rounded corners (e.g. a closing cell with
-    // `border-x border-b rounded-b`, or a header with `border-x border-t rounded-t`):
-    // join the outer clockwise U and the inner counterclockwise U into one
-    // closed U-polygon so no segment crosses the open span.
-    if let Some(open) = open_u_side(widths, [tl, tr, br, bl]) {
-        let outer_corners = [tl, tr, br, bl].map(|r| (r, r));
-        if let Some(path) =
-            joined_u_path(rect, outer_corners, inner, corners, radii.continuous, open)
-        {
-            return path;
-        }
-    }
-    let path = rounded(rect, radii);
-    add_outline(&path, inner, corners, radii.continuous, false);
-    path
-}
-
-/// Returns the index `0..4` (`top`, `right`, `bottom`, `left`) when that side
-/// and its two corners are zero while the other three sides have positive width.
-fn open_u_side(widths: [CGFloat; 4], radii: [CGFloat; 4]) -> Option<usize> {
-    let [top, right, bottom, left] = widths;
-    let [tl, tr, br, bl] = radii;
-    let candidates = [
-        (
-            top <= 0.0 && tl <= 0.0 && tr <= 0.0,
-            right > 0.0 && bottom > 0.0 && left > 0.0,
-        ),
-        (
-            right <= 0.0 && tr <= 0.0 && br <= 0.0,
-            bottom > 0.0 && left > 0.0 && top > 0.0,
-        ),
-        (
-            bottom <= 0.0 && br <= 0.0 && bl <= 0.0,
-            left > 0.0 && top > 0.0 && right > 0.0,
-        ),
-        (
-            left <= 0.0 && bl <= 0.0 && tl <= 0.0,
-            top > 0.0 && right > 0.0 && bottom > 0.0,
-        ),
-    ];
-    candidates
-        .iter()
-        .position(|&(is_open, rest_closed)| is_open && rest_closed)
-}
-
-/// Joins the 3-sided outer CW contour and inner CCW contour around `open`
-/// (`0` = top, `1` = right, `2` = bottom, `3` = left) into a single U-polygon.
-fn joined_u_path(
-    outer: CGRect,
-    outer_corners: [(CGFloat, CGFloat); 4],
-    inner: CGRect,
-    inner_corners: [(CGFloat, CGFloat); 4],
-    continuous: bool,
-    open: usize,
-) -> Option<CFRetained<CGMutablePath>> {
-    let path = CGMutablePath::new();
-    add_open_u(&path, outer, outer_corners, continuous, false, open, true)?;
-    add_open_u(&path, inner, inner_corners, continuous, true, open, false)?;
-    CGMutablePath::close_subpath(Some(&path));
-    Some(path)
-}
-
-/// Appends the 3 closed sides of `rect` (omitting side `open`) to `path`,
-/// starting with `move_to` (`first_move`) or `line_to`.
-fn add_open_u(
-    path: &CGMutablePath,
-    rect: CGRect,
-    corners: [(CGFloat, CGFloat); 4],
-    continuous: bool,
-    reverse: bool,
-    open: usize,
-    first_move: bool,
-) -> Option<()> {
-    use nsh_core::{
-        Corners, Point, Points,
-        geometry::{bounds, point, size},
-        shape::Segment,
-    };
-    let pt = |v: CGFloat| Points(v as f32);
-    let b = bounds(
-        point(pt(rect.origin.x), pt(rect.origin.y)),
-        size(pt(rect.size.width), pt(rect.size.height)),
-    );
-    let [tl, tr, br, bl] = corners.map(|(h, v)| size(pt(h), pt(v)));
-    let mut raw = Vec::with_capacity(14);
-    nsh_core::shape::rounded_rect(
-        b,
-        Corners {
-            top_left: tl,
-            top_right: tr,
-            bottom_right: br,
-            bottom_left: bl,
-        },
-        continuous,
-        reverse,
-        &mut |s| {
-            if !matches!(s, Segment::Close) {
-                raw.push(s);
-            }
-        },
-    );
-    let Segment::Move(first) = *raw.first()? else {
-        return None;
-    };
-    raw[0] = Segment::Line(first);
-    let end_of = |s: Segment| match s {
-        Segment::Move(p) | Segment::Line(p) => p,
-        Segment::Cubic([_, _, p]) => p,
-        Segment::Close => first,
-    };
-    let (x0, y0) = (b.origin.x.0, b.origin.y.0);
-    let (x1, y1) = (x0 + b.size.width.0, y0 + b.size.height.0);
-    let (cw_enter, cw_leave) = match open {
-        0 => ((x0, y0), (x1, y0)),
-        1 => ((x1, y0), (x1, y1)),
-        2 => ((x1, y1), (x0, y1)),
-        _ => ((x0, y1), (x0, y0)),
-    };
-    let (enter, leave) = if reverse {
-        (cw_leave, cw_enter)
-    } else {
-        (cw_enter, cw_leave)
-    };
-    let near = |p: Point<Points>, q: (f32, f32)| {
-        (p.x.0 - q.0).abs() <= 1e-3 && (p.y.0 - q.1).abs() <= 1e-3
-    };
-    let n = raw.len();
-    let cut = (0..n).find(|&i| {
-        matches!(raw[i], Segment::Line(to) if near(to, leave) && near(end_of(raw[(i + n - 1) % n]), enter))
-    })?;
-    let cg = |p: Point<Points>| (p.x.0 as CGFloat, p.y.0 as CGFloat);
-    let p = Some(path);
-    let m = std::ptr::null();
-    let start = cg(end_of(raw[cut]));
-    // SAFETY: `path` is a live mutable path and the transform is null.
-    unsafe {
-        if first_move {
-            CGMutablePath::move_to_point(p, m, start.0, start.1);
-        } else {
-            CGMutablePath::add_line_to_point(p, m, start.0, start.1);
-        }
-        for step in 1..n {
-            match raw[(cut + step) % n] {
-                Segment::Move(to) | Segment::Line(to) => {
-                    let (x, y) = cg(to);
-                    CGMutablePath::add_line_to_point(p, m, x, y);
-                }
-                Segment::Cubic([c1, c2, to]) => {
-                    let ((a, b), (c, d), (x, y)) = (cg(c1), cg(c2), cg(to));
-                    CGMutablePath::add_curve_to_point(p, m, a, b, c, d, x, y);
-                }
-                Segment::Close => {}
-            }
-        }
-    }
-    Some(())
-}
-
-/// A rectangle with the corners `radii` (circular or continuous).
-pub(crate) fn rounded(rect: CGRect, radii: CornerRadii) -> CFRetained<CGMutablePath> {
-    let path = CGMutablePath::new();
-    add_rounded(&path, rect, radii, false);
-    path
-}
-
-/// Adds a rectangle with the corners `radii` to `path`, counterclockwise
-/// with `reverse` (a hole under the non-zero rule).
-pub(crate) fn add_rounded(path: &CGMutablePath, rect: CGRect, radii: CornerRadii, reverse: bool) {
-    let corners = radii.to_array().map(|r| (r.0 as CGFloat, r.0 as CGFloat));
-    add_outline(path, rect, corners, radii.continuous, reverse);
-}
-
-/// Adds `nsh_core::shape::rounded_rect` to `path`.
-fn add_outline(
-    path: &CGMutablePath,
-    rect: CGRect,
-    corners: [(CGFloat, CGFloat); 4],
-    continuous: bool,
-    reverse: bool,
-) {
-    use nsh_core::{
-        Corners, Point, Points,
-        geometry::{bounds, point, size},
-        shape::Segment,
-    };
-    let pt = |v: CGFloat| Points(v as f32);
-    let rect = bounds(
-        point(pt(rect.origin.x), pt(rect.origin.y)),
-        size(pt(rect.size.width), pt(rect.size.height)),
-    );
-    let [tl, tr, br, bl] = corners.map(|(h, v)| size(pt(h), pt(v)));
-    let corners = Corners {
-        top_left: tl,
-        top_right: tr,
-        bottom_right: br,
-        bottom_left: bl,
-    };
-    let cg = |p: Point<Points>| (p.x.0 as CGFloat, p.y.0 as CGFloat);
-    let p = Some(path);
-    let m = std::ptr::null();
-    nsh_core::shape::rounded_rect(rect, corners, continuous, reverse, &mut |s| {
-        // SAFETY: a valid mutable path and a null transform.
-        unsafe {
-            match s {
-                Segment::Move(to) => {
-                    let (x, y) = cg(to);
-                    CGMutablePath::move_to_point(p, m, x, y)
-                }
-                Segment::Line(to) => {
-                    let (x, y) = cg(to);
-                    CGMutablePath::add_line_to_point(p, m, x, y)
-                }
-                Segment::Cubic([c1, c2, to]) => {
-                    let ((a, b), (c, d), (x, y)) = (cg(c1), cg(c2), cg(to));
-                    CGMutablePath::add_curve_to_point(p, m, a, b, c, d, x, y)
-                }
-                Segment::Close => CGMutablePath::close_subpath(p),
-            }
-        }
-    });
 }
 
 /// The radius every corner has, if they all have the same.
@@ -1509,6 +1375,52 @@ mod tests {
         }
     }
 
+    /// A one-sided pattern is drawn whole and with its gaps in a box only as
+    /// high as its border, and out to the corners of a square one.
+    #[test]
+    fn a_single_side_pattern_is_drawn_whole() {
+        let alpha = |style, radius| {
+            let rect = CGRect::new(CGPoint::ZERO, CGSize::new(240.0, 8.0));
+            let layer = CALayer::new();
+            layer.setFrame(rect);
+            let mut border = Borders::NONE;
+            border.widths.top = px(8.0);
+            border.style = style;
+            let mut decor = Decor::default();
+            quiet(|| {
+                let radii = CornerRadii::all(px(radius));
+                decor.set_ring(&layer, Some(&border), rect, radii, false);
+                decor.set_border_colors(&layer, None, &border);
+            });
+            let rgba = pixels(&layer, 240, 8);
+            let alpha = rgba.as_chunks::<4>().0.iter().map(|p| u32::from(p[3]));
+            alpha.collect::<Vec<u32>>()
+        };
+        for radius in [0.0, 4.0] {
+            let rows = |style| {
+                let alpha = alpha(style, radius);
+                let rows = alpha.chunks(240).map(|row| row[24..216].to_vec());
+                rows.collect::<Vec<Vec<u32>>>()
+            };
+            // Both halves of the dots are as dark.
+            let dots = rows(BorderStyle::Dotted);
+            let half = |rows: &[Vec<u32>]| rows.iter().flatten().sum::<u32>();
+            let (one, other) = (half(&dots[..4]), half(&dots[4..]));
+            assert!(
+                one > 0 && one.abs_diff(other) < one / 20,
+                "corners of {radius}: {one} and {other}"
+            );
+            // Half of every row is dashes.
+            for row in rows(BorderStyle::Dashed) {
+                let drawn = row.iter().filter(|&&a| a == 255).count();
+                assert_eq!(drawn, 96, "corners of {radius}");
+            }
+        }
+        // The first dash fills the corner.
+        let dashes = alpha(BorderStyle::Dashed, 0.0);
+        assert!((0..8).all(|y| dashes[y * 240 + 1] == 255));
+    }
+
     #[test]
     fn rounded_unequal_sides_keep_their_patterns() {
         let rect = CGRect::new(CGPoint::ZERO, CGSize::new(120.0, 80.0));
@@ -1555,6 +1467,30 @@ mod tests {
         }
     }
 
+    /// The pattern of a thick side stays off the thin ones and out of the box.
+    #[test]
+    fn a_thick_rounded_pattern_stays_on_its_side() {
+        let rect = CGRect::new(CGPoint::ZERO, CGSize::new(40.0, 160.0));
+        let layer = CALayer::new();
+        layer.setFrame(rect);
+        let mut decor = Decor::default();
+        let mut border = Borders::NONE;
+        border.widths = Edges::all(px(1.0));
+        border.widths.left = px(8.0);
+        for style in [BorderStyle::Dashed, BorderStyle::Dotted] {
+            border.style = style;
+            quiet(|| {
+                let radii = CornerRadii::all(px(12.0));
+                decor.set_ring(&layer, Some(&border), rect, radii, false);
+                decor.set_border_colors(&layer, None, &border);
+            });
+            let rgba = pixels(&layer, 40, 160);
+            let painted = |x: usize| (12..148).any(|y| rgba[(y * 40 + x) * 4 + 3] > 0);
+            assert!(painted(4), "{style:?}");
+            assert_eq!((9..38).find(|&x| painted(x)), None, "{style:?}");
+        }
+    }
+
     #[test]
     fn clipping_leaves_the_mask_that_hides_the_children() {
         let container = CALayer::new();
@@ -1573,196 +1509,82 @@ mod tests {
         assert!(container.mask().is_none());
     }
 
-    /// Collects every line/curve chord `(from, to)` of `path` (`CloseSubpath`
-    /// closes back to the subpath's `MoveToPoint`).
-    fn path_chords(path: &CGMutablePath) -> Vec<((f64, f64), (f64, f64))> {
-        use objc2_core_graphics::{CGPath, CGPathElement, CGPathElementType};
+    /// A state with `widths` (top, right, bottom, left) of one translucent
+    /// color.
+    fn ruled(widths: [f32; 4]) -> ViewState {
+        let mut s = ViewState::new(1, ViewKind::View);
+        let b = &mut s.style_box_mut().borders;
+        let [top, right, bottom, left] = widths.map(px);
+        b.widths = Edges {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        b.colors = [Color(0x22c55e80); 4];
+        s
+    }
 
-        struct Walk {
-            chords: Vec<((f64, f64), (f64, f64))>,
-            start: (f64, f64),
-            cur: (f64, f64),
-        }
-
-        unsafe extern "C-unwind" fn visit(
-            info: *mut std::ffi::c_void,
-            element: std::ptr::NonNull<CGPathElement>,
-        ) {
-            // SAFETY: `info` points to `walk` on the stack below, and CoreGraphics
-            // passes a valid `CGPathElement` for the duration of this callback.
-            let walk = unsafe { &mut *(info.cast::<Walk>()) };
-            let el = unsafe { element.as_ref() };
-            let pt = |i: usize| unsafe {
-                let p = *el.points.as_ptr().add(i);
-                (p.x, p.y)
+    #[test]
+    fn a_box_draws_a_plain_border_as_the_view_does() {
+        let (w, h) = (20usize, 12usize);
+        for widths in [
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [2.0, 0.0, 3.0, 0.0],
+            [0.0, 1.0, 0.0, 4.0],
+            [8.0, 0.0, 9.0, 0.0],
+        ] {
+            let s = ruled(widths);
+            assert!(boxable(&s), "{widths:?}");
+            let host = || {
+                let l = CALayer::new();
+                l.setAnchorPoint(CGPoint::ZERO);
+                l.setBounds(CGRect::new(
+                    CGPoint::ZERO,
+                    CGSize::new(w as CGFloat, h as CGFloat),
+                ));
+                l
             };
-            match el.r#type {
-                CGPathElementType::MoveToPoint => {
-                    let p = pt(0);
-                    walk.start = p;
-                    walk.cur = p;
-                }
-                CGPathElementType::AddLineToPoint => {
-                    let p = pt(0);
-                    if (p.0 - walk.cur.0).abs() > 1e-6 || (p.1 - walk.cur.1).abs() > 1e-6 {
-                        walk.chords.push((walk.cur, p));
-                    }
-                    walk.cur = p;
-                }
-                CGPathElementType::AddQuadCurveToPoint => {
-                    let p = pt(1);
-                    walk.chords.push((walk.cur, p));
-                    walk.cur = p;
-                }
-                CGPathElementType::AddCurveToPoint => {
-                    let p = pt(2);
-                    walk.chords.push((walk.cur, p));
-                    walk.cur = p;
-                }
-                CGPathElementType::CloseSubpath => {
-                    if (walk.start.0 - walk.cur.0).abs() > 1e-6
-                        || (walk.start.1 - walk.cur.1).abs() > 1e-6
-                    {
-                        walk.chords.push((walk.cur, walk.start));
-                    }
-                    walk.cur = walk.start;
-                }
-                _ => {}
-            }
+            let (a, b) = (host(), host());
+            let mut sides = BoxSides::default();
+            sides.show(box_border(&s), &a, w as f32, h as f32);
+            let mut d = Decor::default();
+            let borders = s.borders();
+            d.set_ring(&b, Some(&borders), b.bounds(), CornerRadii::default(), true);
+            d.set_border_colors(&b, None, &borders);
+            let (shown, expected) = (pixels(&a, w, h), pixels(&b, w, h));
+            assert!(expected.iter().any(|&c| c != 0), "{widths:?}: a border");
+            assert!(
+                shown
+                    .iter()
+                    .zip(&expected)
+                    .all(|(x, y)| x.abs_diff(*y) <= 1),
+                "{widths:?}: the same border"
+            );
+            sides.show(None, &a, w as f32, h as f32);
+            assert!(pixels(&a, w, h).iter().all(|&c| c == 0), "taken out");
         }
-
-        let mut walk = Walk {
-            chords: Vec::new(),
-            start: (0.0, 0.0),
-            cur: (0.0, 0.0),
-        };
-        let cg_path: &CGPath = path;
-        // SAFETY: `walk` outlives this synchronous walk.
-        unsafe {
-            CGPath::apply(
-                Some(cg_path),
-                std::ptr::from_mut(&mut walk).cast(),
-                Some(visit),
-            )
-        };
-        walk.chords
     }
 
     #[test]
-    fn partial_square_borders_emit_no_segments_on_zero_width_sides() {
-        let rect = CGRect::new(CGPoint::ZERO, CGSize::new(80.0, 32.0));
-        // `border-x`: left = 1, right = 1, top = 0, bottom = 0.
-        let ring = ring_path(rect, CornerRadii::default(), [0.0, 1.0, 0.0, 1.0]);
-        let chords = path_chords(&ring);
-        assert!(
-            !chords.iter().any(|&(a, b)| {
-                let on_top_or_bottom = (a.1 == 0.0 && b.1 == 0.0) || (a.1 == 32.0 && b.1 == 32.0);
-                on_top_or_bottom && (a.0 - b.0).abs() > 1.0
-            }),
-            "0-width top/bottom sides must not emit span-wide collinear segments: {chords:?}"
-        );
-    }
-
-    #[test]
-    fn open_u_rounded_borders_emit_no_segments_across_the_open_side() {
-        let rect = CGRect::new(CGPoint::ZERO, CGSize::new(100.0, 40.0));
-        for continuous in [false, true] {
-            let r = px(10.0);
-            let cases = [
-                // Open top (`border-x border-b rounded-b`).
-                (
-                    [0.0, 2.0, 2.0, 2.0],
-                    CornerRadii {
-                        top_left: px(0.0),
-                        top_right: px(0.0),
-                        bottom_right: r,
-                        bottom_left: r,
-                        continuous,
-                    },
-                    0usize,
-                ),
-                // Open right (`border-y border-l rounded-l`).
-                (
-                    [2.0, 0.0, 2.0, 2.0],
-                    CornerRadii {
-                        top_left: r,
-                        top_right: px(0.0),
-                        bottom_right: px(0.0),
-                        bottom_left: r,
-                        continuous,
-                    },
-                    1,
-                ),
-                // Open bottom (`border-x border-t rounded-t`).
-                (
-                    [2.0, 2.0, 0.0, 2.0],
-                    CornerRadii {
-                        top_left: r,
-                        top_right: r,
-                        bottom_right: px(0.0),
-                        bottom_left: px(0.0),
-                        continuous,
-                    },
-                    2,
-                ),
-                // Open left (`border-y border-r rounded-r`).
-                (
-                    [2.0, 2.0, 2.0, 0.0],
-                    CornerRadii {
-                        top_left: px(0.0),
-                        top_right: r,
-                        bottom_right: r,
-                        bottom_left: px(0.0),
-                        continuous,
-                    },
-                    3,
-                ),
-            ];
-            for (widths, radii, open_side) in cases {
-                let ring = ring_path(rect, radii, widths);
-                let chords = path_chords(&ring);
-                let crosses_open = chords.iter().any(|&(a, b)| match open_side {
-                    0 => a.1 == 0.0 && b.1 == 0.0 && (a.0 - b.0).abs() > 2.5,
-                    1 => a.0 == 100.0 && b.0 == 100.0 && (a.1 - b.1).abs() > 2.5,
-                    2 => a.1 == 40.0 && b.1 == 40.0 && (a.0 - b.0).abs() > 2.5,
-                    _ => a.0 == 0.0 && b.0 == 0.0 && (a.1 - b.1).abs() > 2.5,
-                });
-                assert!(
-                    !crosses_open,
-                    "open side {open_side} (continuous={continuous}) crossed by segment: {chords:?}"
-                );
-
-                // Verify the filled U-polygon paints the three closed sides and leaves the interior clear.
-                let layer = CALayer::new();
-                layer.setFrame(rect);
-                let shape = CAShapeLayer::new();
-                shape.setFrame(rect);
-                // SAFETY: an immutable Core Animation constant.
-                shape.setFillRule(unsafe { kCAFillRuleEvenOdd });
-                shape.setFillColor(cg_color(Color(0x000000ff)).as_deref());
-                shape.setPath(Some(&ring));
-                layer.addSublayer(&shape);
-                let rgba = pixels(&layer, 100, 40);
-                // Center of the box is clear.
-                assert_eq!(rgba[(20 * 100 + 50) * 4 + 3], 0);
-                // `CGBitmapContext` is unflipped: `CG` `y = 0` is buffer row `h - 1`.
-                let (open_pt, closed_pt) = match open_side {
-                    0 => ((50, 39), (50, 0)),
-                    1 => ((99, 20), (0, 20)),
-                    2 => ((50, 0), (50, 39)),
-                    _ => ((0, 20), (99, 20)),
-                };
-                assert_eq!(
-                    rgba[(open_pt.1 * 100 + open_pt.0) * 4 + 3],
-                    0,
-                    "open side {open_side} midpoint should be transparent"
-                );
-                assert_eq!(
-                    rgba[(closed_pt.1 * 100 + closed_pt.0) * 4 + 3],
-                    255,
-                    "closed side opposite {open_side} midpoint should be opaque"
-                );
-            }
-        }
+    fn only_plain_borders_go_in_a_box() {
+        let row = [0.0, 0.0, 1.0, 0.0];
+        let not = |what: &str, change: &dyn Fn(&mut ViewStyle)| {
+            let mut s = ruled(row);
+            change(s.style_box_mut());
+            assert!(!boxable(&s), "{what}");
+        };
+        not("dashed", &|s| s.borders.style = BorderStyle::Dashed);
+        not("round corners", &|s| s.border_radius = px(4.0));
+        not("two colors", &|s| {
+            s.borders.widths.top = px(1.0);
+            s.borders.colors[0] = Color(0xff0000ff);
+        });
+        not("sides that meet", &|s| s.borders.widths.left = px(1.0));
+        // A side that draws nothing has no say.
+        let mut s = ruled(row);
+        s.style_box_mut().borders.colors[0] = Color(0xff0000ff);
+        assert!(boxable(&s));
     }
 }

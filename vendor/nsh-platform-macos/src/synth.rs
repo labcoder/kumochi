@@ -99,8 +99,7 @@ pub(crate) fn mouse_event(
     clicks: isize,
     mods: NSEventModifierFlags,
 ) -> Option<Retained<NSEvent>> {
-    // Over an overlay's panel, the panel's: the system's pointer lands there.
-    let (window, at) = crate::popup::window_at(window, to_window(window, x, y));
+    let (window, at) = target_window(window, kind, to_window(window, x, y));
     NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         kind,
         at,
@@ -113,6 +112,63 @@ pub(crate) fn mouse_event(
         if clicks > 0 { 1.0 } else { 0.0 },
     )
     .inspect(|event| remember(event))
+}
+
+thread_local! {
+    /// The window the agent's latest button press went to, while a button
+    /// is held: its drags and its release go there ([`target_window`]).
+    static PRESSED: std::cell::RefCell<Option<Retained<NSWindow>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Clears the synthetic held-press target window when a held drag ends without
+/// posting an explicit release event (for example after its window closed).
+pub(crate) fn clear_pressed() {
+    PRESSED.set(None);
+}
+
+/// The window a mouse event of `kind` at `at` (a point of `window`'s, from
+/// the bottom left) goes to, and the point there, as the window server
+/// delivers it. A press (and a move) lands where the pointer is: over an
+/// overlay's panel, the panel's. Its drags and its release stay with the
+/// window the press went to, wherever the pointer is then, as the window
+/// server keeps a held button's events with the window it went down in: a
+/// drag preview's panel that follows the pointer never takes them (#6511).
+fn target_window(
+    window: &NSWindow,
+    kind: NSEventType,
+    at: NSPoint,
+) -> (Retained<NSWindow>, NSPoint) {
+    use NSEventType as T;
+    match kind {
+        T::LeftMouseDown | T::RightMouseDown | T::OtherMouseDown => {
+            let (target, local) = crate::popup::window_at(window, at);
+            PRESSED.set(Some(target.clone()));
+            (target, local)
+        }
+        T::LeftMouseDragged
+        | T::RightMouseDragged
+        | T::OtherMouseDragged
+        | T::LeftMouseUp
+        | T::RightMouseUp
+        | T::OtherMouseUp => {
+            let held = if matches!(kind, T::LeftMouseUp | T::RightMouseUp | T::OtherMouseUp) {
+                PRESSED.take()
+            } else {
+                PRESSED.with_borrow(Clone::clone)
+            };
+            // A panel the press closed (a menu's) is gone by the time a
+            // drag's later events are made: the pointer's window takes them.
+            match held.filter(|held| held.isVisible()) {
+                Some(held) => {
+                    let local = held.convertPointFromScreen(window.convertPointToScreen(at));
+                    (held, local)
+                }
+                None => crate::popup::window_at(window, at),
+            }
+        }
+        _ => crate::popup::window_at(window, at),
+    }
 }
 
 /// Keeps `event` among the agent's latest ([`from_agent`], [`placed`]).
@@ -240,6 +296,18 @@ pub(crate) fn modifier(name: &str) -> Option<NSEventModifierFlags> {
     })
 }
 
+/// The AppKit function character and the same virtual key code the
+/// shortcut matcher reads from a physical keyboard.
+fn function_key(name: &str) -> Option<(char, u16)> {
+    // The test agent names Insert after the Help key on Apple keyboards.
+    if name == "Help" {
+        return Some(('\u{f746}', 114));
+    }
+    let n = name.strip_prefix('F')?.parse::<u8>().ok()?;
+    let code = crate::keymap::function_key_code(n)?;
+    Some((char::from_u32(0xf703 + u32::from(n))?, code))
+}
+
 pub(crate) fn key(surface: &Rc<Surface>, window: &NSWindow, name: &str) {
     let mut flags = NSEventModifierFlags::empty();
     let mut name = name;
@@ -256,7 +324,7 @@ pub(crate) fn key(surface: &Rc<Surface>, window: &NSWindow, name: &str) {
         // Shift+Tab types a backtab, which is what field editors read.
         "Tab" if flags.contains(NSEventModifierFlags::Shift) => ("\u{19}".into(), 48),
         "Tab" => ("\t".into(), 48),
-        "BackSpace" => ("\u{7f}".into(), 51),
+        "BackSpace" => ("\u{7f}".into(), BACKSPACE),
         "space" => (" ".into(), 49),
         "Up" => ("\u{f700}".into(), 126),
         "Down" => ("\u{f701}".into(), 125),
@@ -267,18 +335,12 @@ pub(crate) fn key(surface: &Rc<Surface>, window: &NSWindow, name: &str) {
         "Home" => ("\u{f729}".into(), 115),
         "End" => ("\u{f72b}".into(), 119),
         "Delete" => ("\u{f728}".into(), 117),
-        // F1 to F12 (`F5`).
-        f if f.len() > 1
-            && f.starts_with('F')
-            && let Some(n) = f[1..].parse::<u16>().ok().filter(|n| (1..=12).contains(n)) =>
-        {
-            const CODES: [u16; 12] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111];
+        f if let Some((c, code)) = function_key(f) => {
             // With the Function flag, as a keyboard's function keys have it:
             // without it AppKit does not match one to a menu item's key
             // equivalent.
             flags |= NSEventModifierFlags::Function;
-            let c = char::from_u32(0xf703 + u32::from(n)).unwrap_or('\0');
-            (c.to_string(), CODES[usize::from(n - 1)])
+            (c.to_string(), code)
         }
         // Shift types the shifted character, which menus' key
         // equivalents match (`cmd+shift+z` is Redo's `Z`). A character's
@@ -331,6 +393,17 @@ pub(crate) fn key_event(
         );
         let Some(event) = event else { continue };
         let app = NSApplication::sharedApplication(MainThreadMarker::from(window));
+        let event = if code == BACKSPACE
+            && kind == NSEventType::KeyDown
+            && (window.isKeyWindow() || flags.contains(NSEventModifierFlags::Command))
+            && app
+                .mainMenu()
+                .is_some_and(|menu| has_backspace_item(&menu, flags))
+        {
+            menu_backspace(window, flags).unwrap_or(event)
+        } else {
+            event
+        };
         // Key equivalents (menus) and key monitors (`nsh/keymap` and the
         // raw keys of focused views, `nsh/keyboard`) are the
         // application's, which hands the key to its key window.
@@ -357,6 +430,59 @@ pub(crate) fn key_event(
             }
         });
     }
+}
+
+/// The virtual key code of Backspace.
+const BACKSPACE: u16 = 51;
+
+/// Whether `menu` has an item (enabled or not) for Backspace with the
+/// modifiers of `flags`, by either character AppKit may match the key to.
+fn has_backspace_item(menu: &NSMenu, flags: NSEventModifierFlags) -> bool {
+    ["\u{8}", "\u{7f}"]
+        .iter()
+        .any(|key| find_item(menu, flags, key).is_some())
+}
+
+/// The press of a Backspace in `window` that the main menu may take, made
+/// as the window server makes a keyboard's. AppKit matches one
+/// `keyEventWithType:…` makes to an item of NSDeleteCharacter, and a
+/// keyboard's to one of NSBackspaceCharacter, as [`crate::chrome`]'s are.
+/// Only for the menu: a text field deletes nothing by this one while its
+/// window is not key, nor by Command+Backspace while it is. None if the
+/// event is not `window`'s.
+fn menu_backspace(window: &NSWindow, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+    use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags};
+    /// The field `NSEvent.windowNumber` reads, which CoreGraphics does not
+    /// name.
+    const WINDOW_NUMBER: CGEventField = CGEventField(51);
+    let event = CGEvent::new_keyboard_event(None, BACKSPACE, true)?;
+    // The two types have the same bits for the modifiers.
+    CGEvent::set_flags(Some(&event), CGEventFlags(flags.bits() as u64));
+    // Nanoseconds, as `NSEvent.timestamp` reads it.
+    CGEvent::set_timestamp(Some(&event), (timestamp() * 1e9) as u64);
+    let number = window.windowNumber();
+    CGEvent::set_integer_value_field(Some(&event), WINDOW_NUMBER, number as i64);
+    NSEvent::eventWithCGEvent(&event).filter(|event| event.windowNumber() == number)
+}
+
+/// Resolve a test shortcut only after bindings and raw key capture. The
+/// system password editor bypasses the usual NSH input actions.
+pub(crate) fn secure_shortcut(surface: &Surface, event: &NSEvent) -> bool {
+    let flags = event.modifierFlags();
+    if (crate::input::modifiers(flags).holds_shortcut()
+        || flags.contains(NSEventModifierFlags::Function))
+        && let Some(window) = event.window(surface.mtm)
+        && crate::window::root_in(surface, &window).is_some()
+        && let Some(responder) = crate::popup::focus_window(&window).firstResponder()
+        && let Some(action) = NSApplication::sharedApplication(surface.mtm)
+            .mainMenu()
+            .and_then(|menu| menu_item(&menu, event))
+            .filter(|item| item.target().is_none())
+            .and_then(|item| item.action())
+    {
+        return crate::text_input::secure_clipboard(&responder, action);
+    }
+    false
 }
 
 /// Whether a key equivalent took the key-down `event`: a Command key's, of
@@ -403,7 +529,10 @@ fn menu_item(menu: &NSMenu, event: &NSEvent) -> Option<Retained<NSMenuItem>> {
         .charactersIgnoringModifiers()?
         .to_string()
         .to_lowercase();
-    find_item(menu, flags, &key)
+    // Backspace types NSDeleteCharacter; a key equivalent names the key by
+    // NSBackspaceCharacter.
+    let key = if key == "\u{7f}" { "\u{8}" } else { &key };
+    find_item(menu, flags, key)
 }
 
 /// The modifiers a menu item's key equivalent can name.
@@ -587,7 +716,7 @@ fn composited(window: &NSWindow) -> Result<Vec<u8>, String> {
 /// `window`, its sheets and its visible child windows (popups: overlays,
 /// menus, tooltips, select lists), frontmost first (the order the window
 /// server composites them in).
-fn front_to_back(window: &NSWindow, windows: &mut Vec<Retained<NSWindow>>) {
+pub(crate) fn front_to_back(window: &NSWindow, windows: &mut Vec<Retained<NSWindow>>) {
     if let Some(sheet) = window.attachedSheet() {
         front_to_back(&sheet, windows);
     }
@@ -802,7 +931,7 @@ fn drawn_content(
     // effects (shown through their shader's frames) stay out of it.
     let hidden = crate::shader::hide_masked(window);
     view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-    hidden.iter().for_each(|c| c.setHidden(false));
+    hidden.iter().for_each(|c| c.setAlphaValue(1.0));
     Ok((view, rep))
 }
 
@@ -872,6 +1001,21 @@ pub(crate) fn order_by_z(layer: &objc2_quartz_core::CALayer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_sends_the_help_function_key() {
+        assert_eq!(function_key("Help"), Some(('\u{f746}', 114)));
+    }
+
+    #[test]
+    fn function_keys_use_the_keyboard_codes_through_f20() {
+        assert_eq!(function_key("F1"), Some(('\u{f704}', 122)));
+        assert_eq!(function_key("F12"), Some(('\u{f70f}', 111)));
+        assert_eq!(function_key("F13"), Some(('\u{f710}', 105)));
+        assert_eq!(function_key("F20"), Some(('\u{f717}', 90)));
+        assert_eq!(function_key("F21"), None);
+        assert_eq!(function_key("F"), None);
+    }
 
     /// A left press at `(x, y)` (window points) stamped `at`.
     fn press(x: f64, y: f64, at: f64) -> Retained<NSEvent> {

@@ -1,6 +1,18 @@
 // Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 use super::*;
 
+/// Makes page `id` slide in and out: a desktop's pages come and go at once
+/// unless they ask for a motion, and these tests leave during one.
+fn slides(id: NodeId) -> nsh_core::MountItem {
+    nsh_core::MountItem::ScreenConfig {
+        id,
+        config: Box::new(nsh_core::ScreenConfig {
+            animation: nsh_core::ScreenAnimation::Slide,
+            ..Default::default()
+        }),
+    }
+}
+
 #[test]
 fn sensitive_show_fill_and_take_each_retire_the_previous_ticket() {
     let mut draft = Draft::new();
@@ -1165,6 +1177,7 @@ fn sensitive_stack_departure_retires_before_push_reorder_and_back_motion() {
             id,
             kind: ViewKind::Screen,
         });
+        apply(slides(id));
         apply(MountItem::Create {
             id: id + 1,
             kind: ViewKind::Input,
@@ -1365,6 +1378,9 @@ fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
     };
     let add = |parent, id, kind| {
         apply(MountItem::Create { id, kind });
+        if kind == ViewKind::Screen {
+            apply(slides(id));
+        }
         insert(parent, id);
         let view = surface.mounter.borrow().views[&id].clone();
         view.state_mut().frame = surface.root.state().frame;
@@ -1463,6 +1479,9 @@ fn sensitive_outer_return_publishes_only_the_final_inner_top() {
         (2, 8, ViewKind::Screen),
     ] {
         apply(MountItem::Create { id, kind });
+        if kind == ViewKind::Screen {
+            apply(slides(id));
+        }
         insert(parent, id);
     }
     insert(5, PARENT);
@@ -1499,6 +1518,7 @@ fn sensitive_outer_return_publishes_only_the_final_inner_top() {
         id: 13,
         kind: ViewKind::Screen,
     });
+    apply(slides(13));
     insert(4, 13);
     crate::navigation::end_batch(&surface);
     let output = crate::navigation::test_back_shader(&surface, &child);

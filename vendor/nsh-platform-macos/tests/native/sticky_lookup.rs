@@ -150,10 +150,12 @@ pub(super) fn run() {
     window.setContentView(Some(&app.view()));
     app.load(platform::App::Rust(platform::Root::of::<Sections>()));
     // In front, but neither key nor active: the user's app keeps the focus.
-    window.orderFrontRegardless();
+    crate::test_window::show_background(&window);
     let root = app.view();
     // The sections out of sight are not mounted until scrolled to.
-    until("the first section's mount", || find(&root, "header-0").is_some());
+    until("the first section's mount", || {
+        find(&root, "header-0").is_some()
+    });
     pinned(&root, 0, 0.0, "the first header at the top");
 
     // Section 1 spans 230 to 460: at 300 its header is 70 pt down its

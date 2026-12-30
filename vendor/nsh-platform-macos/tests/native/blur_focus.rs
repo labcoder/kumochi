@@ -4,8 +4,8 @@
 //! the focus before or never had it. `dismiss_keyboard()` still ends any
 //! editing. A click outside the field ends its editing: on blank space,
 //! on a view that takes presses (which still hears the press) and on a
-//! `focusable` view (which takes the focus). Read from a real `AppView` in a
-//! window.
+//! `focusable` view (which takes the focus). A field disabled as it edits
+//! stops editing (#7828). Read from a real `AppView` in a window.
 //!
 //! `NSH_BLUR_FOCUS_CHECK_ONLY=1` runs this check alone.
 
@@ -30,7 +30,8 @@ use nsh_platform_macos::{
 };
 
 /// What the page does next: 1 focuses the stop, 2 the field, 3 blurs the
-/// stop, 4 dismisses the keyboard.
+/// stop, 4 dismisses the keyboard, 5 widens the stop, 6 disables the stop,
+/// 7 the field.
 static ACTION: AtomicU8 = AtomicU8::new(0);
 /// Focus and blur events, in order, as `focus field` / `blur stop`.
 static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -47,6 +48,9 @@ fn events() -> Vec<String> {
 
 #[component]
 fn Page() -> impl IntoElement {
+    let wide = signal(false);
+    let disabled = signal(false);
+    let field_disabled = signal(false);
     let (stop, field) = (element_ref(), element_ref());
     set_interval(Duration::from_millis(5), move || {
         match ACTION.swap(0, Ordering::SeqCst) {
@@ -54,6 +58,9 @@ fn Page() -> impl IntoElement {
             2 => field.focus(),
             3 => stop.blur(),
             4 => dismiss_keyboard(),
+            5 => wide.set(true),
+            6 => disabled.set(true),
+            7 => field_disabled.set(true),
             _ => {}
         }
     });
@@ -66,7 +73,9 @@ fn Page() -> impl IntoElement {
                 .element_ref(&stop)
                 .test_id("stop")
                 .focusable(true)
+                .disabled(move || disabled.get())
                 .w(px(120.0))
+                .style_when(move || wide.get(), |s| s.w(px(160.0)).bg(rgb(0xdddddd)))
                 .h(px(32.0))
                 .on_focus(|| note("focus stop"))
                 .on_blur(|| note("blur stop"))
@@ -76,6 +85,7 @@ fn Page() -> impl IntoElement {
             input()
                 .element_ref(&field)
                 .test_id("field")
+                .disabled(move || field_disabled.get())
                 .w(px(240.0))
                 .h(px(32.0))
                 .p(px(6.0))
@@ -272,6 +282,7 @@ pub(super) fn run() {
         !focused_in(&window, &stop)
     });
 
+    let root_responder = window.firstResponder().expect("root after explicit blur");
     // A click on blank space ends the field's editing.
     act(&app, 2);
     until(&app, "the field took no focus", || {
@@ -323,9 +334,36 @@ pub(super) fn run() {
         "a click on the field ended its editing: {:?}",
         events()
     );
+    act(&app, 1);
+    assert!(focused_in(&window, &stop));
+    act(&app, 5);
+    until(&app, "the stop did not resize", || {
+        stop.frame().size.width == 160.0
+    });
+    assert!(focused_in(&window, &stop), "resizing the stop lost focus");
+    act(&app, 6);
+    until(
+        &app,
+        "disabling the stop did not return focus to the root",
+        || window.firstResponder().as_deref() == Some(&*root_responder),
+    );
+    act(&app, 2);
+    until(&app, "the field took no focus", || {
+        focused_in(&window, &field)
+    });
+    act(&app, 7);
+    until(
+        &app,
+        "disabling the field did not return focus to the root",
+        || window.firstResponder().as_deref() == Some(&*root_responder),
+    );
+    until(&app, "the disabled field heard no blur", || {
+        events().last().is_some_and(|e| e == "blur field")
+    });
+
     surface.stop();
     window.close();
     println!(
-        "blur_focus: a view's blur leaves another field editing; dismiss_keyboard and a click outside end it"
+        "blur_focus: a view's blur leaves another field editing; dismiss_keyboard, a click outside and `disabled` end it"
     );
 }

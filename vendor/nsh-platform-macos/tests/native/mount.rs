@@ -26,7 +26,8 @@
 //! box changes size but not its line keeps its picture as a text with a
 //! view does, never stretched into the new box (`leaf_keeps_picture`). A
 //! cell's pill with a solid background and one corner radius stays a leaf
-//! whose box draws it as its view would (`pill_box`).
+//! whose box draws it as its view would (`pill_box`), as is a row with a
+//! rule (`ruled_box`).
 //! `NSH_LEAF_BENCH_ONLY=1` times mounting, reversing, prepending to and
 //! clearing 1 000, 4 000 and 8 000 such leaves (`leaf_bench`;
 //! `NSH_LEAF_SIZES=8000` picks sizes).
@@ -341,6 +342,15 @@ struct Shown {
 
 impl Shown {
     fn new(mtm: MainThreadMarker, fps: bool) -> Shown {
+        let shown = Self::hidden(mtm);
+        crate::test_window::show_invisible(&shown.window);
+        if fps {
+            shown.app.set_fps_monitor(true);
+        }
+        shown
+    }
+
+    fn hidden(mtm: MainThreadMarker) -> Shown {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 600.0));
         // SAFETY: a plain titled window, created on the main thread.
         let window = unsafe {
@@ -362,10 +372,6 @@ impl Shown {
             },
         );
         window.setContentView(Some(&app.view()));
-        window.orderFrontRegardless();
-        if fps {
-            app.set_fps_monitor(true);
-        }
         Shown { window, app }
     }
 
@@ -380,6 +386,83 @@ impl Drop for Shown {
         self.app.stop();
         self.window.close();
     }
+}
+
+#[component]
+fn NativeLayoutRoot() -> impl IntoElement {
+    view().test_id("parent").size_full().child(
+        nsh_core::element::native(COMPONENT)
+            .test_id("holder")
+            .size_full(),
+    )
+}
+
+/// A glass sibling brings Auto Layout into a window. A native component
+/// and its child must keep following the frame NSH gives the holder (#7199).
+pub(super) fn native_layout() {
+    use nsh_platform_macos::{
+        objc2::{msg_send, runtime::AnyClass},
+        objc2_app_kit::NSAutoresizingMaskOptions,
+    };
+
+    let mtm = MainThreadMarker::new().expect("the main thread");
+    let _app = NSApplication::sharedApplication(mtm);
+    let shown = Shown::hidden(mtm);
+    shown.app.register_component(
+        COMPONENT,
+        Rc::new(|_context: ComponentContext| -> Box<dyn NativeComponent> {
+            Box::new(TestBox::new())
+        }),
+    );
+    shown.app.load(Root::of::<NativeLayoutRoot>().into());
+    let root = shown.view();
+    let initial = root.bounds().size;
+    until("native mount", Duration::from_secs(5), || {
+        find(&root, "box").is_some_and(|v| v.frame().size == initial)
+    });
+    let hosted = find(&root, "box").unwrap();
+    let holder = find(&root, "holder").unwrap();
+    let mask =
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    hosted.setAutoresizingMask(mask);
+    let inner = NSView::initWithFrame(NSView::alloc(mtm), hosted.bounds());
+    inner.setAutoresizingMask(mask);
+    hosted.addSubview(&inner);
+    let check = |size| {
+        shown.window.layoutIfNeeded();
+        assert_eq!(holder.frame().size, size);
+        assert_eq!(hosted.frame().size, size);
+        assert_eq!(inner.frame().size, size);
+    };
+    check(initial);
+
+    let glass = AnyClass::get(c"NSGlassEffectView").map(|class| {
+        // SAFETY: NSGlassEffectView is an NSView subclass, made on the main thread.
+        let glass: Retained<NSView> = unsafe { msg_send![class, new] };
+        glass.setFrame(NSRect::new(
+            NSPoint::new(10.0, 10.0),
+            NSSize::new(80.0, 30.0),
+        ));
+        root.addSubview(&glass);
+        glass
+    });
+    check(initial);
+    let resized = NSSize::new(320.0, 480.0);
+    shown.window.setContentSize(resized);
+    until("native resize", Duration::from_secs(5), || {
+        holder.frame().size == resized
+    });
+    check(resized);
+    if let Some(glass) = glass {
+        glass.removeFromSuperview();
+        check(resized);
+    }
+    assert!(holder.translatesAutoresizingMaskIntoConstraints());
+    assert!(
+        !find(&root, "parent")
+            .unwrap()
+            .translatesAutoresizingMaskIntoConstraints()
+    );
 }
 
 /// The view holding the rows of `parent`.
@@ -1012,15 +1095,20 @@ fn leaf_steps(mtm: MainThreadMarker, n: usize) -> [[Duration; 3]; 4] {
 }
 
 /// Where the leaves `view`'s accessibility lists (its leaves' list,
-/// [`NshView::leaf_children`]) are, in its order: each leaf's view is at
-/// its layer's place.
+/// [`NshView::leaf_children`]) are from its top left, in its order: each
+/// says it is at its layer's place.
 fn listed_leaf_places(view: &NSView) -> Vec<(f64, f64)> {
+    let top_left = |v: &NSView| {
+        let f = v.accessibilityFrame();
+        (f.origin.x, f.origin.y + f.size.height)
+    };
+    let (left, top) = top_left(view);
     view.accessibilityChildren()
         .map(|children| {
             children
                 .iter()
-                .filter_map(|c| c.downcast_ref::<NSView>().map(|v| v.frame().origin))
-                .map(|o| (o.x, o.y))
+                .filter_map(|c| c.downcast_ref::<NSView>().map(top_left))
+                .map(|(x, y)| (x - left, top - y))
                 .collect()
         })
         .unwrap_or_default()
@@ -1439,6 +1527,124 @@ fn pill_box(mtm: MainThreadMarker) {
     println!("mount: pill box: ok");
 }
 
+/// The test sets it to round the rows' corners.
+static ROUND_ROWS: AtomicUsize = AtomicUsize::new(0);
+
+/// Two rows with a rule below, around a text: the first is a box that draws
+/// its rule itself, the second a listener keeps a view (#2066).
+#[component]
+fn RuledRows() -> impl IntoElement {
+    let round = signal(false);
+    set_interval(Duration::from_millis(5), move || {
+        if ROUND_ROWS.load(Ordering::SeqCst) != 0 && !round.get_untracked() {
+            round.set(true);
+        }
+    });
+    let row = move || {
+        view()
+            .h(px(24.0))
+            .w(px(150.0))
+            .border_b_1()
+            .border_color(rgba(0x22c55e80))
+            .rounded(move || px(if round.get() { 8.0 } else { 0.0 }))
+            .child(text("Row"))
+    };
+    let pane = |id: &'static str, row: View| view().test_id(id).child(row);
+    view()
+        .child(pane("ruled-leaf", row()))
+        .child(pane("ruled-view", row().on_press(|| {})))
+}
+
+/// A row with a rule stays a leaf, its box drawing the rule as its view
+/// would; with round corners, which a box draws no border around, it
+/// becomes a view that draws the border alone.
+fn ruled_box(mtm: MainThreadMarker) {
+    ROUND_ROWS.store(0, Ordering::SeqCst);
+    let shown = Shown::new(mtm, false);
+    shown.app.load(Root::of::<RuledRows>().into());
+    let root = shown.view();
+    until("the rows' drawing", Duration::from_secs(5), || {
+        ["ruled-leaf", "ruled-view"]
+            .iter()
+            .all(|id| find(&root, id).is_some_and(|v| ink_box(&v).is_some()))
+    });
+    settle(0.2);
+    let leaf = find(&root, "ruled-leaf").expect("the leaf row's pane");
+    let view = find(&root, "ruled-view").expect("the view row's pane");
+    assert!(
+        holder(&leaf).subviews().is_empty(),
+        "the ruled row is a box, with no view in the hierarchy"
+    );
+    assert!(
+        !holder(&view).subviews().is_empty(),
+        "the pressable row is a view"
+    );
+    let (a, b) = (rendered(&leaf), rendered(&view));
+    let [left, _, _, bottom] = ink_box(&view).expect("the view row's ink");
+    assert_eq!(
+        ink_box(&leaf),
+        ink_box(&view),
+        "the rows cover the same box"
+    );
+    assert_eq!(pixel(&a, left + 2, bottom), pixel(&b, left + 2, bottom));
+    assert!(
+        pixel(&a, left + 2, bottom).iter().any(|&c| c != 0),
+        "the rule shows"
+    );
+    ROUND_ROWS.store(1, Ordering::SeqCst);
+    until("the round row's view", Duration::from_secs(5), || {
+        !holder(&leaf).subviews().is_empty()
+    });
+    settle(0.2);
+    let (a, b) = (rendered(&leaf), rendered(&view));
+    assert_eq!(ink_box(&leaf), ink_box(&view));
+    for x in [left, left + 2, left + 40] {
+        assert_eq!(pixel(&a, x, bottom), pixel(&b, x, bottom), "at {x}");
+    }
+    println!("mount: ruled box: ok");
+}
+
+static SHOW_ATTACHMENT: AtomicUsize = AtomicUsize::new(0);
+
+#[component]
+fn InlineAttachmentInBox() -> impl IntoElement {
+    let show = signal(false);
+    set_interval(Duration::from_millis(5), move || {
+        if SHOW_ATTACHMENT.load(Ordering::SeqCst) != 0 && !show.get_untracked() {
+            show.set(true);
+        }
+    });
+    view().child(
+        view().test_id("att-row").flex_row().child(
+            view()
+                .w(px(160.0))
+                .h(px(30.0))
+                .bg(nsh_core::Color::rgba(50, 100, 200, 255))
+                .child(text("hello ").child(when(show, || {
+                    view().test_id("inline-chip").w(px(24.0)).h(px(16.0))
+                }))),
+        ),
+    )
+}
+
+fn inline_attachment_in_cell_leaf_materializes_enclosing_box(mtm: MainThreadMarker) {
+    SHOW_ATTACHMENT.store(0, Ordering::SeqCst);
+    let shown = Shown::new(mtm, false);
+    shown.app.load(Root::of::<InlineAttachmentInBox>().into());
+    let root = shown.view();
+    until("layer-only boxed text", Duration::from_secs(5), || {
+        find(&root, "att-row").is_some_and(|row| {
+            !leaf_layer_list(&row).is_empty() && holder(&row).subviews().is_empty()
+        })
+    });
+    SHOW_ATTACHMENT.store(1, Ordering::SeqCst);
+    until(
+        "inline attachment in view hierarchy",
+        Duration::from_secs(2),
+        || find(&root, "inline-chip").is_some_and(|chip| chip.window().is_some()),
+    );
+    println!("mount: inline attachment in cell leaf: ok");
+}
 /// The benchmark alone, in a process nothing else ran in: as the former
 /// `tests/mount.rs` ran it with `NSH_MOUNT_BENCH_ONLY`.
 pub(super) fn bench_alone() {
@@ -1456,7 +1662,9 @@ pub(super) fn run() {
     leaf_order(mtm);
     leaf_keeps_picture(mtm);
     mixed_press(mtm);
+    inline_attachment_in_cell_leaf_materializes_enclosing_box(mtm);
     pill_box(mtm);
+    ruled_box(mtm);
     if std::env::var_os("NSH_MOUNT_BENCH").is_some() {
         bench(mtm);
     }

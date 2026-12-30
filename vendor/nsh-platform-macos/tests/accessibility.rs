@@ -7,22 +7,64 @@
 #[path = "accessibility/actions.rs"]
 mod actions;
 #[cfg(target_os = "macos")]
+#[path = "accessibility/behind_dialog.rs"]
+mod behind_dialog;
+#[cfg(target_os = "macos")]
+#[path = "support/display.rs"]
+mod display;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/editor.rs"]
+mod editor;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/heading_level.rs"]
+mod heading_level;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/initial_disabled.rs"]
+mod initial_disabled;
+#[cfg(target_os = "macos")]
 #[path = "accessibility/input_confirm.rs"]
 mod input_confirm;
 #[cfg(target_os = "macos")]
 #[path = "accessibility/leaf_frames.rs"]
 mod leaf_frames;
 #[cfg(target_os = "macos")]
+#[path = "accessibility/other_thread.rs"]
+mod other_thread;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/overlap.rs"]
+mod overlap;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/rich_editor.rs"]
+mod rich_editor;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/ruled_rows.rs"]
+mod ruled_rows;
+#[cfg(target_os = "macos")]
+#[path = "accessibility/sink_text.rs"]
+mod sink_text;
+#[cfg(target_os = "macos")]
 #[path = "accessibility/table.rs"]
 mod table;
+#[cfg(target_os = "macos")]
+#[path = "support/window.rs"]
+mod test_window;
 
 #[cfg(target_os = "macos")]
 fn main() {
     macos::run();
+    heading_level::run();
     table::run();
     input_confirm::run();
     actions::run();
+    behind_dialog::run();
     leaf_frames::run();
+    overlap::run();
+    ruled_rows::run();
+    sink_text::run();
+    rich_editor::run();
+    editor::run();
+    other_thread::run();
+    initial_disabled::run();
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -101,6 +143,16 @@ mod macos {
                     .test_id("button")
                     .on_press(|| {})
                     .child(name("Save", "Save all")),
+            )
+            // A plain row with a rule in the button is no element of its
+            // own: the button reads the text in it once (#2066).
+            .child(
+                view().test_id("ruled-button").on_press(|| {}).child(
+                    view()
+                        .border_b_1()
+                        .border_color(rgba(0x22c55eff))
+                        .child(name("Send", "Send all")),
+                ),
             )
             .child(inline_links())
             .child(geometry())
@@ -781,7 +833,7 @@ mod macos {
             },
         );
         window.setContentView(Some(&app.view()));
-        window.orderFrontRegardless();
+        crate::test_window::show_background(&window);
         app.load(Root::of::<Screen>().into());
         let root = app.view();
 
@@ -797,6 +849,7 @@ mod macos {
         assert_eq!(read(&root, "labelled"), (None, Some("Fixed".into()), 0));
         // A button reads its name as its label.
         assert_eq!(read(&root, "button"), (Some("Save".into()), None, 0));
+        assert_eq!(read(&root, "ruled-button"), (Some("Send".into()), None, 0));
 
         check_inline_links(&root);
 
@@ -811,6 +864,10 @@ mod macos {
         );
         assert_eq!(read(&root, "labelled"), (None, Some("Fixed".into()), 0));
         assert_eq!(read(&root, "button"), (Some("Save all".into()), None, 0));
+        assert_eq!(
+            read(&root, "ruled-button"),
+            (Some("Send all".into()), None, 0)
+        );
 
         // A scroll view's content is read in the order it is on screen,
         // not the order its views were made in; elsewhere the tree's order
