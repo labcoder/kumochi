@@ -350,10 +350,6 @@ fn a_stopped_run_takes_no_build_result() {
 /// which its request now carries, but no key results, which it never sends; the same build bound
 /// to `ChatGPT` gathers all three.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario: a drawn scene, pictures, a key result and the build"
-)]
 fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
     use std::sync::Arc;
 
