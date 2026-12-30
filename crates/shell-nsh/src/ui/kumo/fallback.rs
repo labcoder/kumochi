@@ -94,9 +94,10 @@ pub(super) fn view(place: Memo<Option<Place>>, words: Signal<Words>) -> Option<V
             .pointer_events(PointerEvents::None)
             .accessibility_elements_hidden(true)
             .child(
-                canvas(move || match (placed.get(), pose.get()) {
-                    (Some(floor), Some(pose)) => art.draw(floor, pose, dark()),
-                    _ => Painter::new(),
+                canvas(move || {
+                    placed
+                        .get()
+                        .map_or_else(Painter::new, |floor| art.draw(floor, pose.get(), dark()))
                 })
                 .size_full(),
             ),
@@ -104,7 +105,7 @@ pub(super) fn view(place: Memo<Option<Place>>, words: Signal<Words>) -> Option<V
 }
 
 fn floor(place: Place) -> Option<[f32; 3]> {
-    let [x, y, unit, _] = place.k;
+    let [x, y, unit] = place.k;
     (place.drawn() && x > NOBODY && unit > 0.0).then_some([x, y, unit * KUMO_UNITS])
 }
 
@@ -116,7 +117,7 @@ mod tests {
     fn the_fallback_uses_the_local_floor_and_hides_a_vacated_perch() {
         let place = Place {
             frame: [100.0, 200.0, 80.0, 80.0],
-            k: [27.0, 46.0, 22.0, 0.0],
+            k: [27.0, 46.0, 22.0],
             ..Place::default()
         };
         let [x, y, width] = floor(place).expect("the mount has room for its body");
@@ -125,7 +126,7 @@ mod tests {
         assert!((width - 40.04).abs() < 0.001, "width in layout points");
         assert_eq!(
             floor(Place {
-                k: [NOBODY, 46.0, 22.0, 0.0],
+                k: [NOBODY, 46.0, 22.0],
                 ..place
             }),
             None,

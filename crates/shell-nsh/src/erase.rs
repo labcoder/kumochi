@@ -413,7 +413,7 @@ pub(crate) fn content(
     });
     let pad = || px(length(Size::PadWindow, 28.0));
     let escape = tell.clone();
-    watch_window(view(), settings.appearance.saved)
+    watch_window(view())
         .size_full()
         .bg(|| theme().background)
         .on_key_down(move |event: &KeyEvent| {

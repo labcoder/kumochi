@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Backdrop, DockWidth, KumoRate, KumoStyle, Look};
+use kumochi_protocol::message::{Backdrop, DockWidth, KumoRate, Look};
 use kumochi_shell_core::grants::Grant;
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
@@ -18,7 +18,7 @@ use nsh_core::element::{
     ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, open_url,
     px, scroll, signal, spawn, view, when,
 };
-use nsh_core::geometry::{Axis, relative};
+use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
 
 use super::erase::Screen;
@@ -560,7 +560,6 @@ fn appearance_section(
     let strings = catalog();
     let look = save.clone();
     let backdrop = save.clone();
-    let style = save.clone();
     let width = save;
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
@@ -620,59 +619,6 @@ fn appearance_section(
         .child(not_saved(screen, |refused| {
             refused.look || refused.backdrop || refused.dock_width
         }))
-        .child(kumo_style(screen, appearance, move |choice| {
-            style(AppearanceChange::KumoStyle(choice));
-        }))
-}
-
-fn kumo_style(
-    screen: Signal<Screen>,
-    appearance: LiveAppearance,
-    save: impl Fn(KumoStyle) + 'static,
-) -> impl IntoElement {
-    const CHOICES: [(KumoStyle, Text); 6] = [
-        (KumoStyle::Current, Text::AppearanceKumoCurrent),
-        (KumoStyle::Relief, Text::AppearanceKumoRelief),
-        (KumoStyle::Solid, Text::AppearanceKumoSolid),
-        (KumoStyle::Cotton, Text::AppearanceKumoCotton),
-        (KumoStyle::CottonOutline, Text::AppearanceKumoCottonOutline),
-        (KumoStyle::Skylight, Text::AppearanceKumoSkylight),
-    ];
-    let strings = catalog();
-    let label = strings.get(Text::AppearanceKumoStyle);
-    let saving = move || screen.with(|screen| screen.appearance_saving.kumo_style);
-    let notes = setting::saving_notes(
-        view(),
-        move || {
-            if saving() {
-                Some(catalog().get(Text::SettingsSaving))
-            } else if screen.with(|screen| screen.appearance_error.kumo_style) {
-                Some(catalog().get(Text::SettingsRowNotSaved))
-            } else {
-                None
-            }
-        },
-        [],
-    );
-    setting::wrapping_row(label.clone(), notes, move |notes| {
-        dropdown(
-            label,
-            CHOICES.map(|(_, text)| strings.get(text)).to_vec(),
-            None,
-            move || {
-                let saved = appearance.saved.get().kumo_style;
-                CHOICES.iter().position(|(style, _)| *style == saved)
-            },
-            move || screen.with(|screen| screen.appearance_generation.is_none()) || saving(),
-            move |place| {
-                if let Some((style, _)) = CHOICES.get(place) {
-                    save(*style);
-                }
-            },
-        )
-        .max_w(relative(1.0))
-        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
-    })
 }
 
 /// The backdrops a system that draws up to `drawable` lists, richest first, with their names.

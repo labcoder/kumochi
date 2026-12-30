@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{AppearanceSettings, KumoStyle, ReplyMood};
+use kumochi_protocol::message::{AppearanceSettings, ReplyMood};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
@@ -29,7 +29,9 @@ use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
 use super::away::{Picture, off_the_peek};
+use super::palette::{self, SKYLIGHT, Shade};
 use super::puffs;
+use super::turn::CLOSED;
 use super::{DockPlacement, Input, Place, Preset, Shown, Smoke, Stage, Words};
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
@@ -40,13 +42,8 @@ use crate::ui::control::inked;
 use crate::ui::motion::{
     LIGHT_MS, Reveal, greeting_expression, welcome_arrival, welcome_departure, welcome_idle,
 };
-use crate::ui::theme::Tone;
 
-const SHARED: &str = include_str!("shared.wgsl");
-const CURRENT: &str = include_str!("../kumo.wgsl");
-const CLOUD: &str = include_str!("cloud.wgsl");
-const VOLUME: &str = include_str!("volume.wgsl");
-const SKYLIGHT: &str = include_str!("skylight.wgsl");
+const DRAWING: &str = include_str!("../kumo.wgsl");
 const GREY_WEIGHT: f32 = 0.333;
 const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
 
@@ -80,104 +77,41 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy)]
 pub(super) enum LateFrame {
     Dock(Signal<bool>, Reveal),
-    Fixed(Signal<bool>),
+    /// Whether the plain body stands in, and whether his first shaded frame has come.
+    Fixed(Signal<bool>, Signal<bool>),
     /// Another view shows him until then.
     Elsewhere,
 }
 
-fn shader_source(style: KumoStyle) -> String {
+fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
-    let grey = format!(
-        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n"
-    );
-    if style == KumoStyle::Current {
-        return format!("{grey}{SHARED}{CURRENT}");
-    }
-    if style == KumoStyle::Skylight {
-        return format!("{grey}{SHARED}{VOLUME}{SKYLIGHT}");
-    }
-    let solid = style != KumoStyle::Relief;
-    let cotton = matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline);
-    let outline = style == KumoStyle::CottonOutline;
+    let names = palette::indexes();
     format!(
-        "{grey}const SOLID = {solid};\nconst COTTON = {cotton};\nconst OUTLINE = {outline};\n{SHARED}{VOLUME}{CLOUD}"
+        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n{names}{DRAWING}"
     )
 }
 
-pub(super) type Program = Memo<Option<(KumoStyle, Shader)>>;
+pub(super) type Program = Memo<Option<Shader>>;
 
-fn program(appearance: Signal<AppearanceSettings>, needed: impl Fn() -> bool + 'static) -> Program {
-    static SKY: std::sync::OnceLock<Option<Shader>> = std::sync::OnceLock::new();
-    let last = Cell::new(None);
-    let style = computed(move || {
-        if needed() {
-            last.set(Some(appearance.with(|saved| saved.kumo_style)));
-        }
-        last.get()
-    });
+/// Kumo's one program, compiled when something first needs it and kept for the whole run.
+fn program(needed: impl Fn() -> bool + 'static) -> Program {
+    static COMPILED: std::sync::OnceLock<Option<Shader>> = std::sync::OnceLock::new();
     computed(move || {
-        let style = style.get()?;
-        let compile = || Shader::compile(&shader_source(style)).ok();
-        let selected = if style == KumoStyle::Skylight {
-            SKY.get_or_init(compile).clone()
-        } else {
-            compile()
-        };
-        if let Some(shader) = selected {
-            Some((style, shader))
-        } else {
-            drop(blocking(|| {
-                tracing::warn!("Kumo's shader didn't compile; using the still drawing");
-            }));
-            None
+        if COMPILED.get().is_none() && !needed() {
+            return None;
         }
+        COMPILED
+            .get_or_init(|| {
+                let shader = Shader::compile(&shader_source()).ok();
+                if shader.is_none() {
+                    drop(blocking(|| {
+                        tracing::warn!("Kumo's shader didn't compile; using the still drawing");
+                    }));
+                }
+                shader
+            })
+            .clone()
     })
-}
-
-/// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
-/// top, mid, low, ink and shadow. The ground follows them.
-const PALETTE: [Tone; 5] = [
-    Tone::KumoTop,
-    Tone::KumoMid,
-    Tone::KumoFloor,
-    Tone::KumoEye,
-    Tone::KumoShadow,
-];
-
-/// The five tones as the theme has them.
-fn shared_palette() -> [AdaptiveColor; 5] {
-    PALETTE.map(tint)
-}
-
-/// `shared` on the peek, the header's cut at the header pose, and the two mixed between: the
-/// dock's Kumo keeps one material as it rises into the panel's header.
-pub(crate) fn mixed(
-    shared: [AdaptiveColor; 5],
-    header: [AdaptiveColor; 5],
-    at: f32,
-) -> [AdaptiveColor; 5] {
-    if at <= 0.0 {
-        return shared;
-    }
-    if at >= 1.0 {
-        return header;
-    }
-    // Oklab, so white to lavender keeps its hue instead of passing through pink.
-    std::array::from_fn(|i| {
-        AdaptiveColor::new(
-            shared[i].light.mix_oklab(header[i].light, 1.0 - at),
-            shared[i].dark.mix_oklab(header[i].dark, 1.0 - at),
-        )
-    })
-}
-
-/// Tint the Day crown off the card and shade its lavender mid so the dome stays lit.
-fn header_palette(
-    [mut top, mut mid, floor, eye, shadow]: [AdaptiveColor; 5],
-) -> [AdaptiveColor; 5] {
-    top.light = top.light.mix_oklab(mid.light, 0.25);
-    mid.light = mid.light.mix_oklab(shadow.light, 0.92);
-    [top, mid, floor, eye, shadow]
 }
 
 /// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
@@ -208,12 +142,7 @@ pub(crate) fn on_peek(
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        let bounds = if appearance.with(|s| s.kumo_style == KumoStyle::Current) {
-            super::BOX
-        } else {
-            super::CLOUD_BOX
-        };
-        DockPlacement::new(geometry, width, layout_rtl(), bounds)
+        DockPlacement::new(geometry, width, layout_rtl())
     });
     let place = computed(move || {
         if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {
@@ -250,14 +179,14 @@ pub(crate) fn on_peek(
     let warm =
         computed(move || warming.get() && geometry.with(Option::is_some) && shaders_available());
     let show = computed(move || place.with(Option::is_some) || away.get());
-    let program = program(appearance, move || warm.get() || show.get());
+    let program = program(move || warm.get() || show.get());
     [
         when(
             move || warm.get(),
             move || {
                 program.get().map_or_else(
                     || view().into_element(),
-                    |(_, program)| {
+                    |program| {
                         let point = shader().source(program).absolute();
                         point.w(px(1.0)).h(px(1.0)).into_element()
                     },
@@ -358,7 +287,6 @@ fn mounted(
     let drawn = computed(move || read().shader);
     let picture = Picture {
         program,
-        perch,
         words,
         drawn,
     };
@@ -420,7 +348,7 @@ fn dock_direction(
     let Some(at) = place.get().filter(|_| lifted.with(Option::is_none)) else {
         return [0.0; 2];
     };
-    let [x, y, unit, _] = at.k;
+    let [x, y, unit] = at.k;
     let [left, top, ..] = at.frame;
     let eyes = [left + x, top + y - super::EYE[1] * unit];
     if !reveal.panel_requested() {
@@ -488,15 +416,11 @@ fn staged(
     pull: Option<(KumoPull, Signal<Option<Off>>, Reveal)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let attention = Attention::current();
-    let style = computed(move || appearance.with(|saved| saved.kumo_style));
     let read = move || {
         let mut input = read();
-        input.style = style.get();
-        if input.style != KumoStyle::Current {
-            input.averted = attention.is_some_and(Attention::averted);
-            if lifecycle() == Lifecycle::Background {
-                input.motion = Motion::Reduced;
-            }
+        input.averted = attention.is_some_and(Attention::averted);
+        if lifecycle() == Lifecycle::Background {
+            input.motion = Motion::Reduced;
         }
         input
     };
@@ -525,9 +449,6 @@ fn staged(
     if let Some(attention) = attention {
         let stage = Rc::clone(&stage);
         effect(move || {
-            if style.get() == KumoStyle::Current {
-                return;
-            }
             let input = read();
             if input.shader && input.motion == Motion::Full && !input.averted {
                 let target = direction(attention);
@@ -599,28 +520,14 @@ pub(super) fn cloud(
     late_frame: LateFrame,
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    // Per theme change, not per frame: the two ends of the palette, mixed by the placement's
-    // header. A memo keeps a runtime token change rerunning the binding with both new.
-    let palettes = computed(move || {
-        let shared = shared_palette();
-        [shared, header_palette(shared)]
-    });
     let fallback = move || {
         art_ready();
         plain(place, words)
     };
-    effect(move || {
-        program.with(|_| ());
-        plain_only.set(false);
-    });
-    let still_skylight = computed(move || {
-        !drawn.get()
-            && place.with(|p| p.is_some_and(Place::drawn))
-            && words.with(|words| words.fallback.is_some())
-    });
+    let still = computed(move || !drawn.get() && place.with(|p| p.is_some_and(Place::drawn)));
     dynamic(move || {
-        let Some((style, program)) = program.get().filter(|_| drawn.get()) else {
-            if still_skylight.get()
+        let Some(program) = program.get().filter(|_| drawn.get()) else {
+            if still.get()
                 && let Some(art) = super::fallback::view(place, words)
             {
                 art_ready();
@@ -628,8 +535,8 @@ pub(super) fn cloud(
             }
             return fallback().into_element();
         };
-        // Every word goes as one uniform: each bound uniform is a binding the pin resolves
-        // again when it changes, so one costs fewer allocation requests than eleven.
+        // Every word goes as one uniform: each bound uniform is a binding the pin resolves again
+        // when it changes, so one costs fewer allocation requests than two.
         let cloud = shader()
             .source(program)
             .size_full()
@@ -642,18 +549,13 @@ pub(super) fn cloud(
                 } else {
                     words.get()
                 };
-                let body = match pose.skylight {
-                    Some(form) => form.packed(pose, placed.header, dark()),
-                    None => pose.packed(placed.peek_share),
-                };
-                let numbers = body.into_iter().chain(placed.packed(style, pose));
-                let [shared, header] = palettes.get();
-                let palette = mixed(shared, header, placed.header).map(|tone| color(tone).into());
+                let body = pose.form.packed(pose, placed.header, dark());
+                let numbers = body.into_iter().chain(placed.packed(pose));
                 let ground = color(theme().background).into();
                 UniformValue::List(
                     numbers
                         .map(UniformValue::from)
-                        .chain(palette)
+                        .chain(SKYLIGHT.colors(dark()))
                         .chain([ground])
                         .collect(),
                 )
@@ -666,10 +568,16 @@ pub(super) fn cloud(
             Some((opacity, _)) => cloud.opacity(move || opacity.get()),
             None => cloud,
         };
-        let ready = signal(false);
+        let ready = match late_frame {
+            LateFrame::Fixed(_, arrived) => {
+                arrived.set(false);
+                arrived
+            }
+            _ => signal(false),
+        };
         let underlay = match late_frame {
             LateFrame::Elsewhere => None,
-            LateFrame::Dock(late, _) | LateFrame::Fixed(late) => Some(when(
+            LateFrame::Dock(late, _) | LateFrame::Fixed(late, _) => Some(when(
                 move || !ready.get(),
                 move || {
                     cleanup(move || {
@@ -768,12 +676,15 @@ fn finish_handoff(
     });
 }
 
-/// Kumo from plain views: the silhouette in one tone and the pose's eyes.
+/// Kumo from plain views: the silhouette in one colour and the pose's eyes.
 fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
-        .children(SILHOUETTE.map(|shape| blob(place, words, Tone::KumoMid, move |_| shape)))
-        .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
+        .children(SILHOUETTE.map(|shape| {
+            plain_piece(place, words, move |_| shape)
+                .bg(move || words.with(|words| plain_fill(SKYLIGHT.flat, words.fx[0], words)))
+        }))
+        .children([0, 1].map(|eye| plain_eye(place, words, eye)))
 }
 
 /// The mount's own window shows: shown and not minimized, or a mount with no window to report.
@@ -834,6 +745,12 @@ fn plain_welcome_art(
     blink: &AnimatedNode,
 ) -> View {
     let words = signal(super::words(&super::FrameState::IDLE));
+    let covered = signal(Words {
+        eyes: CLOSED,
+        ..words.get_untracked()
+    });
+    let attention = Attention::current();
+    let averted = computed(move || attention.is_some_and(Attention::averted));
     view()
         .size_full()
         .children(SILHOUETTE.map(|shape| {
@@ -844,10 +761,16 @@ fn plain_welcome_art(
             )
         }))
         .children([0, 1].map(|eye| {
-            blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])
-                .bind_translate_x(across)
-                .bind_translate_y(down)
-                .bind_transform(TransformKind::ScaleY, blink)
+            let [across, down, blink] = [*across, *down, *blink];
+            dynamic(move || {
+                if averted.get() {
+                    return plain_eye(place, covered, eye);
+                }
+                plain_eye(place, words, eye)
+                    .bind_translate_x(&across)
+                    .bind_translate_y(&down)
+                    .bind_transform(TransformKind::ScaleY, &blink)
+            })
         }))
 }
 
@@ -876,8 +799,8 @@ fn greeting_art(
                 .absolute()
                 .pointer_events(nsh_core::PointerEvents::None)
                 .style_with(move |style| {
-                    let [x, y, unit, _] = place.get().unwrap_or_default().k;
-                    let light = inked(tint(Tone::KumoFloor), tint(Tone::KumoTop), 0.48);
+                    let [x, y, unit] = place.get().unwrap_or_default().k;
+                    let light = inked(SKYLIGHT.pale.adaptive(), SKYLIGHT.pearl.adaptive(), 0.48);
                     style
                         .left(px(x - 0.418 * unit))
                         .top(px(y - 0.784 * unit))
@@ -895,7 +818,7 @@ fn greeting_art(
         )
         .children([0, 1].into_iter().flat_map(|eye| {
             let stroke = |slide, turn| {
-                blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])
+                plain_eye(place, words, eye)
                     .bind_translate_x(slide)
                     .bind_translate_y(&rise)
                     .bind_rotate(turn)
@@ -931,10 +854,12 @@ fn greeting_body(
     let end = center + half;
     let middle = MID.clamp(start, end);
     piece.style_with(move |style| {
-        let mid = tint(Tone::KumoGreeting);
-        let crown = inked(mid, tint(Tone::KumoTop), 0.32);
-        let sky = inked(mid, tint(Tone::KumoFloor), 0.90);
-        let mut foot = inked(sky, tint(Tone::KumoShadow), 0.23);
+        let mut mid = SKYLIGHT.flat.adaptive();
+        // His own flat colour is too close to the Day ground at this size.
+        mid.light = inked(mid, SKYLIGHT.sky.adaptive(), 0.65).light;
+        let crown = inked(mid, SKYLIGHT.pearl.adaptive(), 0.24);
+        let sky = inked(mid, SKYLIGHT.sky.adaptive(), 0.45);
+        let mut foot = inked(sky, SKYLIGHT.edge.adaptive(), 0.12);
         if matches!(body, WelcomeBody::SmallGuide) {
             foot.dark = sky.dark;
         }
@@ -970,7 +895,6 @@ fn guide_place(step: Welcome) -> Place {
     let mut place = quiet_place(width);
     place.frame[3] = row;
     place.k[1] = f32::midpoint(row, 2.0 * SILHOUETTE[2][1] * place.k[2]);
-    place.reach = place.k[1] / place.k[2];
     place
 }
 
@@ -981,7 +905,6 @@ fn voice_place() -> Place {
     let mut place = quiet_place(WELCOME_WIDTH);
     place.frame[3] = WELCOME_ROW;
     place.k[1] -= WELCOME_WIDTH - WELCOME_ROW;
-    place.reach = place.k[1] / place.k[2];
     place
 }
 
@@ -1077,7 +1000,7 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let place = computed(move || Some(place));
-    let program = program(appearance, || true);
+    let program = program(|| true);
     let refused = signal(false);
     let shader =
         computed(move || program.with(Option::is_some) && !refused.get() && shaders_available());
@@ -1092,18 +1015,21 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         }
         next
     };
+    // The plain body can't turn its head, so he faces front until the shader draws him.
+    let arrived = signal(false);
     let target = signal([0.0; 2]);
     if let Some(attention) = Attention::current() {
         effect(move || {
             let point = attention.get();
             if !matches!(point, AttentionInput::Pointer(_))
                 || !shader.get()
+                || !arrived.get()
                 || read().motion != Motion::Full
             {
                 target.set([0.0; 2]);
                 return;
             }
-            let [x, y, unit, _] = place.get().unwrap_or_default().k;
+            let [x, y, unit] = place.get().unwrap_or_default().k;
             let measure = frame.measure();
             spawn(async move {
                 target.set(measure.await.map_or([0.0; 2], |m| {
@@ -1119,7 +1045,7 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         place,
         words,
         (drawn, refused),
-        LateFrame::Fixed(signal(false)),
+        LateFrame::Fixed(signal(false), arrived),
         art_ready,
     ))
 }
@@ -1143,11 +1069,9 @@ pub(crate) fn welcome_input(listening: bool, reduced: bool, shader: bool) -> Inp
 
 /// A still Kumo `size` points square, its floor's centre and unit as Welcome and About draw it.
 fn quiet_place(size: f32) -> Place {
-    let k = [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0];
     Place {
         frame: [0.0, 0.0, size, size],
-        k,
-        reach: k[1] / k[2],
+        k: [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0)],
         ..Place::default()
     }
 }
@@ -1208,9 +1132,9 @@ pub(crate) fn about_face(
 const ABOUT: f32 = 160.0;
 
 /// Kumo where [`quiet_place`] puts him in About's square, in a box that reaches past it on every
-/// side: a hop's light would end in a straight edge at the square's.
+/// side, with room for a hop.
 fn about_place() -> Place {
-    let [x, floor, unit, perch] = quiet_place(ABOUT).k;
+    let [x, floor, unit] = quiet_place(ABOUT).k;
     let [half, rise, drop] = super::BOX;
     Place {
         frame: [
@@ -1219,8 +1143,7 @@ fn about_place() -> Place {
             2.0 * half * unit,
             (rise + drop) * unit,
         ],
-        k: [half * unit, rise * unit, unit, perch],
-        reach: rise,
+        k: [half * unit, rise * unit, unit],
         ..Place::default()
     }
 }
@@ -1266,19 +1189,13 @@ fn face_box(place: Place, art: impl IntoElement) -> View {
     view().w(px(width)).h(px(height)).child(art)
 }
 
-/// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
-fn blob(
-    place: Memo<Option<Place>>,
-    words: Signal<Words>,
-    tone: Tone,
-    shape: impl Fn(&Words) -> [f32; 4] + 'static,
-) -> View {
-    plain_piece(place, words, shape).bg(move || {
-        let tint = tint(tone);
-        words.with(|words| plain_fill(tint, tone, words))
-    })
+/// One of the pose's eyes, plain.
+fn plain_eye(place: Memo<Option<Place>>, words: Signal<Words>, eye: usize) -> View {
+    plain_piece(place, words, move |words| words.eyes[eye])
+        .bg(move || words.with(|words| plain_fill(SKYLIGHT.ink, 0.0, words)))
 }
 
+/// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
 fn plain_piece(
     place: Memo<Option<Place>>,
     words: Signal<Words>,
@@ -1288,7 +1205,7 @@ fn plain_piece(
         let Some(place) = place.get() else {
             return style.hidden();
         };
-        let [x, y, unit, _] = place.k;
+        let [x, y, unit] = place.k;
         let words = words.get();
         let [across, up, half_width, half_height] = shape(&words);
         style
@@ -1300,30 +1217,16 @@ fn plain_piece(
     })
 }
 
-fn tint(tone: Tone) -> AdaptiveColor {
-    let theme = theme();
-    theme.color(tone.token()).unwrap_or(theme.primary)
-}
-
-/// `tint` as the shader draws it: greyed by the pose's grey word (the body only), then faded
-/// toward the ground by its opacity, staying opaque so the card's edge never shows through.
+/// `shade` as the shader draws it: greyed by `grey`, then faded toward the ground by the pose's
+/// opacity, staying opaque so the card's edge never shows through.
 // shortcut: the ground is a proxy, the theme's background. Most of Kumo (about 37 of its 43 body
 // points at the peek) sits above the card, over the desktop, which can be any colour; over Blurred
 // glass only the tint is near the background, not the tint over blurred content. #997's opaque
 // contract decides it: a fade that knew the real ground would show the card's edge through Kumo.
 // Revisit if a desk look over a busy desktop reads wrong.
-fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
-    let tint = if tone == Tone::KumoMid && words.fallback.is_some() {
-        AdaptiveColor::rgb(0x00ba_d8ed, 0x00bc_daee)
-    } else {
-        tint
-    };
+fn plain_fill(shade: Shade, grey: f32, words: &Words) -> AdaptiveColor {
+    let tint = shade.adaptive();
     let opacity = words.pose[3];
-    let grey = if tone == Tone::KumoEye {
-        0.0
-    } else {
-        words.fx[0]
-    };
     let greyed = if grey <= 0.0 {
         tint
     } else {
@@ -1386,8 +1289,7 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets_and_their_types() {
-        let program =
-            Shader::compile(&shader_source(KumoStyle::Current)).expect("Kumo's shader compiles");
+        let program = Shader::compile(&shader_source()).expect("Kumo's shader compiles");
         assert!(
             !program.animated(),
             "it reads no clock, so a still pose draws once"
@@ -1397,30 +1299,16 @@ mod tests {
             .iter()
             .map(|field| (&*field.name, field.ty))
             .collect();
-        assert_eq!(declared, [("w", UniformType::Vec4Array(19))]);
-    }
-
-    #[test]
-    fn the_cloud_programs_compile_with_the_same_budget_and_no_shader_clock() {
-        for style in [
-            KumoStyle::Relief,
-            KumoStyle::Solid,
-            KumoStyle::Cotton,
-            KumoStyle::CottonOutline,
-            KumoStyle::Skylight,
-        ] {
-            let program = Shader::compile(&shader_source(style)).expect("cloud shader compiles");
-            assert!(!program.animated(), "{style:?} must wait for a pose");
-            assert_eq!(program.uniforms().len(), 1);
-            assert_eq!(program.uniforms()[0].ty, UniformType::Vec4Array(19));
-        }
+        assert_eq!(declared, [("w", UniformType::Vec4Array(43))]);
+        let place = Place::default().packed(super::super::words(&super::super::FrameState::IDLE));
+        assert_eq!((8 + place.len(), SKYLIGHT.colors(false).len()), (13, 29));
     }
 
     #[test]
     fn the_compiler_that_passes_kumo_s_shader_refuses_it_with_one_wrong_type() {
         // The pass above is the validator's the GPU pipeline is built with: the same source
         // with one function returning the wrong type doesn't compile.
-        let source = shader_source(KumoStyle::Current);
+        let source = shader_source();
         let broken = source.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
         assert_ne!(broken, source);
         assert!(Shader::compile(&broken).is_err());

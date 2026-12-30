@@ -2387,23 +2387,28 @@ fn a_control_is_described_by_its_status_alone() {
 }
 
 #[test]
-fn the_kumo_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
-    check_kumo_picker("Current", SAVING, REFUSED);
+fn the_kumo_rate_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
+    check_rate_picker(["Kumo’s frame rate", "Balanced", SAVING, REFUSED]);
 }
 
 #[test]
-fn the_spanish_picker_keeps_kumos_name_and_translates_the_choice() {
+fn the_spanish_rate_picker_does_the_same() {
     crate::words::in_spanish(|| {
-        check_kumo_picker("Actual", "Guardando…", "No se guardó. Reintenta.");
+        check_rate_picker([
+            "Fotogramas de Kumo",
+            "Equilibrado",
+            "Guardando…",
+            "No se guardó. Reintenta.",
+        ]);
     });
 }
 
-fn check_kumo_picker(current: &str, saving: &str, refused: &str) {
-    use kumochi_protocol::message::KumoStyle;
+fn check_rate_picker([label, current, saving, refused]: [&str; 4]) {
+    use kumochi_protocol::message::KumoRate;
     use kumochi_shell_core::settings::AppearanceChange;
 
-    let mut page = Saving::open(Section::Appearance, 426.0, 2.25);
-    let (trigger, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    let mut page = Saving::open(Section::General, 426.0, 2.25);
+    let (trigger, heard) = page.named(AccessibilityRole::Combobox, label);
     assert_eq!(
         heard.value.as_ref().and_then(|v| v.text.as_deref()),
         Some(current)
@@ -2415,7 +2420,7 @@ fn check_kumo_picker(current: &str, saving: &str, refused: &str) {
         &mut page.page.items,
         trigger,
         nsh_core::platform::Os::Windows,
-        &["down", "down", "down", "down", "down", "down", "enter"],
+        &["down", "down", "enter"],
     );
     page.page.settle();
     let picks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
@@ -2427,19 +2432,19 @@ fn check_kumo_picker(current: &str, saving: &str, refused: &str) {
             _ => None,
         })
         .collect();
-    assert_eq!(picks, [AppearanceChange::KumoStyle(KumoStyle::Skylight)]);
-    page.check_said(saving, |s| s.appearance_saving.kumo_style = true);
+    assert_eq!(picks, [AppearanceChange::KumoRate(KumoRate::Uncapped)]);
+    page.check_said(saving, |s| s.appearance_saving.kumo_rate = true);
     assert!(
-        page.named(AccessibilityRole::Combobox, "Kumo")
+        page.named(AccessibilityRole::Combobox, label)
             .1
             .state
             .disabled
     );
     page.check_said(refused, |s| {
-        s.appearance_saving.kumo_style = false;
-        s.appearance_error.kumo_style = true;
+        s.appearance_saving.kumo_rate = false;
+        s.appearance_error.kumo_rate = true;
     });
-    let (same, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    let (same, heard) = page.named(AccessibilityRole::Combobox, label);
     assert_eq!(trigger, same);
     assert_eq!(
         heard.value.as_ref().and_then(|v| v.text.as_deref()),

@@ -402,25 +402,6 @@ pub enum DockWidth {
     Large,
 }
 
-/// How `NativeShell` draws Kumo.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KumoStyle {
-    /// Keep the existing look.
-    #[default]
-    Current,
-    /// Draw the relief look.
-    Relief,
-    /// Draw the solid look.
-    Solid,
-    /// Draw the cotton look.
-    Cotton,
-    /// Draw the cotton look with an outline.
-    CottonOutline,
-    /// Draw the skylight look.
-    Skylight,
-}
-
 /// The saved `NativeShell` appearance choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -432,8 +413,6 @@ pub struct AppearanceSettings {
     pub kumo_rate: KumoRate,
     /// How wide the peek and the docked panel are.
     pub dock_width: DockWidth,
-    /// How Kumo is drawn.
-    pub kumo_style: KumoStyle,
 }
 
 /// A settings change, shell to brain. Each one is answered by exactly one
@@ -508,8 +487,6 @@ pub enum SettingsOp {
     /// Check for a newer version now; it saves nothing. Refused while the daily check is switched
     /// off. Appended.
     CheckForUpdates,
-    /// Choose how `NativeShell` draws Kumo. Appended.
-    SetKumoStyle(KumoStyle),
 }
 
 impl SettingsOp {
@@ -548,8 +525,7 @@ impl SettingsOp {
             | Self::SetSpokenLanguage(_)
             | Self::SetDockWidth(_)
             | Self::SetAutoUpdate(_)
-            | Self::CheckForUpdates
-            | Self::SetKumoStyle(_) => false,
+            | Self::CheckForUpdates => false,
         }
     }
 }
@@ -813,7 +789,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 2, 0, 1, 0, 0, 1, 0, 0][..],
+                &[0, 0, 2, 0, 1, 0, 1, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -826,7 +802,6 @@ mod tests {
                         backdrop: super::Backdrop::Solid,
                         kumo_rate: super::KumoRate::Uncapped,
                         dock_width: super::DockWidth::Large,
-                        kumo_style: super::KumoStyle::CottonOutline,
                     },
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
@@ -836,7 +811,7 @@ mod tests {
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
                 &[
-                    1, 2, 1, 24, 1, 1, 1, 2, 4, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l',
+                    1, 2, 1, 24, 1, 1, 1, 2, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l',
                     b'a', 10, b'y', b' ', b't', b'u', 3,
                 ],
             ),
@@ -852,12 +827,11 @@ mod tests {
                         backdrop: super::Backdrop::Blurred,
                         kumo_rate: super::KumoRate::Balanced,
                         dock_width: super::DockWidth::Small,
-                        kumo_style: super::KumoStyle::Relief,
                     },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0, 1, 0, 1, 0, 0],
+                &[2, 2, 0, 0, 0, 0, 1, 0, 0],
             ),
             (
                 SettingsView {
@@ -865,7 +839,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 2, 0, 1, 0, 0, 1, 0, 0],
+                &[3, 0, 2, 0, 1, 0, 1, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -946,18 +920,6 @@ mod tests {
             (SettingsOp::SetDockWidth(super::DockWidth::Small), [28, 0]),
             (SettingsOp::SetDockWidth(super::DockWidth::Medium), [28, 1]),
             (SettingsOp::SetDockWidth(super::DockWidth::Large), [28, 2]),
-            (SettingsOp::SetKumoStyle(super::KumoStyle::Current), [31, 0]),
-            (SettingsOp::SetKumoStyle(super::KumoStyle::Relief), [31, 1]),
-            (SettingsOp::SetKumoStyle(super::KumoStyle::Solid), [31, 2]),
-            (SettingsOp::SetKumoStyle(super::KumoStyle::Cotton), [31, 3]),
-            (
-                SettingsOp::SetKumoStyle(super::KumoStyle::CottonOutline),
-                [31, 4],
-            ),
-            (
-                SettingsOp::SetKumoStyle(super::KumoStyle::Skylight),
-                [31, 5],
-            ),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);

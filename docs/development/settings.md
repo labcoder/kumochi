@@ -724,22 +724,20 @@ stateDiagram-v2
 
 ## NativeShell appearance
 
-NativeShell saves Theme, Backdrop, the panel width, Kumo's style and Kumo's frame rate independently
-and renders only confirmed saves. The brain keeps the panel width as a choice, and the shell turns it into points
-([presence](presence.md#dock-shapes)) and places the dock again once it is confirmed, open or closed. That waits while
-the bar or Kumo is held, a drop waits for its replay, or an open peek is pressed or under the
-pointer. A pending group shows Saving and keeps the confirmed selection visible while its
-controls are disabled. `Settings::appearance_saving` and `appearance_not_saved` both report
-`AppearanceFields`, one flag per choice. Appearance shows a Kumo style refusal on the Kumo row;
-General shows a frame rate refusal on the frame rate row. With no `[appearance]` table, the defaults
-are Match system, Glass, Medium, Current and Balanced. The Kumo row saves `[appearance].kumo_style`
-as `current`, `relief`, `solid`, `cotton`, `cotton_outline` or `skylight`; a missing or invalid
-value reads as Current. Saving one choice leaves other known and unknown keys intact, including
-when an older build saves a different setting without recognizing the saved Kumo style. The shell
-shows `ui::theme::effective`: the saved choice lowered to the richest backdrop the system draws, so
-Glass shows as Blurred on Windows and on Macs before macOS 26, and as Solid while Reduce
-Transparency is on. Lowering never changes the saved choice. Settings lists only the backdrops the
-system draws, and hides the Backdrop control when that is Solid alone.
+NativeShell saves Theme, Backdrop, the panel width and Kumo's frame rate independently and renders
+only confirmed saves. The brain keeps the panel width as a choice, and the shell turns it into
+points ([presence](presence.md#dock-shapes)) and places the dock again once it is confirmed, open or
+closed. That waits while the bar or Kumo is held, a drop waits for its replay, or an open peek is
+pressed or under the pointer. A pending group shows Saving and keeps the confirmed selection visible
+while its controls are disabled. `Settings::appearance_saving` and `appearance_not_saved` both
+report `AppearanceFields`, one flag per choice. General shows a frame rate refusal on the frame rate
+row. With no `[appearance]` table, the defaults are Match system, Glass, Medium and Balanced. Saving
+one choice leaves other known and unknown keys intact, including a `kumo_style` from a build that
+offered several drawings, which nothing reads. The shell shows `ui::theme::effective`: the saved
+choice lowered to the richest backdrop the system draws, so Glass shows as Blurred on Windows and on
+Macs before macOS 26, and as Solid while Reduce Transparency is on. Lowering never changes the saved
+choice. Settings lists only the backdrops the system draws, and hides the Backdrop control when that
+is Solid alone.
 
 ## When the file is bad
 

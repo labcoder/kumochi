@@ -1242,30 +1242,19 @@ fn a_dock_width_this_build_doesnt_know_reads_as_medium_and_stays_in_the_file() {
 }
 
 #[test]
-fn kumo_style_defaults_in_isolation_and_survives_a_main_compatible_save() {
-    use kumochi_protocol::message::{KumoStyle, Look};
+fn a_file_that_still_names_a_kumo_style_loads_and_saves_and_keeps_it() {
+    use kumochi_protocol::message::Look;
 
     let scratch = Scratch::new("settings-kumo-style");
     let dir = dir(&scratch);
     let path = dir.join(CONFIG_FILE);
-    for (entry, style) in [
-        ("", KumoStyle::Current),
-        ("kumo_style = 'current'\n", KumoStyle::Current),
-        ("kumo_style = 'relief'\n", KumoStyle::Relief),
-        ("kumo_style = 'solid'\n", KumoStyle::Solid),
-        ("kumo_style = 'cotton'\n", KumoStyle::Cotton),
-        ("kumo_style = 'cotton_outline'\n", KumoStyle::CottonOutline),
-        ("kumo_style = 'skylight'\n", KumoStyle::Skylight),
-        ("kumo_style = 'future'\n", KumoStyle::Current),
-        ("kumo_style = [42]\n", KumoStyle::Current),
-    ] {
+    for entry in ["", "kumo_style = 'cotton'\n", "kumo_style = [42]\n"] {
         let before = format!(
             "assistant_name = 'Aster'\nfuture_key = true\n[appearance]\n\
              look = 'dusk'\ndock_width = 'large'\nfuture_choice = {{ size = 3 }}\n{entry}"
         );
         std::fs::write(&path, &before).expect("seed settings");
         let mut config = Config::load(Some(dir.clone()), ThreadId(1));
-        assert_eq!(config.view().appearance.kumo_style, style, "{entry}");
         assert_eq!(config.view().appearance.look, Look::Dusk, "{entry}");
         apply(&mut config, SettingsOp::SetLook(Look::Day));
         let saved = std::fs::read_to_string(&path)

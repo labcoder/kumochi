@@ -58,7 +58,6 @@ const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
 const KUMO_RATE: &str = "kumo_rate";
 const DOCK_WIDTH: &str = "dock_width";
-const KUMO_STYLE: &str = "kumo_style";
 const VOICE: &str = "voice";
 const MICROPHONE: &str = "microphone";
 const TALK_BACK: &str = "talk_back";
@@ -602,7 +601,6 @@ impl Config {
             SettingsOp::SetBackdrop(backdrop) => set_appearance(&mut table, BACKDROP, backdrop),
             SettingsOp::SetKumoRate(rate) => set_appearance(&mut table, KUMO_RATE, rate),
             SettingsOp::SetDockWidth(width) => set_appearance(&mut table, DOCK_WIDTH, width),
-            SettingsOp::SetKumoStyle(style) => set_appearance(&mut table, KUMO_STYLE, style),
             SettingsOp::FinishOnboarding => {
                 table.insert(ONBOARDED.to_owned(), Value::Boolean(true));
                 table.remove(ONBOARDING_FROM);
@@ -871,16 +869,11 @@ fn appearance_of(table: &Table) -> AppearanceSettings {
         .get(DOCK_WIDTH)
         .and_then(|value| value.clone().try_into().ok())
         .unwrap_or_default();
-    let kumo_style = section
-        .get(KUMO_STYLE)
-        .and_then(|value| value.clone().try_into().ok())
-        .unwrap_or_default();
     AppearanceSettings {
         look,
         backdrop,
         kumo_rate,
         dock_width,
-        kumo_style,
     }
 }
 

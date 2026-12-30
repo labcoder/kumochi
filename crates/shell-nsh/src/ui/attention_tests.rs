@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use async_channel::Receiver;
-use kumochi_protocol::message::{AppearanceSettings, KumoStyle};
 use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, Styled, effect,
@@ -17,7 +16,7 @@ use super::{Attention, AttentionInput, BLOCKED, DockSample, EMPTY, watch_window}
 use crate::ui::theme::secret_input;
 
 thread_local! {
-    static FIXTURE: Cell<Option<(KumoStyle, Receiver<()>)>> = const { Cell::new(None) };
+    static FIXTURE: Cell<Option<Receiver<()>>> = const { Cell::new(None) };
     static SEEN: Cell<AttentionInput> = const { Cell::new(AttentionInput::Rest) };
 }
 
@@ -28,12 +27,8 @@ impl Component for Window {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (kumo_style, remove) = FIXTURE.take().expect("the setup supplies the window");
-        let appearance = signal(AppearanceSettings {
-            kumo_style,
-            ..AppearanceSettings::default()
-        });
-        let root = watch_window(view(), appearance);
+        let remove = FIXTURE.take().expect("the setup supplies the window");
+        let root = watch_window(view());
         let attention = Attention::current().expect("the existing root provides the source");
         effect(move || SEEN.set(attention.get()));
         let shown = signal(true);
@@ -70,12 +65,9 @@ fn private_input(items: &[MountItem]) -> NodeId {
         .expect("the private field mounts")
 }
 
-fn mount(
-    style: KumoStyle,
-    removed: Receiver<()>,
-) -> (Core<ApproxTextEngine>, NodeId, NodeId, WindowState) {
+fn mount(removed: Receiver<()>) -> (Core<ApproxTextEngine>, NodeId, NodeId, WindowState) {
     let (mut core, shown) = focused_window();
-    FIXTURE.set(Some((style, removed)));
+    FIXTURE.set(Some(removed));
     core.mount_root(&Root::new::<Window>(|| ()));
     let items = core.commit().expect("the window mounts").items;
     let root = items
@@ -118,7 +110,7 @@ fn focus_event(core: &mut Core<ApproxTextEngine>, field: NodeId, event: EventKin
 #[test]
 fn window_attention_releases_on_exit_or_blur_without_restoring_the_last_point() {
     let (_, removed) = async_channel::bounded(1);
-    let (mut core, root, _, mut shown) = mount(KumoStyle::Relief, removed);
+    let (mut core, root, _, mut shown) = mount(removed);
     let at = AttentionInput::Pointer(point(Points(40.0), Points(96.0)));
 
     move_at(&mut core, root, 40.0, 96.0);
@@ -149,7 +141,7 @@ fn window_attention_releases_on_exit_or_blur_without_restoring_the_last_point() 
 #[test]
 fn private_focus_discards_points_until_blur_or_field_removal() {
     let (remove, removed) = async_channel::bounded(1);
-    let (mut core, root, field, _) = mount(KumoStyle::Solid, removed);
+    let (mut core, root, field, _) = mount(removed);
     move_at(&mut core, root, 40.0, 96.0);
 
     focus_event(&mut core, field, EventKind::Focus);
@@ -163,14 +155,6 @@ fn private_focus_discards_points_until_blur_or_field_removal() {
     remove.try_send(()).expect("one removal");
     core.run_component_tasks();
     drop(core.commit());
-    assert_eq!(SEEN.get(), AttentionInput::Rest);
-}
-
-#[test]
-fn current_style_does_not_publish_a_pointer_position() {
-    let (_, removed) = async_channel::bounded(1);
-    let (mut core, root, _, _) = mount(KumoStyle::Current, removed);
-    move_at(&mut core, root, 40.0, 96.0);
     assert_eq!(SEEN.get(), AttentionInput::Rest);
 }
 
@@ -257,10 +241,7 @@ fn the_mounted_dock_discards_pointer_moves_during_private_focus() {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            watch_dock(signal(AppearanceSettings {
-                kumo_style: KumoStyle::Skylight,
-                ..AppearanceSettings::default()
-            }));
+            watch_dock();
             let attention = Attention::current().expect("the dock provides attention");
             effect(move || OBSERVED.set((attention.get(), attention.pointer.get())));
             view().child(secret_input())

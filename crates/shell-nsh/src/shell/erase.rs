@@ -127,8 +127,7 @@ impl Shell {
                 AppearanceChange::Backdrop(choice) => draws(self.drawable, choice),
                 AppearanceChange::Look(_)
                 | AppearanceChange::KumoRate(_)
-                | AppearanceChange::DockWidth(_)
-                | AppearanceChange::KumoStyle(_) => true,
+                | AppearanceChange::DockWidth(_) => true,
             }
             && let Some(session) = self
                 .session

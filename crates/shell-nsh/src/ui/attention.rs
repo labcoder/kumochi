@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
-use kumochi_protocol::message::{AppearanceSettings, KumoStyle};
 use nsh_base::Input;
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
@@ -73,7 +72,7 @@ impl Attention {
         use_context()
     }
 
-    /// Reads live attention. Only the styles that respond to it should subscribe.
+    /// Reads live attention.
     pub(crate) fn get(self) -> AttentionInput {
         if !self.owner.is_live() {
             return AttentionInput::Rest;
@@ -109,10 +108,8 @@ impl Attention {
     }
 }
 
-fn enabled(appearance: Signal<AppearanceSettings>) -> bool {
-    appearance.with(|style| style.kumo_style != KumoStyle::Current)
-        && !reduce_motion()
-        && lifecycle() != Lifecycle::Background
+fn enabled() -> bool {
+    !reduce_motion() && lifecycle() != Lifecycle::Background
 }
 
 fn live(window: &WindowRef) -> Option<nsh_core::Size<Points>> {
@@ -123,11 +120,11 @@ fn live(window: &WindowRef) -> Option<nsh_core::Size<Points>> {
 }
 
 /// Observes an existing content root without introducing a hit target.
-pub(crate) fn watch_window(root: View, appearance: Signal<AppearanceSettings>) -> View {
-    watch(root, appearance, signal(None))
+pub(crate) fn watch_window(root: View) -> View {
+    watch(root, signal(None))
 }
 
-pub(crate) fn watch(root: View, appearance: Signal<AppearanceSettings>, pointer: Pointer) -> View {
+pub(crate) fn watch(root: View, pointer: Pointer) -> View {
     let attention = Attention::provide(pointer);
     cleanup(move || {
         pointer.try_set(None);
@@ -135,7 +132,7 @@ pub(crate) fn watch(root: View, appearance: Signal<AppearanceSettings>, pointer:
     let window = current_window();
     let accepts = stored(None);
     effect(move || {
-        let bounds = (enabled(appearance) && !attention.averted())
+        let bounds = (enabled() && !attention.averted())
             .then(|| live(&window))
             .flatten();
         if accepts.replace(bounds) != bounds {
@@ -231,9 +228,9 @@ thread_local! {
 }
 
 /// Provides the dock's input while its existing native proxy owns the pointer.
-pub(crate) fn watch_dock(appearance: Signal<AppearanceSettings>) {
+pub(crate) fn watch_dock() {
     let attention = Attention::provide(signal(None));
-    let follows = computed(move || enabled(appearance));
+    let follows = computed(enabled);
     effect(move || {
         attention.tell(None);
         if !follows.get() {

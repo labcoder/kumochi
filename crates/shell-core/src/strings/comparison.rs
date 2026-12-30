@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use fluent_syntax::ast::{Entry, Expression, Pattern, PatternElement, VariantKey};
 
 /// Messages the same in every language: names, key names, units and months that spell alike.
-const UNCHANGED: [&str; 42] = [
+const UNCHANGED: [&str; 41] = [
     "date-label[2]",
     "date-label[3]",
     "date-label[5]",
@@ -27,7 +27,6 @@ const UNCHANGED: [&str; 42] = [
     "settings-local-light",
     "settings-local-balanced",
     "settings-local-strong",
-    "appearance-kumo-style",
     "github-provider",
     "about-license",
     "voice-juniper",

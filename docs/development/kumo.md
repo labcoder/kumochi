@@ -367,7 +367,7 @@ surface first draws it, so a hold can't restart them. Reduced motion still wakes
 Done. With full motion a Ready presenter sleeps between short blinks, every `IDLE_BLINK`; a
 surface can stop that blink at rest with `set_idle_blink(None)`. NativeShell does while Kumo sits
 in the panel's header (`HEADER_BLINKS` in `ui/kumo.rs`, off for now), so a header Kumo at rest
-wakes nothing; the peek still blinks.
+only drifts; the peek still blinks.
 
 A presentation steps motion only across a gap the one before it asked a frame for. After a rest,
 whether a deadline's wake or new facts after no wake at all, it steps nothing, so a state that
@@ -473,72 +473,55 @@ The app ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
 program in NativeShell's shader view. It reads no clock, so the view redraws when a uniform
 changes and never on its own. `Presenter::present` projects the ten states onto the pose table
 and frame math. `crates/shell-nsh/src/ui/kumo.rs` combines the presenter's pose and next wake
-with the smoke, turn, fleece and Skylight motion.
+with the smoke, the turn and Skylight's own motion.
 
-Settings → Appearance → Kumo selects the program. `ui/kumo/shared.wgsl` provides its common
-words, distances, colours and light. **Current** (the default) adds `ui/kumo.wgsl`, the original
-19-word drawing. The five turning styles share `ui/kumo/volume.wgsl` for the camera and
-ellipsoid intersections. Four add `ui/kumo/cloud.wgsl`: **Relief** turns the face and
-light within the original silhouette. **Solid** also turns the silhouette: a ray meets the
-crown, two shoulders and foot as ellipsoids, and their depths blend the surface normals.
-**Cotton** disturbs that surface with moving fibres. At small sizes it drops the finest grain.
-**Cotton with outline** follows the fibres partway back toward the smooth shape, tints the
-inside edge according to the light and turn, and adds a narrow highlight before drawing the face.
-At index 9 in `w`, Current reads the reach of its halo. These four read `TURN`
-(sines of yaw and pitch, fleece phase and compression).
+There is one drawing, **Skylight**, in `ui/kumo.wgsl`. A ray meets the crown, two shoulders and
+foot as ellipsoids, and their depths blend the surface normals. The shoulders and crown drift
+independently, at 65% strength over 17.5 seconds. A puff grows out of the right shoulder on
+entering Thinking and folds into the crown by 3.84 seconds. `Presentation::face_since` dates that
+change, not a reply or a redraw. If he's already Thinking at mount, the mount dates that first
+puff. `skylight::Skylight` keeps the last sample: changing state eases from what's on screen,
+folding an interrupted puff away over 620 ms. The presenter still owns blinks, reply expressions,
+voice levels, lift, rain and task deadlines. Skylight keeps `Sample` beside its shader because the
+eye proportions, lobe weights and light describe this material alone. The eyes stay on the face as
+the lobes change; only the pointer turns the head. After a still pose, including the first peek
+frame, drift starts at rest and the light eases back into the event at its actual age. A finished
+puff doesn't play again. Only lit pixels inside the silhouette sample the ten depths, reusing one
+quadratic per lobe along the ray. No light reaches the shadow or rain.
 
-**Skylight** adds `ui/kumo/skylight.wgsl` instead. The shoulders and crown drift independently,
-at 65% strength over 17.5 seconds. A puff grows out of the right shoulder on entering Thinking
-and folds into the crown by 3.84 seconds. `Presentation::face_since` dates that change, not
-a reply, a redraw or the choice of style. If he's already Thinking at mount, the mount
-dates that first puff. `skylight::Skylight` keeps the last sample: changing
-state eases from what's on screen, folding an interrupted puff away over 620 ms. The presenter
-still owns blinks, reply expressions, voice levels, lift, rain and task deadlines. Skylight
-keeps `Sample` beside its shader because the eye proportions, lobe weights and light describe
-this material alone. The eyes stay on the face as the lobes change; only the pointer turns
-the head. After a still pose, including the first peek frame, drift starts at rest and the
-light eases back into the event at its actual age. A finished puff doesn't play again.
+**His colours are data.** `ui/kumo/palette.rs` names 29 colours, each by Day and by Dusk, and one
+flat body colour. `SKYLIGHT` is the only palette. The shader has no colour of its own: it reads
+them from a uniform, by names generated from the same list, so another palette needs no other
+program and no compile. The plain views, Welcome's art, the bar's contact light and the trail's
+puffs take theirs from it too. The still art doesn't: the bodies in `fallback/native.json` and
+`fallback/native-gradients.json` are painted for each mood and are Skylight's own set, so another
+palette needs its own there.
 
-The two eyes share size and gaze. The spare right-eye and lid words carry six lobe weights,
-the lid bend and Day's header share (−1 for Dusk). The trail reads its usual rim strength.
-`TURN` ends in mist phase and the blend toward Overcast. The
-stretch lanes carry mist movement. Only lit pixels inside the silhouette sample the ten
-depths, reusing one quadratic per lobe along the ray. No light reaches the shadow or rain.
-The immutable Skylight program is compiled once on first use; NativeShell still owns device
-pipelines. All six send the same 304 bytes. A closed dock waits to compile the selected
-source until a warm-up or opening, and keeps it for the next one. The dock,
-carried body and puff sheet share that selection. A change doesn't restart the presenter;
-it gives a new drawing a chance even if the device refused the last one.
+The program is compiled once, on first use, and kept for the whole run; NativeShell still owns
+device pipelines. A closed dock waits to compile it until a warm-up or opening. The dock, carried
+body, puff sheet and fixed faces share it.
 
-In Relief, Solid and both Cottons, the pose's glance and lift turn the head. A pointer inside the
-window leads with the eyes, then turns the body. The two exponential eases (45 and 105 ms)
-stop when they reach the target. A fixed face measures its position on pointer movement,
-including any scroll since the last point. [Window attention](shell-nsh.md) closes both eyes
-at once when a key field gains focus, even under reduced motion or on the plain fallback.
-In motion the head eases back to the front. Current
-doesn't take these inputs. Reduced motion keeps changes of meaning but no turn, fleece or drift.
+A pointer inside the window leads with the eyes, then turns the body. The two exponential eases (45
+and 105 ms) stop when they reach the target. A fixed face measures its position on pointer movement,
+including any scroll since the last point. The plain body can't turn its head, so a fixed face looks
+straight ahead until its first shaded frame, then eases to the pointer. [Window
+attention](shell-nsh.md) closes both eyes at once when a key field gains focus, even under reduced
+motion or on the still drawing. Welcome's small guide closes his too, and doesn't blink or glance
+while they are closed. In motion the head eases back to the front. Reduced motion keeps changes of
+meaning but no turn or drift.
 
 The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
 over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
 Ready or losing Quiet's dimness. Other replies use their usual eyes, and Offline and ordinary
-blinks target an unbent pill. The existing accent ease carries the signed bend and, separately,
-the endpoint bend magnitudes into and out of the reply. Near a reversal, the peek's shader
-packing adds just the missing eye half-height up to half the eased magnitude's stroke
-contribution. This keeps the eyes near their usual weight as the curve passes through flat,
-without changing their lateral shape or the shader. Packing scales the support by
-`travel × (1 − header)` from the current placement. In full motion, `travel` is the published
-visibility and `header` is the panel's share of that visibility (zero before travel starts).
-A retarget continues from the last published picture, not the requested destination. The bar, either
-settled header, direct bar-to-panel travel and the plain fallback get no support. The blend
-does not step the presenter, and support does not drive settling. Reduced motion takes the
-same held expression without a hop.
+blinks target an unbent pill. The existing accent ease carries the signed bend into and out of the
+reply. Reduced motion takes the same held expression without a hop.
 
 ```mermaid
 flowchart LR
     P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
     R["reduced motion,<br/>shaders available"] --> S
     S -->|"Shown: state, Words, Wake"| V["the view"]
-    V -->|"uniforms"| G["selected shader"]
+    V -->|"uniforms"| G["kumo.wgsl"]
     V -->|"the state's word"| T["text"]
     V -->|"Frame: a paced frame<br/>At: one timer<br/>None: nothing"| S
 ```
@@ -546,41 +529,32 @@ flowchart LR
 - **Words.** `words` turns a `FrameState` into the program's uniforms. A place is its rest in
   the drawing plus the pose's offset from `FrameState::IDLE`, scaled by the two bodies' widths
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
-  So the idle pose is exactly the approved rest face. Skylight replaces the face and light
-  words as above, not the choice of state. The
-  rain's clock is 0 while dry, so a settled dry pose's words are equal from step to step and a
-  settled Kumo writes no uniform unless the smoke, fleece or lobes are moving. Blush and sparkle have no word: the presenter
-  never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
-  program keeps it whole and clamps only what it covers. The five colours are the theme's
-  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, each look resolving its own.
-  At header size in Day, the material mixes a little of the white top into the lavender for the
-  crown, and a little of the shadow into the lavender mid. This separates the crown from the
-  card while keeping the dome lighter than the body, without drawing an edge. The sky floor,
-  eye, shadow and all of Dusk keep their theme tones. Both header routes use this same material.
-  The same binding mixes toward it in Oklab using `header` from that placement, not the
-  complement of the eye support factor. The peek keeps its theme tones. The inner light's colour
-  is the presenter's for the state, the same in both looks.
-  After them comes the ground, the theme's background, which a dimmed state fades toward.
-- **One uniform.** Every word goes to the program in one uniform, `w`, an array of 19: the
-  pose's eight in `Words::packed`'s order, placement, projection and three puffs, the
-  palette's five and the ground. Each bound uniform is a binding the core resolves again when it changes. Since
-  0.9 (nsh #4372) a changed uniform replaces its own entry and copies none of the others, but
-  each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
-  Working step in the headless test went from 202 to 65 requests for memory with it, and at 0.9
-  it measures 61.
+  So the idle pose is exactly the approved rest face. Skylight sets the eyes, lids and light from
+  its own sample, not the choice of state. The rain's clock is 0 while dry, so a settled dry
+  pose's words are equal from step to step and a settled Kumo writes no uniform unless the smoke
+  or lobes are moving. Blush and sparkle have no word: the presenter never sets them. The light's
+  strength passes 1 in Needs you's pulse and with a voice; the program keeps it whole and clamps
+  only what it covers. The inner light's colour is Skylight's for the state, the same in both looks.
+- **One uniform.** `w` is an array of 43: the pose's eight in `Form::packed`'s order, then the
+  placement, the turn and three puffs in `Place::packed`'s. The two eyes share size and gaze, and
+  one word carries the header's share by Day, or −1 for Dusk: at header size in Day a stronger line
+  and a little haze part him from the card. The look's 29 colours follow, then
+  the ground, the theme's background, which a dimmed state fades toward. Together they are 688
+  bytes. Each bound uniform is a binding the core resolves again when it changes, so everything is
+  one, not eleven: before 0.9 a warmed Working step in the headless test went from 202 to 65
+  requests for memory with it. A second uniform for the colours alone takes a
+  step over the test's budget.
 - **Placement.** `DockPlacement` stands Kumo on the dock's square for it (`Shapes::kumo`,
-  [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
-  6 points under the square's foot, in the card, and three small puffs from its crown,
-  or from the card's side nearest the bar, to where the bar was. One shader box covers the
-  pill, peek and header journey and the trail, clipped to the overlay window. The body and
-  puffs move inside that box without resizing it: the renderer may still have the previous
-  bitmap when the next pose is due. The drawings without a halo reserve 1.38 units on either
-  side, 1.79 above and 0.78 below the journey, plus the space the trail needs. Current keeps
-  2.1, 2.4 and 1.1. The overlay keeps 78 points above the card for Kumo
+  [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor 6
+  points under the square's foot, in the card, and three small puffs from its crown, or from the
+  card's side nearest the bar, to where the bar was. One shader box covers the pill, peek and header
+  journey and the trail, clipped to the overlay window. The body and puffs move inside that box
+  without resizing it: the renderer may still have the previous bitmap when the next pose is due. It
+  reserves 1.38 units on either side, 1.79 above and 0.78 below the journey, plus the space the
+  trail needs. The overlay keeps 78 points above the card for Kumo
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
-  dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
-  edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
-  shows the word alone, still.
+  dock at its upper end), Kumo sits deeper in the card, so nothing is cut. A window too small to
+  hold the body at its widest and lowest pose shows the word alone, still.
 - **Dock smoke.** The three positions are stops on a path toward the bar. `ui/kumo/smoke.rs`
   moves the puffs one stop in 840 ms, swaying through the middle stop. Halfway through a
   step, the outer puff fades to zero and starts again by the card. The two visible puffs
@@ -594,23 +568,22 @@ flowchart LR
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
   It ends when the input changes and when the peek closes. Smoke shares the pose's frames
   and uniform. When only smoke moves, Balanced asks for 24 updates a second or an earlier
-  pose deadline (such as a blink); Uncapped follows the display. Both Cottons' 14-second
-  breeze and Skylight's drift ask for a wake in 1/15 second unless another motion wakes
-  them sooner. Even a settled, visible Chat pays for those wakes. Skylight also drifts
-  while dimmed in Quiet and Offline. The closed dock does not.
+  pose deadline (such as a blink); Uncapped follows the display. His drift asks
+  for a wake in 1/15 second unless another motion wakes him sooner. Even a settled, visible
+  Chat pays for those wakes, and he drifts while dimmed in Quiet and Offline too. The closed
+  dock does not.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
   the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
   `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, or of Welcome's
-  microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
-  one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
-  mounts an 80-by-64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
-  its own shader compile: Ready once settled, or Listening while the check listens.
-  Its page-arrival cue waits for the first shaded frame or the existing plain fallback, without
-  adding a timer or replaying when the fallback is replaced.
-  Reduced motion holds the still pose for each state. See [Welcome's page motion](onboarding.md#welcome-motion).
-  Each mounted view copies the root's level into its stage when
-  it changes, and a frame reads it with one atomic load.
+  microphone check's level as it opens, and a fresh silent level once neither holds the gate, so one
+  that ended leaves the light at 0 even before its own level clears. Welcome's Voice page mounts an
+  80-by-64-point Kumo (`listening_face`) on the same stage and cloud as the peek: Ready once
+  settled, or Listening while the check listens. Its page-arrival cue waits for the first shaded
+  frame or the existing plain fallback, without adding a timer or replaying when the fallback is
+  replaced. Reduced motion holds the still pose for each state. See [Welcome's page
+  motion](onboarding.md#welcome-motion). Each mounted view copies the root's level into its stage
+  when it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. `Reveal` seats Kumo before the panel copy can show, so he travels
   through empty space rather than across a visible tab label. Copy fades in near the end
@@ -629,8 +602,8 @@ flowchart LR
   instant it presents, starting what follows at the hop's end. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
   the peek is closed; the word never passes through Ready on its way to a standing notice.
 - **Plain Greeting.** The first Welcome cloud uses the same four rounded pieces. Each samples
-  the same upper-left to lower-right material, keeping the lavender crown distinct from the
-  Day ground and shading the sky foot toward Kumo's shadow tone. The shared material stays
+  the same upper-left to lower-right material in his palette's colours: a crown toward pearl, his
+  flat body, deepened by Day to stand off the ground, and a sky foot. The shared material stays
   fixed. One soft radial paint sits entirely inside the crown, behind the eyes. Its opacity
   follows the same expression as the two strokes per eye: the scale, arch and light share
   the 240 ms settle. After settling, both eyes hold a glance down toward the name field.
@@ -647,18 +620,19 @@ flowchart LR
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; using the still drawing`), or the device refuses its pipeline
-  (`on_error`), the same deadline applies to a still drawing. Skylight's first such mount
+  (`on_error`), the same deadline applies to a still drawing. The first such mount
   parses the paths in `fallback/native.json` once. Its canvas selects a recipe for mood,
   reply, private-field focus and theme. `native-gradients.json` supplies the two body fills;
-  without them it uses solid layers. Missing base art, and all other styles, use plain views:
-  a single-tone silhouette and the pose's eyes. The word and accessibility stay with the view.
+  without them it uses solid layers. Missing base art uses plain views:
+  a single-colour silhouette and the pose's eyes. The word and accessibility stay with the view.
   Availability is read after mount too: Windows learns it has no GPU when the first shader mounts.
-- **Dimmed states.** Offline and Quiet fade the body and eyes toward the ground, not their
-  coverage, so the card's edge never shows through them. The shader's body stays opaque inside
-  the antialiased edge. Both paths mix cool grey into the body using the pose's grey word, then
-  mix body and eye RGB toward the theme's background by 1 − opacity (the shader's `GROUND` word)
-  instead of fading the group. On Day that reads lighter, as a fade does, rather than darker.
-  The shader takes its grey coefficients from the same values as the plain view.
+- **Dimmed states.** Offline and Quiet fade the body and eyes toward the ground, not their coverage,
+  so the card's edge never shows through them. The shader's body stays opaque inside the antialiased
+  edge. Both paths grey the body by the pose's grey word, then mix body and eye RGB toward the
+  theme's background by 1 − opacity (the shader's `GROUND` word) instead of fading the group. On Day
+  that reads lighter, as a fade does, rather than darker. The plain view and the puffs grey toward
+  the same cool grey, from one set of values. The shaded body greys toward its own luminance, a
+  neutral grey, and has its coefficients in the shader.
   shortcut: the theme's background is a proxy for the ground. Most of Kumo (about 37 of its 43
   body points at the peek) sits above the card, over the desktop, which can be any colour, and
   over Blurred glass only the tint matches the background, not the tint over blurred content.
@@ -679,30 +653,27 @@ flowchart LR
   December 2026), so the chord's head start no longer covers it all. A pointer opening has no
   head start at all. Once no view has held or taken the Windows device across two of the
   surface's 60-second checks, it is released, so the next peek opens it again.
-- **The first peek frame.** Plain Kumo mounts with the live shader, sharing its `Place` and
-  mood lift. Skylight uses the still drawing's Day or Dusk body colour without loading its
-  paths. Ready means submitted, not visible: the shaded picture can trail the card.
-  Keep him plain through travel and two display callbacks at the final peek or Chat position.
-  Once both that wait and Ready have passed, fade in the shading over 120 ms. A request for
-  Chat can leave the peek still while the controls mount. Keep an active fade going until
-  the card actually moves. If it moves mid-fade, return him to plain and restart the wait.
-  Reduced motion takes full shading at rest.
-  Keep the plain body beneath it for at least two callbacks after Ready. A pull never waits.
-  Refusal leaves him plain. Direct Chat and fixed faces keep their 500 ms wait for plain art.
-- **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
-  no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
-  ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
-  plain body present from the first layout, a late frame shading it without moving it,
-  a refusal keeping it plain, the body seated while panel copy is
-  visible even after interruption, and visible travel
-  to the header or pill,
-  the chord's warm-up point for one second, a
-  still Done turning Ready on its timer, no frame and no timer left once the panel settles or the
-  peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
-  Kumo's light following the level the root holds. The test build's
-  counting allocator (`platform/counting.rs`) checks that a moving step of the core stays
-  within its allocation budget and a settled Kumo allocates nothing.
+- **The first peek frame.** Plain Kumo mounts with the live shader, sharing its `Place` and mood
+  lift, in the palette's flat body colour. Ready means submitted, not visible: the shaded picture
+  can trail the card. Keep him plain through travel and two display callbacks at the final peek or
+  Chat position. Once both that wait and Ready have passed, fade in the shading over 120 ms. A
+  request for Chat can leave the peek still while the controls mount. Keep an active fade going
+  until the card actually moves. If it moves mid-fade, return him to plain and restart the wait.
+  Reduced motion takes full shading at rest. Keep the plain body beneath it for at least two
+  callbacks after Ready. A pull never waits. Refusal leaves him still. Direct Chat and fixed faces
+  keep their 500 ms wait for plain art.
+- **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with no
+  window and no GPU, on a clock that moves a display frame at a time. It shows one new layer for the
+  renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate; ambient,
+  frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
+  plain body present from the first layout, a late frame shading it without moving it, a refusal
+  keeping it still, the body seated while panel copy is visible even after interruption, and visible
+  travel to the header or pill, the chord's warm-up point for one second, a still Done turning Ready
+  on its timer, no frame and no timer left once the dock closes, a settled panel waking only for his
+  drift, the placement's words at the offsets in the uploaded buffer, and a listening Kumo's light
+  following the level the root holds. The test build's counting allocator (`platform/counting.rs`)
+  checks that a moving step of the core stays within its allocation budget and the wait between two
+  drifts allocates nothing.
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
@@ -734,6 +705,8 @@ release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, on a quiet machine
 | Ready | 2.5, around its blinks | 3.4 s | 0.02% |
 | Quiet, and the plain Kumo | none after the first 5 s | | 0.00% |
 
+That was the drawing before Skylight, which also draws 15 times a second at rest.
+
 Private memory is 138 to 140 MB with the shader Kumo on the peek, 135 to 136 MB with the plain
 one and 131 MB with the peek closed. The UI thread stopped answering for 72 to 88 ms when the
 first shader view mounted, in each of 13 launches. Uncapped, the process used 0.96 to 1.38 ms of
@@ -758,16 +731,15 @@ Known limits:
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
 Tests, with no window: the idle pose against the rest face, each channel's word in the drawing's
-units, each of the ten states' word and channels, a settled state holding equal words and asking
-no frame, an ease over frames and a loop that keeps moving, reduced motion and the plain Kumo
-keeping only Done's deadline (shaders lost mid-hop included), a hop giving way to what follows it
-at its own end, a peek reopened after Done ended, 96, 58 and 288 steps in two seconds of a 144 Hz
-display, the preset's grammar, Kumo and its trail inside the window at every saved place, at
-1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
-and the smallest windows that hold the body, 66 points across and 46 down, where one point
-less shows the word alone. On Windows one more compiles the program and checks that it reads no
-clock and declares the one array of 19 words the view sends. Its first shader pixels and its
-presents are native rows.
+units, each of the ten states' word and channels, a settled state holding its face and asking only
+for its drift, an ease over frames and a loop that keeps moving, reduced motion and the plain Kumo
+keeping only Done's deadline (shaders lost mid-hop included), a hop giving way to what follows it at
+its own end, a peek reopened after Done ended, 96, 58 and 288 steps in two seconds of a 144 Hz
+display, the preset's grammar, Kumo and its trail inside the window at every saved place, at 1.0,
+1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset, and the
+smallest windows that hold the body, 66 points across and 46 down, where one point less shows the
+word alone. On Windows one more compiles the program and checks that it reads no clock and declares
+the one array the view sends. Its first shader pixels and its presents are native rows.
 
 ## Reply expression facts
 
@@ -821,11 +793,10 @@ he still draws under other windows.
 About's Kumo (`ui::kumo::view::about_face`) is the same presenter and shader, 127 points wide where
 the peek's is 64. He follows no live facts. `happy_moves` gives him a Happy reply's smile, and every
 four seconds one of two moves takes a turn: an Excited reply's two hops, then a finished task's hop
-with its light. Ready's blink fits in the four seconds. Between moves the Cotton looks
-and Skylight keep their usual drift.
+with its light. Ready's blink fits in the four seconds. Between moves he keeps his usual drift.
 
-`Place` gives the shader a box that reaches past the 160-point square he is laid out in, because a
-hop's light would otherwise end in a straight edge at the square.
+`Place` gives the shader a box that reaches past the 160-point square he is laid out in, with room
+for a hop.
 
 He is mounted only while About shows in a window that is neither hidden nor minimized, and NativeShell's
 `lifecycle()` isn't `Background`: Windows still calls a window visible while the display is off.

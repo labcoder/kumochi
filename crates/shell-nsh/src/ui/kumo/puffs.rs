@@ -519,7 +519,7 @@ fn puff(i: usize, shown: Shown, program: Program, drawn: Memo<bool>) -> View {
         let mut place = Place {
             frame: [0.0, 0.0, width, height],
             // His body far out of sight, and a puff's unit one point to a body unit.
-            k: [NOBODY, 0.0, 1.0, 0.0],
+            k: [NOBODY, 0.0, 1.0],
             ..Place::default()
         };
         if let Some(Puff { cloud, alpha }) = puff.get() {

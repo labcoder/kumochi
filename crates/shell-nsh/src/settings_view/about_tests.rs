@@ -625,10 +625,10 @@ fn about_s_kumo_keeps_making_happy_moves() {
     assert!(unit > 64.0 / KUMO_UNITS, "larger than on the peek");
     let frame = page.core.measure(kumo).expect("laid out").frame;
     let below = frame.size.height.0 - floor;
-    // The light fades out within 2.1 units to a side, 2.4 up and 1.1 down.
+    // A hop and the rain reach 1.38 units to a side, 1.79 up and 0.78 down.
     let room = [x, frame.size.width.0 - x, floor, below].map(|side| side / unit);
-    for (room, light) in room.into_iter().zip([2.1, 2.1, 2.4, 1.1]) {
-        assert!(room > light - 0.001, "the light has {room} of {light}");
+    for (room, reach) in room.into_iter().zip([1.38, 1.38, 1.79, 0.78]) {
+        assert!(room > reach - 0.001, "he has {room} of {reach}");
     }
     let frames = page.watch(Duration::from_secs(30));
     // The third round's first hops are under way at 27 seconds: two, one, two, one, two.
