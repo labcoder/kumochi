@@ -9,11 +9,13 @@ pub const DISPLAY_NAME: &str = "Kumochi";
 /// The fixed product identity sent on GitHub requests.
 pub const HTTP_USER_AGENT: &str = "Kumochi";
 
-/// The registered Kumochi Dev application's public client ID; release registration is pending.
+/// The public GitHub App client ID for Kumochi Dev or Kumochi App.
 pub const GITHUB_CLIENT_ID: Option<&str> = if cfg!(debug_assertions) {
     Some("Iv23liKFSP0RTvDt9XGM")
-} else {
+} else if GATE_IDENTITY {
     None
+} else {
+    Some("Iv23lihFReOQBi8SrkG1")
 };
 
 /// Where Kumochi's source code is published.
@@ -989,8 +991,10 @@ mod tests {
     fn github_registration_matches_the_build_profile() {
         #[cfg(debug_assertions)]
         assert_eq!(super::GITHUB_CLIENT_ID, Some("Iv23liKFSP0RTvDt9XGM"));
-        #[cfg(not(debug_assertions))]
+        #[cfg(all(not(debug_assertions), feature = "gate-identity"))]
         assert_eq!(super::GITHUB_CLIENT_ID, None);
+        #[cfg(all(not(debug_assertions), not(feature = "gate-identity")))]
+        assert_eq!(super::GITHUB_CLIENT_ID, Some("Iv23lihFReOQBi8SrkG1"));
     }
 
     #[test]
