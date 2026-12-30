@@ -481,12 +481,7 @@ fn continued(core: &mut Coordinator, store: &mut Store) -> (SceneId, RunId) {
     core.handle(Input::RunStored { run: R })
         .expect("stored end");
     let next = RunId(R.0 + 1);
-    core.handle(Input::Turn {
-        turn: 2,
-        thread: Some(T),
-        text: "more".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(2, Some(T), "more")).expect("turn");
     store.begin_turn(T, None, next, "more").expect("turn row");
     let building = core
         .handle(Input::TurnStored { run: next })

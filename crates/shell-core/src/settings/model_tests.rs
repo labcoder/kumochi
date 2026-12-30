@@ -7,10 +7,7 @@ use kumochi_protocol::message::{
     ModelSlug, PlanState, SavedChoice, ThreadId,
 };
 
-use super::{
-    AssistantName, DockPosition, ErrorKey, MaxFrameRate, Settings, SettingsOp, SettingsView,
-    Update, UserError,
-};
+use super::{ErrorKey, Settings, SettingsOp, SettingsView, Update, UserError};
 use crate::attach::Recipient;
 use crate::connections::Connections;
 use crate::link::LinkEvent;
@@ -35,26 +32,8 @@ fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice
 
 fn saved(default_model: ModelChoice) -> SettingsView {
     SettingsView {
-        assistant_name: AssistantName::new("Kumo").expect("valid"),
-        user_name: None,
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
-        max_frame_rate: MaxFrameRate::AUTOMATIC,
         default_model: Some(default_model),
-        dock_position: DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: kumochi_protocol::message::SttUnload::Kept,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
+        ..super::tests::view("Kumo", None)
     }
 }
 

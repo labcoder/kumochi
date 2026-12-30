@@ -9,7 +9,7 @@ use kumochi_protocol::message::{
 };
 use serde_json::{Value, json};
 
-use super::{R, T, fresh};
+use super::{R, T, fresh, typed_turn};
 use crate::bridge::listener::McpOrigin;
 use crate::bridge::{CallKey, LaunchId};
 use crate::context::{Built, ConnectionTag, Origin, RunSnapshot, ToolSchema};
@@ -38,12 +38,7 @@ fn offering(tools: Vec<ToolSchema>) -> (Coordinator, BuildKey) {
 /// As [`offering`], its request rendered from `sources`.
 fn offering_from(tools: Vec<ToolSchema>, sources: Vec<ThreadId>) -> (Coordinator, BuildKey) {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     let effects = core
         .handle(Input::TurnStored { run: R })
         .expect("turn stored");

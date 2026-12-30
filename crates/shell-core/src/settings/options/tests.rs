@@ -1,8 +1,7 @@
 use kumochi_protocol::message::{
-    AssistantName,
     ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode},
     DockPosition, Effort, ErrorKey, MaxFrameRate, ModelChoice, ModelInfo, ModelName, ModelSlug,
-    SettingsView, ThreadId, UserError,
+    SettingsView, UserError,
 };
 
 use super::{Settings, Strings};
@@ -250,25 +249,7 @@ fn a_quick_reversal_lands_on_an_unchecked_radio() {
 
 fn saved() -> SettingsView {
     SettingsView {
-        assistant_name: AssistantName::new("Kumo").expect("valid"),
-        user_name: None,
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
-        max_frame_rate: MaxFrameRate::AUTOMATIC,
-        default_model: None,
-        dock_position: DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: kumochi_protocol::message::SttUnload::Kept,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
+        hold_to_talk: false,
+        ..crate::settings::tests::view("Kumo", None)
     }
 }

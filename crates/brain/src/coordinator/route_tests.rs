@@ -9,7 +9,7 @@ use kumochi_protocol::message::{
     ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RunId, ThreadId, UserError,
 };
 
-use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, SendKey, Stale, T};
+use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, SendKey, Stale, T, typed_turn};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
 use crate::coordinator::availability::model_unavailable;
 use crate::coordinator::{Availability, HoldKey, HoldSnapshot, Ready, StoreOp};
@@ -79,12 +79,8 @@ fn typed(inputs: Vec<Input>) -> Coordinator {
     for input in inputs {
         core.handle(input).expect("an availability is never stale");
     }
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("kept");
     core
 }

@@ -33,12 +33,7 @@ fn storage_and_handler_errors_stay_storage_failures_after_the_completion_deadlin
 #[test]
 fn a_newly_selected_source_is_fenced_even_when_the_calling_build_did_not_render_it() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(KUMO),
-        text: "hi".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, Some(KUMO), "hi")).unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     core.handle(rendering(build_key(1), Origin::Kumo, vec![KUMO]))
         .unwrap();

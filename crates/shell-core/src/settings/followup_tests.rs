@@ -1,31 +1,6 @@
-use super::{Completion, Error, Field, Settings, Update};
+use super::{Completion, Error, Field, Settings, Update, tests::view};
 use crate::strings::Text;
-use kumochi_protocol::message::{AssistantName, SettingsView, ThreadId, UserName};
-
-fn view(assistant: &str, user: Option<&str>) -> SettingsView {
-    SettingsView {
-        assistant_name: AssistantName::new(assistant).expect("valid"),
-        user_name: user.map(|name| UserName::new(name).expect("valid")),
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
-        max_frame_rate: kumochi_protocol::message::MaxFrameRate::AUTOMATIC,
-        default_model: None,
-        dock_position: kumochi_protocol::message::DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: kumochi_protocol::message::SttUnload::Kept,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
-    }
-}
+use kumochi_protocol::message::AssistantName;
 
 fn connected() -> Settings {
     let mut settings = Settings::default();
