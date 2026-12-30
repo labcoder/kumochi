@@ -1516,6 +1516,34 @@ time went from 1.563–1.567 µs to 2.052–2.059 µs; p95 went from 1.589–1.6
 3,276,800 calls in batches in a debug test build. This includes polling and the healthy
 device check, not a new render, a presentation, or whole-frame latency.
 
+## The carried wgpu-hal
+
+Only wgpu-hal sees both the exact HLSL and arguments passed to `D3DCompile` and the bytecode
+it returns. Its Direct3D 12 pipeline cache does not persist that work. The patch to 29.0.4 in
+`vendor/wgpu-hal/patch.diff` lets NativeShell's pipeline worker supply a cache for one job.
+That job bypasses the device's bytecode map; other threads, including the drawing renderer,
+keep the normal path. WGSL validation, translation and the driver's pipeline creation still run.
+The cache's safety contract requires the original output of that exact call. It is not an API
+for loading arbitrary shader files.
+
+On Windows the shell keeps the last successfully linked pair in `ShaderCache/fxc.bin` in
+the local profile. It keys each stage by the assembled program, generated HLSL, entry, target,
+source name, flags, architecture, compiler image and format version, not by uniform values.
+The worker notifies the renderer before saving. It drops the bytes after the job. A changed
+input or a missing, damaged or oversized record means compiling again. During a cache job the
+worker treats internal pipeline errors as refusals too. If a hit fails to link on a healthy
+device, the worker retries once without saved bytes. Failure to save costs only
+the next compile. Delete everything and both uninstall choices remove the cache.
+
+To return to the registry version, remove the NativeShell hook and re-record `patch.diff` for
+`nsh-engine` and `nsh-platform-windows`. Remove the shell's cache, registration and profile
+notifications, and its `sha2` and `kumochi-storage` dependencies, including test support. Keep
+cleanup for existing profiles. Remove the cache notes from `docs/user/privacy.md`, `store.md`
+and `shell-nsh.md`. Remove the `wgpu-hal` patch from `Cargo.toml`, the directory,
+its `.gitattributes` and `check-vendor` entries and its vendoring notice. Refresh `Cargo.lock`
+and `cargo xtask notices`. On a re-vendor, review the compiler arguments, bump the cache format
+if its assumptions change and recheck the first live frame against the uncached path.
+
 ## The label sheet
 
 `stage/label.rs` places one geometry's labels on the label page, `limits::PAGE`, 2,048 by 320

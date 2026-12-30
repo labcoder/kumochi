@@ -95,6 +95,8 @@ pub use nsh_engine::{
     App, Bundle, ByteSize, CacheLocation, CacheOptions, CachePolicy, Limits, Root,
 };
 pub use windows;
+#[cfg(feature = "shader")]
+pub use nsh_engine::shader::platform as fxc;
 
 #[cfg(feature = "test-support")]
 pub use input::SelectionTest;

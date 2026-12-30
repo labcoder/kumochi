@@ -2349,6 +2349,7 @@ dependencies = [
  "kumochi-render",
  "kumochi-scene",
  "kumochi-shell-core",
+ "kumochi-storage",
  "nsh-base",
  "nsh-core",
  "nsh-platform-macos",
@@ -2356,6 +2357,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-quartz-core",
  "rustix",
+ "sha2",
  "thiserror 2.0.21",
  "time",
  "tracing",
@@ -5682,8 +5684,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "29.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97ace1c17727311c22a46e4e3faf56ea6de81af99dcc839bdfb54857b94d448d"
 dependencies = [
  "android_system_properties",
  "arrayvec",

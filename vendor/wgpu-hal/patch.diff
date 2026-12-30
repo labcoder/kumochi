@@ -1,0 +1,127 @@
+--- a/src/dx12/device.rs
++++ b/src/dx12/device.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: do not retain bytecode for a job with its own cache.
+ use alloc::borrow::ToOwned;
+ use alloc::{
+     borrow::Cow,
+@@ -394,7 +395,8 @@
+             }
+         };
+ 
+-        {
++        let external = super::platform::active();
++        if !external {
+             let mut shader_cache = self.shader_cache.lock();
+             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
+             if let Some(value) = shader_cache.entries.get_mut(&key) {
+@@ -416,7 +418,7 @@
+             &full_stage,
+         )?;
+ 
+-        {
++        if !external {
+             let mut shader_cache = self.shader_cache.lock();
+             shader_cache.nr_of_shaders_compiled += 1;
+             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
+--- a/src/dx12/mod.rs
++++ b/src/dx12/mod.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: opt-in worker-local FXC bytecode.
+ /*!
+ # DirectX12 API internals.
+ 
+@@ -81,6 +82,7 @@
+ mod device_creation;
+ mod instance;
+ mod pipeline_desc;
++pub mod platform;
+ mod sampler;
+ mod shader_compilation;
+ mod suballocation;
+--- /dev/null
++++ b/src/dx12/platform.rs
+@@ -0,0 +1,51 @@
++// Modified for Kumochi: opt-in worker-local FXC bytecode.
++use alloc::{boxed::Box, vec::Vec};
++use core::{cell::RefCell, ffi::CStr};
++use windows::Win32::Graphics::Direct3D::ID3DBlob;
++
++pub struct Request<'a> {
++    pub compiler: usize,
++    pub source: &'a str,
++    pub name: Option<&'a CStr>,
++    pub entry: &'a str,
++    pub profile: &'a str,
++    pub flags: u32,
++}
++
++/// # Safety
++/// Only return the unmodified output of this exact FXC call, with no macros or includes.
++pub unsafe trait Cache {
++    fn lookup(&mut self, call: Request<'_>) -> Option<Vec<u8>>;
++    fn compiled(&mut self, bytes: &[u8]);
++    fn retry(&mut self) -> bool;
++    fn publish(self: Box<Self>);
++}
++
++thread_local! {
++    static JOB: RefCell<Option<Box<dyn Cache>>> = const { RefCell::new(None) };
++}
++
++pub fn exchange(job: Option<Box<dyn Cache>>) -> Option<Box<dyn Cache>> {
++    JOB.replace(job)
++}
++
++pub(super) fn active() -> bool {
++    JOB.with_borrow(Option::is_some)
++}
++
++pub(super) fn lookup(call: Request<'_>) -> Option<Vec<u8>> {
++    JOB.with_borrow_mut(|job| job.as_mut()?.lookup(call))
++}
++
++pub(super) fn compiled(blob: &ID3DBlob) {
++    JOB.with_borrow_mut(|job| {
++        if let Some(job) = job {
++            // SAFETY: successful FXC output, held until this synchronous copy finishes.
++            let data = unsafe { blob.GetBufferPointer() };
++            // SAFETY: the same live blob supplies its byte count.
++            let size = unsafe { blob.GetBufferSize() };
++            // SAFETY: the immutable output is initialized for this length and borrowed only here.
++            job.compiled(unsafe { core::slice::from_raw_parts(data.cast(), size) });
++        }
++    });
++}
+--- a/src/dx12/shader_compilation.rs
++++ b/src/dx12/shader_compilation.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: exchange exact FXC stage results on the pipeline worker.
+ use alloc::{string::String, vec::Vec};
+ use core::ffi::CStr;
+ use std::path::PathBuf;
+@@ -239,6 +240,16 @@
+         compile_flags |= Fxc::D3DCOMPILE_DEBUG | Fxc::D3DCOMPILE_SKIP_OPTIMIZATION;
+     }
+ 
++    if let Some(bytes) = super::platform::lookup(super::platform::Request {
++        compiler: fxc.d3dcompile_fn as *const () as usize,
++        source,
++        name: source_name,
++        entry: raw_ep,
++        profile: full_stage,
++        flags: compile_flags,
++    }) {
++        return Ok(super::CompiledShader::Precompiled(bytes));
++    }
+     let mut shader_data = None;
+     let mut error = None;
+     let hr = fxc.compile(
+@@ -254,6 +265,7 @@
+     match hr {
+         Ok(()) => {
+             let shader_data = shader_data.unwrap();
++            super::platform::compiled(&shader_data);
+             Ok(super::CompiledShader::Fxc(shader_data))
+         }
+         Err(e) => {

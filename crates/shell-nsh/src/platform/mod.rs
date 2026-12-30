@@ -203,6 +203,9 @@ pub(crate) type SetTaskbar =
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
+    /// The link generation whose settings opened the profile. `None` revokes pending saves.
+    fn shader_profile(_generation: Option<u64>) {}
+
     /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 

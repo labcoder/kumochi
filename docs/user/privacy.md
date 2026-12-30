@@ -13,6 +13,8 @@ says what stays, what leaves and when it goes online.
   Credential Manager.
 - Screenshots, attached images and recorded audio aren't saved with your chat. Claude Code may
   [keep its own copy](accounts.md#pictures-with-claude-code) of a picture for a while.
+- On Windows, Kumochi saves a small file in `ShaderCache` to draw Kumo faster next time. It
+  contains no personal data and is removed when you delete everything or uninstall Kumochi.
 
 ## What leaves your computer
 

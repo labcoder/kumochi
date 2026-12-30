@@ -58,6 +58,9 @@ use rustc_hash::FxHashMap;
 use crate::frames::{FrameTarget, Submission, Uploads, texture_format};
 #[cfg(windows)]
 mod dx12;
+/// A per-job FXC cache for the Direct3D 12 pipeline worker.
+#[cfg(windows)]
+pub mod platform;
 #[cfg(windows)]
 pub use crate::shader_frame::SharedTexture;
 pub use crate::shader_frame::{Frame, MAX_SIDE, PixelFormat};
@@ -755,6 +758,8 @@ impl Renderer {
                     .spawn(move || {
                         // Ends once the renderer (the sender) is dropped.
                         while let Ok(job) = rx.recv() {
+                            #[cfg(windows)]
+                            platform::begin(&job.shader);
                             compile(&device, &cache, job);
                         }
                     });
@@ -784,7 +789,7 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
         label: Some("nsh shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader.wgsl())),
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let descriptor = wgpu::RenderPipelineDescriptor {
         label: Some("nsh shader"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
@@ -808,14 +813,20 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
         }),
         multiview_mask: None,
         cache: None,
-    });
-    let pipeline = match pollster::block_on(scope.pop()) {
-        Some(e) => {
+    };
+    #[cfg(windows)]
+    let pipeline = platform::link(device, &descriptor);
+    #[cfg(not(windows))]
+    let pipeline = Ok(device.create_render_pipeline(&descriptor));
+    let pipeline = match pollster::block_on(scope.pop()).map_or(pipeline, Err) {
+        Err(e) => {
             log::warn!(target: "js", "a shader the GPU refused: {e}");
             None
         }
-        None => Some(Arc::new(pipeline)),
+        Ok(pipeline) => Some(Arc::new(pipeline)),
     };
+    #[cfg(windows)]
+    let saved = platform::end(pipeline.is_some());
     cache
         .pipelines
         .lock()
@@ -829,6 +840,10 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
         .clone();
     if let Some(ready) = ready {
         ready();
+    }
+    #[cfg(windows)]
+    if let Some(job) = saved {
+        job.publish();
     }
 }
 

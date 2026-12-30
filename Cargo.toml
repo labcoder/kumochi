@@ -150,6 +150,8 @@ xn-gemm-f32 = { opt-level = 2 }
 ptts = { path = "vendor/ptts" }
 # wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
+# Let the Windows pipeline worker reuse FXC's own output (docs/development/render.md).
+wgpu-hal = { path = "vendor/wgpu-hal" }
 # Keep the shared Markdown reader from aborting on adjacent list items and Setext headings.
 markdown = { path = "vendor/markdown" }
 

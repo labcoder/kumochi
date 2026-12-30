@@ -978,6 +978,14 @@ On Mac each attempt first takes the [pictures lock](processes.md#picture-work-an
 exclusively through the held Support folder. A busy, unsafe or replaced lock leaves the erase
 incomplete under Other profile files, including when only marker removal remains.
 
+On Windows the sweep removes [the shader cache](render.md#the-carried-wgpu-hal), including an
+unfinished save. The worker holds the existing `logs` folder against deletion while it checks
+the settings generation and opens or creates `ShaderCache`. It then holds `ShaderCache` against
+deletion through publication. A sweep that meets a writer must retry. Maintenance doesn't start
+the brain's logging, but the shell's daily log can recreate `logs`. Even then, the generation
+check after opening `logs` refuses an old save: the shell revokes before sending the erase.
+Uninstall checks that the shell is closed and removes the cache even when keeping the profile.
+
 ```mermaid
 flowchart TD
     A[Profile lock held] --> B{Marker?}

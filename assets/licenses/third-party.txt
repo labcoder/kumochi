@@ -187,6 +187,16 @@ Copyright 2026 Longbridge <https://longbridge.com>
   the whole change is `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
+## wgpu-hal 29.0.4 (`vendor/wgpu-hal/`)
+
+- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-hal` 29.0.4
+  package (SHA-256 `97ace1c17727311c22a46e4e3faf56ea6de81af99dcc839bdfb54857b94d448d`), a
+  snapshot of wgpu@e99f5305ded96ff7006f0714d043a7f735bd45c2.
+- License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-hal/`.
+- Changes: the Direct3D 12 backend lets a pipeline worker supply a cache for FXC bytecode.
+  The complete change is in `vendor/wgpu-hal/patch.diff`, described in
+  [docs/development/render.md](docs/development/render.md#the-carried-wgpu-hal).
+
 ## Local chat models (downloaded by Ollama on request, not distributed with Kumochi)
 
 - Google's [Gemma 4 12B](https://ollama.com/library/gemma4:12b-it-q4_K_M), Apache-2.0.
