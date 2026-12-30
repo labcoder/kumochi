@@ -18,6 +18,7 @@ use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::{Origin, PULL_ENABLED};
 use crate::platform::shell::seat::{self, Perched};
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
+use crate::ui::attention::{dock_leave, dock_move};
 
 /// What the pointer did, at a point in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +273,10 @@ impl Pointer {
         if self.geometry != geometry || self.regions != regions {
             self.rules.drop_press();
         }
+        let site = |g: DockGeometry| (g.envelope, g.proxy, g.scale.to_bits(), g.peek_open());
+        if self.geometry.map(site) != geometry.map(site) || self.regions != regions {
+            dock_leave();
+        }
         self.geometry = geometry;
         self.regions = regions;
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
@@ -323,12 +328,15 @@ impl Pointer {
     /// Acts on `contact`; a drop waiting for its replay ignores the pointer.
     fn contact(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
         if self.rules.awaiting_replay().is_some() {
+            dock_leave();
             return None;
         }
         if self.rules.pulling() {
+            dock_leave();
             return self.pulling(contact, holds_peek);
         }
         if self.rules.held_stamp().is_some() {
+            dock_leave();
             return self.dragging(contact, holds_peek);
         }
         let told = match contact {
@@ -339,10 +347,17 @@ impl Pointer {
             }
             Contact::Moved(at) => {
                 self.rules.drop_press();
+                let target = self.target(at);
+                if let Some(g) = self.geometry.as_ref().filter(|_| target.is_some()) {
+                    dock_move(g, at);
+                } else {
+                    dock_leave();
+                }
                 self.rules
-                    .hover(self.regions.hovers(at, self.target(at)), holds_peek)
+                    .hover(self.regions.hovers(at, target), holds_peek)
             }
             Contact::Left => {
+                dock_leave();
                 self.rules.drop_press();
                 self.rules.hover(false, holds_peek)
             }
@@ -638,6 +653,7 @@ pub(super) fn preview() -> Option<Position> {
 
 /// Ends the bar's drag, Kumo's pull and any press; whether a preview ended.
 pub(super) fn cancel() -> bool {
+    dock_leave();
     with_pointer(|pointer| {
         pointer.stop_pull(Event::SourceClosed, holds_peek);
         let moved = pointer.rules.cancel();
@@ -957,6 +973,9 @@ pub(super) mod native {
             /// Where it went: from one panel into the other is no leave.
             #[unsafe(method(mouseExited:))]
             fn mouse_exited(&self, event: &NSEvent) {
+                if *self.ivars() != PanelInput::Handle {
+                    super::dock_leave();
+                }
                 heard(self, |_| Contact::Tracking, event);
             }
 

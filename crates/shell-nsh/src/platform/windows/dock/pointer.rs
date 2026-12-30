@@ -26,6 +26,7 @@ use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::Origin;
 use crate::platform::shell::seat::{self, Perched};
 use crate::platform::shell::{DockGeometry, NativeEvent};
+use crate::ui::attention::{dock_leave, dock_move};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
 pub(super) const UNTRUSTED: &str = "plain Esc couldn't be given back; the dock is rebuilt";
@@ -120,6 +121,10 @@ impl Pointer {
     pub(super) fn set(&self, geometry: Option<DockGeometry>) {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         let previous = self.geometry.replace(geometry);
+        let site = |g: DockGeometry| (g.envelope, g.proxy, g.scale.to_bits(), g.peek_open());
+        if previous.map(site) != geometry.map(site) {
+            dock_leave();
+        }
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
             ACTION.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
         }
@@ -151,6 +156,7 @@ impl Pointer {
     }
 
     fn leave(&self) {
+        dock_leave();
         self.rules.drop_press();
         self.tracked.reset();
         self.hover(false);
@@ -278,6 +284,7 @@ impl Pointer {
     }
 
     pub(super) fn cancel(&self) -> bool {
+        dock_leave();
         if self.cancel_pull() {
             return false;
         }
@@ -620,6 +627,7 @@ impl Pointer {
         match msg {
             WM_TIMER if self.timer(hwnd, wparam.0) => Some(LRESULT(0)),
             WM_MOUSELEAVE => {
+                dock_leave();
                 self.rules.drop_press();
                 if self.tracked.on_pointer(hwnd, msg) == Some(false) {
                     let captured = held && native::owner() == hwnd;
@@ -635,6 +643,7 @@ impl Pointer {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                dock_leave();
                 self.rules.drop_press();
                 let loss = Event::CaptureLost {
                     seq: input(Input::stamp),
@@ -672,10 +681,12 @@ impl Pointer {
         let held = stamp.is_some();
         let g = self.geometry.get()?;
         if self.rules.awaiting_replay().is_some() {
+            dock_leave();
             return Some(LRESULT(0));
         }
         let promoted = is_promoted_mouse();
         if super::busy() {
+            dock_leave();
             if msg != WM_MOUSEMOVE || !held || wparam.0 & MK_LBUTTON == 0 {
                 self.interrupt();
             }
@@ -711,6 +722,7 @@ impl Pointer {
             self.rules.retain_tap(target, point, g);
         }
         if held {
+            dock_leave();
             let mouse = msg != WM_LBUTTONUP || native::mouse_message();
             let owned = || native::owner() == hwnd && !promoted;
             let pulled = self.rules.pulling() && msg != WM_LBUTTONDOWN && mouse && owned();
@@ -744,7 +756,13 @@ impl Pointer {
             if wparam.0 & MK_LBUTTON == 0 {
                 self.rules.drop_press();
             }
-            self.hover(tracked && !promoted && target.is_some());
+            let inside = tracked && !promoted && target.is_some();
+            if inside {
+                dock_move(&g, point);
+            } else {
+                dock_leave();
+            }
+            self.hover(inside);
         } else if let Some(event) = self.button(msg, target.filter(|_| tracked)) {
             binding::tell(event);
         } else if msg == WM_LBUTTONDOWN

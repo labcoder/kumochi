@@ -36,7 +36,7 @@ use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::setting::{field_height, large_text, large_text_label_min};
 use crate::ui::text::{body, muted};
-use crate::ui::theme::{Size, length, text_input};
+use crate::ui::theme::{Size, length, secret_input};
 use crate::words::catalog;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -909,8 +909,7 @@ fn controls(
         }
     });
     let disabled = move || !editor.ready.get() || editor.busy.get();
-    let field = text_input()
-        .sensitive()
+    let field = secret_input()
         .label(strings.get(Text::AnthropicTitle))
         .element_ref(&editor.field)
         .readonly(move || {

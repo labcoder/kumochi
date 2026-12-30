@@ -470,11 +470,30 @@ the speaker's (`OutputOwner::spoken_level`) while speaking, and 0 otherwise.
 ## The shader Kumo
 
 The app ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
-program, `crates/shell-nsh/src/ui/kumo.wgsl`, in NativeShell's shader view. The program is only
-the drawing. It reads no clock, so the view redraws when a uniform changes and never on its own.
-Kumo's state, its word, its pose and when it next moves all come from `Presenter::present`, which
-projects the ten states onto the pose table and frame math; `ui/kumo.rs` holds what sits between the
-presenter and the program.
+program in NativeShell's shader view. It reads no clock, so the view redraws when a uniform
+changes and never on its own. `Presenter::present` projects the ten states onto the pose table
+and frame math. `crates/shell-nsh/src/ui/kumo.rs` combines the presenter's pose and next wake
+with the smoke, turn and fleece.
+
+Settings → Appearance → Kumo selects the program. `ui/kumo/shared.wgsl` provides its common
+words, distances, colours and light. **Current** (the default) adds `ui/kumo.wgsl`, the original
+19-word drawing. The other four add `ui/kumo/cloud.wgsl` instead. **Relief** turns the face and
+light within the original silhouette. **Solid** also turns the silhouette: a ray meets the
+crown, two shoulders and foot as ellipsoids, and their depths blend the surface normals.
+**Cotton** disturbs that surface with moving fibres. At small sizes it drops the finest grain.
+**Cotton with outline** follows the fibres partway back toward the smooth shape, tints the
+inside edge according to the light and turn, and adds a narrow highlight before drawing the face.
+Each program defines its own word at index 9 in `w`: Current needs the reach of its halo; the others
+have no halo and use a `TURN` word (sines of yaw and pitch, fleece phase and compression).
+All five therefore send the same 304 bytes. Only the selected source is compiled. The dock,
+carried body and puff sheet share that selection. A change doesn't restart the presenter;
+it gives a new drawing a chance even if the device refused the last one.
+
+In the four new drawings, the pose's glance and lift turn the head. A pointer inside the
+window leads with the eyes, then turns the body. The two exponential eases (45 and 105 ms)
+stop when they reach the target. [Window attention](shell-nsh.md) also closes both eyes
+while a key field has focus, even under reduced motion or on the plain fallback. Current
+doesn't take these inputs. Reduced motion keeps changes of meaning but no turn or fleece clock.
 
 The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
 over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
@@ -496,7 +515,7 @@ flowchart LR
     P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
     R["reduced motion,<br/>shaders available"] --> S
     S -->|"Shown: state, Words, Wake"| V["the view"]
-    V -->|"uniforms"| G["kumo.wgsl"]
+    V -->|"uniforms"| G["selected shader"]
     V -->|"the state's word"| T["text"]
     V -->|"Frame: a paced frame<br/>At: one timer<br/>None: nothing"| S
 ```
@@ -506,7 +525,7 @@ flowchart LR
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
   So the idle pose is exactly the approved rest face, and no second table of states exists. The
   rain's clock is 0 while dry, so a settled dry pose's words are equal from step to step and a
-  settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
+  settled Kumo writes no uniform unless the smoke or fleece is moving. Blush and sparkle have no word: the presenter
   never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
   program keeps it whole and clamps only what it covers. The five colours are the theme's
   `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, each look resolving its own.
@@ -519,7 +538,7 @@ flowchart LR
   is the presenter's for the state, the same in both looks.
   After them comes the ground, the theme's background, which a dimmed state fades toward.
 - **One uniform.** Every word goes to the program in one uniform, `w`, an array of 19: the
-  pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s, the
+  pose's eight in `Words::packed`'s order, placement, projection and three puffs, the
   palette's five and the ground. Each bound uniform is a binding the core resolves again when it changes. Since
   0.9 (nsh #4372) a changed uniform replaces its own entry and copies none of the others, but
   each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
@@ -531,7 +550,9 @@ flowchart LR
   or from the card's side nearest the bar, to where the bar was. One shader box covers the
   pill, peek and header journey and the trail, clipped to the overlay window. The body and
   puffs move inside that box without resizing it: the renderer may still have the previous
-  bitmap when the next pose is due. The overlay keeps 78 points above the card for Kumo
+  bitmap when the next pose is due. The drawings without a halo reserve 1.38 units on either
+  side, 1.79 above and 0.78 below the journey, plus the space the trail needs. Current keeps
+  2.1, 2.4 and 1.1. The overlay keeps 78 points above the card for Kumo
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
@@ -549,8 +570,10 @@ flowchart LR
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
   It ends when the input changes and when the peek closes. Smoke shares the pose's frames
   and uniform. When only smoke moves, Balanced asks for 24 updates a second or an earlier
-  pose deadline (such as a blink); Uncapped follows the display. The closed dock and a
-  settled panel with no other motion have no Kumo clock.
+  pose deadline (such as a blink); Uncapped follows the display. Both Cottons keep a
+  14-second breeze while visible, asking for a wake in 1/15 second unless another motion
+  wakes them sooner. A settled panel with nothing moving has no Kumo clock. Neither does
+  the closed dock.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
   the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
@@ -558,7 +581,7 @@ flowchart LR
   microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
   one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
   mounts an 80-by-64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
-  its own shader compile: still at Ready once settled, or Listening while the check listens.
+  its own shader compile: Ready once settled, or Listening while the check listens.
   Its page-arrival cue waits for the first shaded frame or the existing plain fallback, without
   adding a timer or replaying when the fallback is replaced.
   Reduced motion holds the still pose for each state. See [Welcome's page motion](onboarding.md#welcome-motion).

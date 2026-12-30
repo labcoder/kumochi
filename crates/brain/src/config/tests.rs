@@ -1242,6 +1242,44 @@ fn a_dock_width_this_build_doesnt_know_reads_as_medium_and_stays_in_the_file() {
 }
 
 #[test]
+fn kumo_style_defaults_in_isolation_and_survives_a_main_compatible_save() {
+    use kumochi_protocol::message::{KumoStyle, Look};
+
+    let scratch = Scratch::new("settings-kumo-style");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    for (entry, style) in [
+        ("", KumoStyle::Current),
+        ("kumo_style = 'current'\n", KumoStyle::Current),
+        ("kumo_style = 'relief'\n", KumoStyle::Relief),
+        ("kumo_style = 'solid'\n", KumoStyle::Solid),
+        ("kumo_style = 'cotton'\n", KumoStyle::Cotton),
+        ("kumo_style = 'cotton_outline'\n", KumoStyle::CottonOutline),
+        ("kumo_style = 'future'\n", KumoStyle::Current),
+        ("kumo_style = [42]\n", KumoStyle::Current),
+    ] {
+        let before = format!(
+            "assistant_name = 'Aster'\nfuture_key = true\n[appearance]\n\
+             look = 'dusk'\ndock_width = 'large'\nfuture_choice = {{ size = 3 }}\n{entry}"
+        );
+        std::fs::write(&path, &before).expect("seed settings");
+        let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(config.view().appearance.kumo_style, style, "{entry}");
+        assert_eq!(config.view().appearance.look, Look::Dusk, "{entry}");
+        apply(&mut config, SettingsOp::SetLook(Look::Day));
+        let saved = std::fs::read_to_string(&path)
+            .expect("read saved settings")
+            .parse::<toml::Table>()
+            .expect("saved TOML");
+        let expected = before
+            .replace("look = 'dusk'", "look = 'day'")
+            .parse::<toml::Table>()
+            .expect("expected TOML");
+        assert_eq!(saved, expected, "{entry}");
+    }
+}
+
+#[test]
 fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
     use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look};
 
@@ -1256,9 +1294,7 @@ fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
         config.view().appearance,
         AppearanceSettings {
             look: Look::Day,
-            backdrop: Backdrop::Glass,
-            kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
-            dock_width: kumochi_protocol::message::DockWidth::Medium,
+            ..AppearanceSettings::default()
         }
     );
     assert!(matches!(
