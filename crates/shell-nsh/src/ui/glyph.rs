@@ -5,10 +5,12 @@ use std::f32::consts::TAU;
 use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
-    AdaptiveColor, CanvasView, IntoElement, Painter, ParentElement, Styled, canvas, color, px,
-    reduce_motion, view, when,
+    AdaptiveColor, CanvasView, IntoElement, Painter, ParentElement, Styled, canvas, color,
+    computed, px, reduce_motion, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
+
+use super::kumo::view::out_of_sight;
 
 /// A window with an arrow out of it.
 pub(crate) const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
@@ -59,14 +61,16 @@ pub(crate) fn spinner() -> impl IntoElement {
             .stroke()
     })
     .size(px(14.0));
+    let unseen = out_of_sight();
+    let rests = computed(move || reduce_motion() || unseen.get());
     view()
         .size(px(14.0))
-        .child(when(reduce_motion, {
+        .child(when(move || rests.get(), {
             let still = arc.clone();
             move || still.clone()
         }))
         .child(when(
-            || !reduce_motion(),
+            move || !rests.get(),
             move || view().size(px(14.0)).animate_spin().child(arc.clone()),
         ))
 }

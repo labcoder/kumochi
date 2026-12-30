@@ -4986,6 +4986,25 @@ index e21f60f..6313e8d 100644
                  let old = std::mem::replace(&mut node.attrs, attrs.clone());
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
+diff --git a/src/desktop/window_state.rs b/src/desktop/window_state.rs
+index 8deab48..88502de 100644
+--- a/src/desktop/window_state.rs
++++ b/src/desktop/window_state.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: whether other windows cover a window (docs/development/shell-nsh.md).
+ //! What the app reads of its windows and the displays (TS `nsh/desktop`'s
+ //! `WindowRef.state()`, `windowState()` and `displays()`), and the
+ //! placement it saves and restores a window with ([`WindowPlacement`],
+@@ -251,6 +252,9 @@ pub struct WindowState {
+     /// macOS's Hide). One there that `lifecycle()` reports in the
+     /// background is covered by other windows.
+     pub visible: bool,
++    /// It is `visible`, but other windows cover all of it, so nobody sees it
++    /// draw. Only macOS says so: elsewhere it stays `false`.
++    pub covered: bool,
+     /// It has the keyboard focus.
+     pub focused: bool,
+     /// Its outer frame now, window decorations included, in screen
 diff --git a/src/element/builder.rs b/src/element/builder.rs
 index 081dde1..1e7cf91 100644
 --- a/src/element/builder.rs

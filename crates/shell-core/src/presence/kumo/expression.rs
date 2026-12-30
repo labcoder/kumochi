@@ -337,6 +337,7 @@ impl Animator {
         if self.reduced {
             self.pose = target;
             self.from = target;
+            self.level = 0.0;
             return frame(&target, 0.0, 1.0, 0.0, 0.0);
         }
         self.t = t;

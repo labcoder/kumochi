@@ -735,6 +735,59 @@ fn reduced_motion_shows_a_reply_mood_as_its_still_pose_at_once() {
     assert_eq!(later, shown, "no hop under reduced motion");
 }
 
+/// A Kumo who rested out of sight moves on from the pose he is seen in, halfway through a hop and
+/// when the voice went quiet meanwhile too. Mutations: keep the motion clock or the voice's level
+/// through the rest; show a hop where its own time has it at once.
+#[test]
+fn motion_begins_again_from_the_still_pose() {
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    let listening = Facts {
+        listening: true,
+        ..Facts::READY
+    };
+    let speaking = Facts {
+        voice: Voice::Speaking,
+        ..Facts::READY
+    };
+    for (facts, level, hid, seen) in [
+        (run(Run::Working), 0.0, ms(5300), ms(8300)),
+        (run(Run::Thinking), 0.0, ms(5300), ms(8300)),
+        (listening, 0.0, ms(5300), ms(8300)),
+        (speaking, 1.0, ms(5300), ms(8300)),
+        (run(Run::Done(start)), 0.0, ms(400), DONE / 2),
+    ] {
+        let told = Told::only(facts);
+        let mood = facts.mood(start);
+        let mut presenter = Presenter::new(mood, 1);
+        presenter.present(told, start, Motion::Full, level);
+        let last = presenter.present(told, start + hid, Motion::Full, level);
+        let still = presenter.present(told, start + hid, Motion::Reduced, level);
+        // The surface's clock is no part of where he is.
+        let furthest = |a: &Presentation, b: &Presentation| {
+            let place = |p: &Presentation| {
+                channels(&FrameState {
+                    time: 0.0,
+                    ..p.pose
+                })
+            };
+            place(a)
+                .into_iter()
+                .zip(place(b))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max)
+        };
+        assert!(furthest(&last, &still) > 0.005, "{mood:?} was moving");
+        let seen = start + seen;
+        let back = presenter.present(told, seen, Motion::Full, 0.0);
+        let jump = furthest(&still, &back);
+        assert!(jump < 1e-5, "{mood:?} jumps {jump}");
+        assert_eq!(back.pose.time, still.pose.time, "{mood:?}: his surface too");
+        let later = presenter.present(told, seen + FRAME_48 * 12, Motion::Full, 0.0);
+        assert!(furthest(&back, &later) > 0.005, "and {mood:?} moves");
+    }
+}
+
 #[test]
 fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
     let at = Instant::now();

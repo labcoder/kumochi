@@ -8902,15 +8902,49 @@ index bcb0a2c..d21a4f1 100644
              );
          }
 diff --git a/src/window_state.rs b/src/window_state.rs
-index 51833cd..408f2ac 100644
+index 51833cd..238307f 100644
 --- a/src/window_state.rs
 +++ b/src/window_state.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: hidden() for the window module (docs/development/shell-nsh.md).
++// Modified for Kumochi: hidden() for the window module; whether other windows cover one (docs/development/shell-nsh.md).
  //! A window's state (`WindowRef.state()`, the main window's in the
  //! environment's `window_state`), the displays (`displays()`) and the
  //! requests that change the mode and the bounds, on AppKit.
-@@ -319,7 +320,7 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
+@@ -45,7 +46,7 @@ use objc2_app_kit::{
+     NSWindowDidDeminiaturizeNotification, NSWindowDidEndLiveResizeNotification,
+     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+     NSWindowDidMiniaturizeNotification, NSWindowDidMoveNotification,
+-    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
++    NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, NSWindowOcclusionState,
+     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
+ };
+ use objc2_core_graphics::{
+@@ -95,6 +96,8 @@ pub(crate) struct Watch {
+     full_screen_on_show: Cell<bool>,
+     /// Counts moves and resizes, so only the last one of a burst reports.
+     settle: Cell<u64>,
++    /// AppKit has said some of it shows since it was last ordered in.
++    seen: Cell<bool>,
+ }
+ 
+ impl Watch {
+@@ -112,6 +115,15 @@ impl Watch {
+         self.window.borrow().as_ref().and_then(Weak::load)
+     }
+ 
++    /// Whether other windows cover all of a window that is `visible`, while
++    /// AppKit says some of it is `showing` or not. AppKit says so late after
++    /// a window is ordered in, and of some never (#3505), so only a window
++    /// seen since then counts as covered.
++    fn covered(&self, visible: bool, showing: bool) -> bool {
++        self.seen.set(visible && (showing || self.seen.get()));
++        self.seen.get() && !showing
++    }
++
+     /// `event` applied to the window's [`FullScreenHide`]: what to do now.
+     fn full_screen_step<R>(&self, event: impl FnOnce(&mut FullScreenHide) -> R) -> R {
+         let mut model = self.full_screen.get();
+@@ -319,7 +331,7 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
  
  /// `window`, observed with `watch`, is hidden: ordered out, or hidden by
  /// the app and on its way out of full screen ([`hide`]).
@@ -8919,6 +8953,37 @@ index 51833cd..408f2ac 100644
      ordered_out(window) || watch.full_screen.get().hiding()
  }
  
+@@ -643,6 +655,10 @@ pub(crate) fn read_window(watch: &Watch, window: &NSWindow) -> WindowState {
+     let mut state = WindowState::new(bounds, placement);
+     state.minimized = minimized;
+     state.visible = !hidden && !minimized;
++    let showing = window
++        .occlusionState()
++        .contains(NSWindowOcclusionState::Visible);
++    state.covered = watch.covered(state.visible, showing);
+     state.focused = crate::window::is_key(window);
+     state.content_bounds = to_bounds(window.contentRectForFrameRect(frame), primary);
+     state.display = window
+@@ -943,6 +959,19 @@ mod tests {
+         assert_eq!(m.left(), Step::Wait);
+     }
+ 
++    /// A window counts as covered only between AppKit saying some of it shows
++    /// and saying so again, never before the first (#3505) nor while hidden.
++    #[test]
++    fn a_window_is_covered_only_once_seen_since_it_was_ordered_in() {
++        let watch = Watch::default();
++        assert!(!watch.covered(true, false), "not told yet, or never");
++        assert!(!watch.covered(true, true));
++        assert!(watch.covered(true, false));
++        assert!(!watch.covered(true, true));
++        assert!(!watch.covered(false, false), "hidden, not covered");
++        assert!(!watch.covered(true, false), "ordered in again");
++    }
++
+     #[test]
+     fn a_window_hidden_on_its_way_into_full_screen_leaves_once_in() {
+         let mut m = FullScreenHide::default();
 diff --git a/src/shader.rs b/src/shader.rs
 index 64e28e1..150e346 100644
 --- a/src/shader.rs

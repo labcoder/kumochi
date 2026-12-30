@@ -1,3 +1,4 @@
+// Modified for Kumochi: whether other windows cover a window (docs/development/shell-nsh.md).
 //! What the app reads of its windows and the displays (TS `nsh/desktop`'s
 //! `WindowRef.state()`, `windowState()` and `displays()`), and the
 //! placement it saves and restores a window with ([`WindowPlacement`],
@@ -251,6 +252,9 @@ pub struct WindowState {
     /// macOS's Hide). One there that `lifecycle()` reports in the
     /// background is covered by other windows.
     pub visible: bool,
+    /// It is `visible`, but other windows cover all of it, so nobody sees it
+    /// draw. Only macOS says so: elsewhere it stays `false`.
+    pub covered: bool,
     /// It has the keyboard focus.
     pub focused: bool,
     /// Its outer frame now, window decorations included, in screen

@@ -5438,6 +5438,11 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+`WindowState::covered` is Kumochi's addition to `nsh-core`, set by `nsh-platform-macos` from the
+window's own `occlusionState`; [Kumo](kumo.md) and the loading spinners rest by it. AppKit reports
+some windows visible late or never, so one counts as covered only once it has been seen since it was
+last ordered in. The Windows backend leaves it `false`.
+
 A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
 control, so the surface shows between them and the ring reads whatever the control's fill. The
 message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
