@@ -409,14 +409,14 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
     brain.close().await;
 }
 
-/// A copy that doesn't update itself, as every copy is until the address is settled: it asks
-/// nothing, tells the shell nothing and refuses the switch. Without the source's test, such a
-/// copy would save a switch that does nothing.
+/// A copy that doesn't update itself, as every Dev and Gate build is: it asks nothing, tells
+/// the shell nothing and refuses the switch. Without the source's test, such a copy would save
+/// a switch that does nothing.
 #[tokio::test]
 async fn a_copy_that_does_not_update_itself_asks_nothing_and_has_no_switch() {
     assert!(
         Source::compiled().is_none(),
-        "no address is compiled in yet"
+        "only Kumochi itself has the address"
     );
     let scratch = Scratch::new("update-none");
     let mut brain = test_support::brain(&scratch, "");

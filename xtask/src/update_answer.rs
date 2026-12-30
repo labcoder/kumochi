@@ -1,7 +1,7 @@
 //! `cargo xtask update-answer`: makes and checks the signed file a copy fetches to learn of a
 //! newer version (`docs/development/updates.md`). A release answer is signed with the secret
 //! key it is given and a rehearsal answer with a published test key that Dev and Gate builds
-//! alone trust. Until Kumochi's public keys are compiled in, no key signs a release answer.
+//! alone trust.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -347,7 +347,7 @@ mod tests {
         [full, more].concat()
     }
 
-    /// Kumochi as it will be once it has keys: here the made-up ones.
+    /// Kumochi with made-up keys, since the secret halves of its own are never here.
     fn kumochi() -> ProductIdentity {
         let keys = MADE_UP.map(|seed| {
             let public = public(&key(seed)).expect("public");
@@ -483,7 +483,13 @@ mod tests {
         refused("an unknown key", &[b'7'; 64], &kumochi, new, &full);
         refused("a key that isn't one", &[b'Z'; 64], &kumochi, new, &full);
         let (release, one) = (&ProductIdentity::RELEASE, [&third, version, "1"]);
-        refused("Kumochi without keys", MADE_UP[0], release, one, &unkeyed);
+        refused(
+            "a key that isn't Kumochi's",
+            MADE_UP[0],
+            release,
+            one,
+            &unkeyed,
+        );
         let kept = read(&first, &kumochi).expect("opens");
         assert_eq!(kept.serial, 1, "unchanged");
         let good = [new.as_slice(), &[NOTES], &full].concat();
@@ -621,7 +627,7 @@ mod tests {
         run_with(&["check", "--rehearsal", &answer, "1.0.0-beta.1", &on_file]).expect("checks");
         assert!(
             run_with(&["check", &answer, "1.0.0-beta.1"]).is_err(),
-            "Kumochi has no key yet, so nothing checks as a release"
+            "a rehearsal answer never checks as a release"
         );
         assert!(
             make(&answer, "https://example.test/notes").is_err(),

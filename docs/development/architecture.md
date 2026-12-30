@@ -772,10 +772,12 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
   missing certificates and trust lists. macOS may also fetch certificate status. An OS trust evaluation admitted
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
-- **Update checks:** a version of Kumochi that updates itself asks Kumochi's update address once
-  a day whether there is a newer version, and downloads it. **Settings → About →
-  Update automatically** switches both off. The versions out today don't update themselves and
-  make no such check. See [Privacy](../user/privacy.md#when-kumochi-goes-online).
+- **Update checks:** Kumochi normally asks its update address once a day whether there is a
+  newer version, and also when you choose **Check for updates**. It downloads a newer version
+  from GitHub's release servers. The check is the same from every copy; the download's address
+  names the system. **Settings → About → Update automatically** switches both off. Copies
+  built before automatic updates were turned on, and Dev or Gate builds, make no such check.
+  See [Privacy](../user/privacy.md#when-kumochi-goes-online).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.
 - Secrets live only in Windows Credential Manager or the macOS Keychain, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout.
 - Prompts, transcripts and screenshots are never logged.
