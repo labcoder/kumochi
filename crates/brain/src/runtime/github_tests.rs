@@ -267,7 +267,7 @@ async fn production_off_is_observed_before_account_startup_and_survives_all_sess
     for _ in 0..2 {
         let ((control, data), mut shell) = duplex();
         let client = async {
-            assert!(shell.scenes().await.is_empty());
+            assert_eq!(shell.scenes().await.len(), 0);
             for op in operations() {
                 let error = if op == GitHubOp::Connect {
                     ErrorKey::AccountMisconfigured
