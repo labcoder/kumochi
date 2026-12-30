@@ -10,7 +10,7 @@ use super::{Action, ActionKind, Connections, Line, Provider, Status};
 use crate::github_connections::GitHubConnections;
 use crate::strings::Text;
 
-/// Whether this build can connect GitHub: release builds have no registered client ID.
+/// Whether this build has a registered GitHub App client ID.
 pub(super) struct GitHubAdmission(pub(super) bool);
 
 impl Default for GitHubAdmission {

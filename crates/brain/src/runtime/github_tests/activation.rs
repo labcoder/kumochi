@@ -192,23 +192,24 @@ async fn the_product_registration_controls_device_flow_without_using_real_creden
     let mut brain = brain_with_github_owner(&scratch, accounts);
     let mut tap = Tap::from_env();
     let ((control, data), mut shell) = duplex();
+    let registered = cfg!(debug_assertions) || !kumochi_protocol::constants::GATE_IDENTITY;
     let client = async {
-        #[cfg(debug_assertions)]
-        assert_eq!(
-            github_view(&mut shell).await,
-            GitHubView::SignedOut { cleanup: None }
-        );
+        if registered {
+            assert_eq!(
+                github_view(&mut shell).await,
+                GitHubView::SignedOut { cleanup: None }
+            );
+        }
         assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&ControlToBrain::GitHub(GitHubOp::Connect)).await;
-        #[cfg(debug_assertions)]
-        {
+        if registered {
             assert_eq!(github_view(&mut shell).await, GitHubView::Requesting);
             let GitHubView::AwaitingUser {
                 user_code,
                 expires_in_s,
             } = github_view(&mut shell).await
             else {
-                panic!("the configured dev app presents its device code");
+                panic!("the configured app presents its device code");
             };
             assert_eq!(user_code.as_str(), "ABCD-EFGH");
             assert!((1..=900).contains(&expires_in_s));
@@ -219,14 +220,14 @@ async fn the_product_registration_controls_device_flow_without_using_real_creden
                 github_view(&mut shell).await,
                 GitHubView::SignedOut { cleanup: None }
             );
+        } else {
+            assert_eq!(
+                shell.control().await,
+                Some(ControlToShell::GitHubError(
+                    ErrorKey::AccountMisconfigured.into()
+                ))
+            );
         }
-        #[cfg(not(debug_assertions))]
-        assert_eq!(
-            shell.control().await,
-            Some(ControlToShell::GitHubError(
-                ErrorKey::AccountMisconfigured.into()
-            ))
-        );
         shell.control_out.shutdown().await.unwrap();
         assert_eq!(shell.control().await, None);
     };
@@ -237,10 +238,11 @@ async fn the_product_registration_controls_device_flow_without_using_real_creden
     .unwrap();
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
-    #[cfg(debug_assertions)]
-    assert_eq!(http.seen(), vec![RequestKind::Code]);
-    #[cfg(not(debug_assertions))]
-    assert_eq!(http.seen(), Vec::<RequestKind>::new());
+    if registered {
+        assert_eq!(http.seen(), vec![RequestKind::Code]);
+    } else {
+        assert_eq!(http.seen(), Vec::<RequestKind>::new());
+    }
 }
 
 #[tokio::test]
