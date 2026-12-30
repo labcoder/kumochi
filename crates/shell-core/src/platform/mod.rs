@@ -68,6 +68,8 @@ pub(crate) use connect::{Connection, Failed, HANDSHAKE_TIMEOUT, RETRY_DELAY, con
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
+pub use kumochi_process::ShutdownOrder;
+#[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
 pub use macos::foreground;

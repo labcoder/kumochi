@@ -713,7 +713,12 @@ pub use windows::raise_access_violation;
 #[cfg(windows)]
 pub(crate) use windows::{
     DISPLAY_CAPTURE, display_at, qpc_age, qpc_left, screen_capturer, screen_elements,
+    session_ending,
 };
+#[cfg(not(windows))]
+pub(crate) const fn session_ending() -> bool {
+    false
+}
 #[cfg(all(test, windows))]
 pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 #[cfg(all(windows, draw_replay))]

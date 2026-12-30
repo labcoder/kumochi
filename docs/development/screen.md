@@ -77,8 +77,9 @@ reaches the next worker without a retry. An exit that isn't seen in 2 s is fatal
 marks every handle refused before it broadcasts that loss, starts no worker beside one that may
 still run, and ends; held requests and every request from then on get `ExitUnconfirmed`
 (`WorkerLost::ExitUnconfirmed`, `SpeechError::ExitUnconfirmed`).
-The first
-two losses and failed starts respawn immediately; a third within 60 s waits 0.2 s, then 1 s and 5 s
+While Windows reports the session is ending, the supervisor refuses a worker start. A replacement
+uses normal retry, so it can start again after a canceled sign-out.
+The first two losses and failed starts respawn immediately; a third within 60 s waits 0.2 s, then 1 s and 5 s
 for later ones [guess]. Requests during backoff fail fast. During an in-flight respawn, requests wait for the new
 worker under their original absolute deadline. A failed spawn is retried under the same backoff,
 and the requests it held wait for the retry unless that backoff refuses them.

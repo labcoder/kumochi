@@ -4733,14 +4733,20 @@ The OS closes the lock's file handle; nothing in `main` is dropped on that path.
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
 
-**Windows sign-out, restart and shutdown.** The shell lets `WM_QUERYENDSESSION` pass: no question
-or veto. A canceled end leaves it running. On `WM_ENDSESSION(TRUE)` the engine stops. Its
+**Windows sign-out, restart and shutdown.** The shell lets `WM_QUERYENDSESSION` pass without
+a question or veto. A cancellation before Windows ends the shell leaves it running. Ordinary
+apps are asked first; a lower-priority app can still refuse after Kumochi has quit. On
+`WM_ENDSESSION(TRUE)` the engine stops. Its
 `on_app_quit` listener takes the same one Quit if it hasn't begun, without waiting on UI work.
 It gives the link worker only NativeShell's remaining 200 ms listener budget to
-[tell the brain and wait](processes.md). Windows can end either process sooner.
+[tell the brain and wait](processes.md). A sign-out just after tray Quit doesn't start a second
+wait, so Windows can end the shell before its first Quit reaches the brain.
 The brain stops running work and drains accepted writes; unsent words in the composer aren't
-saved. Already committed history stays. Running answers and tasks end as interrupted, or
-as failed on recovery if the end didn't commit. A drawing can return if its clear didn't commit.
+saved. Already committed history stays. An answer or task still running when the shell leaves
+is interrupted. Claude Code can exit first, in which case its unfinished answer can fail instead.
+Recovery marks a run left active as failed. A drawing can return if its clear didn't commit.
+An ordinary sign-out cleared a drawing in Windows Sandbox. Forced shutdown wasn't measured
+and can skip the quit path altogether.
 
 ## Delete everything
 

@@ -400,6 +400,7 @@ fn start_logging() -> bool {
     if logging::init(constants::BRAIN_LOG).is_err() {
         return false;
     }
+    platform::order_detached_shutdown();
     if let Err(error) = kumochi_scene::deferred::start() {
         log_scene_start_failed(&error);
         return false;

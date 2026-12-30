@@ -83,7 +83,7 @@ use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::{InstanceLock, SessionLockError};
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::{GateRun, data_dir, run_brain};
+use kumochi_shell_core::platform::{GateRun, ShutdownOrder, data_dir, run_brain};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
@@ -180,7 +180,14 @@ impl super::Host for Windows {
             let begun = owner.begin();
             async move {
                 if let Some(super::shell::Begun::Finish(link)) = begun {
-                    let ended = blocking(move || link.finish_quit_by(started + QUIT_TIMEOUT)).await;
+                    let ended = blocking(move || {
+                        link.finish_quit_by(started + QUIT_TIMEOUT);
+                        tracing::debug!(
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "session quit wait ended"
+                        );
+                    })
+                    .await;
                     if ended.is_err() {
                         tracing::warn!("the session quit worker failed");
                     }
@@ -211,10 +218,6 @@ impl super::Host for Windows {
 }
 
 /// The start: the instance lock, then the log.
-#[expect(
-    unsafe_code,
-    reason = "sets this process's shutdown order through Win32"
-)]
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
     if constants::SCOPED_GATE
         && (launch.is_err()
@@ -251,11 +254,7 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
             return Err(ExitCode::SUCCESS);
         }
     }
-    // SAFETY: scalar parameters only. Windows notifies higher levels first; the brain starts at 0x280.
-    if unsafe { windows::Win32::System::Threading::SetProcessShutdownParameters(0x281, 0) }.is_err()
-    {
-        tracing::warn!("couldn't ask Windows to end the shell before its brain");
-    }
+    ShutdownOrder::Shell.apply();
     Ok((launch, held))
 }
 

@@ -962,10 +962,11 @@ sequenceDiagram
 - **Accepting Quit.** The control reader latches the quit when it reads `Quitting`. If another
   pipe ended first, the same read carries on for up to 250 ms [guess], still applying the
   controls it forwards, so a `Quitting` already in the pipe, even one partly read, is accepted.
-- **Windows session end.** The [shell](shell-nsh.md) asks Windows to end it one level before
-  the brain (0x281 vs the default 0x280). Its listener runs `finish_quit_by` off the engine
-  thread with a 200 ms deadline, not its ordinary connection and Quit grace. This limits the
-  shell's wait; it doesn't extend the time Windows gives the brain.
+- **Windows session end.** Windows ends processes from higher levels to lower, not in two
+  passes. `kumochi-process` puts the [shell](shell-nsh.md) at 0x27F and the detached brain at
+  0x27E so ordinary applications (0x280) can refuse first. Each sets its own level; refusal
+  is logged, not fatal. The shell runs `finish_quit_by` off the engine thread with a 200 ms
+  deadline. This limits its wait; it doesn't extend the time Windows gives the brain.
 - **One deadline.** Ending the run, draining the writes, the clear and closing the store all use
   the same absolute deadline, and none restarts a budget. Shell loss cancels issue filing;
   Quit clears the drawings before joining that work, still before closing the store.

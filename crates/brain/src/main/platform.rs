@@ -6,6 +6,11 @@ use kumochi_brain::platform::InheritedFds;
 mod fonts;
 pub(crate) use fonts::picture_fonts;
 
+pub(crate) fn order_detached_shutdown() {
+    #[cfg(windows)]
+    kumochi_process::ShutdownOrder::Brain.apply();
+}
+
 pub(crate) fn admit_picture(_: crate::Picture) -> Result<(), std::process::ExitCode> {
     kumochi_brain::platform::quiet_failures();
     kumochi_brain::platform::Container::holds_this_process()

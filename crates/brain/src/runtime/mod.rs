@@ -791,6 +791,13 @@ impl Brain {
             })
             .await
             .unwrap_or(false);
+            tracing::debug!(
+                cleared,
+                remaining_us = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_micros(),
+                "Quit drawing drain ended"
+            );
             let filing_in_time = self.finish_filing(deadline).await;
             let store = self.close_store(deadline).await;
             let settings = self.drain_settings_by(deadline).await;

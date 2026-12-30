@@ -3,7 +3,9 @@
 use std::io;
 use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_ACCESS_RIGHTS};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_ACCESS_RIGHTS, SetProcessShutdownParameters,
+};
 
 mod container;
 mod dump;
@@ -18,6 +20,34 @@ pub use env::{environment_block, system_env};
 pub use job::own_process_limit;
 pub use job::{AttributeList, Helper, Job, size_u32};
 pub use logon::SameLogon;
+
+/// Below 0x280 so ordinary apps can refuse sign-out before the shell tells the brain to quit.
+pub enum ShutdownOrder {
+    /// The shell goes first to send Quit.
+    Shell = 0x27f,
+    /// The detached brain goes last to store the clear.
+    Brain = 0x27e,
+}
+
+impl ShutdownOrder {
+    /// Requests this process's place in Windows' shutdown order.
+    pub fn apply(self) {
+        let level = self as u32;
+        // SAFETY: only the current process is affected; both arguments are scalars.
+        if unsafe { SetProcessShutdownParameters(level, 0) } == 0 {
+            tracing::warn!(level, "Windows refused the shutdown order");
+        } else {
+            tracing::debug!(level, "Windows shutdown order set");
+        }
+    }
+}
+
+#[test]
+fn ordinary_apps_can_refuse_before_the_shell_quits_and_the_brain_is_last() {
+    let shell = ShutdownOrder::Shell as u32;
+    let brain = ShutdownOrder::Brain as u32;
+    assert!(0x280 > shell && shell > brain);
+}
 
 /// Opens process `pid` with `rights`.
 ///
