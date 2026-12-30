@@ -78,9 +78,10 @@ pub enum BridgeError {
 /// # Errors
 /// [`BridgeError`]; a lost pipe isn't one, since the launch ends with it.
 pub fn serve(launch: &str) -> Result<(), BridgeError> {
-    platform::require_mode(platform::Mode::Detached).map_err(BridgeError::NativeRuntime)?;
+    let mode = platform::claude_mode()
+        .ok_or_else(|| BridgeError::NativeRuntime(io::ErrorKind::Unsupported.into()))?;
     // A bridge that failed to start would fail every launch's start check, so logging is optional.
-    if crate::logging::init(BRIDGE_LOG).is_err() {
+    if mode == platform::Mode::Detached && crate::logging::init(BRIDGE_LOG).is_err() {
         crate::logging::install_panic_hook();
     }
     if launch.len() != 32

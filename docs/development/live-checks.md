@@ -289,8 +289,8 @@ ChatGPT already signed in, with plan use enabled and no recovery required.
 
 An ordinary Dev start still opens the user-level Dev credential service and sweeps
 legacy and retired credential entries, including the old staged key name. Turning
-Claude Code off still lets the brain sweep old launch and session files in the
-profile's Dev folder. ChatGPT may refresh a due bearer and fetch its catalog.
+Claude Code off leaves unmarked launch and session files alone, but a pending
+Disconnect still finishes. ChatGPT may refresh a due bearer and fetch its catalog.
 
 The current live-check gate accepts only version 5 authorities. A newly created version 6
 profile is refused before launch; don't edit its schema to make it pass. In an eligible

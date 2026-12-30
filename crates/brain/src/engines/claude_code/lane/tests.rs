@@ -533,7 +533,7 @@ pub(crate) fn host_finding(
         find,
         base: base.0.path().to_path_buf(),
         vault_held: Arc::clone(&switches.vault_held),
-        brain_job: Arc::new(Job::new().expect("brain job")),
+        parent: Arc::new(Job::new().expect("brain job")),
         console: Stdio::Null,
         terminate: Job::terminate,
         brain_exe: std::env::current_exe().expect("the test binary"),
@@ -1534,7 +1534,7 @@ async fn the_browser_a_sign_in_opens_outlives_it_and_lets_kumochis_folder_go() {
     let base = Base::new("login-opens");
     let opened = Opened::new(&base);
     let (host, _switches) = host(&base, &format!("opens:{}", opened.0.display()));
-    let brain_job = Arc::clone(&host.brain_job);
+    let brain_job = Arc::clone(&host.parent);
     let mut lane = Lane::start(host).expect("lane");
     assert_eq!(
         call(&mut lane, Work::Version).await,
@@ -1590,7 +1590,7 @@ async fn cancel_and_quit_end_claude_code_and_not_the_browser_its_sign_in_opened(
 async fn a_brain_whose_helpers_ended_starts_no_sign_in() {
     let base = Base::new("login-after-quit");
     let (host, _switches) = host(&base, "out");
-    let brain_job = Arc::clone(&host.brain_job);
+    let brain_job = Arc::clone(&host.parent);
     let mut lane = Lane::start(host).expect("lane");
     assert_eq!(
         call(&mut lane, Work::Version).await,

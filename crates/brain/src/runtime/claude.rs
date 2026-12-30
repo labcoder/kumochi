@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::CLAUDE_QUESTIONS_ENV;
 use kumochi_protocol::message::{
     Action, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp, ConnectionsView,
     ControlToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -58,7 +57,7 @@ pub(crate) const SIGN_IN: SignInStore = SignInStore::FileWithDacl;
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent flags: the switch, a queued find, a deletion to finish and a full queue"
+    reason = "independent flags: the switch, a queued find, a deletion to finish and a pending Cancel"
 )]
 pub(crate) struct Claude {
     pub(super) launch_lifetime: Duration,
@@ -78,8 +77,8 @@ pub(crate) struct Claude {
     again: bool,
     /// A Disconnect is still to finish.
     cleaning: bool,
-    /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
-    cancelled: Option<u64>,
+    /// A Cancel awaiting a decision, including across a refused or replaced check.
+    cancelled: bool,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
@@ -103,7 +102,7 @@ pub(crate) struct Claude {
     /// The list a shell hasn't heard yet.
     owed: Option<Vec<ModelInfo>>,
     /// The last job the lane couldn't take: `Unavailable` is then a full queue, not a stuck lane.
-    full: bool,
+    full: Option<Work>,
     /// The build whose question was asked last, and its generation.
     asked: Option<(BuildKey, u64)>,
     /// The picture grants of this generation's questions, closed when it ends.
@@ -195,19 +194,19 @@ impl Claude {
             rediscovering: false,
             again: false,
             cleaning: false,
-            cancelled: None,
+            cancelled: false,
             launches: Vec::new(),
             warm: None,
             notes: mpsc::unbounded_channel(),
             calls: mpsc::channel(1),
             waiting: Vec::new(),
             clock: Clock::default(),
-            budget: Arc::new(Budget::from_var(CLAUDE_QUESTIONS_ENV)),
+            budget: Arc::default(),
             epoch: None,
             epochs: 0,
             models: Vec::new(),
             owed: None,
-            full: false,
+            full: None,
             asked: None,
             pictures: Vec::new(),
             picture_loss: false,
@@ -223,15 +222,21 @@ impl Claude {
         claude
     }
 
-    /// Discovery through `lane`, starting now.
+    #[cfg(test)]
     pub(crate) fn start(lane: Lane, sign_in: SignInStore) -> Self {
+        Self::start_with_budget(lane, sign_in, Budget::default())
+    }
+
+    /// Discovery through `lane`, starting now. Only a question draws on `budget`.
+    pub(crate) fn start_with_budget(lane: Lane, sign_in: SignInStore, budget: Budget) -> Self {
         let mut claude = Self::new(Some(lane), sign_in, ClaudeCodeView::NotFound);
+        claude.budget = Arc::new(budget);
         claude.find();
         claude
     }
 
     pub(crate) fn view(&self) -> ClaudeCodeView {
-        if self.full && self.view == ClaudeCodeView::Unavailable {
+        if self.full.is_some() && self.view == ClaudeCodeView::Unavailable {
             return ClaudeCodeView::Busy;
         }
         self.view
@@ -267,9 +272,9 @@ impl Claude {
             .lane
             .as_ref()
             .is_some_and(|lane| lane.submit(self.generation, work));
-        let drained = admitted && self.full && self.view == ClaudeCodeView::Unavailable;
+        let drained = admitted && self.full.is_some() && self.view == ClaudeCodeView::Unavailable;
         self.out = admitted.then_some(work);
-        self.full = !admitted;
+        self.full = (!admitted).then_some(work);
         if drained {
             self.view = ClaudeCodeView::Finding;
         }
@@ -306,15 +311,11 @@ impl Claude {
 
     fn changed_install(&mut self) {
         self.revoke_all();
-        let cancelled = self.cancelled == Some(self.generation);
         self.view = ClaudeCodeView::Failed;
-        if self.begin(Work::Version) || self.full {
+        if self.begin(Work::Version) || self.full.is_some() {
             self.rediscovering = true;
-            if !self.full {
+            if self.full.is_none() {
                 self.view = ClaudeCodeView::Finding;
-            }
-            if cancelled {
-                self.cancelled = Some(self.generation);
             }
         }
     }
@@ -340,9 +341,8 @@ impl Claude {
                     && self.view == ClaudeCodeView::SigningIn
                     && self.out == Some(Work::Login) =>
             {
-                if self.begin(Work::Version) {
-                    self.cancelled = Some(self.generation);
-                }
+                self.cancelled = true;
+                self.begin(Work::Version);
             }
             // A Disconnect the lane can't take leaves nothing marked, so it may be asked again.
             ConnectionOp::DisconnectClaudeCode if signs_in && self.finds && !self.cleaning => {
@@ -384,29 +384,24 @@ impl Claude {
             }
             _ => None,
         };
-        // The Version and Status after a Cancel: unless the Status is signed in, or the lane
-        // couldn't run the call (Busy, Refused), the sign-in may have left Claude Code's file in
-        // Kumochi's folder, and only a Disconnect removes it.
-        let leftover = !automatic
-            && self.cancelled == Some(generation)
+        let deciding = !automatic
+            && self.cancelled
             && matches!(self.out, Some(Work::Version | Work::Status))
             && !matches!(
                 result,
-                Ok(Outcome::Status {
-                    signed_in: true,
-                    ..
-                }) | Err(Failure::Busy
+                Err(Failure::Busy
                     | Failure::Refused
                     | Failure::Changed
                     | Failure::Find(FindError::Untrusted))
             );
         match result {
             Ok(Outcome::Version(_) | Outcome::LoginEnded) => {
-                if self.submit(Work::Status) {
-                    return (false, None);
-                }
+                return (!self.submit(Work::Status), None);
             }
             Ok(Outcome::Status { version, signed_in }) => {
+                if signed_in {
+                    self.cancelled = false;
+                }
                 self.view = match (signed_in, self.sign_in) {
                     (true, _) => ClaudeCodeView::Ready { version },
                     (false, SignInStore::Undecided) => {
@@ -416,6 +411,7 @@ impl Claude {
                 };
             }
             Ok(Outcome::Removed) => {
+                self.cancelled = false;
                 self.cleaning = false;
                 if self.finds {
                     self.again = true;
@@ -427,7 +423,7 @@ impl Claude {
         }
         self.out = None;
         self.rediscovering = false;
-        if leftover {
+        if deciding && self.cancelled {
             self.cleaning = self.begin(Work::Disconnect);
             if self.cleaning {
                 self.view = ClaudeCodeView::CleanupPending;
@@ -902,7 +898,7 @@ impl Claude {
             || signed_out.is_closed()
             || guard.check().is_err()
             || self.out.is_some()
-            || self.full
+            || self.full.is_some()
             || self.admitted().is_none()
         {
             return;
@@ -1003,7 +999,11 @@ impl Claude {
         // deadline, so it ends at its expiry.
         let expiry = self.warm.as_ref().and_then(Attempt::expires);
         let left = expiry.map(|expiry| expiry.saturating_duration_since(self.clock.now()));
-        let room = self.lane.as_ref().filter(|_| self.full).map(Lane::room);
+        let room = self
+            .lane
+            .as_ref()
+            .filter(|_| self.full.is_some())
+            .map(Lane::room);
         let room = async {
             match room {
                 Some(room) => room.notified().await,
@@ -1043,11 +1043,15 @@ impl Claude {
                 }
                 false
             }
-            Wake::Room if self.full && self.rediscovering => {
+            Wake::Room if self.full == Some(Work::Status) => {
+                self.submit(Work::Status);
+                true
+            }
+            Wake::Room if self.full.is_some() && self.rediscovering => {
                 self.changed_install();
                 true
             }
-            Wake::Room if self.full => {
+            Wake::Room if self.full.is_some() => {
                 self.find();
                 true
             }
@@ -1099,6 +1103,21 @@ fn failed(failure: Failure) -> ClaudeCodeView {
 }
 
 impl Brain {
+    pub(crate) fn attach_parent_claude(
+        &mut self,
+        vault_held: Arc<std::sync::atomic::AtomicBool>,
+        budget: Budget,
+    ) {
+        if let Some(connection) = crate::platform::native_workers::parent_claude(
+            &self.profile,
+            &self.config,
+            vault_held,
+            budget,
+        ) {
+            self.attach_claude(connection);
+        }
+    }
+
     /// Both connections as they stand now.
     pub(super) fn connections_frame(&self) -> ControlToShell {
         ControlToShell::Connections(ConnectionsView {

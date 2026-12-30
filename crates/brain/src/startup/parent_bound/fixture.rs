@@ -97,6 +97,7 @@ pub(crate) enum LoseAt {
 pub(super) struct Scripted<'a> {
     scratch: &'a Scratch,
     start: Start,
+    pub(super) vault_held: VaultHeld,
     script: &'static str,
     hold: Option<(async_mpsc::UnboundedSender<()>, mpsc::Receiver<()>)>,
     pub(super) calls: Vec<&'static str>,
@@ -126,6 +127,7 @@ impl<'a> Scripted<'a> {
         let pre = Self {
             scratch,
             start,
+            vault_held: Arc::default(),
             script: "",
             hold: Some(parts),
             calls: Vec::new(),
@@ -250,7 +252,7 @@ impl Prerequisites for Scripted<'_> {
             #[cfg(test)]
             Start::Panics => failing_accounts(hold, panicking_open)?,
         };
-        Ok((accounts, Arc::default()))
+        Ok((accounts, Arc::clone(&self.vault_held)))
     }
 
     fn containment(

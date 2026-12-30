@@ -103,6 +103,9 @@ pub(in crate::startup) trait Prerequisites {
     fn speech_start(&mut self) -> Option<gate::SpeechStart> {
         None
     }
+    fn claude_budget(&self) -> Option<Budget> {
+        None
+    }
 }
 
 /// The log's start: production's blocking work, which the root runs off the dispatcher, or a
@@ -256,6 +259,10 @@ fn untouched(folder: &Path) -> bool {
 }
 
 impl Prerequisites for Ordinary {
+    fn claude_budget(&self) -> Option<Budget> {
+        (self.mode == StartMode::Normal).then(|| self.budget.clone())
+    }
+
     fn speech_start(&mut self) -> Option<gate::SpeechStart> {
         self.speech(platform::speech_mode())
     }
@@ -560,7 +567,7 @@ impl<S: InstanceStore> Root<S> {
         &mut self,
         pre: &mut impl Prerequisites,
         mut checkpoint: impl FnMut(Checkpoint, &mut Stages) -> Result<(), BrainError>,
-    ) -> Result<(), BrainError> {
+    ) -> Result<VaultHeld, BrainError> {
         let custody = self
             .instance
             .as_ref()
@@ -568,13 +575,11 @@ impl<S: InstanceStore> Root<S> {
             .custody();
         let mut opened = pre.open(custody, &mut self.stages.acquired)?;
         let bound = opened.bound.take();
-        self.stages
-            .start(
-                opened,
-                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
-                &mut checkpoint,
-            )
-            .map(drop)
+        self.stages.start(
+            opened,
+            |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
+            &mut checkpoint,
+        )
     }
 
     /// Admits the parent shell on `pair` by `by`: a fence, this process as the item's writer,
@@ -773,7 +778,7 @@ impl<S: InstanceStore> Root<S> {
         };
         self.init = Some(init);
         fence().map_err(|_| ParentBoundError::Refused)?;
-        self.start(pre, |_, _| fence()).map_err(refusal)?;
+        let vault_held = self.start(pre, |_, _| fence()).map_err(refusal)?;
         let custody = self
             .instance
             .as_ref()
@@ -782,13 +787,22 @@ impl<S: InstanceStore> Root<S> {
         self.helpers = pre
             .containment(custody, launch)
             .map_err(|_| ParentBoundError::Refused)?;
-        // Only a gate starts a worker here, and a drawing replay has none.
         if platform::DISPLAY_CAPTURE
             && let (Some(gate), Some(brain)) = (&self.helpers, self.stages.brain.as_mut())
         {
             crate::screen::HoldClient::start_when_open(gate, brain.screen_seat());
         }
         fence().map_err(|_| ParentBoundError::Refused)?;
+        if self.helpers.is_some()
+            && platform::claude_mode() == Some(Mode::ParentBound)
+            && let Some(budget) = pre.claude_budget()
+        {
+            self.stages
+                .brain
+                .as_mut()
+                .expect("the stages built the brain")
+                .attach_parent_claude(vault_held, budget);
+        }
         Ok(Staged::Ordinary)
     }
 

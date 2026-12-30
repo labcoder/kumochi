@@ -562,6 +562,137 @@ fn an_updated_install_gets_one_new_discovery_not_a_replayed_question() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn a_cancel_defers_cleanup_across_a_refused_check_until_status_can_decide() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    for refusal in [
+        Failure::Changed,
+        Failure::Find(FindError::Untrusted),
+        Failure::Busy,
+        Failure::Refused,
+    ] {
+        for signed_in in [false, true] {
+            let scratch = Scratch::trusted("claude-cancel-deferred");
+            crate::platform::owner_only_dir(scratch.dir()).unwrap();
+            let mut host = host(&scratch, &runtime);
+            host.find = Box::new(|| Err(FindError::Untrusted));
+            let mut claude = status_out();
+            claude.lane = Some(Lane::start(host).unwrap());
+            claude.view = ClaudeCodeView::SigningIn;
+            claude.out = Some(Work::Login);
+            claude.op(ConnectionOp::CancelClaudeSignIn);
+            let deliver = |claude: &mut Claude, result| {
+                claude.done(Done {
+                    generation: claude.generation,
+                    result,
+                });
+            };
+            for error in [Failure::Changed, refusal] {
+                assert_eq!(claude.out, Some(Work::Version));
+                runtime.block_on(async {
+                    assert!(matches!(
+                        timeout(Duration::from_secs(5), claude.next())
+                            .await
+                            .unwrap(),
+                        Wake::Lane(_)
+                    ));
+                });
+                deliver(&mut claude, Err(error));
+            }
+            assert_eq!(
+                claude.out, None,
+                "no deletion or further automatic check after {refusal:?}"
+            );
+            claude.op(ConnectionOp::FindClaudeCode);
+            deliver(&mut claude, Ok(Outcome::Version(V)));
+            assert_eq!(claude.out, Some(Work::Status));
+            deliver(
+                &mut claude,
+                Ok(Outcome::Status {
+                    version: V,
+                    signed_in,
+                }),
+            );
+            if signed_in {
+                assert_eq!(claude.view(), READY);
+                assert_eq!(claude.out, None);
+            } else {
+                assert_eq!(claude.out, Some(Work::Disconnect), "{refusal:?}");
+                assert_eq!(claude.view(), ClaudeCodeView::CleanupPending);
+            }
+            runtime.block_on(async {
+                assert!(
+                    claude
+                        .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                        .await
+                );
+            });
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_full_lane_defers_the_replacement_status_without_repeating_version_or_losing_retry() {
+    use crate::engines::claude_code::lane::{LANE_QUEUE, macos_tests::host};
+    use std::sync::mpsc;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let scratch = Scratch::trusted("claude-replacement-full");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let mut host = host(&scratch, &runtime);
+    let (entered, waiting) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let wait = Duration::from_secs(5);
+    host.find = Box::new(move || {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(wait).unwrap();
+        Err(FindError::NotFound)
+    });
+    let lane = Lane::start(host).unwrap();
+    assert!(lane.submit(0, Work::Version));
+    waiting.recv_timeout(wait).unwrap();
+    lane.fence(1);
+    for _ in 0..LANE_QUEUE {
+        assert!(lane.submit(0, Work::Version));
+    }
+    let mut claude = status_out();
+    claude.lane = Some(lane);
+    claude.out = Some(Work::Version);
+    claude.rediscovering = true;
+    claude.done(Done {
+        generation: 1,
+        result: Ok(Outcome::Version(V)),
+    });
+    assert_eq!(claude.view(), ClaudeCodeView::Busy);
+    release.send(()).unwrap();
+    runtime.block_on(async {
+        timeout(wait, async {
+            while claude.out.is_none() {
+                let wake = claude.next().await;
+                claude.wake(wake);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(claude.out, Some(Work::Status));
+        assert!(
+            matches!(claude.availability(), Availability::Unavailable(reason)
+            if reason.actions() == [Action::Retry])
+        );
+        assert!(claude.close(tokio::time::Instant::now() + wait).await);
+    });
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn a_pin_change_in_the_replacement_check_cannot_start_a_loop() {
     use crate::engines::claude_code::lane::macos_tests::host;
 
@@ -1589,13 +1720,22 @@ async fn a_cancel_that_ends_signed_in_keeps_the_sign_in() {
     );
 }
 
-/// The cleanup belongs to the cancel's own Status: a later job starts clear of it.
+/// Once Status confirmed the save after Cancel, a later signed-out find must not delete it.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_job_after_a_cancel_starts_without_its_cleanup() {
     let base = Base::new("cancel-then-find");
     let mut claude = signed_out(&base, "out").await;
-    claude.cancelled = Some(claude.generation);
+    claude.cancelled = true;
+    claude.out = Some(Work::Status);
+    claude.done(Done {
+        generation: claude.generation,
+        result: Ok(Outcome::Status {
+            version: V,
+            signed_in: true,
+        }),
+    });
+    assert_eq!(claude.view(), READY);
     claude.op(ConnectionOp::FindClaudeCode);
     settle(&mut claude).await;
     assert!(claude.close(soon()).await);

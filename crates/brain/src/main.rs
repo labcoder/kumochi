@@ -264,10 +264,13 @@ fn main() -> ExitCode {
         };
     }
     let route = route(std::env::args_os().skip(1));
-    let mode = if matches!(route, Route::ParentBound(_)) {
-        Mode::ParentBound
-    } else {
-        Mode::Detached
+    let mode = match route {
+        Route::ParentBound(_) => Mode::ParentBound,
+        Route::Bridge(_) => match kumochi_brain::platform::claude_mode() {
+            Some(mode) => mode,
+            None => return ExitCode::from(UNAVAILABLE),
+        },
+        _ => Mode::Detached,
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
@@ -289,6 +292,7 @@ fn main() -> ExitCode {
         Route::Detached => run_detached(),
         Route::Bridge(launch) => match kumochi_brain::bridge::serve(&launch) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(_) if mode == Mode::ParentBound => ExitCode::from(UNAVAILABLE),
             Err(error) => {
                 tracing::error!(%error, "mcp bridge stopped");
                 ExitCode::FAILURE
