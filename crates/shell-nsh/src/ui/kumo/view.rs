@@ -31,6 +31,7 @@ use nsh_core::time::now;
 use super::away::{Picture, off_the_peek};
 use super::palette::{self, SKYLIGHT, Shade};
 use super::puffs;
+use super::turn::CLOSED;
 use super::{DockPlacement, Input, Place, Preset, Shown, Smoke, Stage, Words};
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
@@ -76,7 +77,8 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy)]
 pub(super) enum LateFrame {
     Dock(Signal<bool>, Reveal),
-    Fixed(Signal<bool>),
+    /// Whether the plain body stands in, and whether his first shaded frame has come.
+    Fixed(Signal<bool>, Signal<bool>),
     /// Another view shows him until then.
     Elsewhere,
 }
@@ -566,10 +568,16 @@ pub(super) fn cloud(
             Some((opacity, _)) => cloud.opacity(move || opacity.get()),
             None => cloud,
         };
-        let ready = signal(false);
+        let ready = match late_frame {
+            LateFrame::Fixed(_, shaded) => {
+                shaded.set(false);
+                shaded
+            }
+            _ => signal(false),
+        };
         let underlay = match late_frame {
             LateFrame::Elsewhere => None,
-            LateFrame::Dock(late, _) | LateFrame::Fixed(late) => Some(when(
+            LateFrame::Dock(late, _) | LateFrame::Fixed(late, _) => Some(when(
                 move || !ready.get(),
                 move || {
                     cleanup(move || {
@@ -737,6 +745,12 @@ fn plain_welcome_art(
     blink: &AnimatedNode,
 ) -> View {
     let words = signal(super::words(&super::FrameState::IDLE));
+    let covered = signal(Words {
+        eyes: CLOSED,
+        ..words.get_untracked()
+    });
+    let attention = Attention::current();
+    let averted = computed(move || attention.is_some_and(Attention::averted));
     view()
         .size_full()
         .children(SILHOUETTE.map(|shape| {
@@ -747,10 +761,16 @@ fn plain_welcome_art(
             )
         }))
         .children([0, 1].map(|eye| {
-            plain_eye(place, words, eye)
-                .bind_translate_x(across)
-                .bind_translate_y(down)
-                .bind_transform(TransformKind::ScaleY, blink)
+            let (across, down, blink) = (across.clone(), down.clone(), blink.clone());
+            dynamic(move || {
+                if averted.get() {
+                    return plain_eye(place, covered, eye);
+                }
+                plain_eye(place, words, eye)
+                    .bind_translate_x(&across)
+                    .bind_translate_y(&down)
+                    .bind_transform(TransformKind::ScaleY, &blink)
+            })
         }))
 }
 
@@ -995,12 +1015,15 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         }
         next
     };
+    // The plain body can't turn its head, so he faces front until the shader draws him.
+    let shaded = signal(false);
     let target = signal([0.0; 2]);
     if let Some(attention) = Attention::current() {
         effect(move || {
             let point = attention.get();
             if !matches!(point, AttentionInput::Pointer(_))
                 || !shader.get()
+                || !shaded.get()
                 || read().motion != Motion::Full
             {
                 target.set([0.0; 2]);
@@ -1022,7 +1045,7 @@ fn live_art<F: Fn() -> Input + Copy + 'static>(
         place,
         words,
         (drawn, refused),
-        LateFrame::Fixed(signal(false)),
+        LateFrame::Fixed(signal(false), shaded),
         art_ready,
     ))
 }

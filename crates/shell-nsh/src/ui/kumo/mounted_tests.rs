@@ -595,6 +595,65 @@ fn a_fixed_face_looks_from_its_new_position_after_only_its_parent_moves() {
 }
 
 #[test]
+fn a_fixed_face_still_waiting_for_its_shader_closes_its_eyes_for_a_private_field() {
+    use nsh_core::EventPayload;
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::Environment;
+    use nsh_core::{Bounds, Point};
+
+    struct Beside;
+    impl Component for Beside {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            crate::ui::attention::watch_window(view())
+                .child(theme::secret_input())
+                .child(super::view::about_face(
+                    || true,
+                    signal(AppearanceSettings::default()),
+                    signal_with(VoiceLevel::default(), SignalEquals::Never),
+                ))
+        }
+    }
+
+    let size = Size::new(Points(540.0), Points(400.0));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, size);
+    let mut window = WindowState::new(
+        Bounds::new(Point::default(), size),
+        WindowPlacement::default(),
+    );
+    window.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(window),
+        ..Environment::default()
+    });
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.mount_root(&Root::new::<Beside>(|| ()));
+    let first = core.commit().expect("mount").items;
+    let field = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::Focus) => Some(*id),
+            _ => None,
+        })
+        .expect("the private field");
+    core.run_component_tasks();
+    for (kind, closed) in [(EventKind::Focus, true), (EventKind::Blur, false)] {
+        assert!(core.component_event(field, kind, &EventPayload::None));
+        core.run_component_tasks();
+        let sent = layers(&core.commit().map_or_default(|batch| batch.items))
+            .into_iter()
+            .flatten()
+            .last()
+            .expect("eye pose");
+        assert_eq!(f32::from_bits(sent[7]) < 0.02, closed, "both eyes' height");
+    }
+}
+
+#[test]
 fn a_refused_pipeline_draws_still_paths_for_the_rest_of_the_mount() {
     DRAWS.set(false);
     let (mut peek, first) = mount("working", &[]);
@@ -1000,12 +1059,18 @@ fn still_drawing(items: &[MountItem]) -> bool {
 #[test]
 fn shaders_turned_off_after_mount_show_the_still_drawing() {
     let (mut peek, first) = mount("ready", &[]);
-    assert!(matches!(layers(&first).as_slice(), [Some(_)]));
+    let (cloud, _) = cloud_layer(&first);
     peek.core.set_environment(nsh_core::element::Environment {
         shaders: false,
         ..Default::default()
     });
-    assert!(still_drawing(&peek.step()), "mounted in the same commit");
+    let next = peek.step();
+    assert!(still_drawing(&next), "mounted in the same commit");
+    assert!(
+        next.iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if *id == cloud)),
+        "the cloud's shader view is deleted"
+    );
 }
 
 /// The pop-out window's header Kumo is the shaded cloud, which only drifts at rest, with no blink,

@@ -419,7 +419,7 @@ fn fog_light(c: vec3f, h: Hit, p: vec2f, cam: Camera, shape: Lobes, aa: f32) -> 
   return mix(sky, sqrt(max(sky, vec3f(0.0))), 0.07*focus);
 }
 
-fn shower(p: vec2f, aa: f32, unit: f32, seconds: f32, dusk: bool) -> vec4f {
+fn shower(p: vec2f, aa: f32, unit: f32, seconds: f32) -> vec4f {
   let turn = fract(seconds*0.25);
   let wind = 6.28318530718*turn;
   let radius = max(0.030, 0.88/unit);
@@ -476,7 +476,7 @@ fn shade(uv: vec2f) -> vec4f {
       let sh = 0.38*fade(0.2, 1.0, dot(q, q))*(1.0 - 0.83*turn.w)*clamp(1.0 - pose.z*3.0, 0.4, 1.0);
       acc = over(acc, tone(SHADOW), sh*pose.w);
       if (fx.z > 0.0 && p.y <= 0.0 && p.y > -0.405 && abs(p.x) <= 0.61) {
-        let drop = shower(p, aa, k.z, fx.w, dusk);
+        let drop = shower(p, aa, k.z, fx.w);
         acc = over(acc, drop.rgb, drop.a*fx.z);
       }
     }

@@ -1086,6 +1086,8 @@ struct WelcomeArtPage;
 thread_local! {
     static WELCOME_ART_STEP: Cell<Welcome> = const { Cell::new(Welcome::Language) };
     static WELCOME_ART_PAGES: Cell<Option<async_channel::Receiver<Welcome>>> = const { Cell::new(None) };
+    /// Whether Connect shows its key field.
+    static WELCOME_KEY_FIELD: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Component for WelcomeArtPage {
@@ -1135,9 +1137,10 @@ impl Component for WelcomeArtPage {
         };
         let settings = Settings::new(super::super::shortcut_section);
         if step == Welcome::Connect {
-            use crate::platform::shell::connections::Projection;
-            use kumochi_protocol::message::AccountView;
+            use crate::platform::shell::connections::{Inline, KeyAccess, Projection};
+            use kumochi_protocol::message::{AccountView, KeyView};
             use kumochi_shell_core::connections::{Connections, Surface};
+            use kumochi_shell_core::key_paste::Removal;
             use kumochi_shell_core::link::LinkEvent;
 
             let now = std::time::Instant::now();
@@ -1156,6 +1159,14 @@ impl Component for WelcomeArtPage {
             );
             settings.connections.set(Projection {
                 rows: model.rows(now),
+                inline: WELCOME_KEY_FIELD.take().then_some(Inline {
+                    access: KeyAccess::Editable,
+                    view: KeyView::Ready,
+                    revision: None,
+                    removal: Removal::None,
+                    failure: None,
+                    attempt: None,
+                }),
                 ..Projection::default()
             });
         }
@@ -2238,6 +2249,87 @@ fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
     }
 }
 
+/// The guide's eyes as mounted now: each one's height and whether anything still moves it.
+fn guide_eyes(items: &[MountItem]) -> Vec<(f32, bool)> {
+    let art = welcome_art(items).expect("the guide's slot");
+    let mut eyes = std::collections::BTreeMap::new();
+    for item in items {
+        match item {
+            MountItem::ViewStyle { id, style }
+                if style.background_color.0 == 0x1B2B_39FF
+                    && welcome_art_contains(items, art, *id) =>
+            {
+                let height = welcome_frame_in_window(items, *id).size.height.0;
+                eyes.entry(*id).or_insert((height, false));
+            }
+            MountItem::AnimationBindings { id, bindings } => {
+                if let Some((_, moves)) = eyes.get_mut(id) {
+                    *moves = !bindings.is_empty();
+                }
+            }
+            MountItem::Delete { id } => {
+                eyes.remove(id);
+            }
+            _ => {}
+        }
+    }
+    eyes.into_values().collect()
+}
+
+/// The small guide above a key field covers his eyes while someone types in it, as he does
+/// everywhere else. Mutation: leave the guide out of the window's attention.
+#[test]
+fn the_welcome_guide_closes_his_eyes_while_the_key_field_has_focus() {
+    use nsh_core::element::Environment;
+    use nsh_core::{EventKind, EventPayload};
+
+    for reduce_motion in [false, true] {
+        let size = Size::new(Points(440.0), Points(620.0));
+        let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        let mut window = nsh_core::desktop::WindowState::new(
+            nsh_core::Bounds::new(nsh_core::Point::default(), size),
+            nsh_core::desktop::WindowPlacement::default(),
+        );
+        window.focused = true;
+        core.set_environment(Environment {
+            reduce_motion,
+            window_state: Some(window),
+            ..Environment::default()
+        });
+        WELCOME_ART_STEP.set(Welcome::Connect);
+        WELCOME_KEY_FIELD.set(true);
+        core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+        let mut items = core.commit().expect("Connect").items;
+        let field = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                _ => None,
+            })
+            .expect("the key field");
+        let open = guide_eyes(&items);
+        assert!(
+            matches!(open[..], [(left, true), (right, true)] if left > 6.0 && right > 6.0),
+            "{open:?}"
+        );
+        for (kind, closed) in [(EventKind::Focus, true), (EventKind::Blur, false)] {
+            assert!(core.component_event(field, kind, &EventPayload::None));
+            core.run_component_tasks();
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+            let eyes = guide_eyes(&items);
+            if closed {
+                assert!(
+                    matches!(eyes[..], [(left, false), (right, false)] if left < 3.0 && right < 3.0),
+                    "closed, with no blink or glance: {eyes:?}"
+                );
+            } else {
+                assert_eq!(eyes, open);
+            }
+        }
+    }
+}
+
 fn plain_welcome_eyes(
     items: &[MountItem],
     look: Option<theme::Look>,
@@ -2638,6 +2730,50 @@ fn replace_voice_fallback(
     );
 }
 
+/// Moves the pointer to a still point below and beside him.
+fn voice_pointer(core: &mut Core<nsh_core::ApproxTextEngine>, mounted: &[MountItem]) {
+    use nsh_core::{EventKind, EventPayload, MouseEvent};
+
+    let root = mounted
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::MouseMove) => Some(*id),
+            _ => None,
+        })
+        .expect("the window hears movement");
+    let mut mouse = MouseEvent::default();
+    mouse.page_position = nsh_core::Point::new(Points(400.0), Points(500.0));
+    assert!(core.component_event(root, EventKind::MouseMove, &EventPayload::Mouse(mouse)));
+}
+
+/// Where he looks in each picture sent over the next second: his gaze's offset, then the sines of
+/// his turn.
+fn voice_looks(
+    core: &mut Core<nsh_core::ApproxTextEngine>,
+    animator: &mut Animator,
+    clock: &nsh_core::time::Clock,
+) -> Vec<[f32; 4]> {
+    let mut looks = Vec::new();
+    for _ in 0..60 {
+        clock.advance_to(clock.now() + Duration::from_millis(16));
+        if core.wants_frame() {
+            core.run_frame(clock.now());
+        }
+        core.run_component_tasks();
+        looks.extend(
+            welcome_commit(core, animator)
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Shader {
+                        layer: Some(layer), ..
+                    } => Some([4, 5, 36, 37].map(|word| f32::from_bits(layer.uniforms[word]))),
+                    _ => None,
+                }),
+        );
+    }
+    looks
+}
+
 fn check_welcome_voice_arrival(first_art: VoiceArt) {
     use std::time::SystemTime;
 
@@ -2653,8 +2789,21 @@ fn check_welcome_voice_arrival(first_art: VoiceArt) {
     );
     core.set_tokens(theme::tokens().expect("the product theme"));
     core.set_appearance(theme::appearance(theme::Look::Day));
+    let window = (first_art == VoiceArt::Timeout).then(|| {
+        let bounds = nsh_core::Bounds::new(
+            nsh_core::Point::default(),
+            Size::new(Points(440.0), Points(620.0)),
+        );
+        let mut window = nsh_core::desktop::WindowState::new(
+            bounds,
+            nsh_core::desktop::WindowPlacement::default(),
+        );
+        window.focused = true;
+        window
+    });
     core.set_environment(Environment {
         shaders: first_art != VoiceArt::Plain,
+        window_state: window,
         ..Environment::default()
     });
     WELCOME_ART_STEP.set(Welcome::Voice);
@@ -2727,7 +2876,25 @@ fn check_welcome_voice_arrival(first_art: VoiceArt) {
     assert!((0.9..1.0).contains(&welcome_scale(&mut animator, art)));
     if first_art == VoiceArt::Timeout {
         clock.advance_to(start + Duration::from_millis(at_ms + 120));
+        voice_pointer(&mut core, &first);
+        let waiting = voice_looks(&mut core, &mut animator, &clock);
+        assert!(!waiting.is_empty(), "he drifts while he waits");
+        assert!(
+            waiting.iter().flatten().all(|word| word.abs() < 1e-6),
+            "he faces front until his first shaded frame: {:?}",
+            waiting.last()
+        );
         replace_voice_fallback(&mut core, &mut animator, art, layers[0]);
+        let looks = voice_looks(&mut core, &mut animator, &clock);
+        let turns: Vec<_> = looks.iter().map(|[.., down]| *down).collect();
+        let [first, .., last] = turns[..] else {
+            panic!("he turns once he is shaded");
+        };
+        assert!(
+            first < 0.5 * last && last > 0.2,
+            "he eases to it: {turns:?}"
+        );
+        assert!(turns.is_sorted(), "{turns:?}");
     }
     animator.tick(at + 0.239);
     assert!(animator.animating());

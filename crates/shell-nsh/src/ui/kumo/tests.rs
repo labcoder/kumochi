@@ -1397,8 +1397,13 @@ fn every_mount_sends_the_look_s_colours_and_both_headers_their_share() {
         words.expect("the cloud sends its words")
     }
 
-    fn colours(words: &[f32; WORDS]) -> [f32; 4 * 30] {
-        words[4 * 13..].try_into().expect("thirty vec4s")
+    /// The look's 29 colours, then the ground.
+    fn colours(words: &[f32; WORDS]) -> ([f32; 4 * 29], [f32; 4]) {
+        let (colours, ground) = words[4 * 13..].split_at(4 * 29);
+        (
+            colours.try_into().expect("29 vec4s"),
+            ground.try_into().expect("one vec4"),
+        )
     }
 
     // The shader compiler is the platform crate's feature: where it is compiled in, this runs
@@ -1420,9 +1425,9 @@ fn every_mount_sends_the_look_s_colours_and_both_headers_their_share() {
         |initial, toward| Root::new::<Docked>(move || PLACEMENT.set(Some((initial, toward))));
     let both_looks = |root: Root| [Shown::Day, Shown::Dusk].map(|look| submitted(&root, look, 0));
     let [day, dusk] = both_looks(dock(peek, None));
-    assert_ne!(colours(&day), colours(&dusk));
+    assert_ne!(colours(&day).0, colours(&dusk).0);
     let ground = [0xFA_u8, 0xF9, 0xFF, 0xFF].map(|c| f32::from(c) / 255.0);
-    assert_eq!(colours(&day)[4 * 29..], ground, "the ground comes last");
+    assert_eq!(colours(&day).1, ground, "the ground comes last");
     let welcome = Root::new::<Welcome>(|| ());
     let popout = Root::new::<Popout>(|| ());
     for (root, share) in [
@@ -1508,7 +1513,7 @@ fn the_body_a_press_takes_is_the_one_drawn_on_the_open_peek() {
 
 /// Mutations: leave the box behind; keep the puffs with the body; stretch the box to the width.
 #[test]
-fn a_lifted_body_takes_its_box_along_and_leaves_its_puffs_and_shadow_behind() {
+fn a_lifted_body_takes_its_box_along_and_leaves_its_puffs_behind() {
     let g = open(Position::TopCenter, 2.0);
     let rest = place(g, None, 1.0, 0.0).expect("the peek holds Kumo");
     let home = pull_body(g).expect("open");

@@ -2388,27 +2388,30 @@ fn a_control_is_described_by_its_status_alone() {
 
 #[test]
 fn the_kumo_rate_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
-    check_rate_picker(SAVING, REFUSED);
+    check_rate_picker(["Kumo’s frame rate", "Balanced", SAVING, REFUSED]);
 }
 
 #[test]
 fn the_spanish_rate_picker_does_the_same() {
     crate::words::in_spanish(|| {
-        check_rate_picker("Guardando…", "No se guardó. Reintenta.");
+        check_rate_picker([
+            "Fotogramas de Kumo",
+            "Equilibrado",
+            "Guardando…",
+            "No se guardó. Reintenta.",
+        ]);
     });
 }
 
-fn check_rate_picker(saving: &str, refused: &str) {
+fn check_rate_picker([label, current, saving, refused]: [&str; 4]) {
     use kumochi_protocol::message::KumoRate;
     use kumochi_shell_core::settings::AppearanceChange;
 
-    let label = catalog().get(Text::AppearanceKumoRate);
-    let current = catalog().get(Text::AppearanceKumoBalanced);
-    let mut page = Saving::open(Section::General, 920.0, 1.0);
-    let (trigger, heard) = page.named(AccessibilityRole::Combobox, &label);
+    let mut page = Saving::open(Section::General, 426.0, 2.25);
+    let (trigger, heard) = page.named(AccessibilityRole::Combobox, label);
     assert_eq!(
         heard.value.as_ref().and_then(|v| v.text.as_deref()),
-        Some(current.as_str())
+        Some(current)
     );
     assert!(page.page.takes_focus(trigger));
     let sent = SENT.take().expect("the mounted panel");
@@ -2432,7 +2435,7 @@ fn check_rate_picker(saving: &str, refused: &str) {
     assert_eq!(picks, [AppearanceChange::KumoRate(KumoRate::Uncapped)]);
     page.check_said(saving, |s| s.appearance_saving.kumo_rate = true);
     assert!(
-        page.named(AccessibilityRole::Combobox, &label)
+        page.named(AccessibilityRole::Combobox, label)
             .1
             .state
             .disabled
@@ -2441,11 +2444,11 @@ fn check_rate_picker(saving: &str, refused: &str) {
         s.appearance_saving.kumo_rate = false;
         s.appearance_error.kumo_rate = true;
     });
-    let (same, heard) = page.named(AccessibilityRole::Combobox, &label);
+    let (same, heard) = page.named(AccessibilityRole::Combobox, label);
     assert_eq!(trigger, same);
     assert_eq!(
         heard.value.as_ref().and_then(|v| v.text.as_deref()),
-        Some(current.as_str())
+        Some(current)
     );
     assert!(!heard.state.disabled);
     assert_eq!(page.faults, [""; 0]);

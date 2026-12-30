@@ -5,6 +5,9 @@ use super::{Duration, Input, Instant, Motion, Wake, Words};
 /// How often he is drawn at rest, as his lobes and mist drift.
 const DRIFT: f32 = 1.0 / 15.0;
 
+/// Both eyes while a private field has focus, closed and level.
+pub(super) const CLOSED: [[f32; 4]; 2] = [[-0.2, 0.4, 0.069, 0.018], [0.2, 0.4, 0.069, 0.018]];
+
 #[derive(Default)]
 pub(super) struct Turn {
     target: [f32; 2],
@@ -62,7 +65,7 @@ impl Turn {
 
     pub(super) fn step(&mut self, input: Input, now: Instant, words: &mut Words, wake: &mut Wake) {
         if input.averted {
-            words.eyes = [-0.2, 0.2].map(|x| [x, 0.4, 0.069, 0.018]);
+            words.eyes = CLOSED;
             words.lids = [[0.0, 0.0, 0.0, 1.0]; 2];
             self.look([0.0; 2], now);
             self.eyes = [0.0; 2];
