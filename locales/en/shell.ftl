@@ -995,6 +995,7 @@ appearance-kumo-relief = Relief
 appearance-kumo-solid = Solid
 appearance-kumo-cotton = Cotton
 appearance-kumo-cotton-outline = Cotton with outline
+appearance-kumo-skylight = Skylight
 appearance-kumo-rate = Kumo’s frame rate
 appearance-kumo-rate-help = Balanced draws every refresh when Kumo has your attention, about 30 otherwise
 appearance-kumo-balanced = Balanced

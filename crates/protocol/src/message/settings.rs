@@ -417,6 +417,8 @@ pub enum KumoStyle {
     Cotton,
     /// Draw the cotton look with an outline.
     CottonOutline,
+    /// Draw the skylight look.
+    Skylight,
 }
 
 /// The saved `NativeShell` appearance choices.
@@ -952,6 +954,7 @@ mod tests {
                 SettingsOp::SetKumoStyle(super::KumoStyle::CottonOutline),
                 [31, 4],
             ),
+            (SettingsOp::SetKumoStyle(super::KumoStyle::Skylight), [31, 5]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);

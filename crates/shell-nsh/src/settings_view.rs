@@ -630,12 +630,13 @@ fn kumo_style(
     appearance: LiveAppearance,
     save: impl Fn(KumoStyle) + 'static,
 ) -> impl IntoElement {
-    const CHOICES: [(KumoStyle, Text); 5] = [
+    const CHOICES: [(KumoStyle, Text); 6] = [
         (KumoStyle::Current, Text::AppearanceKumoCurrent),
         (KumoStyle::Relief, Text::AppearanceKumoRelief),
         (KumoStyle::Solid, Text::AppearanceKumoSolid),
         (KumoStyle::Cotton, Text::AppearanceKumoCotton),
         (KumoStyle::CottonOutline, Text::AppearanceKumoCottonOutline),
+        (KumoStyle::Skylight, Text::AppearanceKumoSkylight),
     ];
     let strings = catalog();
     let label = strings.get(Text::AppearanceKumoStyle);

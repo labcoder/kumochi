@@ -908,6 +908,7 @@ texts! {
     AppearanceKumoSolid => "appearance-kumo-solid",
     AppearanceKumoCotton => "appearance-kumo-cotton",
     AppearanceKumoCottonOutline => "appearance-kumo-cotton-outline",
+    AppearanceKumoSkylight => "appearance-kumo-skylight",
     AppearanceKumoRate => "appearance-kumo-rate",
     AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",

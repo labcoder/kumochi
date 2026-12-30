@@ -2404,7 +2404,7 @@ fn the_kumo_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
         &mut page.page.items,
         trigger,
         nsh_core::platform::Os::Windows,
-        &["down", "down", "down", "down", "down", "enter"],
+        &["down", "down", "down", "down", "down", "down", "enter"],
     );
     page.page.settle();
     let picks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
@@ -2416,10 +2416,7 @@ fn the_kumo_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        picks,
-        [AppearanceChange::KumoStyle(KumoStyle::CottonOutline)]
-    );
+    assert_eq!(picks, [AppearanceChange::KumoStyle(KumoStyle::Skylight)]);
     page.check_said(SAVING, |s| s.appearance_saving.kumo_style = true);
     assert!(
         page.named(AccessibilityRole::Combobox, "Kumo")

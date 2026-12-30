@@ -1255,6 +1255,7 @@ fn kumo_style_defaults_in_isolation_and_survives_a_main_compatible_save() {
         ("kumo_style = 'solid'\n", KumoStyle::Solid),
         ("kumo_style = 'cotton'\n", KumoStyle::Cotton),
         ("kumo_style = 'cotton_outline'\n", KumoStyle::CottonOutline),
+        ("kumo_style = 'skylight'\n", KumoStyle::Skylight),
         ("kumo_style = 'future'\n", KumoStyle::Current),
         ("kumo_style = [42]\n", KumoStyle::Current),
     ] {

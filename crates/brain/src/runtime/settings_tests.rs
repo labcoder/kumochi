@@ -627,6 +627,10 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         dock_width: DockWidth::Large,
         kumo_style: KumoStyle::CottonOutline,
     };
+    let skylight = AppearanceSettings {
+        kumo_style: KumoStyle::Skylight,
+        ..chosen
+    };
     let ((control, data), mut shell) = duplex();
     let first = async {
         assert_eq!(shell.settled().await.appearance, initial);
@@ -637,6 +641,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             SettingsOp::SetKumoRate(chosen.kumo_rate),
             SettingsOp::SetDockWidth(chosen.dock_width),
             SettingsOp::SetKumoStyle(chosen.kumo_style),
+            SettingsOp::SetKumoStyle(skylight.kumo_style),
         ] {
             shell.send(&op(change)).await;
         }
@@ -650,6 +655,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         expected.dock_width = chosen.dock_width;
         assert_eq!(shell.answer().await.appearance, expected);
         assert_eq!(shell.answer().await.appearance, chosen);
+        assert_eq!(shell.answer().await.appearance, skylight);
         drop(shell);
     };
     assert_eq!(
@@ -658,7 +664,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     );
     let ((control, data), mut shell) = duplex();
     let second = async {
-        assert_eq!(shell.settled().await.appearance, chosen);
+        assert_eq!(shell.settled().await.appearance, skylight);
         drop(shell);
     };
     assert_eq!(
@@ -674,10 +680,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
     assert_eq!(saved["appearance"]["kumo_rate"].as_str(), Some("uncapped"));
     assert_eq!(saved["appearance"]["dock_width"].as_str(), Some("large"));
-    assert_eq!(
-        saved["appearance"]["kumo_style"].as_str(),
-        Some("cotton_outline")
-    );
+    assert_eq!(saved["appearance"]["kumo_style"].as_str(), Some("skylight"));
 }
 
 #[tokio::test]
