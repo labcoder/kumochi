@@ -503,7 +503,8 @@ The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM.
 
-Output keeps handwritten source notices first, followed by asset notices, an entry for
+Output starts with Kumochi's own `Required Notice:` line, which its license asks every copy to keep,
+and the handwritten source notices, followed by asset notices, an entry for
 Rust's statically linked standard library and compiler builtins, and grouped Cargo crate
 license texts. The toolchain entry is outside Cargo metadata; when changing the pinned
 toolchain, retain its runtime texts in `assets/licenses/rust-runtime-<version>.txt`.
