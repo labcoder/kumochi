@@ -1172,6 +1172,7 @@ async fn a_first_offer_downloads_with_a_busy_or_refused_review_cache() {
     for save_reviews in [true, false] {
         let server = Server::start(vec![served("abcdef")]);
         let scratch = Scratch::trusted("update-first-offer");
+        let mut brain = updating(&scratch, source(&server), DAY);
         let cache = scratch.dir().join(REVIEWS_FOLDER);
         let writer = if save_reviews {
             drop(crate::platform::create_model_dir(&scratch.dir().join(FOLDER)).unwrap());
@@ -1188,7 +1189,6 @@ async fn a_first_offer_downloads_with_a_busy_or_refused_review_cache() {
             std::fs::write(cache, b"not a directory").unwrap();
             None
         };
-        let mut brain = updating(&scratch, source(&server), DAY);
         let file = named(&server.base.join("file").unwrap(), b"abcdef");
         brain
             .update_event(brought(5, "9.0.0", Some(&file)), None)
