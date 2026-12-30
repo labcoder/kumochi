@@ -288,7 +288,10 @@ sequenceDiagram
   or is ended while a check hangs. While it is held a second one-shot counts no try and
   starts nothing, a start ends quietly, and the brain's uninstall stops as it does for an
   open Kumochi. Only the new brain's one-shot that Setup runs at its end writes a count
-  while the lock is held: it counts its own file as installed, below.
+  while the lock is held: it counts its own file as installed, below. A look at the lock (the
+  shell's and the uninstall's) takes it for a moment when it is free, and unlocks it before
+  closing the file, as every lock's owner does: on the Mac a child started at that moment
+  shares the open file until its exec, and would keep the lock past the close.
 - **Setup's update mode** (`/UPDATE`) makes no new copy: without this copy's install record
   it stops. It waits up to 15 s for both programs to close, then runs the staged shell and
   the staged brain with `--check`, and each must exit with 82 (`CHECK_OK`) within 30 s. The
