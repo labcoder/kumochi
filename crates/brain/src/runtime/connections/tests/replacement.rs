@@ -743,6 +743,24 @@ async fn reconnect_cannot_turn_a_stale_remove_or_reconcile_into_a_catalog_check(
 }
 
 #[tokio::test]
+async fn reviewed_models_are_applied_at_key_commit_not_at_check() {
+    let scratch = Scratch::new("reviewed-models-replace");
+    let (mut account, _, _) = seeded(&scratch).await;
+    checked(&mut account, CATALOG).await;
+    account.connections.review(vec!["claude-haiku-5-5".into()]);
+    assert_eq!(listed(&account), ["claude-haiku-5-5"]);
+    account.commit_key(ID).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Committed(2)))
+    );
+    assert_eq!(listed(&account), Vec::<String>::new());
+    account.connections.review(Vec::new());
+    assert_eq!(listed(&account), ["claude-sonnet-5-5"]);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
 async fn only_the_checked_key_and_its_catalog_publish_after_activation() {
     let scratch = Scratch::new("verify-first-success");
     let (mut account, private, stage) = seeded(&scratch).await;

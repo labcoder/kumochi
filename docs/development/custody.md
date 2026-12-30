@@ -516,6 +516,9 @@ press and write checks it against a fresh `Context`:
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.
+- **A withdrawn model keeps the words and image in the box.** When the settled connection's
+  catalog no longer lists the choice, Send says the model is unavailable instead of asking the
+  person to wait. Picking a different model still removes the image.
 - **The words never go alone.** `Attachments::press` decides once for the box and a card's reply, on a
   fresh press, a resume and a confirm. Only a conversation with no image at all sends plain words; a
   refused or wiped image keeps blocking until the user chooses another or goes on without it. A card has

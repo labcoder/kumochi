@@ -2287,6 +2287,62 @@ mod picker {
         ))]
     }
 
+    fn key_only(anthropic: kumochi_protocol::message::KeyView) -> Opened {
+        use kumochi_protocol::message::{ClaudeCodeView, ConnectionsView};
+
+        let mut opened = chat_open();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("sonnet", High, AnthropicKey)));
+        opened
+            .shell
+            .read_answered(1, found(SavedChoice::Inherit, 0));
+        let _ = opened.shell.apply(LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        });
+        opened
+    }
+
+    #[test]
+    fn an_empty_key_catalog_offline_does_not_ask_for_another_model() {
+        let mut opened = key_only(kumochi_protocol::message::KeyView::Unconfirmed);
+        let _ = opened.shell.apply(catalog_seeing(AnthropicKey, &[], None));
+        let shown = opened.step().0.unwrap().chip.model;
+        assert_eq!(crate::ui::picker::chip_text(&shown), "Choose a model");
+    }
+
+    #[test]
+    fn a_withdrawn_key_model_keeps_the_words_and_image_and_says_why() {
+        let mut opened = key_only(kumochi_protocol::message::KeyView::Ready);
+        let sonnet = || catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+        let _ = opened.shell.apply(sonnet());
+        let _ = opened.field();
+        let to = ScreenRecipient {
+            connection: AnthropicKey,
+            slug: ModelSlug::new("sonnet").unwrap(),
+        };
+        opened
+            .shell
+            .attach_for_tests(SlotKey::Kumo, &to, Some(Ok(attach::sealed_for_tests())));
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+
+        let _ = opened.shell.apply(catalog(AnthropicKey, &[]));
+        let shown = opened.step().0.unwrap().chip.model;
+        assert_eq!(crate::ui::picker::chip_text(&shown), "Pick another");
+        assert_eq!(
+            kept(&opened.send("look")),
+            [Text::ChatRepeatModelUnavailable]
+        );
+        assert_eq!(opened.turns(), []);
+        let _ = opened.shell.apply(sonnet());
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
     #[test]
     fn a_key_without_the_wanted_level_shows_provider_default_without_a_write() {
         let mut opened = offered(choice("sonnet", High, AnthropicKey));

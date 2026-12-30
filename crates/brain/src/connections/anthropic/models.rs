@@ -6,8 +6,8 @@
 //! <https://platform.claude.com/docs/en/build-with-claude/pdf-support>,
 //! <https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming>,
 //! <https://platform.claude.com/docs/en/build-with-claude/effort>.
-//! Only those ids are offered; a model whose capabilities aren't known isn't offered until this list
-//! learns it. Streaming support requires eager input streaming on the tool.
+//! The key connection intersects these candidates with the signed reviews for this Messages
+//! format, or the built-ins before a review. Streaming requires eager input streaming on the tool.
 //! Image input alone is the entry's own `capabilities.image_input.supported`, in the same
 //! reference, checked 2026-11-20.
 //! Effort uses the entry's per-level `capabilities.effort` flags in that reference, checked
@@ -32,6 +32,16 @@ use crate::connections::model::{
     wire::Body as WireBody,
 };
 use crate::json::rows;
+
+pub(crate) const BUILT_INS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
 
 /// Brain-local support flags, false until support has been established.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -208,17 +218,21 @@ fn catalog(status: u16, bytes: &[u8]) -> Result<Vec<CatalogModel>, CheckError> {
         .ok()
         .and_then(|body| rows(body, "data"))
         .ok_or(CheckError::Unconfirmed)?;
-    let mut models: Vec<CatalogModel> = Vec::with_capacity(entries.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut models = Vec::with_capacity(entries.len());
     for row in &entries {
         let mut entry = Entry::deserialize(row).map_err(|_| CheckError::Unconfirmed)?;
         entry.capabilities = row.get("capabilities").cloned();
         let slug = ModelSlug::new(&entry.id).map_err(|_| CheckError::Unconfirmed)?;
         let display_name =
             ModelName::new(&entry.display_name).map_err(|_| CheckError::Unconfirmed)?;
-        if entry.kind != "model" || models.iter().any(|model| model.info.slug == slug) {
+        if entry.kind != "model" || !seen.insert(entry.id.clone()) {
             return Err(CheckError::Unconfirmed);
         }
-        let known = known(&entry.id);
+        let known = BUILT_INS.contains(&entry.id.as_str());
+        if !known && !compatible(row) {
+            continue;
+        }
         let images = entry.takes_images();
         models.push(CatalogModel {
             info: ModelInfo {
@@ -233,21 +247,18 @@ fn catalog(status: u16, bytes: &[u8]) -> Result<Vec<CatalogModel>, CheckError> {
             },
         });
     }
-    models.retain(|model| known(model.info.slug.as_str()));
+    models.sort_by_key(|model| !BUILT_INS.contains(&model.info.slug.as_str()));
     Ok(models)
 }
 
-fn known(id: &str) -> bool {
-    matches!(
-        id,
-        "claude-fable-5-2"
-            | "claude-opus-5-6"
-            | "claude-sonnet-5-6"
-            | "claude-fable-5-1"
-            | "claude-opus-5-5"
-            | "claude-sonnet-5-5"
-            | "claude-haiku-5-5"
-    )
+fn compatible(row: &serde_json::Value) -> bool {
+    let thinking = &row["capabilities"]["thinking"];
+    row["lifecycle"] == "active"
+        && row["max_tokens"]
+            .as_u64()
+            .is_some_and(|limit| limit >= super::request::MAX_TOKENS)
+        && thinking["supported"] == true
+        && thinking["types"]["adaptive"]["supported"] == true
 }
 
 #[cfg(test)]

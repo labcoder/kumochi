@@ -1,5 +1,6 @@
 //! Anthropic connection work shares the account worker without entering its token state machine.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use crate::connections::anthropic::{
     KeyError, KeyOp, KeyResult,
     fence::Fence,
     key::AnthropicKey,
-    models::{CatalogModel, CheckError},
+    models::{BUILT_INS, CatalogModel, CheckError},
     route::{Transport, Verified},
 };
 use crate::connections::model::{budget::Budget, error::RejectionOrigin};
@@ -174,6 +175,7 @@ pub(super) struct Connections {
     before_key_mutation: Option<Box<dyn Fn() + Send + Sync>>,
     view: ConnectionsView,
     models: Vec<CatalogModel>,
+    reviewed: BTreeSet<String>,
     /// The current key's last Check verified it, so `models`' picture facts are current. Every
     /// inconclusive path clears it; only a verifying Check of the current generation sets it.
     // shortcut: after an inconclusive Check, pictures are omitted, with a truthful notice, until
@@ -218,6 +220,7 @@ impl Default for Connections {
                 claude_code: ClaudeCodeView::NotFound,
             },
             models: Vec::new(),
+            reviewed: BTreeSet::new(),
             fresh: false,
             unsent: false,
             refused: None,
@@ -271,6 +274,28 @@ impl Connections {
         }
     }
 
+    pub(super) fn review(&mut self, ids: Vec<String>) -> bool {
+        let reviewed = ids.into_iter().collect();
+        if self.reviewed == reviewed {
+            return false;
+        }
+        self.reviewed = reviewed;
+        let changed = self.granted();
+        self.unsent |= changed;
+        changed
+    }
+
+    fn offered(&self) -> impl Iterator<Item = &CatalogModel> {
+        self.models.iter().filter(|model| {
+            let id = model.info.slug.as_str();
+            if self.reviewed.is_empty() {
+                BUILT_INS.contains(&id)
+            } else {
+                self.reviewed.contains(id)
+            }
+        })
+    }
+
     fn route_input(&self) -> Option<Input> {
         self.transport.as_ref()?;
         let availability = self.verified.as_ref().map_or_else(
@@ -278,14 +303,13 @@ impl Connections {
             |verified| {
                 Availability::Ready(Ready {
                     connection: verified.tag,
-                    models: self.models.iter().map(|model| model.info.clone()).collect(),
+                    models: self.offered().map(|model| model.info.clone()).collect(),
                     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
                     trusted_draw: false,
                     // An unconfirmed recheck keeps the catalog for text, and can't say which
                     // models take pictures.
                     images: (self.fresh && verified.fence.open()).then(|| {
-                        self.models
-                            .iter()
+                        self.offered()
                             .filter(|model| model.capabilities.images)
                             .map(|model| model.info.slug.clone())
                             .collect()
@@ -441,8 +465,7 @@ impl Connections {
         // A 401 closes the fence before the account hears it, so withhold the models here too.
         let granted = self.granted();
         std::mem::take(&mut self.unsent).then(|| {
-            self.models
-                .iter()
+            self.offered()
                 .filter(|_| granted)
                 .map(|model| model.info.clone())
                 .collect()
@@ -1003,8 +1026,7 @@ impl Brain {
         let model = &request.request.choice.as_ref()?.model;
         self.account
             .connections
-            .models
-            .iter()
+            .offered()
             .find(|offered| offered.info.slug == *model)?;
         let authority = Arc::clone(authority);
         let allowance = self.key_allowance.of(request.run)?;

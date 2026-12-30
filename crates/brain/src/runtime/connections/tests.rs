@@ -894,6 +894,97 @@ fn listed(accounts: &Accounts) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn reviewed_models_follow_the_signed_answer_without_another_key_check() {
+    use crate::runtime::update::Asked;
+    use crate::update::tests::{Server, reviews, reviews_for, served, source};
+
+    let catalog = r#"{"data":[
+        {"type":"model","id":"claude-next","display_name":"New","lifecycle":"active",
+         "max_tokens":8192,"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}},
+         "image_input":{"supported":true},"effort":{"supported":true,"medium":{"supported":true}}}},
+        {"type":"model","id":"claude-next-extra","display_name":"Other","lifecycle":"active",
+         "max_tokens":8192,"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}}}},
+        {"type":"model","id":"claude-opus-5-5","display_name":"Opus"},
+        {"type":"model","id":"claude-sonnet-5-5","display_name":"Sonnet"}
+    ],"has_more":false}"#;
+    let scratch = Scratch::new("reviewed-models");
+    let provider = peer(catalog);
+    let (mut accounts, _) = ready_then_checking(&scratch, provider.clone()).await;
+    settle(&mut accounts).await;
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    let builtins = ["claude-opus-5-5", "claude-sonnet-5-5"];
+    assert_eq!(listed(&brain.account), builtins);
+    let server = Server::start(vec![
+        served(&reviews(
+            4,
+            &["claude-next", "claude-sonnet-5-5", "claude-not-in-key"],
+        )),
+        served(&reviews(3, &[])),
+        served(&reviews(5, &["claude-opus-5-5"])),
+        served(&reviews(6, &[])),
+        served(&reviews_for(7, "0.0.1", &["claude-next"])),
+        served(&reviews(8, &["claude-next"])),
+    ]);
+    brain.update.source = Some(source(&server));
+    brain.account.connections.models_unsent();
+    let added = ["claude-sonnet-5-5", "claude-next"];
+    for (i, expected) in [
+        added.as_slice(),
+        &added,
+        &["claude-opus-5-5"],
+        &builtins,
+        &["claude-opus-5-5", "claude-sonnet-5-5", "claude-next"],
+        &["claude-next"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        brain.check_for_updates(Asked::Pressed, None).unwrap();
+        let event = timeout(Duration::from_secs(5), brain.update.next(&brain.config))
+            .await
+            .unwrap();
+        brain.update_event(event, None).unwrap();
+        brain.drain_settings().await;
+        assert_eq!(listed(&brain.account), expected, "answer {i}");
+        let connections = &mut brain.account.connections;
+        if i == 1 {
+            assert!(
+                !connections.models_owed(),
+                "replay didn't change the catalog"
+            );
+            connections.connected();
+        }
+        let sent = connections.models_unsent().unwrap();
+        assert_eq!(
+            sent.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        if expected.contains(&"claude-next") {
+            let added = sent.last().unwrap();
+            assert_eq!(added.display_name.as_str(), "New");
+            assert!(
+                added
+                    .supported_efforts
+                    .unwrap()
+                    .contains(kumochi_protocol::message::Effort::Medium)
+            );
+            assert_eq!(pictured(&brain.account).unwrap(), ["claude-next"]);
+        } else {
+            assert_eq!(pictured(&brain.account).unwrap(), Vec::<String>::new());
+        }
+        assert_eq!(starts(&provider), 2);
+        let next = kumochi_protocol::message::ModelSlug::new("claude-next").unwrap();
+        assert_eq!(
+            brain
+                .coordinator
+                .takes_pictures(ConnectionKind::AnthropicKey, &next),
+            expected.contains(&"claude-next")
+        );
+    }
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh() {
     let scratch = Scratch::new("key-picture-fresh");
     let peer = Scripted(Arc::new(std::sync::Mutex::new(Script {
