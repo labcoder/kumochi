@@ -180,7 +180,7 @@ seven built-ins, just as before any answer. The brain applies the list to the
 [current key catalog](accounts.md#anthropic-api-key) even if no download is offered. The switch
 stops new checks, not the use of a list already accepted.
 
-Before saving the serial, the same settings worker writes the signed answer whole in `updates/`.
+Before saving the serial, the same settings worker writes and flushes the signed answer in `updates/`.
 It alternates `reviews` and `reviews-2` so that replacing a file never unlinks the newest good
 copy. These are neither an install offer nor a download folder. Download cleanup leaves them
 alone, as does uninstall when keeping the profile. Delete everything removes them. A failed
@@ -188,8 +188,10 @@ cache write is logged and doesn't prevent saving the replay floor.
 
 At startup the brain verifies both files again and takes the highest serial at least as high as
 the saved one. That serial also protects the next check and install if saving settings was
-interrupted. Without such a file, only built-ins qualify. Older copies that don't read the list
-ignore both files; if they advance the serial, a later copy won't use an older list.
+interrupted. Older copies that don't read the list ignore both files. If a saved serial is
+above zero but neither file reaches it and verifies, the brain logs this and checks after
+`first_check_s` instead of waiting out the day. The last check time stays true. With updates
+off, only built-ins count until checks resume and a signed answer arrives.
 
 ## The download
 

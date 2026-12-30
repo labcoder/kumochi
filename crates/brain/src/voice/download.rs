@@ -829,6 +829,7 @@ pub(crate) fn keep_whole(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Dow
     let written = file.set_len(0).and_then(|()| file.rewind());
     written
         .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all())
         .map_err(|_| DownloadError::Io)?;
     if let Some(old) = optional_file(model_final(&path))? {
         discard_model(old, parent, &path).map_err(|_| DownloadError::Io)?;

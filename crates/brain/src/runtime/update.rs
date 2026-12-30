@@ -107,7 +107,7 @@ pub(super) enum Event {
 impl Updates {
     /// `state` is what the profile kept and `folder` where it keeps a newer version's file. The
     /// first check waits `first_check`, and longer while the last answer is under a
-    /// `check_every` old, unless a newer version is known and still to fetch or install. A last
+    /// `check_every` old, unless a newer version is known or the signed list is missing. A last
     /// answer in the future, left by a clock that was wrong, counts as none and isn't shown. A
     /// kept version this copy has reached since is forgotten, and one an earlier run downloaded
     /// whole is ready from the start.
@@ -119,8 +119,14 @@ impl Updates {
         folder: PathBuf,
         connections: &mut Connections,
     ) -> Self {
+        let mut missing_reviews = false;
         if source.is_some() {
-            connections.review(crate::update::reviews(&folder, &mut state));
+            let reviews = crate::update::reviews(&folder, &mut state);
+            missing_reviews = state.serial > 0 && reviews.is_none();
+            if missing_reviews {
+                tracing::warn!("no saved model list matches the accepted update serial");
+            }
+            connections.review(reviews.unwrap_or_default());
         }
         state.newer = state
             .newer
@@ -140,7 +146,11 @@ impl Updates {
             .checked
             .filter(|&checked| now.is_none_or(|now| checked <= now));
         let since = now
-            .zip(state.checked.filter(|_| state.newer.is_none()))
+            .zip(
+                state
+                    .checked
+                    .filter(|_| state.newer.is_none() && !missing_reviews),
+            )
             .map(|(now, checked)| now - checked);
         let wait = since.map_or(tuning.first_check, |since| {
             let left = tuning

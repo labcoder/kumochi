@@ -25,9 +25,10 @@ pub struct AttachId(u64);
 /// Which model the shown conversation's next message goes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipient {
-    /// Not answered yet, a write to it is unanswered, no catalog lists it now, its account is
+    /// Not answered yet, a write to it is unanswered, no catalog has arrived, its account is
     /// changing, or the brain hasn't said whether it takes an image.
     Unknown,
+    Withdrawn,
     /// The conversation has none.
     Missing,
     /// It takes no image.
@@ -63,11 +64,14 @@ impl Recipient {
                 default.clone()
             }
         };
+        if !connections.settled(choice.connection) || !settings.has_catalog(choice.connection) {
+            return Self::Unknown;
+        }
         let listed = settings
             .model_choices()
             .any(|(route, model)| route == choice.connection && model.slug == choice.model);
-        if !listed || !connections.settled(choice.connection) {
-            return Self::Unknown;
+        if !listed {
+            return Self::Withdrawn;
         }
         match settings.takes_images(&choice) {
             None => Self::Unknown,
@@ -105,8 +109,7 @@ struct Bound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stands {
     Yes,
-    /// Its model isn't known now, so it can't go yet.
-    Unsure,
+    Wait(Text),
     No(Removed),
 }
 
@@ -131,10 +134,11 @@ impl Bound {
             return Stands::No(Removed::Changed);
         }
         if now.shown != Some(slot) {
-            return Stands::Unsure;
+            return Stands::Wait(Text::AttachNotReady);
         }
         match &now.to {
-            Recipient::Unknown => Stands::Unsure,
+            Recipient::Unknown => Stands::Wait(Text::AttachNotReady),
+            Recipient::Withdrawn => Stands::Wait(Text::ChatRepeatModelUnavailable),
             Recipient::Known(to) if *to == self.to => Stands::Yes,
             Recipient::Known(_) | Recipient::Missing | Recipient::TextOnly => {
                 Stands::No(Removed::Changed)
@@ -502,7 +506,7 @@ impl Attachments {
             return Err(NoPick::Preparing);
         }
         match now.to {
-            Recipient::Unknown => return Err(NoPick::ModelUnknown),
+            Recipient::Unknown | Recipient::Withdrawn => return Err(NoPick::ModelUnknown),
             Recipient::Missing => return Err(NoPick::NoModel),
             Recipient::TextOnly => return Err(NoPick::TextOnly),
             Recipient::Known(_) => {}
@@ -605,7 +609,7 @@ impl Attachments {
                     self.put(slot, id, Set::Gone { why, several });
                     return asks;
                 }
-                Stands::Yes | Stands::Unsure => {
+                Stands::Yes | Stands::Wait(_) => {
                     (files.iter().take(room).enumerate())
                         .map(|(at, path)| {
                             // The first is the window's own, whose id the set takes too.
@@ -731,7 +735,7 @@ impl Attachments {
         }
         match bound.stands(slot, now) {
             Stands::Yes => Press::Attached,
-            Stands::Unsure => Press::Kept(Text::AttachNotReady),
+            Stands::Wait(why) => Press::Kept(why),
             Stands::No(_) => Press::Kept(Text::AttachChoose),
         }
     }

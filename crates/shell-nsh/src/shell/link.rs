@@ -3,8 +3,8 @@
 use std::time::{Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, DataToShell, ErrorKey, HeldScreen, Phase, RunOrigin, SettingsOp,
-    SettingsView,
+    CaptureFor, ConnectionKind, ControlToBrain, DataToShell, ErrorKey, HeldScreen, Phase,
+    RunOrigin, SettingsOp, SettingsView,
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
@@ -165,8 +165,15 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|session| session.generation() == generation) =>
             {
-                self.prefs.set_models(connection, models.clone());
-                self.prefs.set_image_models(connection, images.clone());
+                if connection == ConnectionKind::AnthropicKey
+                    && models.is_empty()
+                    && !self.accounts().settled(connection)
+                {
+                    self.prefs.clear_models(connection);
+                } else {
+                    self.prefs.set_models(connection, models.clone());
+                    self.prefs.set_image_models(connection, images.clone());
+                }
                 self.chat.set_models(self.prefs.model_choices());
                 self.screen_recheck();
             }

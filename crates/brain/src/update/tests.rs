@@ -109,7 +109,7 @@ fn reviewed_models_reopen_only_the_newest_whole_signed_answer_above_the_floor() 
     }
     super::clear_others(&folder, "");
     let mut state = UpdateState::default();
-    assert_eq!(super::reviews(&folder, &mut state), ["model-3"]);
+    assert_eq!(super::reviews(&folder, &mut state).unwrap(), ["model-3"]);
     assert_eq!(state.serial, 3, "publication before the settings write");
     let latest = super::REVIEWS
         .iter()
@@ -118,12 +118,12 @@ fn reviewed_models_reopen_only_the_newest_whole_signed_answer_above_the_floor() 
         .expect("the signed bytes, not an editable list");
     let tampered = reviews(4, &["model-4"]).replace("model-4", "model-5");
     replace(&latest, tampered.as_bytes());
-    assert_eq!(super::reviews(&folder, &mut state), Vec::<String>::new());
+    assert_eq!(super::reviews(&folder, &mut state), None);
     assert_eq!(state.serial, 3, "neither tampered nor replayed");
     replace(&latest, reviews(3, &["model-3"]).as_bytes());
     state.serial = 4;
     assert!(
-        super::reviews(&folder, &mut state).is_empty(),
+        super::reviews(&folder, &mut state).is_none(),
         "older reader advanced the serial"
     );
 }

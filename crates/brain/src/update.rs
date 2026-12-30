@@ -300,10 +300,11 @@ pub(crate) fn keep_reviews(folder: &Path, serial: u64, signed: &[u8]) -> Result<
 }
 
 /// The file can be newer than settings if a save was interrupted after publication.
-pub(crate) fn reviews(folder: &Path, state: &mut crate::config::UpdateState) -> Vec<String> {
-    let Some((_, answer)) = latest(folder, state.serial) else {
-        return Vec::new();
-    };
+pub(crate) fn reviews(
+    folder: &Path,
+    state: &mut crate::config::UpdateState,
+) -> Option<Vec<String>> {
+    let (_, answer) = latest(folder, state.serial)?;
     if answer.serial > state.serial {
         state.serial = answer.serial;
         state.checked = None;
@@ -311,7 +312,7 @@ pub(crate) fn reviews(folder: &Path, state: &mut crate::config::UpdateState) -> 
             .newer(&running(), &system())
             .map(|_| answer.version.clone());
     }
-    reviewed_models(answer)
+    Some(reviewed_models(answer))
 }
 
 pub(crate) fn reviewed_models(mut answer: Answer) -> Vec<String> {

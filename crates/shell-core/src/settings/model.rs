@@ -7,11 +7,15 @@ use kumochi_protocol::message::{
 use super::{Pending, Settings, SettingsOp, Slot};
 
 impl Settings {
+    pub fn clear_models(&mut self, connection: ConnectionKind) {
+        self.models.retain(|(kind, _)| *kind != connection);
+        self.image_models.retain(|(kind, _)| *kind != connection);
+    }
+
     /// Keeps `connection`'s catalog whole, in its order; an empty one takes it off offer. Which
     /// of its models take an image is unknown until [`Self::set_image_models`] says.
     pub fn set_models(&mut self, connection: ConnectionKind, models: Vec<ModelInfo>) {
-        self.models.retain(|(kind, _)| *kind != connection);
-        self.image_models.retain(|(kind, _)| *kind != connection);
+        self.clear_models(connection);
         if !models.is_empty() || connection == ConnectionKind::AnthropicKey {
             self.models.push((connection, models));
             self.models.sort_unstable_by_key(|(kind, _)| match kind {

@@ -163,8 +163,8 @@ async fn pressed(
 /// shown as the last check.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
-    let server = Server::start(vec![served(&answer(3, "0.0.1"))]);
-    let scratch = Scratch::new("update-due");
+    let server = Server::start(vec![served(&crate::update::tests::reviews(3, &[]))]);
+    let scratch = Scratch::trusted("update-due");
     let mut brain = updating(&scratch, source(&server), Duration::from_mins(5));
     // On the timer alone, which moves only as far as this test waits: nothing is due a moment
     // before the five minutes are over, and the check is due a moment after.
@@ -194,15 +194,48 @@ async fn nothing_is_asked_before_the_first_check_is_due_and_once_after() {
     assert!(brain.update.due.0 > Instant::now() + DAY - BOUND);
 
     restart(&mut brain, NOW + 60);
-    let passed = DAY.saturating_sub(brain.update.due.0 - Instant::now());
-    let minute = Duration::from_mins(1);
-    assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
+    if cfg!(any(windows, target_os = "macos")) {
+        let passed = DAY.saturating_sub(brain.update.due.0 - Instant::now());
+        let minute = Duration::from_mins(1);
+        assert!(passed >= minute && passed < minute + BOUND, "{passed:?}");
+    } else {
+        assert_eq!(
+            brain.update.due.1,
+            Some(NOW + 60 + 300),
+            "no protected storage"
+        );
+    }
     restart(&mut brain, NOW - 60);
     assert!(
         brain.update.due.0 <= Instant::now() + brain.update.tuning.first_check,
         "a last answer in the future counts as none"
     );
     assert_eq!(brain.update.state.checked, None, "and isn't shown");
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_list_write_keeps_the_serial_but_rechecks_soon_after_restart() {
+    use crate::update::tests::reviews;
+
+    let server = Server::start(vec![served(&reviews(7, &["claude-next"]))]);
+    let scratch = Scratch::trusted("update-list-write");
+    let first = Duration::from_mins(5);
+    let mut brain = updating(&scratch, source(&server), first);
+    let folder = scratch.dir().join(FOLDER);
+    std::fs::write(&folder, b"not a directory").unwrap();
+    brain.check_for_updates(Asked::Pressed, None).unwrap();
+    let event = timeout(BOUND, brain.update.next(&brain.config))
+        .await
+        .unwrap();
+    brain.update_event(event, None).unwrap();
+    brain.drain_settings().await;
+    brain.close().await;
+
+    std::fs::remove_file(folder).unwrap();
+    let brain = updating(&scratch, source(&server), first);
+    assert_eq!(brain.update.state, kept(7, None));
+    assert_eq!(brain.update.due.1, Some(NOW + first.as_secs()));
     brain.close().await;
 }
 
@@ -1269,7 +1302,7 @@ async fn a_day_that_passed_asleep_is_due_within_a_nap() {
     let mut updates = Updates::new(
         Some(source),
         tuning,
-        kept(1, None),
+        kept(0, None),
         clock,
         PathBuf::new(),
         &mut Connections::default(),
