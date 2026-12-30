@@ -51,11 +51,11 @@ The setting is only for holds: with it off, you can still
 The setting starts on, unless you had turned off the earlier setting that shared one window.
 
 On a Mac, macOS must also allow Kumochi under **Screen Recording**. Its row is in
-**Settings → Privacy** and in Welcome. In the installed Mac app, **Allow** and **Open Settings**
-there open Screen Recording in System Settings without making macOS ask, and you turn Kumochi on
-yourself, as with [Input Monitoring](shortcut.md#on-a-mac). While macOS can still show its own
-prompt, the row also offers **Ask macOS instead**, which makes macOS show it. Where Kumochi has no
-tile to offer, **Allow** makes macOS show that prompt the first time, and opens the list after that.
+**Settings → Privacy** and in Welcome. **Open Settings** opens Screen Recording in System Settings.
+If Kumochi can show a **Drag Kumochi** tile, **Allow** opens the same list. Add Kumochi and turn it on
+as with [Input Monitoring](shortcut.md#on-a-mac). When offered, **Ask macOS instead** brings up the
+system prompt. If there's no tile, **Allow** brings up that prompt the first time and opens the
+list after that.
 A hold or a message never makes Kumochi ask. macOS may still show its own reminder that Kumochi
 can record the screen. Until it's allowed, a hold still sends your words, and the peek says
 "Screen not included: Kumochi isn't allowed to record the screen". If you allowed it while
