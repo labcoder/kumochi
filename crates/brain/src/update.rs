@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::config::Config;
+use crate::connections::anthropic::models::BUILT_INS;
 use crate::platform::{self, TrustDiagnostics};
 use crate::voice::download::{DownloadError, Downloader, Progress, Wanted, keep_whole};
 
@@ -309,6 +310,15 @@ pub(crate) fn reviews(folder: &Path, state: &mut crate::config::UpdateState) -> 
         state.newer = answer
             .newer(&running(), &system())
             .map(|_| answer.version.clone());
+    }
+    reviewed_models(answer)
+}
+
+pub(crate) fn reviewed_models(mut answer: Answer) -> Vec<String> {
+    if answer.version.cmp_precedence(&running()).is_lt() {
+        answer
+            .claude_models
+            .extend(BUILT_INS.iter().copied().map(str::to_owned));
     }
     answer.claude_models
 }

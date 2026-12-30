@@ -423,11 +423,35 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
     not(any(windows, target_os = "macos")),
     ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib runtime::update::tests`"
 )]
+async fn reviewed_models_cached_before_a_manual_upgrade_cannot_hide_a_builtin() {
+    use crate::update::tests::reviews_for;
+
+    let older = reviews_for(7, "0.0.1", &["claude-next"]);
+    let models = Box::pin(after_restart(&older)).await;
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].slug.as_str(), "claude-haiku-5-5");
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "needs protected model storage on Windows or Mac: `cargo test -p kumochi-brain --lib runtime::update::tests`"
+)]
 async fn reviewed_models_survive_restart_with_checks_off_before_the_key_arrives() {
-    use crate::runtime::connections::verified_accounts;
     use crate::update::tests::reviews;
 
-    let server = Server::start(vec![served(&reviews(7, &["claude-next"]))]);
+    let current = reviews(7, &["claude-next"]);
+    let models = Box::pin(after_restart(&current)).await;
+    assert!(
+        models.is_empty(),
+        "the signed list excludes the key's Haiku"
+    );
+}
+
+async fn after_restart(signed: &str) -> Vec<kumochi_protocol::message::ModelInfo> {
+    use crate::runtime::connections::verified_accounts;
+
+    let server = Server::start(vec![served(signed)]);
     let scratch = Scratch::trusted("update-before-key");
     let mut brain = updating(&scratch, source(&server), DAY);
     brain.check_for_updates(Asked::Pressed, None).unwrap();
@@ -448,12 +472,10 @@ async fn reviewed_models_survive_restart_with_checks_off_before_the_key_arrives(
     restart(&mut brain, NOW);
     let key = &mut brain.account.connections;
     key.connected();
-    assert!(
-        key.models_unsent().unwrap().is_empty(),
-        "the signed list excludes the key's Haiku"
-    );
+    let models = key.models_unsent().unwrap();
     assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
     brain.close().await;
+    models
 }
 
 /// A copy that doesn't update itself, as every Dev and Gate build is: it asks nothing, tells

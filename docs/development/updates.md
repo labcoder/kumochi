@@ -173,8 +173,9 @@ flowchart TD
 
 ### Reviewed Claude models
 
-`claude_models` is the complete list of exact IDs reviewed for this Messages request format.
-Omitting an ID withdraws it, including a built-in. **An empty list means no opinion**: use the
+`claude_models` lists exact IDs reviewed for this Messages request format. For this version or
+a newer one, omitting an ID withdraws it, including a built-in. An answer for an older version
+can add models but can't withdraw this copy's built-ins. **An empty list means no opinion**: use the
 seven built-ins, just as before any answer. The brain applies the list to the
 [current key catalog](accounts.md#anthropic-api-key) even if no download is offered. The switch
 stops new checks, not the use of a list already accepted.

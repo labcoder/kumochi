@@ -896,7 +896,7 @@ fn listed(accounts: &Accounts) -> Vec<String> {
 #[tokio::test]
 async fn reviewed_models_follow_the_signed_answer_without_another_key_check() {
     use crate::runtime::update::Asked;
-    use crate::update::tests::{Server, reviews, served, source};
+    use crate::update::tests::{Server, reviews, reviews_for, served, source};
 
     let catalog = r#"{"data":[
         {"type":"model","id":"claude-next","display_name":"New","lifecycle":"active",
@@ -922,13 +922,22 @@ async fn reviewed_models_follow_the_signed_answer_without_another_key_check() {
         served(&reviews(3, &[])),
         served(&reviews(5, &["claude-opus-5-5"])),
         served(&reviews(6, &[])),
+        served(&reviews_for(7, "0.0.1", &["claude-next"])),
+        served(&reviews(8, &["claude-next"])),
     ]);
     brain.update.source = Some(source(&server));
     brain.account.connections.models_unsent();
     let added = ["claude-sonnet-5-5", "claude-next"];
-    for (i, expected) in [added.as_slice(), &added, &["claude-opus-5-5"], &builtins]
-        .into_iter()
-        .enumerate()
+    for (i, expected) in [
+        added.as_slice(),
+        &added,
+        &["claude-opus-5-5"],
+        &builtins,
+        &["claude-opus-5-5", "claude-sonnet-5-5", "claude-next"],
+        &["claude-next"],
+    ]
+    .into_iter()
+    .enumerate()
     {
         brain.check_for_updates(Asked::Pressed, None).unwrap();
         let event = timeout(Duration::from_secs(5), brain.update.next(&brain.config))
@@ -950,10 +959,11 @@ async fn reviewed_models_follow_the_signed_answer_without_another_key_check() {
             sent.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(),
             expected
         );
-        if i < 2 {
-            assert_eq!(sent[1].display_name.as_str(), "New");
+        if expected.contains(&"claude-next") {
+            let added = sent.last().unwrap();
+            assert_eq!(added.display_name.as_str(), "New");
             assert!(
-                sent[1]
+                added
                     .supported_efforts
                     .unwrap()
                     .contains(kumochi_protocol::message::Effort::Medium)
@@ -968,7 +978,7 @@ async fn reviewed_models_follow_the_signed_answer_without_another_key_check() {
             brain
                 .coordinator
                 .takes_pictures(ConnectionKind::AnthropicKey, &next),
-            i < 2
+            expected.contains(&"claude-next")
         );
     }
     brain.close().await;

@@ -72,9 +72,13 @@ pub(crate) fn offer(serial: u64, version: &str, file: &File) -> String {
 }
 
 pub(crate) fn reviews(serial: u64, ids: &[&str]) -> String {
+    reviews_for(serial, env!("CARGO_PKG_VERSION"), ids)
+}
+
+pub(crate) fn reviews_for(serial: u64, version: &str, ids: &[&str]) -> String {
     let body = serde_json::json!({
         "product": ProductIdentity::ACTIVE.display_name,
-        "serial": serial, "version": "0.0.1", "notes": "https://example.test/notes",
+        "serial": serial, "version": version, "notes": "https://example.test/notes",
         "files": {}, "claude_models": ids,
     });
     signed(&body.to_string())

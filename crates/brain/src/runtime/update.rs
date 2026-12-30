@@ -24,7 +24,7 @@ use super::{Brain, Full, Link};
 use crate::config::tuning::UpdateTuning;
 use crate::config::{Config, UpdateState};
 use crate::connections::clock::Clock;
-use crate::update::{CheckError, Source, running};
+use crate::update::{CheckError, Source, reviewed_models, running};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
 /// The longest the daily wait goes without asking the wall clock. The timer stops while a Mac
@@ -351,7 +351,7 @@ impl Brain {
                     change: Change::Update(state, kumochi_protocol::Secret::new(signed)),
                     epoch: BRAIN,
                 });
-                if self.account.connections.review(answer.claude_models) {
+                if self.account.connections.review(reviewed_models(answer)) {
                     self.key_route_changed(link.as_deref_mut())?;
                     if let Some(link) = link.as_deref_mut() {
                         self.key_models(link)?;
