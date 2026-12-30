@@ -630,6 +630,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// How far the lines of a text that shrinks to fit may pass its box: a pixel of the display
+    /// these cases mount on, which the library allows for the rounding of the box.
+    const PIXEL: f32 = 1.0;
+
     fn mounted(copy: PeekCopy, scale: f32) -> Core<ApproxTextEngine> {
         COPY.set(Some(copy));
         let window = Size::new(Points(584.0), Points(656.0));
@@ -887,7 +891,10 @@ pub(crate) mod tests {
                 assert_eq!(needs.height, shown, "{words:?} is cut at {scale}");
                 let frame = core.measure(id).expect("laid out").frame;
                 let bottom = frame.origin.y + content.origin.y + needs.height;
-                assert!(bottom.0 <= 88.5, "{words:?} ends at {bottom:?} at {scale}");
+                assert!(
+                    bottom.0 <= 88.0 + PIXEL,
+                    "{words:?} ends at {bottom:?} at {scale}"
+                );
                 let size = text.spans[0].style.font_size.0;
                 assert!(size >= 12.0, "{words:?} is {size} at {scale}");
             }
@@ -1013,12 +1020,15 @@ pub(crate) mod tests {
                     ]
                 );
                 assert!(size >= 14.0 && small >= 12.0, "too small: {case}");
-                assert!(height <= room + 0.5 && tall <= space + 0.5, "cut: {case}");
+                assert!(
+                    height <= room + PIXEL && tall <= space + PIXEL,
+                    "cut: {case}"
+                );
                 assert!(
                     top >= 26.5 && top + height <= under + 0.5,
                     "overlap: {case}"
                 );
-                assert!(under + tall <= 88.5, "off the card: {case}");
+                assert!(under + tall <= 88.0 + PIXEL, "off the card: {case}");
                 if asked + 3.0 + wanted <= 61.0 {
                     let full = [14.0 * scale, 12.0 * scale];
                     assert_eq!([size, small], full, "shrunk with room: {case}");

@@ -333,6 +333,7 @@ fn button_label(
 ) -> Text {
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     text(label)
+        .max_w(relative(1.0))
         .text_size(px(tokens::LABEL_SIZE))
         .transition()
         .ease_bezier(x1, y1, x2, y2)
