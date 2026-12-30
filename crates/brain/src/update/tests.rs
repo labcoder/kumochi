@@ -102,14 +102,15 @@ fn signed(body: &str) -> String {
 )]
 fn reviewed_models_reopen_only_the_newest_whole_signed_answer_above_the_floor() {
     let scratch = Scratch::trusted("reviewed-models-cache");
-    let folder = scratch.dir().join(FOLDER);
+    let profile = scratch.dir();
+    let folder = profile.join(super::REVIEWS_FOLDER);
     for serial in 1..=3 {
         let bytes = reviews(serial, &[&format!("model-{serial}")]);
-        super::keep_reviews(&folder, serial, bytes.as_bytes()).unwrap();
+        super::keep_reviews(profile, serial, bytes.as_bytes()).unwrap();
     }
-    super::clear_others(&folder, "");
+    super::clear_others(&profile.join(FOLDER), "");
     let mut state = UpdateState::default();
-    assert_eq!(super::reviews(&folder, &mut state).unwrap(), ["model-3"]);
+    assert_eq!(super::reviews(profile, &mut state).unwrap(), ["model-3"]);
     assert_eq!(state.serial, 3, "publication before the settings write");
     let latest = super::REVIEWS
         .iter()
@@ -118,12 +119,12 @@ fn reviewed_models_reopen_only_the_newest_whole_signed_answer_above_the_floor() 
         .expect("the signed bytes, not an editable list");
     let tampered = reviews(4, &["model-4"]).replace("model-4", "model-5");
     replace(&latest, tampered.as_bytes());
-    assert_eq!(super::reviews(&folder, &mut state), None);
+    assert_eq!(super::reviews(profile, &mut state), None);
     assert_eq!(state.serial, 3, "neither tampered nor replayed");
     replace(&latest, reviews(3, &["model-3"]).as_bytes());
     state.serial = 4;
     assert!(
-        super::reviews(&folder, &mut state).is_none(),
+        super::reviews(profile, &mut state).is_none(),
         "older reader advanced the serial"
     );
 }
@@ -140,7 +141,7 @@ async fn reviewed_models_saved_before_settings_also_fence_an_older_install_offer
     fetch(&source(&server), &scratch, &file, 6).await.unwrap();
     let folder = scratch.dir().join(FOLDER);
     assert!(super::kept(&folder, 0).is_some());
-    super::keep_reviews(&folder, 2, reviews(2, &["claude-next"]).as_bytes()).unwrap();
+    super::keep_reviews(scratch.dir(), 2, reviews(2, &["claude-next"]).as_bytes()).unwrap();
     assert_eq!(scratch.config().update_state().serial, 0);
     assert_eq!(installed(&scratch, Install::Start), None);
 }

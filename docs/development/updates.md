@@ -180,11 +180,13 @@ seven built-ins, just as before any answer. The brain applies the list to the
 [current key catalog](accounts.md#anthropic-api-key) even if no download is offered. The switch
 stops new checks, not the use of a list already accepted.
 
-Before saving the serial, the same settings worker writes and flushes the signed answer in `updates/`.
+Before saving the serial, the same settings worker writes and flushes the signed answer in
+`update-reviews/`, a sibling of `updates/`. Separate directories let the settings worker publish
+the review cache while a download holds `updates/` for file creation on Windows.
 It alternates `reviews` and `reviews-2` so that replacing a file never unlinks the newest good
-copy. These are neither an install offer nor a download folder. Download cleanup leaves them
-alone, as does uninstall when keeping the profile. Delete everything removes them. A failed
-cache write is logged and doesn't prevent saving the replay floor.
+copy. Download cleanup and uninstall when keeping the profile leave them alone. Delete everything
+and uninstall with profile removal delete them with the profile. A failed cache write is logged
+and doesn't prevent saving the replay floor.
 
 At startup the brain verifies both files again and takes the highest serial at least as high as
 the saved one. That serial also protects the next check and install if saving settings was

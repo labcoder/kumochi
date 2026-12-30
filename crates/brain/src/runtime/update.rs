@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,12 +116,13 @@ impl Updates {
         tuning: UpdateTuning,
         mut state: UpdateState,
         clock: Arc<dyn Clock>,
-        folder: PathBuf,
+        profile: &Path,
         connections: &mut Connections,
     ) -> Self {
+        let folder = profile.join(crate::update::FOLDER);
         let mut missing_reviews = false;
         if source.is_some() {
-            let reviews = crate::update::reviews(&folder, &mut state);
+            let reviews = crate::update::reviews(profile, &mut state);
             missing_reviews = state.serial > 0 && reviews.is_none();
             if missing_reviews {
                 tracing::warn!("no saved model list matches the accepted update serial");

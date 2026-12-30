@@ -279,11 +279,8 @@ impl Brain {
             #[cfg(test)]
             let (completed, unconfirmed) = held(gate);
             if let Some((serial, signed)) = reviews
-                && let Err(error) = crate::update::keep_reviews(
-                    &profile.data_dir().join(crate::update::FOLDER),
-                    serial,
-                    signed.expose(),
-                )
+                && let Err(error) =
+                    crate::update::keep_reviews(profile.data_dir(), serial, signed.expose())
             {
                 tracing::warn!(%error, "the reviewed models weren't saved; keeping the serial anyway");
             }

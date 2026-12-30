@@ -550,7 +550,7 @@ impl Brain {
                 config.update_tuning(),
                 config.update_state(),
                 Arc::clone(&account.net.clock),
-                profile.data_dir().join(crate::update::FOLDER),
+                profile.data_dir(),
                 &mut account.connections,
             ),
             key_allowance: engines::anthropic::live::Allowance::default(),

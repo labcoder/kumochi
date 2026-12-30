@@ -2,7 +2,7 @@
 //! on `127.0.0.1:0`.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
@@ -23,8 +23,10 @@ use crate::coordinator::EraseKey;
 use crate::runtime::Link;
 use crate::runtime::data::DataQueue;
 use crate::test_support::{self, Scratch};
+#[cfg(windows)]
+use crate::update::FOLDER;
 use crate::update::tests::{Reply, Server, answer, held, named, offer, replace, served, source};
-use crate::update::{FOLDER, OFFER, Source};
+use crate::update::{OFFER, REVIEWS_FOLDER, Source};
 use crate::voice::download::{FetchPhase, Progress};
 
 /// How long a test waits to be sure something didn't happen.
@@ -51,13 +53,12 @@ fn updating(scratch: &Scratch, source: Source, first_check: Duration) -> Brain {
         answer: Duration::from_secs(5),
         download: 1024,
     };
-    let (state, folder) = (brain.config.update_state(), scratch.dir().join(FOLDER));
     brain.update = Updates::new(
         Some(source),
         tuning,
-        state,
+        brain.config.update_state(),
         Arc::new(FixedClock(NOW)),
-        folder,
+        scratch.dir(),
         &mut brain.account.connections,
     );
     brain
@@ -76,13 +77,12 @@ fn kept(serial: u64, newer: Option<&str>) -> UpdateState {
 /// Forgets what the brain holds in memory about updates, as a restart at `now` does.
 fn restart(brain: &mut Brain, now: u64) {
     let (state, update) = (brain.config.update_state(), &mut brain.update);
-    let (source, folder) = (update.source.take(), update.folder.clone());
     *update = Updates::new(
-        source,
+        update.source.take(),
         update.tuning,
         state,
         Arc::new(FixedClock(now)),
-        folder,
+        brain.profile.data_dir(),
         &mut brain.account.connections,
     );
 }
@@ -222,7 +222,7 @@ async fn a_failed_list_write_keeps_the_serial_but_rechecks_soon_after_restart() 
     let scratch = Scratch::trusted("update-list-write");
     let first = Duration::from_mins(5);
     let mut brain = updating(&scratch, source(&server), first);
-    let folder = scratch.dir().join(FOLDER);
+    let folder = scratch.dir().join(REVIEWS_FOLDER);
     std::fs::write(&folder, b"not a directory").unwrap();
     brain.check_for_updates(Asked::Pressed, None).unwrap();
     let event = timeout(BOUND, brain.update.next(&brain.config))
@@ -444,7 +444,7 @@ async fn an_answer_is_told_and_a_replayed_one_changes_nothing() {
         brain.update.tuning,
         reached,
         clock,
-        PathBuf::new(),
+        scratch.dir(),
         &mut Connections::default(),
     );
     assert_eq!(installed.state.newer, None, "this copy is that version now");
@@ -559,6 +559,14 @@ fn with(view: ControlToShell, download: UpdateDownload) -> ControlToShell {
     }
 }
 
+fn assert_review_saved(scratch: &Scratch, serial: u64) {
+    let mut state = kept(serial, None);
+    assert!(
+        crate::update::reviews(scratch.dir(), &mut state).is_some() && state.serial == serial,
+        "the signed reviews at serial {serial} were saved"
+    );
+}
+
 /// A server that offers `body` at its own address: an answer before each of `files`, which
 /// are its replies when that address is asked, and one more after them.
 fn offering(body: &str, files: Vec<Reply>) -> Server {
@@ -650,6 +658,7 @@ async fn a_newer_version_is_fetched_and_found_whole_after_a_restart() {
         fetched(&mut brain, &mut link, &mut frames).await,
         with(known(), UpdateDownload::Ready)
     );
+    assert_review_saved(&scratch, 4);
     let whole = held(&scratch, b"a newer version").0;
     assert_eq!(std::fs::read(&whole).expect("the file"), b"a newer version");
 
@@ -766,6 +775,7 @@ async fn the_answer_kept_beside_a_file_is_the_latest_that_offered_it() {
         with(known, UpdateDownload::Ready)
     );
     assert_eq!(brain.config.update_state().serial, 6);
+    assert_review_saved(&scratch, 6);
     let folder = brain.update.folder.clone();
     assert!(
         crate::update::kept(&folder, 6).is_some(),
@@ -1132,6 +1142,7 @@ async fn ready_is_said_only_of_the_file_offered_now() {
     );
     let whole = held(&scratch, b"uvwxyz").0;
     assert_eq!(std::fs::read(whole).expect("the file"), b"uvwxyz");
+    assert_review_saved(&scratch, 5);
 
     let other = named(&address, b"123456");
     brain
@@ -1146,6 +1157,100 @@ async fn ready_is_said_only_of_the_file_offered_now() {
         ..shown(Some(NOW), Some("9.0.1"), UpdateCheck::Idle)
     };
     assert_eq!(told(&mut frames).pop(), Some(ControlToShell::Update(off)));
+    assert_review_saved(&scratch, 6);
+    brain.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_first_offer_downloads_with_a_busy_or_refused_review_cache() {
+    use std::fs::File;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    for save_reviews in [true, false] {
+        let server = Server::start(vec![served("abcdef")]);
+        let scratch = Scratch::trusted("update-first-offer");
+        let mut brain = updating(&scratch, source(&server), DAY);
+        let cache = scratch.dir().join(REVIEWS_FOLDER);
+        let writer = if save_reviews {
+            drop(crate::platform::create_model_dir(&scratch.dir().join(FOLDER)).unwrap());
+            drop(crate::platform::create_model_dir(&cache).unwrap());
+            Some(
+                File::options()
+                    .access_mode(FILE_ADD_FILE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .open(cache)
+                    .expect("the directory access needed by a rename into the cache"),
+            )
+        } else {
+            std::fs::write(cache, b"not a directory").unwrap();
+            None
+        };
+        let file = named(&server.base.join("file").unwrap(), b"abcdef");
+        brain
+            .update_event(brought(5, "9.0.0", Some(&file)), None)
+            .unwrap();
+        brain.drain_settings().await;
+        timeout(BOUND, async {
+            while brain.update.download.is_some() {
+                let event = brain.update.next(&brain.config).await;
+                brain.update_event(event, None).unwrap();
+            }
+        })
+        .await
+        .expect("download completion");
+        drop(writer);
+        assert_eq!(
+            brain.update.file,
+            UpdateDownload::Ready,
+            "save reviews: {save_reviews}"
+        );
+        assert_eq!(
+            std::fs::read(held(&scratch, b"abcdef").0).unwrap(),
+            b"abcdef"
+        );
+        let mut state = brain.config.update_state();
+        assert_eq!(state.serial, 5);
+        assert_eq!(
+            crate::update::reviews(scratch.dir(), &mut state).is_some(),
+            save_reviews
+        );
+        brain.close().await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_later_review_saves_while_download_setup_holds_its_folder() {
+    let scratch = Scratch::trusted("update-later-review");
+    let folder = scratch.dir().join(FOLDER);
+    drop(crate::platform::create_model_dir(&folder).unwrap());
+    let creation = crate::platform::hold_model_creation(&folder).unwrap();
+    let closed = source(&Server::start(vec![]));
+    let mut brain = updating(&scratch, closed, DAY);
+    let file = named(&"https://example.test/file".parse().unwrap(), b"abcdef");
+    brain.update.offer = Some(file.clone());
+    let (_progress, shown) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 6,
+    });
+    brain.update.download = Some(Download {
+        task: tokio::spawn(std::future::pending()),
+        progress: shown,
+        later: None,
+    });
+    brain
+        .update_event(brought(5, "9.0.0", Some(&file)), None)
+        .unwrap();
+    brain.drain_settings().await;
+    drop(creation);
+    assert_review_saved(&scratch, 5);
     brain.close().await;
 }
 
@@ -1304,7 +1409,7 @@ async fn a_day_that_passed_asleep_is_due_within_a_nap() {
         tuning,
         kept(0, None),
         clock,
-        PathBuf::new(),
+        scratch.dir(),
         &mut Connections::default(),
     );
 

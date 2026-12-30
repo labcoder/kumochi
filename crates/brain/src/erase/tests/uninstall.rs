@@ -71,6 +71,12 @@ fn data(fixture: &Fixture) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn an_empty_box_removes_the_connections_and_keeps_every_other_byte() {
     let fixture = profile_in_use("uninstall-keep");
+    crate::update::keep_reviews(
+        &fixture.local,
+        1,
+        crate::update::tests::reviews(1, &[]).as_bytes(),
+    )
+    .expect("the signed review cache");
     let capability = format!("capability-3.{INSTANCE_SERVICE}");
     let foreign = "capability-3.Another edition instance";
     plant(&fixture.store, &capability);
@@ -100,6 +106,12 @@ fn an_empty_box_removes_the_connections_and_keeps_every_other_byte() {
 #[test]
 fn a_ticked_box_leaves_no_folder_and_no_anchor() {
     let fixture = profile_in_use("uninstall-everything");
+    crate::update::keep_reviews(
+        &fixture.local,
+        1,
+        crate::update::tests::reviews(1, &[]).as_bytes(),
+    )
+    .expect("the signed review cache");
     let anchor = fixture.local.with_file_name(HOST_ANCHOR_DIR);
     private_dirs(&anchor).expect("anchor folder");
     fs::write(anchor.join("host.anchor"), [7; 32]).expect("anchor");
