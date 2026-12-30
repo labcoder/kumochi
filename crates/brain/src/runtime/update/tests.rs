@@ -23,8 +23,10 @@ use crate::coordinator::EraseKey;
 use crate::runtime::Link;
 use crate::runtime::data::DataQueue;
 use crate::test_support::{self, Scratch};
+#[cfg(windows)]
+use crate::update::FOLDER;
 use crate::update::tests::{Reply, Server, answer, held, named, offer, replace, served, source};
-use crate::update::{FOLDER, OFFER, REVIEWS_FOLDER, Source};
+use crate::update::{OFFER, REVIEWS_FOLDER, Source};
 use crate::voice::download::{FetchPhase, Progress};
 
 /// How long a test waits to be sure something didn't happen.
