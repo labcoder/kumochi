@@ -407,6 +407,7 @@ fn github_sign_in(
                                 }));
                             },
                         )
+                        .self_start()
                         .accessibility_label(verify),
                     )
                     .child(
