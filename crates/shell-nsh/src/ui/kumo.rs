@@ -1,12 +1,11 @@
-//! Kumo on the dock's peek. The presenter in `kumochi_shell_core::presence::kumo` decides what Kumo
-//! shows and when; this turns its pose into the words `kumo.wgsl` draws, finds Kumo's place on the
-//! peek and steps the presenter for the view. Nothing here models Kumo a second time. How it
-//! works: docs/development/kumo.md.
+//! The presenter in `kumochi_shell_core::presence::kumo` decides what Kumo shows and when.
+//! This stage places him, steps the presenter and turns its pose into the selected drawing's
+//! shader words or still art. How it works: docs/development/kumo.md.
 
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{KumoRate, KumoStyle};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
@@ -22,9 +21,13 @@ use crate::ui::theme::{Backdrop, Look, Size};
 
 mod away;
 pub(crate) use away::Sheet;
+mod cloud;
+use cloud::{Cloud, Turn};
+mod fallback;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 mod puffs;
+mod skylight;
 pub(crate) use puffs::display_at;
 #[cfg(test)]
 pub(crate) use puffs::tests::DISPLAYS;
@@ -66,6 +69,9 @@ pub(crate) struct Words {
     pub(crate) fx: [f32; 4],
     lid_support: f32,
     drift: f32,
+    cloud: Cloud,
+    skylight: Option<skylight::Form>,
+    fallback: Option<fallback::Pose>,
 }
 
 impl Words {
@@ -118,6 +124,9 @@ pub(crate) fn words(pose: &FrameState) -> Words {
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
         lid_support: 0.0,
         drift: 0.0,
+        cloud: Cloud::default(),
+        skylight: None,
+        fallback: None,
     }
 }
 
@@ -134,6 +143,7 @@ const SPREAD: [f32; 2] = [0.93, 0.06];
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
+const CLOUD_BOX: [f32; 3] = [1.38, 1.79, 0.78];
 const HEADER_UNIT: f32 = 40.0 / BODY;
 /// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
 /// Text size doesn't move him.
@@ -171,9 +181,17 @@ impl Place {
     }
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
-    fn packed(self, drift: f32) -> [[f32; 4]; 5] {
-        let [near, mid, far] = smoke::sample(self.puffs, drift);
-        [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
+    fn packed(self, style: KumoStyle, pose: Words) -> [[f32; 4]; 5] {
+        let [near, mid, far] = smoke::sample(self.puffs, pose.drift);
+        let projection = match (style, pose.skylight) {
+            (KumoStyle::Current, _) => [self.reach, 0.0, 0.0, 0.0],
+            (KumoStyle::Skylight, Some(form)) => {
+                let [yaw, pitch, ..] = pose.cloud.packed();
+                [yaw, pitch, form.phase, form.overcast]
+            }
+            _ => pose.cloud.packed(),
+        };
+        [self.k, projection, near, mid, far]
     }
 
     /// The same picture with the body at `body` instead of on its perch: the box moves with it at
@@ -247,7 +265,7 @@ pub(crate) fn bar_body(geometry: DockGeometry) -> Option<Body> {
 /// Kumo `travel` of the way from the bar to the peek.
 fn body_at(geometry: DockGeometry, travel: f32) -> Option<Body> {
     let step = (travel, 0.0);
-    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
+    let place = DockPlacement::new(geometry, None, false, BOX)?.at(KumoTravel {
         glass: step,
         body: step,
     });
@@ -279,7 +297,12 @@ impl DockPlacement {
         clippy::fn_params_excessive_bools,
         reason = "the layout's direction, as the platform gives it"
     )]
-    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
+    fn new(
+        geometry: DockGeometry,
+        width: Option<f32>,
+        rtl: bool,
+        [side, up, down]: [f32; 3],
+    ) -> Option<Self> {
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
         let width = width.unwrap_or(square_width);
@@ -313,10 +336,10 @@ impl DockPlacement {
         let panel_near = [bar[0].clamp(px, px + pw), bar[1].clamp(py, py + ph)];
         let unit = peek_unit.max(HEADER_UNIT);
         let mut edges = [
-            bar[0].min(peek[0]).min(head[0]) - BOX[0] * unit,
-            bar[1].min(peek[1]).min(head[1]) - BOX[1] * unit,
-            bar[0].max(peek[0]).max(head[0]) + BOX[0] * unit,
-            bar[1].max(peek[1]).max(head[1]) + BOX[2] * unit,
+            bar[0].min(peek[0]).min(head[0]) - side * unit,
+            bar[1].min(peek[1]).min(head[1]) - up * unit,
+            bar[0].max(peek[0]).max(head[0]) + side * unit,
+            bar[1].max(peek[1]).max(head[1]) + down * unit,
         ];
         let pad = PUFF_WOBBLE + 1.6 * PUFF_WIDTH * PUFF_SCALE / BODY;
         for [x, y] in [bar, card_near, panel_near] {
@@ -524,6 +547,8 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
+    style: KumoStyle,
+    averted: bool,
     smoke: Smoke,
 }
 
@@ -540,6 +565,8 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
+            style: KumoStyle::Current,
+            averted: false,
             smoke: Smoke::Off,
         }
     }
@@ -559,6 +586,8 @@ pub(crate) struct Shown {
 pub(crate) struct Stage {
     presenter: Presenter,
     drift: Drift,
+    turn: Turn,
+    skylight: skylight::Skylight,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -574,6 +603,8 @@ impl Stage {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
             drift: Drift::default(),
+            turn: Turn::default(),
+            skylight: skylight::Skylight::new(now),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
@@ -589,10 +620,25 @@ impl Stage {
         };
         let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
         self.presenter.set_idle_blink(idle_blink);
-        let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
+        let facts = input.told.at(now);
+        let level = voice_level(facts.mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
         let mut words = words(&shown.pose);
         words.lid_support = shown.lid_support * RATIO;
+        if input.style == KumoStyle::Skylight {
+            words.fallback = Some(fallback::Pose::new(
+                shown.state,
+                facts
+                    .reply_expression
+                    .unwrap_or(kumochi_protocol::message::ReplyMood::Neutral),
+                input.averted,
+            ));
+        }
+        if input.style == KumoStyle::Skylight && input.shader {
+            self.skylight.draw(now, facts, &shown, motion, &mut words);
+        } else {
+            self.skylight.hide();
+        }
         let mut wake = shown.next_wake;
         let smoke = if motion == Motion::Full {
             input.smoke
@@ -602,6 +648,7 @@ impl Stage {
         words.drift = self
             .drift
             .step(now, smoke, shown.state, self.rate, &mut wake);
+        self.turn.step(input, now, &mut words, &mut wake);
         Shown {
             state: shown.state,
             words,

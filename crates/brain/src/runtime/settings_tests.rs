@@ -606,69 +606,56 @@ async fn a_user_name_drained_after_a_disconnect_never_reaches_the_tap() {
 
 #[tokio::test]
 async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices() {
-    use kumochi_protocol::message::{AppearanceSettings, Backdrop, DockWidth, KumoRate, Look};
+    use kumochi_protocol::message::{
+        AppearanceSettings, Backdrop, DockWidth, KumoRate, KumoStyle, Look,
+    };
 
     let scratch = Scratch::new("settings-appearance");
     let mut brain = test_support::brain(&scratch, "");
     let mut tap = Tap::from_env();
+    let initial = AppearanceSettings {
+        look: Look::MatchSystem,
+        backdrop: Backdrop::Glass,
+        kumo_rate: KumoRate::Balanced,
+        dock_width: DockWidth::Medium,
+        kumo_style: KumoStyle::Current,
+    };
+    let chosen = AppearanceSettings {
+        look: Look::Day,
+        backdrop: Backdrop::Solid,
+        kumo_rate: KumoRate::Uncapped,
+        dock_width: DockWidth::Large,
+        kumo_style: KumoStyle::CottonOutline,
+    };
+    let skylight = AppearanceSettings {
+        kumo_style: KumoStyle::Skylight,
+        ..chosen
+    };
     let ((control, data), mut shell) = duplex();
     let first = async {
-        assert_eq!(
-            shell.settled().await.appearance,
-            AppearanceSettings {
-                look: Look::MatchSystem,
-                backdrop: Backdrop::Glass,
-                kumo_rate: KumoRate::Balanced,
-                dock_width: DockWidth::Medium,
-            }
-        );
+        assert_eq!(shell.settled().await.appearance, initial);
         shell.scenes().await;
-        shell.send(&op(SettingsOp::SetLook(Look::Day))).await;
-        shell
-            .send(&op(SettingsOp::SetBackdrop(Backdrop::Solid)))
-            .await;
-        shell
-            .send(&op(SettingsOp::SetKumoRate(KumoRate::Uncapped)))
-            .await;
-        shell
-            .send(&op(SettingsOp::SetDockWidth(DockWidth::Large)))
-            .await;
-        assert_eq!(
-            shell.answer().await.appearance,
-            AppearanceSettings {
-                look: Look::Day,
-                backdrop: Backdrop::Glass,
-                kumo_rate: KumoRate::Balanced,
-                dock_width: DockWidth::Medium,
-            }
-        );
-        assert_eq!(
-            shell.answer().await.appearance,
-            AppearanceSettings {
-                look: Look::Day,
-                backdrop: Backdrop::Solid,
-                kumo_rate: KumoRate::Balanced,
-                dock_width: DockWidth::Medium,
-            }
-        );
-        assert_eq!(
-            shell.answer().await.appearance,
-            AppearanceSettings {
-                look: Look::Day,
-                backdrop: Backdrop::Solid,
-                kumo_rate: KumoRate::Uncapped,
-                dock_width: DockWidth::Medium,
-            }
-        );
-        assert_eq!(
-            shell.answer().await.appearance,
-            AppearanceSettings {
-                look: Look::Day,
-                backdrop: Backdrop::Solid,
-                kumo_rate: KumoRate::Uncapped,
-                dock_width: DockWidth::Large,
-            }
-        );
+        for change in [
+            SettingsOp::SetLook(chosen.look),
+            SettingsOp::SetBackdrop(chosen.backdrop),
+            SettingsOp::SetKumoRate(chosen.kumo_rate),
+            SettingsOp::SetDockWidth(chosen.dock_width),
+            SettingsOp::SetKumoStyle(chosen.kumo_style),
+            SettingsOp::SetKumoStyle(skylight.kumo_style),
+        ] {
+            shell.send(&op(change)).await;
+        }
+        let mut expected = initial;
+        expected.look = chosen.look;
+        assert_eq!(shell.answer().await.appearance, expected);
+        expected.backdrop = chosen.backdrop;
+        assert_eq!(shell.answer().await.appearance, expected);
+        expected.kumo_rate = chosen.kumo_rate;
+        assert_eq!(shell.answer().await.appearance, expected);
+        expected.dock_width = chosen.dock_width;
+        assert_eq!(shell.answer().await.appearance, expected);
+        assert_eq!(shell.answer().await.appearance, chosen);
+        assert_eq!(shell.answer().await.appearance, skylight);
         drop(shell);
     };
     assert_eq!(
@@ -677,15 +664,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     );
     let ((control, data), mut shell) = duplex();
     let second = async {
-        assert_eq!(
-            shell.settled().await.appearance,
-            AppearanceSettings {
-                look: Look::Day,
-                backdrop: Backdrop::Solid,
-                kumo_rate: KumoRate::Uncapped,
-                dock_width: DockWidth::Large,
-            }
-        );
+        assert_eq!(shell.settled().await.appearance, skylight);
         drop(shell);
     };
     assert_eq!(
@@ -701,6 +680,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
     assert_eq!(saved["appearance"]["kumo_rate"].as_str(), Some("uncapped"));
     assert_eq!(saved["appearance"]["dock_width"].as_str(), Some("large"));
+    assert_eq!(saved["appearance"]["kumo_style"].as_str(), Some("skylight"));
 }
 
 #[tokio::test]

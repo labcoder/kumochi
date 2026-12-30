@@ -58,6 +58,11 @@ pub(crate) fn text_input() -> Input {
     field.selection_color(|| color(theme().selection()))
 }
 
+/// The sealed key field tells Kumo only whether it holds focus.
+pub(crate) fn secret_input() -> Input {
+    super::attention::private_field(text_input().sensitive())
+}
+
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.
 macro_rules! token_names {
     ($(#[$doc:meta])* $name:ident { $($variant:ident = $token:literal,)* }) => {

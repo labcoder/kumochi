@@ -218,7 +218,7 @@ const GLOW_R: f32 = 0.52;
 const BREATHE_HZ: f32 = 0.28;
 
 /// How far an ease has come after `secs` seconds: 0 at its start, toward 1.
-pub(super) fn eased(secs: f32) -> f32 {
+pub fn eased(secs: f32) -> f32 {
     1.0 - (-secs * EASE_RATE).exp()
 }
 
@@ -453,6 +453,8 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
         body_scale: v2(sx, sy),
         body_lift: 0.0,
         eyes: [eye(-1.0), eye(1.0)],
+        blink: 1.0 - open,
+        voice_level: level,
         blush: 0.0,
         glow: p.glow,
         glow_k: (p.glow_k + level * p.level_glow) * pulse,

@@ -27,6 +27,7 @@ use super::settings_view::{
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::chat::pick::ChipShown;
 use crate::platform::shell::connections;
+use crate::ui::attention::watch_window;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::question::{hold_section_keys, question};
@@ -412,7 +413,7 @@ pub(crate) fn content(
     });
     let pad = || px(length(Size::PadWindow, 28.0));
     let escape = tell.clone();
-    view()
+    watch_window(view(), settings.appearance.saved)
         .size_full()
         .bg(|| theme().background)
         .on_key_down(move |event: &KeyEvent| {

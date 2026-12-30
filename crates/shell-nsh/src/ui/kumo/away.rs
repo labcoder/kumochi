@@ -20,9 +20,8 @@ use nsh_core::element::{
     run_on_main_thread, signal, size, spawn, text, untracked, view, when,
 };
 use nsh_core::geometry::Bounds;
-use nsh_core::shader::Shader;
 
-use super::view::{LateFrame, cloud};
+use super::view::{LateFrame, Program, cloud};
 use super::{BODY, BOX, Place, Words, pull_body};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::DockGeometry;
@@ -131,7 +130,7 @@ impl Sheet {
 /// What the peek's mount draws him with.
 #[derive(Clone)]
 pub(super) struct Picture {
-    pub(super) program: Option<Shader>,
+    pub(super) program: Program,
     /// Him as the peek places him, off it or not.
     pub(super) perch: Memo<Option<Place>>,
     pub(super) words: Signal<Words>,
@@ -283,7 +282,7 @@ fn content(
     });
     let refused = signal(false);
     let cloud = cloud(
-        picture.program.clone(),
+        picture.program,
         place,
         picture.words,
         (computed(move || drawn.get() && !refused.get()), refused),

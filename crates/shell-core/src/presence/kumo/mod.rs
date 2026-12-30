@@ -18,7 +18,7 @@ pub mod trail;
 #[cfg(test)]
 mod presenter_tests;
 
-pub use expression::{Animator, Mood, Motion};
+pub use expression::{Animator, Mood, Motion, eased};
 pub use frame::{Eye, FrameState};
 pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH, SWING};
 pub use math::{Rect, Vec2, v2};
@@ -90,6 +90,8 @@ impl Told {
 pub const DONE: Duration = Duration::from_millis(1500);
 /// How long a Ready Kumo with full motion rests between blinks.
 pub const IDLE_BLINK: Duration = Duration::from_millis(3600);
+/// The bend of Quiet's closed eyes, in cloud units.
+pub const QUIET_BEND: f32 = 0.055;
 const NEEDS_YOU: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(5);
 /// An excited reply's two quick hops each take this long; its lift holds after them.
@@ -163,8 +165,13 @@ pub enum Wake {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Presentation {
     pub state: Mood,
+    /// The last mood change, not a change of expression over it. None for the initial mood.
+    pub face_since: Option<Instant>,
     pub pose: FrameState,
     pub next_wake: Wake,
+    /// A reply's eased changes to the underlying eye shape, already applied in `pose`.
+    pub eye_scale: Vec2,
+    pub extra_lid: f32,
     /// Extra eye half-height during a bend reversal, in cloud units.
     pub lid_support: f32,
 }
@@ -295,15 +302,12 @@ impl Accent {
                 saturation: 0.0,
                 ..plain
             },
-            Mood::Quiet => {
-                let lid_bend = 0.055;
-                Self {
-                    opacity: 0.8,
-                    lid_bend,
-                    lid_weight: lid_bend,
-                    ..plain
-                }
-            }
+            Mood::Quiet => Self {
+                opacity: 0.8,
+                lid_bend: QUIET_BEND,
+                lid_weight: QUIET_BEND,
+                ..plain
+            },
         }
     }
 
@@ -327,13 +331,14 @@ impl Accent {
     }
 
     /// Puts this accent on the face's `pose`, the mouth opening further with the voice's `level`.
-    fn apply(self, pose: &mut FrameState, level: f32) {
+    fn apply(self, pose: &mut FrameState, level: f32) -> Vec2 {
         pose.glow_k = pose.glow_k * self.light + self.glow;
         pose.body_lift = self.lift;
+        let scale = v2(1.0 + 0.30 * self.wide, 1.0 + 0.35 * self.wide);
         for eye in &mut pose.eyes {
             eye.center.x += self.lean;
-            eye.half_w *= 1.0 + 0.30 * self.wide;
-            eye.half_h *= 1.0 + 0.35 * self.wide;
+            eye.half_w *= scale.x;
+            eye.half_h *= scale.y;
             eye.lid += self.lid;
             eye.smile = self.smile;
             eye.droop = self.droop;
@@ -344,6 +349,7 @@ impl Accent {
         pose.opacity = self.opacity;
         pose.saturation = self.saturation;
         pose.rain = self.rain;
+        scale
     }
 
     /// `self` eased toward `to` by `k`, landing on `to` once no channel is visibly off.
@@ -581,18 +587,7 @@ impl Presenter {
         self.since = Some(since);
         self.motion = motion;
         self.animator.set_motion(motion);
-        let mut next_wake = Wake::None;
-        if let Some(gap) = self.idle_blink.filter(|_| full && state == Mood::Ready) {
-            let mut at = self.blink_at.unwrap_or_else(|| now + gap);
-            if now >= at {
-                self.animator.engage();
-                at = now + gap;
-            }
-            self.blink_at = Some(at);
-            next_wake = Wake::At(at);
-        } else {
-            self.blink_at = None;
-        }
+        let mut next_wake = self.idle_wake(state, now);
         let eased = self
             .face_at
             .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
@@ -620,7 +615,7 @@ impl Presenter {
                 Wake::Frame => Wake::Frame,
             };
         }
-        accent.apply(&mut pose, if full { level } else { 0.0 });
+        let eye_scale = accent.apply(&mut pose, if full { level } else { 0.0 });
         pose.time = expression::drift(self.moved.as_secs_f64());
         if state == Mood::Failed {
             self.rain_at = Some(since);
@@ -639,10 +634,30 @@ impl Presenter {
         }
         Presentation {
             state,
+            face_since: self.face_at,
             pose,
             next_wake,
+            eye_scale,
+            extra_lid: accent.lid,
             lid_support: 0.25 * (0.5 * accent.lid_weight - accent.lid_bend.abs()).max(0.0),
         }
+    }
+
+    fn idle_wake(&mut self, state: Mood, now: Instant) -> Wake {
+        let Some(gap) = self
+            .idle_blink
+            .filter(|_| self.motion == Motion::Full && state == Mood::Ready)
+        else {
+            self.blink_at = None;
+            return Wake::None;
+        };
+        let mut at = self.blink_at.unwrap_or_else(|| now + gap);
+        if now >= at {
+            self.animator.engage();
+            at = now + gap;
+        }
+        self.blink_at = Some(at);
+        Wake::At(at)
     }
 
     /// Whether `state` with `reply`'s mood over it is what shows.

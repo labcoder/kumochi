@@ -681,6 +681,7 @@ impl Component for EmptyApp {
             .on_close_press(move |_| close())
             .content(move || {
                 current_window().hide();
+                crate::ui::attention::watch_dock(appearance.saved);
                 let marker = native(DOCK_MARKER).element_ref(&marker);
                 dock_view::content(
                     marker,

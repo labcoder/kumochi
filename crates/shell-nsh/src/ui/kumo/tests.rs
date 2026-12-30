@@ -55,10 +55,12 @@ pub(super) fn place(
     header: f32,
 ) -> Option<Place> {
     let at = (travel, header);
-    Some(DockPlacement::new(geometry, width, false)?.at(KumoTravel {
-        glass: at,
-        body: at,
-    }))
+    Some(
+        DockPlacement::new(geometry, width, false, super::BOX)?.at(KumoTravel {
+            glass: at,
+            body: at,
+        }),
+    )
 }
 
 fn live(facts: Facts) -> Input {
@@ -182,8 +184,121 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             fx: [0.0; 4],
             lid_support: 0.0,
             drift: 0.0,
+            cloud: super::Cloud::default(),
+            skylight: None,
+            fallback: None,
         }
     );
+}
+
+#[test]
+fn only_fleece_adds_a_rest_deadline_and_never_in_a_still_drawing() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    for style in [
+        KumoStyle::Current,
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+    ] {
+        let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+        let mut input = live(Facts::READY);
+        input.style = style;
+        input.focus = Focus::Ambient;
+        let rest = stage.step(input, now);
+        let later = now + Duration::from_millis(68);
+        let next = stage.step(input, later);
+        if matches!(style, KumoStyle::Cotton | KumoStyle::CottonOutline) {
+            assert_eq!(
+                rest.wake,
+                Wake::At(now + Duration::from_secs_f32(1.0 / 15.0))
+            );
+            assert_ne!(rest.words.cloud, next.words.cloud);
+            assert_eq!(rest.words.eyes, next.words.eyes);
+        } else {
+            assert_eq!(rest.wake, Wake::None);
+            assert_eq!(next.words, rest.words);
+        }
+        input.motion = Motion::Reduced;
+        let still = stage.step(input, later);
+        assert_eq!(still.wake, Wake::None);
+        assert_eq!(still, stage.step(input, later + Duration::from_secs(20)));
+        input.motion = Motion::Full;
+        let back = later + Duration::from_secs(21);
+        assert_eq!(stage.step(input, back).words.cloud, rest.words.cloud);
+        input.shader = false;
+        assert_eq!(still, stage.step(input, later + Duration::from_secs(21)));
+    }
+}
+
+#[test]
+fn a_look_leads_with_the_eyes_then_holds_without_a_clock_and_returns_on_exit() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+    let mut input = live(Facts::READY);
+    input.focus = Focus::Ambient;
+    input.style = KumoStyle::Solid;
+    let rest = stage.step(input, now);
+    assert!(stage.turn.look([0.8, -0.4], now));
+    assert_eq!(stage.step(input, now).wake, Wake::Frame);
+    let first = stage.step(input, now + Duration::from_millis(50));
+    assert!(
+        !stage
+            .turn
+            .look([0.8, -0.4], now + Duration::from_millis(55))
+    );
+    let later = now + Duration::from_secs(1);
+    let held = stage.step(input, later);
+    assert_eq!(held.wake, Wake::None);
+    let [yaw, pitch, ..] = held.words.cloud.packed();
+    assert!(yaw > 0.2 && pitch < -0.05);
+    let eye = |words: Words| words.eyes[1][0] - rest.words.eyes[1][0];
+    assert!(eye(first.words) / eye(held.words) > first.words.cloud.packed()[0] / yaw);
+    assert!(stage.turn.look([0.0; 2], later));
+    assert_eq!(stage.step(input, later + Duration::from_secs(1)), rest);
+}
+
+#[test]
+fn a_private_field_closes_both_eyes_immediately_even_when_still_or_plain_except_on_current() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    for style in [
+        KumoStyle::Current,
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
+    ] {
+        for (motion, shader) in [
+            (Motion::Full, true),
+            (Motion::Reduced, true),
+            (Motion::Full, false),
+        ] {
+            let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+            let mut input = live(Facts::READY);
+            input.style = style;
+            input.motion = motion;
+            input.shader = shader;
+            let rest = stage.step(input, now);
+            input.averted = true;
+            let closed = stage.step(input, now);
+            if style == KumoStyle::Current {
+                assert_eq!(closed, rest);
+            } else {
+                assert!(closed.words.eyes.into_iter().all(|eye| eye[3] < 0.02));
+                assert!(closed.words.lids.into_iter().all(|lid| lid[3] > 0.0));
+                assert_eq!(closed.wake, rest.wake);
+            }
+            input.averted = false;
+            assert_eq!(stage.step(input, now), rest);
+        }
+    }
 }
 
 #[test]
@@ -812,6 +927,119 @@ fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
 }
 
 #[test]
+fn skylight_fits_the_turned_gather_and_rain_at_every_dock_edge() {
+    for position in [
+        Position::TopLeft,
+        Position::TopCenter,
+        Position::TopRight,
+        Position::MiddleLeft,
+        Position::MiddleRight,
+        Position::BottomLeft,
+        Position::BottomCenter,
+        Position::BottomRight,
+    ] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for width in [32.0, 48.0, 64.0] {
+                let geometry = open(position, scale);
+                let dock = DockPlacement::new(geometry, Some(width), false, super::CLOUD_BOX)
+                    .expect("a placed dock");
+                for header in [0.0, 0.5, 1.0] {
+                    let at = dock.at(KumoTravel {
+                        glass: (1.0, header),
+                        body: (1.0, header),
+                    });
+                    let [x, y, unit, _] = at.k;
+                    let [_, _, w, h] = at.frame;
+                    let pad = 0.5 / scale;
+                    assert!(
+                        x.min(w - x) >= 1.06 * unit + pad
+                            && y >= 1.31 * unit + pad
+                            && h - y >= 0.47 * unit + pad,
+                        "{position:?} at {scale} and {width}, header {header}: {at:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn private_focus_closes_the_eyes_before_the_head_has_turned_back() {
+    use kumochi_protocol::message::KumoStyle;
+
+    let now = Instant::now();
+    for style in [
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
+    ] {
+        let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+        let mut input = live(Facts::READY);
+        input.style = style;
+        stage.step(input, now);
+        stage.turn.look([0.9, 0.0], now);
+        let held = now + Duration::from_secs(1);
+        let turned = stage.step(input, held).words.cloud.packed()[0];
+        assert!(turned > 0.2);
+        input.averted = true;
+        let first = stage.step(input, held);
+        assert!(first.words.eyes.iter().all(|eye| eye[3] < 0.02));
+        assert!((first.words.cloud.packed()[0] - turned).abs() < 1e-6);
+        let mid = stage.step(input, held + Duration::from_millis(70));
+        assert!((0.01..turned).contains(&mid.words.cloud.packed()[0]));
+        let end = stage.step(input, held + Duration::from_secs(1));
+        assert!(end.words.cloud.packed()[0].abs() < 1e-6);
+    }
+}
+
+#[test]
+fn the_turning_cloud_keeps_one_tighter_box_for_the_whole_trip_and_its_smoke() {
+    for position in [
+        Position::TopCenter,
+        Position::BottomRight,
+        Position::MiddleLeft,
+    ] {
+        for scale in [1.0, 1.25, 2.0] {
+            for rtl in [true, false] {
+                let geometry = open(position, scale);
+                let make = |bounds| {
+                    DockPlacement::new(geometry, Some(64.0), rtl, bounds).expect("a placed dock")
+                };
+                let dock = make(super::CLOUD_BOX);
+                let [left, top, width, height] = dock.frame;
+                let [_, _, wide, high] = make(super::BOX).frame;
+                assert!(width * height < wide * high);
+                let [right, bottom] = [dock.window[0] - left, dock.window[1] - top];
+                for travel in [0.0, 0.125, 0.5, 0.75, 1.0] {
+                    for header in [0.0, 0.5, 1.0] {
+                        let at = dock.at(KumoTravel {
+                            glass: (travel, header),
+                            body: (travel, header),
+                        });
+                        assert_eq!(at.frame, dock.frame);
+                        let inside = |x: f32, y: f32, side: f32, up: f32, down: f32| {
+                            assert!(x - side >= 0.0 || left == 0.0);
+                            assert!(y - up >= 0.0 || top == 0.0);
+                            assert!(x + side <= width || width == right);
+                            assert!(y + down <= height || height == bottom);
+                        };
+                        let [x, y, unit, _] = at.k;
+                        inside(x, y, 1.35 * unit, 1.70 * unit, 0.6 * unit);
+                        for phase in [0.0, 0.25, 0.49, 0.51, 0.75] {
+                            for [x, y, unit, _] in super::smoke::sample(at.puffs, phase) {
+                                inside(x, y, 1.4 * unit, 1.5 * unit, 0.4 * unit);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_perch_and_header_share_one_moving_cloud_and_the_header_keeps_the_small_trail() {
     for position in [
         Position::TopCenter,
@@ -1114,7 +1342,7 @@ fn the_header_kumo_stands_at_the_side_the_layout_starts_at() {
         body: (1.0, 1.0),
     };
     for (rtl, expected) in [(false, left + 40.0), (true, left + width - 40.0)] {
-        let place = DockPlacement::new(geometry, None, rtl)
+        let place = DockPlacement::new(geometry, None, rtl, super::BOX)
             .expect("the panel fits")
             .at(whole);
         let across = place.frame[0] + place.k[0];

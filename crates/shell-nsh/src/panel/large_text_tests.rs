@@ -2159,9 +2159,9 @@ impl Saving {
 
     /// Notes a page that doesn't say `words`, which for a save it does only once 200 ms are over.
     fn says(&mut self, words: &str) {
-        if words == SAVING {
+        if words == catalog().get(Text::SettingsSaving) {
             self.wait(199);
-            if self.words().iter().any(|text| text == SAVING) {
+            if self.words().iter().any(|text| text == words) {
                 self.faults.push(format!("{} says it early", self.at));
             }
             self.wait(1);
@@ -2384,6 +2384,69 @@ fn a_control_is_described_by_its_status_alone() {
     });
     let microphone = catalog().get(Text::VoiceMicrophone);
     assert_eq!(page.description(&microphone), Some(whole));
+}
+
+#[test]
+fn the_kumo_picker_takes_a_keyboard_choice_and_keeps_its_place_if_refused() {
+    check_kumo_picker("Current", SAVING, REFUSED);
+}
+
+#[test]
+fn the_spanish_picker_keeps_kumos_name_and_translates_the_choice() {
+    crate::words::in_spanish(|| {
+        check_kumo_picker("Actual", "Guardando…", "No se guardó. Reintenta.");
+    });
+}
+
+fn check_kumo_picker(current: &str, saving: &str, refused: &str) {
+    use kumochi_protocol::message::KumoStyle;
+    use kumochi_shell_core::settings::AppearanceChange;
+
+    let mut page = Saving::open(Section::Appearance, 426.0, 2.25);
+    let (trigger, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    assert_eq!(
+        heard.value.as_ref().and_then(|v| v.text.as_deref()),
+        Some(current)
+    );
+    assert!(page.page.takes_focus(trigger));
+    let sent = SENT.take().expect("the mounted panel");
+    choose_bar_position(
+        &mut page.page.core,
+        &mut page.page.items,
+        trigger,
+        nsh_core::platform::Os::Windows,
+        &["down", "down", "down", "down", "down", "down", "enter"],
+    );
+    page.page.settle();
+    let picks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(
+                _,
+                SettingsPress::Appearance { change, .. },
+            )) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picks, [AppearanceChange::KumoStyle(KumoStyle::Skylight)]);
+    page.check_said(saving, |s| s.appearance_saving.kumo_style = true);
+    assert!(
+        page.named(AccessibilityRole::Combobox, "Kumo")
+            .1
+            .state
+            .disabled
+    );
+    page.check_said(refused, |s| {
+        s.appearance_saving.kumo_style = false;
+        s.appearance_error.kumo_style = true;
+    });
+    let (same, heard) = page.named(AccessibilityRole::Combobox, "Kumo");
+    assert_eq!(trigger, same);
+    assert_eq!(
+        heard.value.as_ref().and_then(|v| v.text.as_deref()),
+        Some(current)
+    );
+    assert!(!heard.state.disabled);
+    assert_eq!(page.faults, [""; 0]);
 }
 
 /// Max frame rate says what it limits and what that comes to, apart from Kumo's own rate, and a

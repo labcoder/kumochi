@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
-use kumochi_protocol::message::{AppearanceSettings, KumoRate};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate, KumoStyle};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
@@ -39,6 +39,7 @@ thread_local! {
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
+    static STYLES: Cell<Vec<(u64, KumoStyle)>> = const { Cell::new(Vec::new()) };
     /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
     /// peek mounts.
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
@@ -52,6 +53,7 @@ thread_local! {
     /// Whether the renderer reports each new layer's first shaded frame as it commits.
     static DRAWS: Cell<bool> = const { Cell::new(true) };
     static WATCH_PANEL: Cell<bool> = const { Cell::new(false) };
+    static WATCH_EYES: Cell<bool> = const { Cell::new(false) };
     static PANEL_OPACITY: Cell<f32> = const { Cell::new(0.0) };
 }
 
@@ -106,6 +108,27 @@ thread_local! {
     static QUIET_REPLY_FRAME: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
+fn appearance_changes() -> nsh_core::element::Signal<AppearanceSettings> {
+    let appearance = signal(AppearanceSettings::default());
+    for (after, style) in STYLES.take() {
+        if after == 0 {
+            appearance.update(|saved| saved.kumo_style = style);
+            continue;
+        }
+        spawn(async move {
+            timer(Duration::from_millis(after)).await;
+            appearance.update(|saved| saved.kumo_style = style);
+        });
+    }
+    for (after, kumo_rate) in RATES.take() {
+        spawn(async move {
+            timer(Duration::from_millis(after)).await;
+            appearance.update(|saved| saved.kumo_rate = kumo_rate);
+        });
+    }
+    appearance
+}
+
 impl Component for Peek {
     type Props = ();
     type Event = NoEvent;
@@ -124,16 +147,7 @@ impl Component for Peek {
             });
         }
         let live = signal(Told::only(Facts::READY));
-        let appearance = signal(AppearanceSettings::default());
-        for (after, kumo_rate) in RATES.take() {
-            spawn(async move {
-                timer(Duration::from_millis(after)).await;
-                appearance.set(AppearanceSettings {
-                    kumo_rate,
-                    ..AppearanceSettings::default()
-                });
-            });
-        }
+        let appearance = appearance_changes();
         if let Some(frame) = QUIET_REPLY_FRAME.take() {
             let quiet = Facts {
                 voice: kumochi_shell_core::presence::kumo::Voice::Off,
@@ -190,7 +204,13 @@ impl Component for Peek {
             });
         }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
-        view().child(ground).children(on_peek(
+        let root = if WATCH_EYES.take() {
+            crate::ui::attention::watch(view(), appearance, reveal.panel_pointer)
+                .child(theme::secret_input())
+        } else {
+            view()
+        };
+        root.child(ground).children(on_peek(
             facts,
             geometry,
             preset,
@@ -494,6 +514,370 @@ impl Mounted {
         self.core.run_component_tasks();
         let items = self.core.commit().map_or_default(|batch| batch.items);
         drawn(&mut self.core, items)
+    }
+}
+
+#[test]
+fn a_still_peek_switches_all_six_programs_without_opening_it_again() {
+    let styles = [
+        KumoStyle::Relief,
+        KumoStyle::Solid,
+        KumoStyle::Cotton,
+        KumoStyle::CottonOutline,
+        KumoStyle::Skylight,
+        KumoStyle::Current,
+    ];
+    STYLES.set(
+        (1..)
+            .zip(styles)
+            .map(|(n, style)| (n * 500, style))
+            .collect(),
+    );
+    let (mut peek, first) = mount("ready:still", &[]);
+    let program = |items: &[MountItem]| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Shader {
+                    layer: Some(layer), ..
+                } => Some((layer.shader.hash(), layer.uniforms.len())),
+                _ => None,
+            })
+            .expect("new drawing")
+    };
+    let initial = program(&first);
+    peek.finish_still(&first);
+    let mut seen = vec![initial.0];
+    for style in styles {
+        let items = peek.step_by(Duration::from_millis(500));
+        let next = program(&items);
+        let first = layers(&items)
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("first pose");
+        assert_eq!(
+            f32::from_bits(first[4]).abs() < 0.001,
+            style == KumoStyle::Skylight
+        );
+        if style == KumoStyle::Current {
+            assert_eq!(next, initial);
+        } else {
+            assert!(!seen.contains(&next.0), "{style:?}");
+            seen.push(next.0);
+            assert_eq!(next.1, initial.1);
+        }
+    }
+}
+
+#[test]
+fn a_cold_skylight_peek_uses_its_own_body_color_before_the_shader_arrives() {
+    DRAWS.set(false);
+    STYLES.set(vec![(0, KumoStyle::Skylight)]);
+    let (_peek, first) = mount("ready", &[]);
+    let pieces = plain_pieces(&first, cloud_layer(&first).0);
+    let colors = first.iter().filter_map(|item| match item {
+        MountItem::ViewStyle { id, style } if pieces.contains(id) => Some(style.background_color.0),
+        _ => None,
+    });
+    assert_eq!(colors.filter(|&color| color == 0xbad8_edff).count(), 4);
+}
+
+#[test]
+fn a_fixed_face_looks_from_its_new_position_after_only_its_parent_moves() {
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::{Environment, JsEvent, Styled, point, px};
+    use nsh_core::{Bounds, EventPayload, MouseEvent};
+
+    struct Moved;
+    impl Component for Moved {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let appearance = signal(AppearanceSettings {
+                kumo_style: KumoStyle::Skylight,
+                ..AppearanceSettings::default()
+            });
+            let left = signal(0.0);
+            spawn(async move {
+                timer(Duration::from_secs(1)).await;
+                left.set(300.0);
+            });
+            crate::ui::attention::watch_window(view(), appearance)
+                .size_full()
+                .child(
+                    view()
+                        .absolute()
+                        .w(px(180.0))
+                        .style_with(move |s| s.left(px(left.get())))
+                        .child(super::view::about_face(
+                            || true,
+                            appearance,
+                            signal_with(VoiceLevel::default(), SignalEquals::Never),
+                        )),
+                )
+        }
+    }
+
+    let size = Size::new(Points(540.0), Points(400.0));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, size);
+    let mut window = WindowState::new(
+        Bounds::new(point(Points(0.0), Points(0.0)), size),
+        WindowPlacement::default(),
+    );
+    window.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(window),
+        ..Environment::default()
+    });
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.mount_root(&Root::new::<Moved>(|| ()));
+    let first = core.commit().expect("mount").items;
+    let first = drawn(&mut core, first);
+    let mut events = Vec::new();
+    core.take_events(&mut events);
+    for event in events {
+        if let JsEvent::Event(id, EventKind::Layout, payload) = event {
+            core.component_event(id, EventKind::Layout, &payload);
+        }
+    }
+    let root = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::MouseMove) => Some(*id),
+            _ => None,
+        })
+        .expect("root hears movement");
+    let id = cloud_layer(&first).0;
+    let mut face = Mounted {
+        core,
+        at: clock.now(),
+        clock,
+        _time: time,
+    };
+    let aim = |face: &mut Mounted, x| {
+        let mut mouse = MouseEvent::default();
+        mouse.page_position = point(Points(x), Points(82.0));
+        assert!(
+            face.core
+                .component_event(root, EventKind::MouseMove, &EventPayload::Mouse(mouse))
+        );
+        let pose = (0..36)
+            .flat_map(|_| layers(&face.step()))
+            .flatten()
+            .last()
+            .expect("look");
+        f32::from_bits(pose[36])
+    };
+    let before = face.core.measure(id).expect("first position");
+    assert!(aim(&mut face, 235.0) > 0.2);
+    face.step_by(Duration::from_millis(600));
+    let after = face.core.measure(id).expect("same mounted face");
+    assert_eq!(after.frame, before.frame);
+    assert!(after.page.x.0 > before.page.x.0 + 290.0);
+    assert!(aim(&mut face, 245.0) < -0.2);
+}
+
+#[test]
+fn a_new_drawing_can_load_after_the_device_refuses_the_previous_one() {
+    STYLES.set(vec![(500, KumoStyle::CottonOutline)]);
+    DRAWS.set(false);
+    let (mut peek, first) = mount("ready:still", &[]);
+    let (id, revision) = cloud_layer(&first);
+    let payload = peek
+        .core
+        .shader_pipeline_refused(id, revision)
+        .expect("refusal");
+    assert!(peek.core.component_event(id, EventKind::Error, &payload));
+    assert!(
+        peek.step()
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id: old } if *old == id))
+    );
+    let next = peek.step_by(Duration::from_millis(500));
+    let (changed, _) = cloud_layer(&next);
+    assert_ne!(changed, id);
+}
+
+#[test]
+fn a_refused_skylight_draws_still_paths_and_stops_asking_for_frames() {
+    STYLES.set(vec![(0, KumoStyle::Skylight)]);
+    DRAWS.set(false);
+    let (mut peek, first) = mount("working", &[]);
+    let (id, revision) = cloud_layer(&first);
+    let payload = peek
+        .core
+        .shader_pipeline_refused(id, revision)
+        .expect("refusal");
+    assert!(peek.core.component_event(id, EventKind::Error, &payload));
+    let still = peek.step();
+    assert!(still.iter().any(|item| matches!(item,
+        MountItem::Canvas { drawing, .. } if !drawing.ops.is_empty()
+    )));
+    assert!(
+        still
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id: old } if *old == id))
+    );
+    peek.step_by(Duration::from_secs(1));
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+#[test]
+fn moving_skylight_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
+    use nsh_core::element::Environment;
+    use nsh_core::platform::Lifecycle;
+
+    STYLES.set(vec![(20, KumoStyle::Skylight)]);
+    let (mut peek, _) = mount("working", &[]);
+    for _ in 0..120 {
+        peek.step();
+    }
+    let mut last = None;
+    for step in 0..60 {
+        let before = counting::made();
+        let items = peek.step();
+        let made = counting::made() - before;
+        assert!(made <= BUDGET, "step {step} made {made}");
+        let [Some(words)] = &layers(&items)[..] else {
+            panic!("one changed shader layer");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(words.len(), 76);
+        assert_ne!(last.replace(words[38]), Some(words[38]));
+    }
+    peek.core.set_environment(Environment {
+        lifecycle: Lifecycle::Background,
+        ..Environment::default()
+    });
+    let [Some(still)] = &layers(&peek.step())[..] else {
+        panic!("Working rests in the background");
+    };
+    assert!(peek.step_by(Duration::from_secs(1)).is_empty());
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+    peek.core.set_environment(Environment::default());
+    assert!(layers(&peek.step()).is_empty(), "same pose on resume");
+    let [Some(next)] = &layers(&peek.step())[..] else {
+        panic!("Working must move on the next frame");
+    };
+    assert_eq!(still[38], 0);
+    let phase = f32::from_bits(next[38]);
+    let elapsed = (FRAME * 2).as_secs_f32();
+    assert!((phase - elapsed * std::f32::consts::TAU / 17.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_background_dock_suspends_the_cotton_timer_and_resumes_when_seen() {
+    use nsh_core::element::Environment;
+    use nsh_core::platform::Lifecycle;
+
+    STYLES.set(vec![(20, KumoStyle::Cotton)]);
+    let (mut peek, _) = mount("ready", &[]);
+    for _ in 0..60 {
+        peek.step();
+    }
+    let moving = |peek: &mut Mounted| {
+        (0..12).any(|_| {
+            layers(&peek.step())
+                .into_iter()
+                .flatten()
+                .any(|sent| f32::from_bits(sent[38]) > 0.0)
+        })
+    };
+    assert!(moving(&mut peek));
+    peek.core.set_environment(Environment {
+        lifecycle: Lifecycle::Background,
+        ..Environment::default()
+    });
+    peek.step();
+    assert!(!moving(&mut peek));
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+    peek.core.set_environment(Environment::default());
+    assert!(moving(&mut peek));
+}
+
+#[test]
+fn the_docked_face_turns_inside_chat_and_shuts_its_eyes_even_when_still() {
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::{Environment, point};
+    use nsh_core::{Bounds, EventPayload, MouseEvent, ViewKind};
+
+    STYLES.set(vec![(20, KumoStyle::Solid)]);
+    WATCH_EYES.set(true);
+    let panel = DockGeometry {
+        panel: Some(1),
+        ..open()
+    };
+    let (mut peek, first) = mount_placed("ready", vec![(0, Some(panel))]);
+    let root = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::MouseMove) => Some(*id),
+            _ => None,
+        })
+        .expect("the panel listens for pointer movement");
+    let field = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: ViewKind::Input,
+            } => Some(*id),
+            _ => None,
+        })
+        .expect("a key field");
+    let mut state = WindowState::new(
+        Bounds::new(
+            point(Points(160.0), Points(240.0)),
+            Size::new(Points(520.0), Points(600.0)),
+        ),
+        WindowPlacement::default(),
+    );
+    state.focused = true;
+    let environment = |reduce_motion| Environment {
+        window_state: Some(state),
+        reduce_motion,
+        ..Environment::default()
+    };
+    peek.core.set_environment(environment(false));
+    for _ in 0..90 {
+        peek.step();
+    }
+    let mut mouse = MouseEvent::default();
+    mouse.page_position = point(Points(390.0), Points(50.0));
+    assert!(
+        peek.core
+            .component_event(root, EventKind::MouseMove, &EventPayload::Mouse(mouse))
+    );
+    let turned = (0..40)
+        .flat_map(|_| layers(&peek.step()))
+        .flatten()
+        .last()
+        .expect("a turn");
+    assert!(f32::from_bits(turned[36]) > 0.25);
+    peek.core.set_environment(environment(true));
+    for _ in 0..20 {
+        peek.step();
+    }
+    for (kind, closed) in [(EventKind::Focus, true), (EventKind::Blur, false)] {
+        assert!(peek.core.component_event(field, kind, &EventPayload::None));
+        let sent = layers(&peek.step())
+            .into_iter()
+            .flatten()
+            .last()
+            .expect("eye pose");
+        for i in [7, 15] {
+            assert_eq!(f32::from_bits(sent[i]) < 0.02, closed);
+        }
+        assert_eq!(sent[36], 0.0_f32.to_bits());
+        assert!(!peek.core.wants_frame());
     }
 }
 
@@ -2388,6 +2772,26 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
 /// makes at this pin, 61 plus headroom. Each bound uniform is a binding the core resolves again
 /// when it changes, so this view binds one.
 const BUDGET: u64 = 63;
+
+#[test]
+fn the_moving_outline_stays_in_the_same_allocation_budget() {
+    STYLES.set(vec![(20, KumoStyle::CottonOutline)]);
+    let (mut peek, _) = mount("working", &[]);
+    for _ in 0..120 {
+        peek.step();
+    }
+    for step in 0..60 {
+        let before = counting::made();
+        let items = peek.step();
+        let made = counting::made() - before;
+        assert!(made <= BUDGET, "step {step} made {made}");
+        let [Some(words)] = &layers(&items)[..] else {
+            panic!("one changed shader layer");
+        };
+        assert_eq!(words.len(), 76);
+        assert!(f32::from_bits(words[38]) > 0.0, "fleece in motion");
+    }
+}
 
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
