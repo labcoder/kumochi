@@ -311,6 +311,31 @@ fn found(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
 }
 
 #[test]
+fn a_profile_ancestor_replaced_after_admission_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-replaced-parent");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let parent = base.dir().join("parent");
+    owner_only_dir(&parent).unwrap();
+    worker.host.base = parent.join("profile");
+    owner_only_dir(&worker.host.base).unwrap();
+    let (start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let ready = worker.ready(&start).unwrap();
+    let moved = base.dir().join("moved");
+    fs::rename(&parent, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &parent).unwrap();
+    supervisor::run(start, Ok(ready), &worker.host, &worker.closing);
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Lane(Failure::Spawn))
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+}
+
+#[test]
 fn a_failed_launch_mkdir_is_not_a_claude_folder_refusal() {
     let base = Scratch::trusted("claude-launch-mkdir");
     let runtime = tokio::runtime::Builder::new_current_thread()
