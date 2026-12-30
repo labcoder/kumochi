@@ -1,11 +1,11 @@
 use kumochi_protocol::message::{
     ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode},
     DockPosition, Effort, ErrorKey, MaxFrameRate, ModelChoice, ModelInfo, ModelName, ModelSlug,
-    SettingsView, UserError,
+    UserError,
 };
 
 use super::{Settings, Strings};
-use crate::settings::Update;
+use crate::settings::{Update, tests::view};
 
 /// A saved local default, which no catalog lists, always names this computer, so it never reads
 /// like a cloud model of the same name.
@@ -21,7 +21,7 @@ fn a_saved_local_default_always_names_this_computer() {
             supported_efforts: None,
         }],
     );
-    let mut snapshot = saved();
+    let mut snapshot = view("Kumo", None);
     snapshot.default_model = Some(ModelChoice {
         model: ModelSlug::new("luna").expect("slug"),
         effort: Effort::Low,
@@ -71,7 +71,7 @@ fn a_key_row_always_names_the_key_and_another_only_on_a_shared_name() {
             row("sonnet", "Claude Sonnet 5.5"),
         ],
     );
-    let mut snapshot = saved();
+    let mut snapshot = view("Kumo", None);
     snapshot.default_model = Some(ModelChoice {
         model: ModelSlug::new("m-0").expect("slug"),
         effort: Effort::Low,
@@ -117,7 +117,7 @@ fn catalog_arrival_does_not_order_providers_or_change_the_checked_model() {
     };
     let strings = Strings::english();
     let mut model = Settings::default();
-    let mut snapshot = saved();
+    let mut snapshot = view("Kumo", None);
     snapshot.default_model = Some(ModelChoice {
         model: row("shared").slug,
         effort: Effort::Low,
@@ -168,7 +168,7 @@ fn the_checked_dock_cell_follows_saved_pending_and_refused_choices() {
     ] {
         let mut model = Settings::default();
         assert_eq!(model.dock_position_index(), None);
-        let mut snapshot = saved();
+        let mut snapshot = view("Kumo", None);
         snapshot.dock_position = position;
         model.set_view(snapshot, Update::Unsolicited);
         assert_eq!(model.dock_position_index(), Some(index));
@@ -176,7 +176,7 @@ fn the_checked_dock_cell_follows_saved_pending_and_refused_choices() {
         assert_eq!(model.dock_position_index(), Some(6));
         model.send_dock_position(DockPosition::Center, |_| true);
         assert_eq!(model.dock_position_index(), Some(4));
-        let mut answer = saved();
+        let mut answer = view("Kumo", None);
         answer.dock_position = DockPosition::BottomLeft;
         model.set_view(answer.clone(), Update::Answer);
         assert_eq!(model.dock_position_index(), Some(4));
@@ -209,7 +209,7 @@ fn along_positions_check_the_nearest_named_cell_without_changing_the_choice() {
             edge,
             permille: Permille::new(permille).expect("a test permille is within the span"),
         };
-        let mut view = saved();
+        let mut view = view("Kumo", None);
         view.dock_position = position;
         model.set_view(view, Update::Unsolicited);
         assert_eq!(model.dock_position_choice(), Some(position));
@@ -226,7 +226,10 @@ fn a_quick_reversal_lands_on_an_unchecked_radio() {
         [None, Some(30), Some(60), Some(72), Some(120), Some(144)]
     );
     let mut model = Settings::default();
-    assert_eq!(model.set_view(saved(), Update::Unsolicited), None);
+    assert_eq!(
+        model.set_view(view("Kumo", None), Update::Unsolicited),
+        None
+    );
     assert_eq!(model.frame_rate_index(), 0);
     let rate = Settings::frame_rate_at(5).expect("a radio");
     assert_eq!(rate.fps(), Some(144));
@@ -245,11 +248,4 @@ fn a_quick_reversal_lands_on_an_unchecked_radio() {
     assert!(model.send_max_frame_rate(automatic, |_| true));
     assert_eq!(model.frame_rate_index(), 0);
     assert_eq!(Settings::frame_rate_at(6), None);
-}
-
-fn saved() -> SettingsView {
-    SettingsView {
-        hold_to_talk: false,
-        ..crate::settings::tests::view("Kumo", None)
-    }
 }
