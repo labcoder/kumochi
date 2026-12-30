@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -1029,12 +1029,12 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
 }
 
 /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
-/// Shift+Space by a page, Home / End to the edges) of a focused scroll view
-/// on its axis, otherwise of the innermost scroll view around the focused
-/// view, or under `(x, y)` (in the window the key came to, as the pointer's
-/// input; its middle when the pointer is outside it) that can move that way.
-/// Fields keep their keys, also those they do not use: Down in a one-line
-/// field is no scroll. True when handled.
+/// Shift+Space by a page, Home / End to the edges) of the innermost
+/// scroll view around the focused view, or under `(x, y)` (in the window
+/// the key came to, as the pointer's input; its middle when the pointer
+/// is outside it) that can move that way. Fields keep their keys, also
+/// those they do not use: Down in a one-line field is no scroll. True
+/// when handled.
 pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, x: f32, y: f32) -> bool {
     let Some((horizontal, m)) = key_move(event) else {
         return false;
@@ -1043,21 +1043,11 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, x: f32, y: f32) -> bo
     // in a window of the app's own (`<Window>`, the main one included) a
     // pick from the surface's root stops at the window's node.
     let root = surface.input_root();
-    let focused = crate::keyboard::focused_in(surface, root.id());
-    if let Some(view) = focused.as_ref().filter(|view| {
-        (view.state().scroll.as_ref())
-            .is_some_and(|s| s.behavior.enabled && s.horizontal == horizontal)
-    }) {
-        run(surface, view, |host| {
-            shared::key_scroll(host, m, horizontal);
-        });
-        return true;
-    }
     if crate::text_input::focused_in(surface, root.id()).is_some() {
         return false;
     }
     let sign = m.sign();
-    let target = focused
+    let target = crate::keyboard::focused_in(surface, root.id())
         .filter(|v| crate::navigation::in_focus_scope(surface, v))
         .and_then(|v| key_scroll_view(&v, horizontal, sign))
         .or_else(|| {

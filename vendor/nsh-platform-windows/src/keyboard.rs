@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; a focus the batch made no stop leaves with it (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -224,8 +224,7 @@ pub(crate) fn seen(view: &NshView) -> bool {
 /// field, that the batch hid (`display: none` around it lays it out at no
 /// size, or `visibility: hidden`), and its blur is reported, as on macOS
 /// (`release_hidden_focus`). Neither hides a window, so the keys would
-/// still act on what the user cannot see. A view the batch made no stop
-/// leaves too, so its blur does not wait for the next read of the focus.
+/// still act on what the user cannot see.
 pub(crate) fn release_hidden_focus(surface: &Surface) {
     if let Some(field) = crate::text_input::focused(surface)
         && !seen(&field)
@@ -241,7 +240,7 @@ pub(crate) fn release_hidden_focus(surface: &Surface) {
             stop.view.attached()
                 && match stop.link {
                     Some(link) => !is_link_stop(&stop.view, link),
-                    None => !seen(&stop.view) || !is_stop(&stop.view),
+                    None => !seen(&stop.view),
                 }
         })
         .map(|(window, _)| *window)
@@ -6620,10 +6619,10 @@ mod tests {
         }
     }
 
-    /// The batch that makes the focused link or view no stop reports its blur,
+    /// The batch that makes the focused link no stop reports its blur,
     /// before anything reads the focus; one that leaves it a stop keeps it.
     #[test]
-    fn a_batch_releases_a_focus_that_is_no_stop_any_more() {
+    fn a_batch_releases_a_focused_link_that_is_no_stop_any_more() {
         let surface = surface();
         let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
         assert!(focus_link(&surface, &text, 10));
@@ -6639,26 +6638,6 @@ mod tests {
         assert_eq!(
             surface.take_events(),
             [(10, EventKind::Blur, EventPayload::None)]
-        );
-        assert!(surface.keyboard.focus.borrow().is_empty());
-        let view = focusable(&surface, 2);
-        assert!(focus_control(&surface, &view));
-        surface.take_events();
-        release_hidden_focus(&surface);
-        assert_eq!(surface.take_events(), []);
-        let mut props: ViewProps = (*view.state().props).clone();
-        props.focusable = Some(false);
-        apply(
-            &surface,
-            &[MountItem::ViewProps {
-                id: 2,
-                props: Box::new(props),
-            }],
-        );
-        release_hidden_focus(&surface);
-        assert_eq!(
-            surface.take_events(),
-            [(2, EventKind::Blur, EventPayload::None)]
         );
         assert!(surface.keyboard.focus.borrow().is_empty());
     }

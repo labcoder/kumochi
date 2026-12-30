@@ -3364,6 +3364,7 @@ impl SelectionTest {
     /// Apply one complete batch, including native input and selection reconciliation.
     pub fn mount(&self, batch: &nsh_core::MountBatch) {
         let mut mounter = self.0.mounter.borrow_mut();
+        mounter.begin_batch();
         for item in &batch.items {
             mounter.apply(&self.0, item);
         }
