@@ -10,9 +10,9 @@ You may use Kumochi, change it and share it for any noncommercial purpose. For e
 
 - You use Kumochi at home, to study, or for a hobby.
 - You change the code for yourself, or to learn how it works.
-- You give friends a copy, or release your own version for noncommercial use. Include the license and
-  the `Required Notice:` line from the [README](README.md#license), and give your version
-  [its own name and icon](BRANDING.md).
+- You give friends a copy, or release your own version for noncommercial use. Include the license or
+  a link to it, and the `Required Notice:` line from the [README](README.md#license). Give your own
+  version [its own name and icon](BRANDING.md).
 - A charity, a school or a government office uses Kumochi in its work.
 
 ## What needs a commercial license
