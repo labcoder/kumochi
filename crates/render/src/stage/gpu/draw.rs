@@ -479,7 +479,7 @@ pub(super) fn pipeline(
             module: &shader,
             entry_point: Some("vertex"),
             compilation_options: options(),
-            buffers: &[super::VERTEX_LAYOUT],
+            buffers: &[Some(super::VERTEX_LAYOUT)],
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,

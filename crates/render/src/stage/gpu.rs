@@ -1369,7 +1369,10 @@ impl Gpu {
         self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         self.wait().expect("the submitted work finishes");
-        let mapped = buffer.slice(..).get_mapped_range();
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("the mapped range");
         let pixels = (0..height)
             .flat_map(|y| (0..width).map(move |x| y * row + x * 4))
             .map(|at| usize::try_from(at).expect("a mapped byte index"))

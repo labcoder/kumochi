@@ -571,7 +571,7 @@ impl Pipelines {
             device,
             &shader,
             ["mask_vertex", "mask_fragment"],
-            &[VERTEX_LAYOUT],
+            &[Some(VERTEX_LAYOUT)],
             COVERAGE,
             wgpu::BlendState {
                 color: maximum,
@@ -594,7 +594,7 @@ fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     [vertex, fragment]: [&str; 2],
-    buffers: &[wgpu::VertexBufferLayout<'_>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     format: wgpu::TextureFormat,
     blend: wgpu::BlendState,
 ) -> wgpu::RenderPipeline {
