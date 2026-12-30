@@ -817,8 +817,7 @@ fn begin(
     };
     let mcp_config = work.join("mcp.json");
     let config = mcp_json(&host.brain_exe, id).ok_or(LaunchFailed::Spawn)?;
-    platform::claude::write_config(&mcp_config, &config)
-        .map_err(|_| LaunchFailed::Lane(Failure::Folders))?;
+    platform::claude::write_config(&mcp_config, &config).map_err(|_| LaunchFailed::Spawn)?;
     let run = running
         .run
         .insert(Run::new(lock).map_err(|_| LaunchFailed::Spawn)?);
@@ -953,7 +952,7 @@ fn make_folder(
     id: LaunchId,
 ) -> Result<(PathBuf, PathBuf), LaunchFailed> {
     let folder = |path: &Path| {
-        platform::owner_only_dir(path).map_err(|_| LaunchFailed::Lane(Failure::Folders))
+        platform::owner_only_dir(path).map_err(|error| LaunchFailed::Lane(Failure::folder(error)))
     };
     let engine = host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
     running.parents.push(folder(&engine)?);

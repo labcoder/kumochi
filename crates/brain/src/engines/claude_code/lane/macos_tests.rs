@@ -232,7 +232,7 @@ fn a_sync_root_blocks_starts_but_not_disconnect_or_its_retry() {
     let root = base.dir().join(CLAUDE_CODE_DIR);
     let marker = base.dir().join(CLAUDE_CODE_DELETING);
     with_sync_root(&parent, || {
-        assert_eq!(worker.preflight().err(), Some(Failure::Folders));
+        assert_eq!(worker.preflight().err(), Some(Failure::Spawn));
         assert_eq!(worker.run(0, Work::Disconnect, None), Ok(Outcome::Removed));
         assert!(!root.exists() && !marker.exists());
         owner_only_dir(&root).unwrap();
@@ -251,6 +251,89 @@ fn a_missing_profile_is_not_a_refusal_of_its_claude_folder() {
     let mut worker = worker(&base, &runtime);
     worker.host.base.push("missing");
     assert_eq!(worker.run(0, Work::Version, None), Err(Failure::Spawn));
+}
+
+#[test]
+fn a_profile_lost_after_settle_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-moved-profile");
+    owner_only_dir(base.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = worker(&base, &runtime);
+    worker.host.base.push("profile");
+    owner_only_dir(&worker.host.base).unwrap();
+    worker.settle(|_| Ok(())).unwrap();
+    fs::rename(&worker.host.base, base.dir().join("moved")).unwrap();
+    assert_eq!(worker.preflight().err(), Some(Failure::Spawn));
+    assert!(!worker.host.base.exists());
+}
+
+fn found(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
+    owner_only_dir(base.dir()).expect("a trusted profile");
+    let mut worker = worker(base, runtime);
+    worker.found = Some((
+        super::Program {
+            exe: worker.host.brain_exe.clone(),
+            prefix: Vec::new(),
+        },
+        super::TEST_VERSION,
+    ));
+    worker
+}
+
+#[test]
+fn a_failed_launch_mkdir_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-launch-mkdir");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let (start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let ready = worker.ready(&start).unwrap();
+    fs::rename(base.dir().join(CLAUDE_CODE_DIR), base.dir().join("moved")).unwrap();
+    supervisor::run(start, Ok(ready), &worker.host, &worker.closing);
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Lane(Failure::Spawn))
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+}
+
+#[test]
+fn a_failed_launch_write_is_not_a_claude_folder_refusal() {
+    use kumochi_protocol::constants::ENGINE_DIR;
+
+    let base = Scratch::trusted("claude-launch-write");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let (mut start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let (pause, barrier) = supervisor::tests::barrier();
+    start.hooks.folder = Some(pause);
+    let dir = base
+        .dir()
+        .join(CLAUDE_CODE_DIR)
+        .join(ENGINE_DIR)
+        .join(launch.id().hex());
+    std::thread::scope(|scope| {
+        scope.spawn(|| worker.launch(start));
+        let reached = barrier.reached_within(super::DEADLINE);
+        let blocked = fs::create_dir(dir.join("work/mcp.json"));
+        barrier.release();
+        assert!(reached);
+        blocked.unwrap();
+    });
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Spawn)
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+    assert!(!dir.exists());
 }
 
 #[test]
@@ -306,7 +389,11 @@ fn a_nested_sign_in_file_must_be_private_before_another_call() {
     let file = config.join("saved");
     fs::write(&file, b"fixture").unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(owned_folders(base.dir()).err(), Some(Untrusted::Unsafe));
+    assert_eq!(
+        kumochi_storage::private_tree(&config),
+        Err(Untrusted::Unsafe)
+    );
+    assert_eq!(owned_folders(base.dir()).err(), Some(Failure::Folders));
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(owned_folders(base.dir()).is_ok());

@@ -740,6 +740,26 @@ fn claude_turn(before: Vec<Input>, between: Vec<Input>) -> (Coordinator, Vec<Eff
     (core, effects)
 }
 
+impl Coordinator {
+    pub(crate) fn sent_claude_turn() -> (Self, BuildKey) {
+        let (mut core, effects) = claude_turn(vec![claude_ready(5)], Vec::new());
+        assert!(started(&effects));
+        let key = key(1);
+        let granted = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(key),
+                hold: None,
+            })
+            .expect("a send on the admitted build");
+        assert!(
+            granted
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+        (core, key)
+    }
+}
+
 /// A Claude Code turn typed after `before` while Claude Code was being found, waiting at its
 /// first build.
 fn waiting_after(before: Vec<Input>) -> Coordinator {
