@@ -587,18 +587,7 @@ impl Presenter {
         self.since = Some(since);
         self.motion = motion;
         self.animator.set_motion(motion);
-        let mut next_wake = Wake::None;
-        if let Some(gap) = self.idle_blink.filter(|_| full && state == Mood::Ready) {
-            let mut at = self.blink_at.unwrap_or_else(|| now + gap);
-            if now >= at {
-                self.animator.engage();
-                at = now + gap;
-            }
-            self.blink_at = Some(at);
-            next_wake = Wake::At(at);
-        } else {
-            self.blink_at = None;
-        }
+        let mut next_wake = self.idle_wake(state, now);
         let eased = self
             .face_at
             .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
@@ -652,6 +641,23 @@ impl Presenter {
             extra_lid: accent.lid,
             lid_support: 0.25 * (0.5 * accent.lid_weight - accent.lid_bend.abs()).max(0.0),
         }
+    }
+
+    fn idle_wake(&mut self, state: Mood, now: Instant) -> Wake {
+        let Some(gap) = self
+            .idle_blink
+            .filter(|_| self.motion == Motion::Full && state == Mood::Ready)
+        else {
+            self.blink_at = None;
+            return Wake::None;
+        };
+        let mut at = self.blink_at.unwrap_or_else(|| now + gap);
+        if now >= at {
+            self.animator.engage();
+            at = now + gap;
+        }
+        self.blink_at = Some(at);
+        Wake::At(at)
     }
 
     /// Whether `state` with `reply`'s mood over it is what shows.
