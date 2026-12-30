@@ -3,17 +3,21 @@
 Ask Kumochi to draft a GitHub issue and it saves it on this computer for you to review. Nothing is
 filed until you confirm, and no screenshot or attachment is sent.
 
-**Not yet:** an installed copy can't connect to GitHub, so it can't file. **Settings → Connections**
-says connecting is unavailable until this build has a registered GitHub App. Kumochi never uses a
-browser's sign-in, `gh`, another app's credentials or a pasted token instead.
-
 ## Connect
 
-In a build that can connect, choose **Connect** under **Settings → Connections**, then **Copy code**
-and **Open GitHub verification**, and authorize Kumochi's App in your browser. Pick a **Default
-repository** for new drafts; **Refresh** reads the list again. The sign-in is saved only in the
-system credential store. **Disconnect** removes it; **Sign in again** starts over if GitHub refuses
-it.
+When you install [Kumochi App](https://github.com/apps/kumochi-app) on GitHub, you choose which
+repositories it can access. GitHub asks for more permissions than Kumochi uses today. This version
+checks your account, lists the repositories where the app is installed and files only issues you
+confirm. It also reads recent issues you opened in the selected repository to check for a match
+before filing and when you choose **Check again**.
+
+In **Settings → Connections**, choose **Connect**, then **Copy code** and **Open GitHub verification**.
+Enter the code and authorize **Kumochi App** in your browser. Kumochi never uses your browser's
+sign-in, `gh`, another app's credentials or a pasted token instead.
+
+Pick a **Default repository** for new drafts; **Refresh** reads the list again. The sign-in is
+saved only in the system credential store. **Disconnect** removes it; **Sign in again** starts
+over if GitHub refuses it.
 
 ## Draft and file
 

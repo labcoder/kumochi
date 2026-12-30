@@ -2,13 +2,16 @@
 
 ## Configuration and reachability
 
-Settings → Accounts contains the GitHub connection workflow. The public
-`GITHUB_CLIENT_ID` in `crates/protocol/src/constants.rs` names the registered
-Kumochi Dev app in debug builds. The app enables device flow and expiring
-user-to-server tokens. Release builds leave the client ID unset: Connect is
-refused without constructing HTTP or starting GitHub credential work. An App ID,
-another application's token or an environment variable is not a replacement.
-Repository access still requires installing the app for those repositories.
+Settings → Connections uses the public `GITHUB_CLIENT_ID` in `crates/protocol/src/constants.rs`:
+Kumochi App in release builds and Kumochi Dev in debug builds. Release Gate builds leave it
+unset and refuse Connect before HTTP or credential work. Device flow requires expiring
+user-to-server tokens, not a client secret. An App ID, another application's token or an
+environment variable is not a replacement.
+
+The user chooses repositories when installing Kumochi App. GitHub requests broader permissions
+than this version uses. The runtime verifies the user, lists installations and repositories,
+and reads issues by that user to find exact matches before creation and during recovery.
+Its only repository write is creating a confirmed issue.
 
 With a configured client, the runtime executes device sign-in, verification,
 credential settlement, repository refresh, durable default selection and sign-out.
@@ -68,8 +71,8 @@ repository result or error.
 The Settings section uses this same model for commands, repository selection and
 the fixed verification-page Link. Copy is explicit; it and browser activation both
 recheck the current session, origin and code deadline. Fixture windows never open a browser. Verified numeric
-account authority and Store admission remain prerequisites for a future issue
-consent receiver; a login in a snapshot is not that authority.
+account authority and Store admission are prerequisites for filing an issue;
+a login in a snapshot is not that authority.
 
 ## The checked HTTP boundary
 
@@ -104,7 +107,7 @@ HTTPS/443 and absence of userinfo or fragments. Installation, repository and iss
 
 The transport collects at most 4 KiB for device replies, 64 KiB for `/user`, and
 1 MiB for other REST replies. The 1 MiB limit applies even to a page of 100 large
-issues: a future preflight must fail without sending if the page exceeds it, and
+issues: preflight must fail without sending if the page exceeds it, and
 a post-send lookup must remain Unknown. Never raise this cap or omit malformed
 rows to make a lookup appear complete. The API layer applies these caps again to
 injected `Http` responses; the issue layer also bounds both match pages together.
@@ -331,8 +334,6 @@ stateDiagram-v2
 
 Accounts owns the device-machine adapter on the existing credential lane. A checked,
 configured client identifier enables startup, effect dispatch and snapshots.
-Debug builds use the Kumochi Dev registration; release builds keep Connect closed
-until the release app is registered.
 Ordinary account startup and its existing vault sweeps are unchanged; there is no
 second account cache, credential worker or issue-consent receiver.
 
@@ -383,7 +384,7 @@ cache. Numeric identity remains the machine's connected identity; fetched member
 Store admission and separately reviewed activation remain prerequisites to filing.
 
 Startup and automatic renewal check the saved account's identity, not its
-installations or repositories. Entering visible Settings → Accounts requests a
+installations or repositories. Entering visible Settings → Connections requests a
 missing list once the current session has a verified GitHub account. It leaves
 an already complete list and any filing that uses it alone. Leaving the tab,
 dismissing Settings, or replacing the shell session drops the entry's intent;
