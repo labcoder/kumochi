@@ -5714,7 +5714,7 @@ index ae0306f..be9ed1b 100644
 +    }
  }
 diff --git a/src/lib.rs b/src/lib.rs
-index 56c93f5..c8b0cc1 100644
+index 56c93f5..09c6397 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
@@ -5736,17 +5736,19 @@ index 56c93f5..c8b0cc1 100644
  mod access;
  #[cfg(feature = "dev")]
  mod agent;
-@@ -88,6 +96,9 @@ pub use nsh_engine::{
+@@ -87,6 +95,11 @@ pub use nsh_engine::{
+     App, Bundle, ByteSize, CacheLocation, CacheOptions, CachePolicy, Limits, Root,
  };
  pub use windows;
- 
++#[cfg(feature = "shader")]
++pub use nsh_engine::shader::platform as fxc;
++
 +#[cfg(feature = "test-support")]
 +pub use input::SelectionTest;
-+
+ 
  #[cfg(feature = "dev")]
  pub use crate::app::set_root;
- pub use crate::{
-@@ -96,6 +107,7 @@ pub use crate::{
+@@ -96,6 +109,7 @@ pub use crate::{
          set_ui_sets,
      },
      compose::Placement,
@@ -5754,7 +5756,7 @@ index 56c93f5..c8b0cc1 100644
      image::AssetBase,
      native::{
          ComponentContext, ComponentFactory, Components, NativeComponent, Pointer, PointerKind,
-@@ -103,4 +115,5 @@ pub use crate::{
+@@ -103,4 +117,5 @@ pub use crate::{
      },
      presenting::{ElementBounds, element_bounds, presenting_window},
      text::DWriteTextEngine,

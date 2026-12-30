@@ -5302,7 +5302,7 @@ one or two without). The brain and both workers add 10 MB, so the whole tree rea
 and 169 MB. When the computer is busy the shader can miss its wait and the cloud stays plain,
 which reads about 6 MB lower. About 10 MB of the device's cost remains that its data doesn't
 explain: that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole
-4 MiB host block, and going lower would mean carrying wgpu-hal too. The memory limits on the
+4 MiB host block. Going lower would mean changing wgpu-hal's allocator. The memory limits on the
 reference machine are set with that in mind, both for the shaded cloud: 160 MB of private bytes
 with the peek open and 170 MB with Chat open, over the shell, the brain and both workers
 (OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
@@ -5320,6 +5320,11 @@ is the adapter picked. The
 engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
 published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
 turn Vulkan back on. Other systems keep it.
+
+On the Direct3D 12 path the pipeline worker can [reuse FXC output](render.md#the-carried-wgpu-hal)
+from an earlier device or run. It opens a cache job only on that worker, never on the inline
+fallback. The shell admits the profile on an ordinary settings snapshot and revokes it before
+asking for an erase. A scoped Gate run uses its own launch folder and skips this cache.
 
 The Windows backend's patch reports the system's color scheme in the environment while the app
 forces Day or Dusk, as the field's contract says, and resolves the app's appearance only for what it

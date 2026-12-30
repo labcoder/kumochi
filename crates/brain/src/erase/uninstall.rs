@@ -79,6 +79,9 @@ pub(crate) fn run<S: CredentialStore>(
         return Err(Stopped::Open);
     }
     let mut left = connections(&files, lock, &open, service);
+    if scope == Scope::Connections && !files.remove_shader_cache() {
+        left.remaining.add(Category::Other);
+    }
     match scope {
         Scope::Connections => match owed_profile(lock) {
             Ok(owed) => left.owed = owed.is_some(),

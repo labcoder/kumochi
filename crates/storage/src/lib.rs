@@ -26,6 +26,9 @@ compile_error!(
 pub use pause::{pause_after_check, paused};
 pub use platform::Untrusted;
 
+/// Disposable shader data in the local profile, including any incomplete write.
+pub const SHADER_CACHE_DIR: &str = "ShaderCache";
+
 /// The complete set of panic records in an edition's logs folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanicFile {

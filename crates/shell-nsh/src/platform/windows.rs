@@ -52,6 +52,11 @@ mod repair;
     reason = "reads the apps' and taskbar's color scheme from the registry"
 )]
 mod scheme;
+#[expect(
+    unsafe_code,
+    reason = "identifies the loaded system compiler and admits its bytecode"
+)]
+mod shader_cache;
 mod shortcut;
 #[expect(
     unsafe_code,
@@ -103,6 +108,10 @@ static PILL_STYLE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 impl super::Grants for Windows {}
 
 impl super::Host for Windows {
+    fn shader_profile(generation: Option<u64>) {
+        shader_cache::profile(generation);
+    }
+
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels {
             speech_input: kumochi_protocol::voice::WINDOWS_SPEECH,
@@ -293,6 +302,10 @@ fn run(root: Root) -> ExitCode {
         root
     };
     binding::register(&options.components);
+    // A scoped Gate run must stay in its launch folder, never the ordinary profile.
+    if !constants::SCOPED_GATE {
+        nsh_platform_windows::fxc::install(shader_cache::open);
+    }
     // shortcut: NativeShell's own `log` lines go nowhere, since their content (paths, foreign
     // error text) isn't vetted for Kumochi's log; bridge them through an allow-list of targets
     // once the shell shows something worth diagnosing.

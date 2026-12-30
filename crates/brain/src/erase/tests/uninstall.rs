@@ -29,6 +29,26 @@ fn remove(fixture: &Fixture, scope: Scope) -> Result<Left, Stopped> {
     )
 }
 
+#[cfg(windows)]
+#[test]
+fn no_shader_or_abandoned_save_survives_delete_or_either_uninstall() {
+    for scope in [None, Some(Scope::Connections), Some(Scope::Everything)] {
+        let fixture = profile_in_use("shader-erase");
+        let folder = fixture.local.join(kumochi_storage::SHADER_CACHE_DIR);
+        private_dirs(&folder).expect("shader folder");
+        for name in ["fxc.bin", "fxc.part"] {
+            fs::write(folder.join(name), [1; 9]).expect("entry");
+        }
+        if let Some(scope) = scope {
+            assert_eq!(remove(&fixture, scope), Ok(gone()));
+        } else {
+            mark(&fixture.local, Models::Remove).expect("owed");
+            assert!(erase(&fixture).is_empty());
+        }
+        assert!(!folder.exists(), "cache survived {scope:?}");
+    }
+}
+
 fn plant(store: &FakeStore, target: &str) {
     store
         .set(

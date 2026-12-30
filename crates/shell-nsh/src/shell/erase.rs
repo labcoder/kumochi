@@ -14,6 +14,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen, inert};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
+use crate::platform::{Host as _, Os};
 use crate::ui::theme::draws;
 
 impl Shell {
@@ -22,12 +23,14 @@ impl Shell {
     pub(super) fn erase_heard(&mut self, event: &LinkEvent) {
         match event {
             LinkEvent::Connected(session) => {
+                Os::shader_profile(None);
                 self.opening = None;
                 let mut runs = self.chat.runs_mut();
                 runs.met(session.incarnation());
                 runs.connected(session.generation());
             }
             LinkEvent::State(_) => {
+                Os::shader_profile(None);
                 self.opening = None;
                 self.chat.runs_mut().disconnected();
             }
@@ -43,10 +46,12 @@ impl Shell {
                 let update =
                     (self.chat.runs_mut()).profile_erased(generation, request, state, maintenance);
                 if matches!(update, Some(EraseUpdate::Restarting)) {
+                    Os::shader_profile(None);
                     self.chat.veto(Veto::Erase);
                 }
                 let answered = update.is_some();
                 if answered && matches!(self.erase_status(), EraseStatus::Refused(_)) {
+                    Os::shader_profile(self.prefs.view_generation());
                     if requesting {
                         self.sync_taskbar();
                     }
@@ -67,6 +72,9 @@ impl Shell {
     pub(super) fn profile_opened(&mut self, generation: u64) {
         if self.prefs.view_generation() == Some(generation) {
             self.chat.runs_mut().profile_opened(generation);
+            if !self.inert() {
+                Os::shader_profile(Some(generation));
+            }
             if self.opening.is_none() {
                 self.issue_opening();
             }
@@ -245,9 +253,14 @@ impl Shell {
             ..
         } = self;
         let send = |message| {
-            session
-                .as_ref()
-                .is_some_and(|s| link.send_control(s, message))
+            session.as_ref().is_some_and(|s| {
+                Os::shader_profile(None);
+                let sent = link.send_control(s, message);
+                if !sent {
+                    Os::shader_profile(Some(s.generation()));
+                }
+                sent
+            })
         };
         // A refusal is the status the row reads next, never a log line.
         if chat

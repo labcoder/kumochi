@@ -192,6 +192,14 @@ impl EraseFiles<'_> {
         ModelFiles::open(dir, names)
     }
 
+    pub(crate) fn remove_shader_cache(&self) -> bool {
+        if !cfg!(windows) {
+            return true;
+        }
+        let path = self.local().join(kumochi_storage::SHADER_CACHE_DIR);
+        self.absent(&path) || (self.remove(&path, Removal::Tree).is_ok() && self.absent(&path))
+    }
+
     pub(crate) fn remove(&self, path: &Path, mode: Removal) -> Result<(), Untrusted> {
         #[cfg(target_os = "macos")]
         if let Some(held) = self.held() {
