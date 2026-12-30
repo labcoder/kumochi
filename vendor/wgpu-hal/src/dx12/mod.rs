@@ -1,3 +1,4 @@
+// Modified for Kumochi: opt-in worker-local FXC bytecode.
 /*!
 # DirectX12 API internals.
 
@@ -81,6 +82,7 @@ mod device;
 mod device_creation;
 mod instance;
 mod pipeline_desc;
+pub mod platform;
 mod sampler;
 mod shader_compilation;
 mod suballocation;

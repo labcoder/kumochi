@@ -1,3 +1,4 @@
+// Modified for Kumochi: do not retain bytecode for a job with its own cache.
 use alloc::borrow::ToOwned;
 use alloc::{
     borrow::Cow,
@@ -394,7 +395,8 @@ impl super::Device {
             }
         };
 
-        {
+        let external = super::platform::active();
+        if !external {
             let mut shader_cache = self.shader_cache.lock();
             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
             if let Some(value) = shader_cache.entries.get_mut(&key) {
@@ -416,7 +418,7 @@ impl super::Device {
             &full_stage,
         )?;
 
-        {
+        if !external {
             let mut shader_cache = self.shader_cache.lock();
             shader_cache.nr_of_shaders_compiled += 1;
             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;

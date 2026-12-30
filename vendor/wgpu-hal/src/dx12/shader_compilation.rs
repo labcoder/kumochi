@@ -1,3 +1,4 @@
+// Modified for Kumochi: exchange exact FXC stage results on the pipeline worker.
 use alloc::{string::String, vec::Vec};
 use core::ffi::CStr;
 use std::path::PathBuf;
@@ -239,6 +240,16 @@ fn compile_fxc(
         compile_flags |= Fxc::D3DCOMPILE_DEBUG | Fxc::D3DCOMPILE_SKIP_OPTIMIZATION;
     }
 
+    if let Some(bytes) = super::platform::lookup(super::platform::Request {
+        compiler: fxc.d3dcompile_fn as *const () as usize,
+        source,
+        name: source_name,
+        entry: raw_ep,
+        profile: full_stage,
+        flags: compile_flags,
+    }) {
+        return Ok(super::CompiledShader::Precompiled(bytes));
+    }
     let mut shader_data = None;
     let mut error = None;
     let hr = fxc.compile(
@@ -254,6 +265,7 @@ fn compile_fxc(
     match hr {
         Ok(()) => {
             let shader_data = shader_data.unwrap();
+            super::platform::compiled(&shader_data);
             Ok(super::CompiledShader::Fxc(shader_data))
         }
         Err(e) => {

@@ -74,6 +74,7 @@ const NOTICE: &str = "Modified for Kumochi";
 const RECORDED: &[&str] = &[
     "markdown",
     "wgpu-core",
+    "wgpu-hal",
     "nsh-core",
     "nsh-engine",
     "nsh-gpu",
