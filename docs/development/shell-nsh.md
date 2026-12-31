@@ -503,6 +503,12 @@ that Explorer shows a button.
 Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
 they show the file name. A test reads the resource back from its own executable.
 
+**Windows heap.** The shell embeds `shell.manifest` as application manifest 1 in the same
+resource file. From Windows 10 version 2004, `SegmentHeap` lets Windows reclaim more of the
+shell's free heap pages after the panel hides and the shader device retires. This is a
+process-wide choice at launch, not a trim on the UI thread. It doesn't change the brain or
+workers. The timing and amount the heap gives back are up to Windows.
+
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
 The root grants NativeShell app lifecycle and five windows, including the overlay capability
