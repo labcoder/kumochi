@@ -7710,9 +7710,7 @@ fn shown_for_copy(view: &NshView) -> bool {
 }
 
 fn receives_copy(surface: &crate::surface::Surface, view: &NshView) -> bool {
-    crate::navigation::in_input_scope(surface, view)
-        && crate::app_window::accepts_selection(surface, &surface.input_root())
-        && shown_for_copy(view)
+    crate::navigation::in_input_scope(surface, view) && shown_for_copy(view)
 }
 
 fn copy_owner(surface: &crate::surface::Surface) -> Option<NshView> {
@@ -11642,7 +11640,6 @@ pub(crate) mod tests {
         );
         second.mark_hidden(&surface);
         assert!(b.attached());
-        assert!(!receives_copy(&surface, &b));
         assert_eq!(view_selection(&b).unwrap().range.get(), None);
         assert!(!has_selection(&surface));
         assert_eq!(copied_words(&surface), (false, None));
@@ -12866,10 +12863,6 @@ pub(crate) mod tests {
             surface.record_events();
             let _ = crate::app_window::tests::open_test_window(surface, 7, None);
             let _ = crate::app_window::tests::open_test_window(surface, 8, None);
-            // Copy reaches only a window on screen.
-            for window in surface.windows.borrow().iter() {
-                crate::app_window::mark_shown(window);
-            }
             let win7 = crate::app_window::root_view(surface, 7).unwrap();
             let win8 = crate::app_window::root_view(surface, 8).unwrap();
 
@@ -13005,10 +12998,6 @@ pub(crate) mod tests {
             let surface = app.surface();
             let _ = crate::app_window::tests::open_test_window(surface, 7, None);
             let _ = crate::app_window::tests::open_test_window(surface, 8, None);
-            // Copy reaches only a window on screen.
-            for window in surface.windows.borrow().iter() {
-                crate::app_window::mark_shown(window);
-            }
             let win7 = crate::app_window::root_view(surface, 7).unwrap();
 
             let engine = engine();

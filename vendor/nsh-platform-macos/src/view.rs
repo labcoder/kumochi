@@ -1,4 +1,4 @@
-// Modified for Kumochi: track logical removal and clip retained text (docs/development/shell-nsh.md).
+// Modified for Kumochi: clip retained text (docs/development/shell-nsh.md).
 //! `NshView`: the AppKit view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -825,11 +825,6 @@ pub(crate) struct Ivars {
     /// Something outside the tree keeps a weak reference to it: once
     /// deleted it is not reused for another node ([`NshView::recycle`]).
     weakly_held: Cell<bool>,
-    /// Removed from the logical tree, even if an exit animation still hosts
-    /// the view. Here and not in the state, which has no spare byte.
-    removed: Cell<bool>,
-    /// A screen another one covers ([`crate::text_input::cover_screen`]).
-    covered: Cell<bool>,
 }
 
 /// What changed of a view that moves ([`NshView::moved_among`]).
@@ -944,8 +939,6 @@ impl Ivars {
             box_sides: RefCell::new(None),
             backed: Cell::new(!lazy),
             weakly_held: Cell::new(false),
-            removed: Cell::new(false),
-            covered: Cell::new(false),
         }
     }
 
@@ -981,8 +974,6 @@ impl Ivars {
             box_sides,
             backed,
             weakly_held,
-            removed,
-            covered,
             #[cfg(test)]
             test_top_shown,
         } = new;
@@ -1014,8 +1005,6 @@ impl Ivars {
         self.box_sides.replace(box_sides.into_inner());
         self.backed.replace(backed.into_inner());
         self.weakly_held.replace(weakly_held.into_inner());
-        self.removed.replace(removed.into_inner());
-        self.covered.replace(covered.into_inner());
         #[cfg(test)]
         self.test_top_shown.set(test_top_shown.get());
     }
@@ -1552,7 +1541,6 @@ define_class!(
                 crate::input::set_state(&surface, &view, nsh_core::tailwind::state::FOCUSED, true);
                 // The stops Tab reaches report it, as inputs do.
                 if !self.is_window_root() {
-                    crate::text_input::focus_claimed(&surface, &view);
                     surface.event(view.id(), nsh_core::EventKind::Focus, nsh_core::EventPayload::None);
                     // A stop the keyboard or the app focuses scrolls into
                     // view, as a field does; one a click or the pointer
@@ -3851,27 +3839,6 @@ impl NshView {
         self.0.discard_marked_text();
     }
 
-    /// Whether it left the logical tree and was not inserted again.
-    pub(crate) fn removed(&self) -> bool {
-        self.ivars().removed.get()
-    }
-
-    pub(crate) fn set_removed(&self, removed: bool) {
-        crate::access::table::invalidate();
-        self.ivars().removed.set(removed);
-    }
-
-    /// Whether it is a screen another one covers.
-    pub(crate) fn covered(&self) -> bool {
-        self.ivars().covered.get()
-    }
-
-    /// Returns what it was.
-    pub(crate) fn set_covered(&self, covered: bool) -> bool {
-        crate::access::table::invalidate();
-        self.ivars().covered.replace(covered)
-    }
-
     /// Its state.
     pub(crate) fn state(&self) -> Ref<'_, ViewState> {
         self.ivars().state.borrow()
@@ -5904,36 +5871,19 @@ impl NshView {
     /// the focus of a view removed from its superview, so a press that
     /// raises (zIndex) the panel it focused would lose it (#3244). Whether
     /// it did: otherwise the caller takes it out and inserts it again.
-    pub(crate) fn restack(&self, parent: &NshView, before: Option<&NshView>) -> bool {
+    pub(crate) fn restack_focused(&self, parent: &NshView, before: Option<&NshView>) -> bool {
         if self.is_leaf_layer() || parent.is_leaf_layer() {
             return false;
         }
         let container = parent.container();
-        let focused = holds_focus(&container, self.ns());
-        if !(focused || parent.kind() == ViewKind::Stack && self.kind() == ViewKind::Screen) {
+        if !holds_focus(&container, self.ns()) {
             return false;
         }
-        if focused {
-            let above = Self::stacked_under(parent, &container, before);
-            restack_around(&container, self.ns(), above.as_deref());
-        } else {
-            self.position_in(parent, before);
-        }
+        let above = Self::stacked_under(parent, &container, before);
+        restack_around(&container, self.ns(), above.as_deref());
         parent.raise_natives();
         self.place();
         true
-    }
-
-    fn position_in(&self, parent: &NshView, before: Option<&NshView>) {
-        let container = parent.container();
-        match Self::stacked_under(parent, &container, before) {
-            Some(above) => container.addSubview_positioned_relativeTo(
-                self.ns(),
-                NSWindowOrderingMode::Below,
-                Some(&above),
-            ),
-            None => container.addSubview(self.ns()),
-        }
     }
 
     fn insert_view(&self, parent: &NshView, before: Option<&NshView>) {
@@ -5955,7 +5905,15 @@ impl NshView {
                 ViewKind::Native | ViewKind::WebView | ViewKind::Video
             ));
         self.enter(parent);
-        self.position_in(parent, before);
+        let container = parent.container();
+        match Self::stacked_under(parent, &container, before) {
+            Some(above) => container.addSubview_positioned_relativeTo(
+                self.ns(),
+                NSWindowOrderingMode::Below,
+                Some(&above),
+            ),
+            None => container.addSubview(self.ns()),
+        }
         parent.raise_natives();
         let inputs = self.state().input_count;
         parent.track_inputs(inputs, true);

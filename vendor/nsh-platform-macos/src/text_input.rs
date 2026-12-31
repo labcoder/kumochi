@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; an edit says the range it replaced; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -58,12 +58,8 @@
 //! Input accessory views (`inputAccessoryViewID`) belong over a software
 //! keyboard and have no meaning on the desktop: they are never shown.
 
-mod sensitive;
-pub use sensitive::bind_sensitive;
-pub(crate) use sensitive::group::{
-    Activation, activate_control, control_down, eye_resigned, retire_revoked,
-};
-pub(crate) use sensitive::{focused as sensitive_focused, install as install_sensitive};
+#[cfg(test)]
+mod held_return;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -120,7 +116,6 @@ use crate::{
 /// The view that edits.
 #[derive(Clone)]
 enum Editor {
-    Sensitive(Retained<sensitive::Field>),
     /// Single line (`secure`: an `NSSecureTextField`).
     Line {
         field: Retained<NSTextField>,
@@ -142,7 +137,6 @@ impl Editor {
         fallback: Option<&Retained<NSUndoManager>>,
     ) -> Option<Retained<NSUndoManager>> {
         match self {
-            Editor::Sensitive(_) => None,
             Editor::Area { view, storage, .. } => {
                 let manager = view.undoManager().or_else(|| fallback.cloned())?;
                 // SAFETY: AppKit registers text undo operations with the text storage as target.
@@ -169,7 +163,6 @@ impl Editor {
     /// The view hosted in the input's view.
     fn host(&self) -> Retained<NSView> {
         match self {
-            Editor::Sensitive(field) => Retained::into_super(field.clone()),
             Editor::Line { field, .. } => Retained::from(&***field as &NSView),
             Editor::Area { scroller, .. } => Retained::from(&**scroller as &NSView),
         }
@@ -178,7 +171,6 @@ impl Editor {
     /// The view that takes the focus.
     fn responder(&self) -> Retained<NSView> {
         match self {
-            Editor::Sensitive(field) => Retained::into_super(field.clone()),
             Editor::Line { field, .. } => Retained::from(&***field as &NSView),
             Editor::Area { view, .. } => Retained::from(&***view as &NSView),
         }
@@ -188,7 +180,6 @@ impl Editor {
     /// edited, the text view of an area.
     fn editing(&self) -> Option<Retained<NSText>> {
         match self {
-            Editor::Sensitive(_) => None,
             Editor::Line { field, .. } => field.currentEditor(),
             Editor::Area { view, .. } => Some(Retained::from(&***view as &NSText)),
         }
@@ -196,7 +187,6 @@ impl Editor {
 
     fn ns_text(&self) -> Retained<NSString> {
         match self {
-            Editor::Sensitive(_) => NSString::new(),
             // While a field is edited, its text is the field editor's.
             Editor::Line { field, .. } => match field.currentEditor() {
                 Some(editor) => editor.string(),
@@ -241,9 +231,6 @@ impl Editor {
     /// The selection (UTF-16), if the editor has one: a field only has one
     /// while it is edited.
     fn selection(&self) -> Option<(u32, u32)> {
-        if let Editor::Sensitive(field) = self {
-            return Some(field.selection());
-        }
         let r = self.editing()?.selectedRange();
         Some((r.location as u32, (r.location + r.length) as u32))
     }
@@ -296,10 +283,6 @@ impl Editor {
 
     /// Selects `start..end` (UTF-16, clamped to the text).
     fn select(&self, start: u32, end: u32) -> bool {
-        if let Editor::Sensitive(field) = self {
-            field.select(start, end);
-            return true;
-        }
         let Some(editor) = self.editing() else {
             return false;
         };
@@ -313,7 +296,6 @@ impl Editor {
     fn set_text(&self, text: &str) {
         let text = NSString::from_str(text);
         match self {
-            Editor::Sensitive(_) => {}
             Editor::Line { field, .. } => match field.currentEditor() {
                 // The field takes the editor's text when editing ends. A
                 // new string loses the editor's font and color.
@@ -337,7 +319,6 @@ impl Editor {
         locale: Option<nsh_core::platform::Locale>,
     ) {
         match self {
-            Editor::Sensitive(_) => {}
             Editor::Line { field, .. } => match field.currentEditor() {
                 Some(editor) => {
                     if let Some(view) = editor.downcast_ref::<NSTextView>() {
@@ -360,11 +341,6 @@ impl Editor {
     /// Whether it has the window's focus.
     fn focused(&self) -> bool {
         match self {
-            Editor::Sensitive(field) => field.window().is_some_and(|w| {
-                crate::popup::focus_window(&w)
-                    .firstResponder()
-                    .is_some_and(|r| std::ptr::eq(&*r, &***field as &NSResponder))
-            }),
             Editor::Line { field, .. } => field.currentEditor().is_some(),
             Editor::Area { view, .. } => view.window().is_some_and(|w| {
                 crate::popup::focus_window(&w)
@@ -374,17 +350,10 @@ impl Editor {
         }
     }
 
-    fn can_focus(&self) -> bool {
-        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
-    }
-
     /// Focuses it, with the caret at the end unless `keep_selection` (a
     /// pending selection or `selectTextOnFocus` decides it; AppKit selects a
     /// field's whole text when it takes the focus, an app's input does not).
     fn focus(&self, keep_selection: bool) {
-        if !self.can_focus() {
-            return;
-        }
         let responder = self.responder();
         let Some(window) = responder.window() else {
             return;
@@ -423,12 +392,6 @@ struct Lift {
     alpha: f32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingFocus {
-    Automatic,
-    AfterNavigation,
-}
-
 /// AppKit can reveal the next line before the input has its new height.
 #[derive(Clone, Copy)]
 enum InsertionScroll {
@@ -451,7 +414,6 @@ pub(crate) struct InputState {
     config: RefCell<InputConfig>,
     /// A configuration was applied (auto focus happens on the first).
     configured: Cell<bool>,
-    pending_focus: Cell<Option<PendingFocus>>,
     /// Content box; the whole view until the core sends one.
     content: Cell<Option<Bounds<Points>>>,
     /// Where the pad is hosted while the transforms above the input cannot
@@ -634,11 +596,6 @@ impl Ctx {
     }
 
     fn key_press(&self, key: &str) {
-        if !matches!(key, "Enter" | "Escape" | "Backspace")
-            && self.input.upgrade().is_some_and(|input| input.sensitive())
-        {
-            return;
-        }
         self.send(EventKind::KeyPress, || {
             EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))])
         });
@@ -651,9 +608,6 @@ impl Ctx {
         };
         // What the edits this reports replaced; a change the app made reports none.
         let splice = input.replaced.take().flatten();
-        if input.sensitive() {
-            return;
-        }
         input.update_placeholder();
         input.editing.set(false);
         if input.applying.get() {
@@ -704,9 +658,6 @@ impl Ctx {
         let Some(input) = self.input.upgrade() else {
             return;
         };
-        if input.sensitive() {
-            return;
-        }
         // Marked text is in the editor's text, though no change is told.
         input.update_placeholder();
         if input.applying.get() {
@@ -945,9 +896,6 @@ impl Ctx {
         let Some((surface, view, input)) = self.get() else {
             return true;
         };
-        if input.sensitive() {
-            return false;
-        }
         let (id, listens) = {
             let s = view.state();
             (s.id, s.events.contains(EventKind::Paste))
@@ -976,7 +924,6 @@ impl Ctx {
         };
         let mut pending = None;
         if focused {
-            focus_claimed(&surface, &view);
             let editor = input.style_editor();
             let secure = matches!(&*input.editor.borrow(), Editor::Line { secure: true, .. });
             if secure
@@ -1080,25 +1027,7 @@ impl Ctx {
     }
 
     /// Submits the input's live draft value (`blur`: and unfocuses it).
-    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
-        if input.sensitive() {
-            if let Editor::Sensitive(field) = &*input.editor.borrow()
-                && !field.accept_submit()
-            {
-                return false;
-            }
-            // Blur advances the ticket. Submit against that epoch, not the one it retires.
-            if blur {
-                self.unfocus();
-            }
-            self.send(EventKind::SubmitEditing, || EventPayload::Text {
-                text: String::new(),
-                count: 0,
-                stamp: 0,
-                splice: None,
-            });
-            return true;
-        }
+    fn submit_editing(&self, input: &InputState, blur: bool) {
         let text = input.editor.borrow().text();
         let count = input.count.get();
         let stamp = input.shown_stamp.get();
@@ -1111,7 +1040,6 @@ impl Ctx {
         if blur {
             self.unfocus();
         }
-        true
     }
 
     /// Return submitted the input (`blur`: and unfocuses it).
@@ -1167,7 +1095,6 @@ impl Ctx {
             return false;
         }
         match &*editor {
-            Editor::Sensitive(_) => admitted(&view),
             Editor::Line { field, .. } => field.isEnabled() && field.isEditable(),
             Editor::Area { view, .. } => view.isEditable(),
         }
@@ -1196,8 +1123,14 @@ impl Ctx {
         }
         match behavior {
             SubmitBehavior::Newline => false,
-            SubmitBehavior::Submit => self.submit_editing(&input, false),
-            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
+            SubmitBehavior::Submit => {
+                self.submit_editing(&input, false);
+                true
+            }
+            SubmitBehavior::BlurAndSubmit => {
+                self.submit_editing(&input, true);
+                true
+            }
         }
     }
 
@@ -1266,9 +1199,6 @@ impl Ctx {
             }
             return true;
         };
-        if input.sensitive() {
-            return false;
-        }
         let Some(replacement) = replacement else {
             // Attribute changes only.
             return true;
@@ -1405,7 +1335,10 @@ impl Ctx {
         if backward || command == sel!(insertTab:) || command == sel!(selectNextKeyView:) {
             // Tab and Control+Tab move the focus (in a text view too, as
             // in a single-line field), within the newest modal.
-            let from = input.editor.borrow().responder();
+            let from: Retained<NSView> = match &*input.editor.borrow() {
+                Editor::Line { field, .. } => Retained::from(&***field as &NSView),
+                Editor::Area { view, .. } => Retained::from(&***view as &NSView),
+            };
             if let Some(surface) = self.surface.upgrade() {
                 tab(&surface, &from, backward);
             }
@@ -4534,10 +4467,6 @@ fn current_context() -> Option<Retained<CGContext>> {
 }
 
 impl InputState {
-    pub(crate) fn sensitive(&self) -> bool {
-        self.config.borrow().sensitive
-    }
-
     fn clear_undo(&self, editor: &Editor) {
         let fallback = self.undo_manager.borrow().clone();
         if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
@@ -4560,7 +4489,6 @@ impl InputState {
     /// lays out changes, which the smoothing is not part of.
     fn redraw_glyphs(&self) {
         match &*self.editor.borrow() {
-            Editor::Sensitive(field) => field.setNeedsDisplay(true),
             Editor::Line { field, .. } => {
                 NSView::setNeedsDisplay(field, true);
                 if let Some(editor) = field.currentEditor() {
@@ -4902,7 +4830,6 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             placeholder,
             config: RefCell::new(InputConfig::default()),
             configured: Cell::new(false),
-            pending_focus: Cell::new(None),
             content: Cell::new(None),
             lift: RefCell::new(None),
             clips: RefCell::new(Vec::new()),
@@ -5178,9 +5105,6 @@ fn new_editor(
 
 impl Drop for InputState {
     fn drop(&mut self) {
-        if let Editor::Sensitive(field) = self.editor.get_mut() {
-            field.erase();
-        }
         let fallback = self.undo_manager.get_mut().clone();
         self.editor.get_mut().clear_undo(fallback.as_ref());
         // A pad hosted above the transforms around its input would outlive
@@ -5258,13 +5182,8 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
     let Some(input) = view.state().input.clone() else {
         return;
     };
-    if config.sensitive || input.sensitive() {
-        sensitive::configure(surface, view, &input, config);
-        return;
-    }
     let smoothing = input.config.borrow().style.font_smoothing != config.style.font_smoothing;
     let swap = match &*input.editor.borrow() {
-        Editor::Sensitive(_) => return,
         Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
         Editor::Area { .. } => !config.multiline,
     };
@@ -5306,7 +5225,6 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         NSWritingDirection::Natural
     };
     match &editor {
-        Editor::Sensitive(_) => return,
         Editor::Line { field, .. } => {
             let editing = field.currentEditor().is_some();
             let composing = editor.marked_text().is_some();
@@ -5437,9 +5355,6 @@ pub(crate) fn deleted(view: &NshView) {
         return;
     };
     let editor = input.editor.borrow().clone();
-    if let Editor::Sensitive(field) = &editor {
-        field.erase();
-    }
     input.clear_undo(&editor);
 }
 
@@ -5949,59 +5864,10 @@ fn placeholder(
     }
 }
 
-fn defer_focus(surface: &Surface, input: &Rc<InputState>, intent: PendingFocus) {
-    let mut pending = surface.pending_sensitive_focus.borrow_mut();
-    pending.retain(|weak| {
-        weak.upgrade()
-            .is_some_and(|other| other.pending_focus.get().is_some() && !Rc::ptr_eq(&other, input))
-    });
-    input.pending_focus.set(Some(intent));
-    pending.push(Rc::downgrade(input));
-}
-
-pub(crate) fn focus_claimed(surface: &Surface, view: &NshView) {
-    let mut pending = surface.pending_sensitive_focus.borrow_mut();
-    if pending.is_empty() {
-        return;
-    }
-    let root = crate::window::root_containing(surface, view);
-    pending.retain(|weak| {
-        let Some((_, owner, input)) = weak.upgrade().and_then(|input| input.cx.get()) else {
-            return false;
-        };
-        if crate::window::root_containing(surface, &owner) == root {
-            input.pending_focus.set(None);
-        }
-        input.pending_focus.get().is_some()
-    });
-}
-
-pub(crate) fn focus_after_navigation(surface: &Surface) {
-    let pending: Vec<_> = surface
-        .pending_sensitive_focus
-        .borrow()
-        .iter()
-        .rev()
-        .filter_map(Weak::upgrade)
-        .filter(|input| input.pending_focus.get() == Some(PendingFocus::AfterNavigation))
-        .collect();
-    for input in pending {
-        if input.pending_focus.take() == Some(PendingFocus::AfterNavigation)
-            && let Some((_, view, _)) = input.cx.get()
-            && admitted(&view)
-        {
-            place(&view, &input);
-            input.focus_editor(false);
-        }
-    }
-}
-
 /// A new window can contain the input before its first frame is ready
 /// and the window is ordered front (`autoFocus`).
 fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
-    if input.sensitive() {
-        defer_focus(surface, input, PendingFocus::Automatic);
-    } else if surface.applying() {
+    if surface.applying() {
         surface.mounted_focus.borrow_mut().push(Rc::downgrade(input));
         return;
     }
@@ -6034,20 +5900,9 @@ fn focus_on_draw(surface: &Rc<Surface>, input: &Rc<InputState>) {
         let Some(input) = weak.upgrade() else {
             return false;
         };
-        let editor = input.editor.borrow().clone();
-        if let Editor::Sensitive(field) = &editor
-            && (input.pending_focus.get() != Some(PendingFocus::Automatic)
-                || field.editable().is_none())
-        {
-            return false;
-        }
-        let Some(window) = editor.responder().window() else {
+        let Some(window) = input.editor.borrow().responder().window() else {
             // Not on screen yet; an input never shown stops trying.
-            if frames < 120 {
-                return true;
-            }
-            input.pending_focus.set(None);
-            return false;
+            return frames < 120;
         };
         if crate::window::awaiting_first_frame(surface, &window) {
             return true;
@@ -6055,7 +5910,6 @@ fn focus_on_draw(surface: &Rc<Surface>, input: &Rc<InputState>) {
         if !input.covered() {
             input.focus_editor(false);
         }
-        input.pending_focus.set(None);
         false
     });
 }
@@ -6208,104 +6062,8 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
 fn set_hidden(input: &InputState, hidden: bool) {
     if input.pad.isHidden() != hidden {
-        if let Editor::Sensitive(field) = &*input.editor.borrow() {
-            if hidden {
-                field.clear();
-            } else if !field.binding_live()
-                || !input.cx.get().is_some_and(|(_, view, _)| admitted(&view))
-            {
-                return;
-            }
-        }
         input.pad.setHidden(hidden);
-        if input.sensitive()
-            && let Some(layer) = input.pad.layer()
-        {
-            layer.setHidden(hidden);
-        }
         input.cx.shows_anew();
-    }
-}
-
-/// The input's logical parents, not the superviews of its possibly raised pad.
-pub(crate) fn admitted(view: &NshView) -> bool {
-    std::iter::successors(Some(view.clone()), NshView::parent_view)
-        .all(|v| v.try_state().is_some() && !v.removed() && !v.covered())
-}
-
-pub(crate) fn cover_screen(screen: &NshView, covered: bool) {
-    let previous = screen.set_covered(covered);
-    if previous == covered
-        || screen.state().input_count == 0
-        || screen.removed()
-        || screen
-            .parent_view()
-            .is_some_and(|parent| !admitted(&parent))
-    {
-        return;
-    }
-    if covered {
-        for_sensitive(screen, |input, field| {
-            retire_pad(input, field);
-            input.cx.unfocus();
-        });
-    } else {
-        clear_sensitive(screen);
-    }
-}
-
-fn retire_pad(input: &InputState, field: &sensitive::Field) {
-    input.pending_focus.set(None);
-    field.erase();
-    if let Some((surface, owner, _)) = input.cx.get() {
-        crate::shader::retire_overlays(&surface, &owner, &input.pad);
-    }
-    input.pad.setHidden(true);
-    if let Some(layer) = input.pad.layer() {
-        layer.setHidden(true);
-    }
-}
-
-pub(crate) fn retire_sensitive(view: &NshView) {
-    for_sensitive(view, |input, field| {
-        if input.focused.replace(false)
-            && let Some((surface, owner, _)) = input.cx.get()
-        {
-            set_focused(&surface, &owner, false);
-        }
-        retire_pad(input, field);
-        // The native responder can be outside the removed subtree when its pad is raised.
-        input.cx.unfocus();
-    });
-}
-
-pub(crate) fn clear_sensitive(view: &NshView) {
-    for_sensitive(view, |_, field| field.clear());
-}
-
-pub(crate) fn retire_hidden(view: &NshView) {
-    for_sensitive(view, |input, field| {
-        if field.retire_on_hide() {
-            retire_pad(input, field);
-            input.cx.unfocus();
-        }
-    });
-}
-
-fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
-    if view.state().input_count == 0 {
-        return;
-    }
-    let input = view.state().input.clone();
-    if let Some(input) = input
-        && let Editor::Sensitive(field) = &*input.editor.borrow()
-    {
-        visit(&input, field);
-    }
-    for child in view.child_views() {
-        if !child.removed() && !child.covered() {
-            for_sensitive(&child, visit);
-        }
     }
 }
 
@@ -6375,7 +6133,6 @@ fn place(view: &NshView, input: &InputState) {
     }
     let editor = input.editor.borrow();
     match &*editor {
-        Editor::Sensitive(field) => host(field, content),
         Editor::Line { field, .. } => {
             // One line, centered in the box as UIKit centers it; a box
             // shorter than the line grows around its center. The cell
@@ -6921,9 +6678,6 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool 
         return false;
     };
     let editor = input.editor.borrow().clone();
-    if matches!(editor, Editor::Sensitive(_)) {
-        return true;
-    }
     if input.composition.borrow().is_some() || editor.marked_text().is_some() {
         *input.pending_value.borrow_mut() = Some((text.to_owned(), count, stamp));
         return false;
@@ -6943,12 +6697,7 @@ pub(crate) fn staged(
     stage: &nsh_core::InputStage,
 ) {
     let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
-    let Some(input) = view
-        .state()
-        .input
-        .clone()
-        .filter(|input| !input.sensitive())
-    else {
+    let Some(input) = view.state().input.clone() else {
         return reject();
     };
     let editor = input.editor.borrow().clone();
@@ -7017,7 +6766,6 @@ pub(crate) fn animated(view: &NshView) {
     }
     let color = input.text_color();
     match &*input.editor.borrow() {
-        Editor::Sensitive(field) => field.setNeedsDisplay(true),
         Editor::Line { field, .. } => {
             field.setTextColor(Some(&color));
             match field.currentEditor() {
@@ -7076,40 +6824,21 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
         .input
         .as_ref()
         .map(|i| i.editor.borrow().clone());
-    editor.map_or_else(|| objc2::Message::retain(view.ns()), |e| e.responder())
-}
-
-pub(crate) fn request_focus(surface: &Surface, view: &NshView) {
-    let input = view.state().input.clone();
-    if let Some(input) = input
-        && input.sensitive()
-        && std::iter::successors(view.parent_view(), NshView::parent_view)
-            .any(|v| v.kind() == ViewKind::Screen && (v.covered() || v.state().nav_hidden))
-    {
-        defer_focus(surface, &input, PendingFocus::AfterNavigation);
-        return;
+    match editor {
+        Some(Editor::Line { field, .. }) => Retained::into_super(Retained::into_super(field)),
+        Some(Editor::Area { view, .. }) => Retained::into_super(Retained::into_super(view)),
+        None => objc2::Message::retain(view.ns()),
     }
-    focus(view);
 }
 
 /// `focus()`. A field a modal covers does not take it: what the user types
 /// would go into a field they cannot see or press.
 pub(crate) fn focus(view: &NshView) {
     let input = view.state().input.clone();
-    if let Some(input) = input {
-        if input.editor.borrow().focused() {
-            claim_current(view, &input);
-        } else if !input.covered() {
-            input.focus_editor(false);
-        }
-    }
-}
-
-fn claim_current(view: &NshView, input: &InputState) {
-    if input.editor.borrow().can_focus()
-        && let Some(surface) = input.cx.surface.upgrade()
+    if let Some(input) = input
+        && !input.covered()
     {
-        focus_claimed(&surface, view);
+        input.focus_editor(false);
     }
 }
 
@@ -7117,7 +6846,6 @@ fn claim_current(view: &NshView, input: &InputState) {
 pub(crate) fn blur(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input {
-        input.pending_focus.set(None);
         input.cx.unfocus();
     }
 }
@@ -7125,11 +6853,6 @@ pub(crate) fn blur(view: &NshView) {
 /// Unfocuses whatever input of the surface has focus, in any of its
 /// windows (the main one and the app's own).
 pub(crate) fn blur_all(surface: &Rc<Surface>) {
-    for weak in surface.pending_sensitive_focus.take() {
-        if let Some(input) = weak.upgrade() {
-            input.pending_focus.set(None);
-        }
-    }
     let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
     for root in roots {
         if let Some(window) = root.ns().window()
@@ -7443,26 +7166,12 @@ pub(crate) fn editing(surface: &Surface) -> bool {
 /// views per step). An input method's first query commits the offset
 /// ([`commit_for_input_method`]) and its composition scrolls live.
 pub(crate) fn needs_live_bounds(surface: &Surface, view: &NshView) -> bool {
-    surface.inputs_lifted.get()
-        || edited_in(view).is_some_and(|text| !is_idle_sink(&text))
-        || sensitive_edited_in(view)
+    surface.inputs_lifted.get() || edited_in(view).is_some_and(|text| !is_idle_sink(&text))
 }
 
 /// Whether an input under `root` has its window's keyboard focus.
 pub(crate) fn editing_in(root: &NshView) -> bool {
-    edited_in(root).is_some() || sensitive_edited_in(root)
-}
-
-/// Whether a sensitive field under `root`, which edits in no text view, has
-/// its window's keyboard focus.
-fn sensitive_edited_in(root: &NshView) -> bool {
-    let root = root.ns();
-    root.window()
-        .and_then(|w| crate::popup::focus_window(&w).firstResponder())
-        .and_then(|responder| responder.downcast::<NSView>().ok())
-        .is_some_and(|view| {
-            view.isKindOfClass(sensitive::Field::class()) && crate::view::is_descendant(&view, root)
-        })
+    edited_in(root).is_some()
 }
 
 /// The text view under `root` that has its window's keyboard focus.
@@ -7634,10 +7343,6 @@ pub(crate) fn paste(view: &NshView) {
     let Some(input) = view.state().input.clone() else {
         return;
     };
-    if let Editor::Sensitive(field) = &*input.editor.borrow() {
-        field.request_paste();
-        return;
-    }
     let Some(editor) = input.editor.borrow().editing() else {
         return;
     };

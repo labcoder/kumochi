@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -159,8 +159,6 @@ pub enum AudioSession {
 pub struct VideoProps {
     /// The video's URL (or `asset:/` URI).
     pub source: Option<Arc<str>>,
-    /// The open file it plays; `source` is `None` beside it.
-    pub file: Option<crate::VideoFile>,
     /// An image (URL or `asset:/` URI) shown while the video loads, until
     /// its first frame is ready.
     pub poster: Option<Arc<str>>,
@@ -188,7 +186,6 @@ impl Default for VideoProps {
     fn default() -> Self {
         Self {
             source: None,
-            file: None,
             poster: None,
             audio_session: AudioSession::default(),
             paused: false,
@@ -775,9 +772,6 @@ pub struct InputConfig {
     pub placeholder_color: Option<Color>,
     /// Hide the characters (passwords).
     pub secure: bool,
-    /// The input holds a secret ([`crate::sensitive`]): fixed at creation, `secure` until the app
-    /// shows it through [`crate::sensitive::show`], and its text never leaves the native editor.
-    pub sensitive: bool,
     /// Keyboard layout.
     pub keyboard: KeyboardType,
     /// The keyboard's look (iOS).
@@ -899,7 +893,6 @@ impl Default for InputConfig {
             placeholder: String::new(),
             placeholder_color: None,
             secure: false,
-            sensitive: false,
             keyboard: KeyboardType::Default,
             keyboard_appearance: KeyboardAppearance::Default,
             return_key: ReturnKeyType::Default,

@@ -1,4 +1,3 @@
-// Modified for Kumochi: Kumochi's case for a video's one source (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]
@@ -1209,69 +1208,6 @@ fn projected_states_are_mounted_only_for_a_platform_that_asks() {
     apply(&mut c, vec![projected(2, 0)]);
     let items = c.commit().map(|b| b.items).unwrap_or_default();
     assert_eq!(sent(&items), []);
-}
-
-/// A video has one source: an open file replaces a URL, and a URL the file, refused or not.
-#[test]
-fn a_video_has_one_source() {
-    let path = std::env::temp_dir().join(format!("nsh-one-source-{}", std::process::id()));
-    std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
-    let file = std::fs::File::open(&path).unwrap();
-    std::fs::remove_file(&path).ok();
-    let file = crate::VideoFile::mp4(file).unwrap().unwrap();
-    let mut c = core();
-    c.set_access(Arc::new(crate::access::Access {
-        declared: crate::access::Capabilities::from_json(
-            &serde_json::json!({ "network": { "hosts": ["docs.example.com"] } }),
-        )
-        .unwrap(),
-        granted: None,
-    }));
-    apply(
-        &mut c,
-        vec![
-            Op::Create {
-                id: 2,
-                tag: Tag::Video,
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ],
-    );
-    let mut shown = |prop: NativeProp| {
-        apply(
-            &mut c,
-            vec![Op::SetProp {
-                id: 2,
-                prop: Prop::Native(prop),
-            }],
-        );
-        let batch = c.commit().unwrap();
-        batch
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::NativeProps {
-                    id: 2,
-                    props: crate::NativeProps::Video(p),
-                } => Some((p.source.as_deref().map(str::to_owned), p.file.clone())),
-                _ => None,
-            })
-            .expect("the video's props")
-    };
-    let url = "https://docs.example.com/v.mp4";
-    let of_url = (Some(url.to_owned()), None);
-    let of_file = (None, Some(file.clone()));
-    let uri = |uri: &str| NativeProp::Source(crate::WebSource::Uri(uri.into()));
-    assert_eq!(shown(uri(url)), of_url);
-    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
-    assert_eq!(shown(NativeProp::Src(Some(url.into()))), of_url);
-    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
-    assert_eq!(shown(uri("file:///clips/other.mp4")), (None, None));
 }
 
 /// In a native app (no base), a relative image or video source loads

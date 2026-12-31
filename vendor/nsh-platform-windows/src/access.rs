@@ -1,4 +1,3 @@
-// Modified for Kumochi: a masked field's own buttons (docs/development/shell-nsh.md).
 //! Accessibility: a UI Automation provider tree over the views, with
 //! control types, names and states from the views' `ViewProps` and text.
 //!
@@ -2246,15 +2245,8 @@ fn action_or_press(surface: &Surface, view: &NshView, name: &str, press: bool) -
     {
         activate_window_control(surface, view, control)
     } else if press && pressable {
-        use crate::text_input::sensitive::{Activation, activate_button};
-        match activate_button(surface, view, None) {
-            Activation::Press => {
-                surface.event(id, EventKind::Press, nsh_core::EventPayload::None);
-                true
-            }
-            Activation::Handled => true,
-            Activation::Refused => false,
-        }
+        surface.event(id, EventKind::Press, nsh_core::EventPayload::None);
+        true
     } else {
         false
     }

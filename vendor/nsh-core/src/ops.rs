@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; retained scroll content; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -298,8 +298,6 @@ events! {
     MediaSession = "onMediaSession" as "": "The user pressed a system media control (root only; payload: `action`, [`crate::media_session::ACTION`]).",
     TextInput = "onTextInput": "Text committed into a focused view that listens with `onTextInput`: an input method's result string, and the characters a key types directly (payload: `text`). Text inputs report edits as `onChangeText` instead. Raised only while the view holds the focus; nothing while it composes.",
     FileDragOver = "onFileDragOver": "A drag of local files or web links moved over its drop destination, or a modifier key changed while it rests there (payload: [`EventPayload::Mouse`]; at most one per frame; desktops, Android and the Web).",
-    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`, `visit`; never its text).",
-    PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
     InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
 }
 
@@ -2062,9 +2060,6 @@ pub enum PasteBehavior {
     /// Inserts nothing: the app does what it wants with `onPaste`'s text,
     /// images and files.
     Report,
-    /// Reads nothing and inserts nothing: reports `onPasteRequest` once, with no payload, for the
-    /// app to read the clipboard its own way (a sensitive input's bounded reader).
-    Request,
 }
 
 /// A bar button UIKit draws itself, with the system's look, symbol or
@@ -4554,10 +4549,6 @@ pub enum Prop {
     /// `masked`: the text is hidden (passwords).
     #[prop(js = "masked", on = INPUT)]
     Secure(bool),
-    /// `sensitive`: the input holds a secret ([`crate::sensitive`]). Read once, at creation: its
-    /// text then never leaves the native editor except through the sensitive operations.
-    #[prop(js = "sensitive", once, on = INPUT)]
-    Sensitive(bool),
     /// `keyboardType`: the keyboard layout.
     #[prop(js = "keyboardType", on = INPUT)]
     KeyboardType(KeyboardType),
@@ -5042,8 +5033,6 @@ pub enum NativeProp {
     /// What a web view or video loads, as Rust sets it (TS sets `src`,
     /// `html` and `baseUrl`).
     Source(WebSource),
-    /// The open file a video plays, in place of a URL (Rust only).
-    File(crate::VideoFile),
     /// `src` of a web view or video: the URL it loads.
     #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
     Src(Option<Arc<str>>),
@@ -5565,12 +5554,8 @@ mod tests {
                 Some((name, value.parse().ok()?))
             })
             .collect();
-        // Kumochi's desktop input events have no Android equivalents.
-        let kumochi = [
-            EventKind::SensitiveChange,
-            EventKind::PasteRequest,
-            EventKind::InputWrite,
-        ];
+        // Kumochi's desktop input event has no Android equivalent.
+        let kumochi = [EventKind::InputWrite];
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             if kumochi.contains(kind) {
                 continue;

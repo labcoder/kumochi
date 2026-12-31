@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; what an edit replaced (docs/development/shell-nsh.md).
+// Modified for Kumochi: what an edit replaced (docs/development/shell-nsh.md).
 //! A windowless RichEdit control: the text services of `msftedit.dll`
 //! (`ITextServices2`, the editor Office and Windows' own windowless text
 //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -50,10 +50,9 @@ use windows::{
         UI::{
             Controls::RichEdit::{
                 CHARFORMAT2W, CHARFORMATW, CHARRANGE, EM_EXGETSEL, EM_EXSETSEL, EM_GETSCROLLPOS,
-                EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_REDO, EM_SETSCROLLPOS, EM_STOPGROUPTYPING,
-                GETTEXTEX, GETTEXTLENGTHEX, GT_DEFAULT, GTL_NUMCHARS, GTL_PRECISE, ITextServices2,
-                PARAFORMAT, PARAFORMAT2, TXTBACK_TRANSPARENT, TXTBACKSTYLE,
-                TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT, TXTNS_FITTOCONTENT, TXTVIEW_ACTIVE,
+                EM_REDO, EM_SETSCROLLPOS, EM_STOPGROUPTYPING, ITextServices2, PARAFORMAT,
+                PARAFORMAT2, TXTBACK_TRANSPARENT, TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE,
+                TXTBIT_RICHTEXT, TXTNS_FITTOCONTENT, TXTVIEW_ACTIVE,
             },
             Input::{
                 Ime::{
@@ -1097,10 +1096,6 @@ impl Editor {
             || notes.composition_ended_unseen
     }
 
-    pub(crate) fn has_sensitive_notes(&self) -> bool {
-        !self.host().notes.get().is_empty()
-    }
-
     #[cfg(test)]
     pub(crate) fn client_transform(&self) -> ClientTransform {
         self.host().client_transform.get()
@@ -1275,10 +1270,11 @@ impl Editor {
         if let Some(empty) = self.host().text_empty.get() {
             return empty;
         }
-        let Some(len) = self.precise_len() else {
+        let Some(units) = try_text_of(self.services.as_raw(), self.host().props.borrow().bits)
+        else {
             return false;
         };
-        let empty = len == 0;
+        let empty = units.is_empty();
         self.host().text_empty.set(Some(empty));
         empty
     }
@@ -1746,20 +1742,13 @@ impl Editor {
     /// Replaces the text (no undo, no notification but `EN_CHANGE`), returning
     /// `true` iff `TxSetText` succeeded.
     pub(crate) fn try_set_text(&self, text: &str) -> bool {
-        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        self.try_set_units(&wide)
-    }
-
-    pub(crate) fn try_set_units(&self, wide: &[u16]) -> bool {
-        if wide.last() != Some(&0) {
-            return false;
-        }
         #[cfg(test)]
         if FAIL_NEXT_SET_TEXT.with(|f| f.replace(false)) {
             return false;
         }
         self.host().visual_dirty.set(true);
         self.host().bump_text();
+        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let raw = self.services.as_raw();
         // SAFETY: a NUL-terminated string that outlives the call. A text the
         // services threw out of was not set.
@@ -1772,7 +1761,7 @@ impl Editor {
         }
         .is_some_and(|hr| hr.is_ok());
         if ok {
-            self.host().text_empty.set(Some(wide.len() == 1));
+            self.host().text_empty.set(Some(text.is_empty()));
         }
         ok
     }
@@ -1824,7 +1813,7 @@ impl Editor {
     /// takes in, is left out.
     pub(crate) fn selection(&self) -> (u32, u32) {
         let len = if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
-            self.text_len().unwrap_or(0)
+            self.text_units().len()
         } else {
             0
         };
@@ -2161,43 +2150,6 @@ impl Editor {
             )
         }
         .is_some_and(|h| h.is_ok())
-    }
-
-    /// The text's length in UTF-16 units, as [`Editor::text_units`] has it,
-    /// asked without reading the text (`EM_GETTEXTLENGTHEX`); `None` when the
-    /// services cannot answer.
-    pub(crate) fn precise_len(&self) -> Option<usize> {
-        let ask = GETTEXTLENGTHEX {
-            flags: GTL_PRECISE | GTL_NUMCHARS,
-            codepage: 1200,
-        };
-        let (len, handled) = self.send(EM_GETTEXTLENGTHEX, &ask as *const _ as usize, 0);
-        (handled && len.0 >= 0).then_some(len.0 as usize)
-    }
-
-    /// Runs `f` on the text's UTF-16 units, as [`Editor::text_units`] has
-    /// them, copied (`EM_GETTEXTEX`) into a scratch buffer wiped after it;
-    /// never through `TxGetText`'s string. How a sensitive input
-    /// (`nsh_core::sensitive`) reads its text. `None` when the services
-    /// cannot answer.
-    pub(crate) fn with_text_wiped<R>(&self, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
-        let len = self.precise_len()?;
-        let mut units = vec![0_u16; len + 1];
-        let ask = GETTEXTEX {
-            cb: (units.len() * 2).try_into().ok()?,
-            flags: GT_DEFAULT,
-            codepage: 1200,
-            lpDefaultChar: windows::core::PCSTR::null(),
-            lpUsedDefChar: std::ptr::null_mut(),
-        };
-        let (copied, handled) = self.send(
-            EM_GETTEXTEX,
-            &ask as *const _ as usize,
-            units.as_mut_ptr() as isize,
-        );
-        let done = (handled && copied.0 == len as isize).then(|| f(&units[..len]));
-        nsh_core::sensitive::wipe_units(&mut units);
-        done
     }
 
     /// The vertical scroll: minimum, maximum, position and page (pixels).

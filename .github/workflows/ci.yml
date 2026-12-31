@@ -284,7 +284,7 @@ jobs:
             keyboard::tests::tab_skips_a_link_past_the_ellipsis \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
-            text_input::sensitive text_input::tests::rich_text_ \
+            text_input::focus_tests text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             text_input::tests::a_draft_ \
             text_input::tests::an_explicit_selection_color_ \

@@ -1,4 +1,3 @@
-// Modified for Kumochi: one open file as a video's source (docs/development/shell-nsh.md).
 //! Native controls (videos, web views) and the native components the
 //! embedding app registers (`nsh/native`'s `nativeComponent`).
 //!
@@ -57,13 +56,11 @@ use std::{
     },
 };
 
-mod open_file;
-
 use block2::RcBlock;
 use nsh_core::{
     Bounds, Command, EventKind, EventPayload, FocusDirection, JsonValue, NativeProps, NodeId,
-    PayloadValue, Points, ResizeMode, Size, VideoFile, VideoProps, ViewKind, WebInput, WebKey,
-    WebProps, WebSource,
+    PayloadValue, Points, ResizeMode, Size, VideoProps, ViewKind, WebInput, WebKey, WebProps,
+    WebSource,
     access::WebMedia,
     geometry::Point,
     web_resource::AppPage,
@@ -1932,7 +1929,7 @@ struct VideoHost {
     seeking: Arc<AtomicU32>,
     /// The source a player was opened with ahead of the first props
     /// ([`Self::prepare`]).
-    prepared: Option<(Option<Arc<str>>, Option<VideoFile>)>,
+    prepared: Option<Option<Arc<str>>>,
 }
 
 impl VideoHost {
@@ -1958,8 +1955,8 @@ impl VideoHost {
     /// Opens the player for `p`'s source ahead of its first props (in a
     /// frame of its own: [`video_step`]); they show it.
     fn prepare(&mut self, p: &VideoProps, base: Option<&AssetBase>) {
-        self.open(p.source.as_deref(), p.file.as_ref(), base);
-        self.prepared = Some((p.source.clone(), p.file.clone()));
+        self.open(p.source.as_deref(), base);
+        self.prepared = Some(p.source.clone());
     }
 
     fn set(&mut self, surface: &Rc<Surface>, p: &VideoProps, base: Option<&AssetBase>) {
@@ -1971,14 +1968,12 @@ impl VideoHost {
         let old = old.unwrap_or_default();
         let reopened = if first {
             // Opened ahead with this source: kept.
-            self.prepared
-                .take()
-                .is_none_or(|(source, file)| source != p.source || file != p.file)
+            self.prepared.take().is_none_or(|source| source != p.source)
         } else {
-            p.source != old.source || p.file != old.file
+            p.source != old.source
         };
         if reopened {
-            self.open(p.source.as_deref(), p.file.as_ref(), base);
+            self.open(p.source.as_deref(), base);
         }
         if reopened || p.poster != old.poster {
             self.set_poster(surface, p.poster.as_deref(), p.resize_mode);
@@ -2103,47 +2098,41 @@ impl VideoHost {
         }
     }
 
-    /// Opens `source`, or `file` in its place (or nothing).
-    fn open(&mut self, source: Option<&str>, file: Option<&VideoFile>, base: Option<&AssetBase>) {
+    /// Opens `source` (or nothing).
+    fn open(&mut self, source: Option<&str>, base: Option<&AssetBase>) {
         self.close();
         self.status = Rc::default();
         self.ended.set(false);
         self.seeking = Arc::default();
-        let asset = match (file, source) {
-            (None, None) => return,
-            (Some(file), _) => open_file::asset(file),
-            (None, Some(source)) => {
-                let url = match locate(source, base) {
-                    Some(Location::Uri(uri)) => NSURL::URLWithString(&NSString::from_str(&uri)),
-                    Some(Location::Path(path)) => Some(NSURL::fileURLWithPath(
-                        &NSString::from_str(&path.to_string_lossy()),
-                    )),
-                    None => None,
-                };
-                let (Some(url), Some(_)) = (url, class(c"AVPlayer")) else {
-                    self.status.failed.set(true);
-                    let message = format!("{source}: cannot resolve the video's location");
-                    self.emitter.emit(EventKind::Error, || error(message));
-                    return;
-                };
-                // SAFETY: AVFoundation's documented API.
-                class(c"AVURLAsset").map(|cls| unsafe {
-                    msg_send![cls, URLAssetWithURL: &*url, options: std::ptr::null::<AnyObject>()]
-                })
-            }
+        let Some(source) = source else { return };
+        let url = match locate(source, base) {
+            Some(Location::Uri(uri)) => NSURL::URLWithString(&NSString::from_str(&uri)),
+            Some(Location::Path(path)) => Some(NSURL::fileURLWithPath(&NSString::from_str(
+                &path.to_string_lossy(),
+            ))),
+            None => None,
         };
-        let source = source.unwrap_or("an open file");
+        let (Some(url), Some(cls)) = (url, class(c"AVPlayer")) else {
+            self.status.failed.set(true);
+            let message = format!("{source}: cannot resolve the video's location");
+            self.emitter.emit(EventKind::Error, || error(message));
+            return;
+        };
         // What `playerWithURL:` makes, step by step.
-        let player: Option<Retained<AnyObject>> = (|| {
-            let asset: Retained<AnyObject> = asset?;
-            let class_of_item = class(c"AVPlayerItem")?;
-            // SAFETY: AVPlayerItem's documented constructor.
-            let item: Retained<AnyObject> =
-                unsafe { msg_send![class_of_item, playerItemWithAsset: &*asset] };
-            let class_of_player = class(c"AVPlayer")?;
-            // SAFETY: AVPlayer's documented constructor.
-            Some(unsafe { msg_send![class_of_player, playerWithPlayerItem: &*item] })
-        })();
+        // SAFETY: AVFoundation's documented API.
+        let player: Option<Retained<AnyObject>> = unsafe {
+            (|| {
+                let asset: Retained<AnyObject> = msg_send![
+                    class(c"AVURLAsset")?,
+                    URLAssetWithURL: &*url,
+                    options: std::ptr::null::<AnyObject>()
+                ];
+                let item: Retained<AnyObject> =
+                    msg_send![class(c"AVPlayerItem")?, playerItemWithAsset: &*asset];
+                let player: Retained<AnyObject> = msg_send![cls, playerWithPlayerItem: &*item];
+                Some(player)
+            })()
+        };
         let Some(player) = player else {
             self.status.failed.set(true);
             let message = format!("{source}: AVFoundation could not open it");

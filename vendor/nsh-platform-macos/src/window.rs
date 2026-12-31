@@ -2433,7 +2433,7 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
         send(surface, id, WindowEvent::TitleBar(area));
     }
     if let Some(state) = state {
-        report_state(surface, id, state);
+        send(surface, id, WindowEvent::State(Box::new(state)));
     }
 }
 
@@ -2449,15 +2449,6 @@ pub(crate) fn states_changed(surface: &Surface) {
     for id in ids {
         state_changed(surface, id);
     }
-}
-
-pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
-    if (!state.visible || state.minimized)
-        && let Some(root) = root_view(surface, id)
-    {
-        crate::text_input::retire_hidden(&root);
-    }
-    send(surface, id, WindowEvent::State(Box::new(state)));
 }
 
 /// The main window's state was read: its controls go back where the app

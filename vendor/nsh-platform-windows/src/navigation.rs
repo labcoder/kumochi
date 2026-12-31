@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: a hidden view's selection (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -275,14 +275,8 @@ fn is_back_key(vk: u16, m: Modifiers) -> bool {
 /// what [`Picture`] draws: replaying a command list's glyph runs is not
 /// always the live text (at 125%, 14pt glyphs came back thinner and up to
 /// 2 px shorter, #6138). `rasterize: false` keeps only the command list
-/// (for a shader, which reads it). None of a view holding a sensitive input.
+/// (for a shader, which reads it).
 fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture> {
-    if crate::text_input::sensitive::within(surface, view)
-        .next()
-        .is_some()
-    {
-        return None;
-    }
     let gfx = crate::gfx::get().ok()?;
     let (hwnd, scale) = crate::app_window::window_showing(surface, view);
     let dark = crate::system::dark(surface);
@@ -1077,17 +1071,6 @@ impl Nav {
         self.shaders.get(&id).cloned()
     }
 
-    fn screen_top(surface: &Surface, view: &NshView, top: bool) {
-        // A transition can keep drawing a screen after it has left the logical stack top.
-        let inactive = !top;
-        if view.state().inactive_screen != inactive {
-            view.state_mut().inactive_screen = inactive;
-            if inactive {
-                crate::text_input::sensitive::leave_screen(surface, view);
-            }
-        }
-    }
-
     /// Shows only the top screen of `stack`, where it belongs.
     fn settle(&mut self, surface: &Surface, stack: NodeId) {
         let Some(st) = self.stacks.get(&stack) else {
@@ -1098,9 +1081,7 @@ impl Nav {
             if view.kind() != ViewKind::Screen {
                 continue;
             }
-            let active = Some(view.id()) == top;
-            Self::screen_top(surface, &view, active);
-            set_concealed(surface, &view, !active);
+            set_concealed(surface, &view, Some(view.id()) != top);
             set_shift(&view, (0.0, 0.0));
             set_fade(&view, 1.0);
         }
@@ -1154,10 +1135,7 @@ impl Nav {
     fn tick(&mut self, surface: &Surface, now: f64) {
         for tick in self.transitions.tick(now) {
             match tick {
-                Tick::Ended(motion) => {
-                    self.end(surface, motion);
-                    crate::text_input::sensitive::sync(surface);
-                }
+                Tick::Ended(motion) => self.end(surface, motion),
                 Tick::At(i, e) => Self::frame(surface, &self.transitions[i], e),
             }
         }
@@ -1323,15 +1301,10 @@ impl Nav {
             .map(|s| (s.config.animation, self.shader(surface, top)))
             .unwrap_or_default();
         let own = screen_motion(animation, reduce_motion(surface));
-        let leaving = find(top);
-        if let Some(view) = &leaving {
-            Self::screen_top(surface, view, false);
-        }
-        match (own.is_some() || shader.is_some(), leaving) {
+        match (own.is_some() || shader.is_some(), find(top)) {
             (true, Some(leaving)) => {
                 let fade = own.is_some_and(|(_, fade)| fade);
                 if let Some(b) = &below {
-                    Self::screen_top(surface, b, true);
                     set_concealed(surface, b, false);
                 }
                 let dim = below.as_ref().filter(|_| !fade).map(Dim::new);
@@ -1355,7 +1328,6 @@ impl Nav {
                 surface.event(top, EventKind::Dismiss, EventPayload::None);
             }
         }
-        crate::text_input::sensitive::sync(surface);
     }
 
     /// The stack going back acts on: the innermost shown one that can pop
@@ -1395,8 +1367,6 @@ impl Nav {
         let Some(view) = m.view.take() else { return };
         let restore = m.restore.take();
         let restore_focus = m.restore_focus.take();
-        // Before its image is recorded for the way out.
-        crate::text_input::sensitive::retire_within(surface, &view);
         let host_window = m.host.take();
         let host = host_window.clone().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
@@ -1703,7 +1673,7 @@ pub(crate) fn key_pressed(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         return false;
     }
     if event.vk == VK_ESCAPE
-        && let Some(field) = crate::text_input::receiving(surface)
+        && let Some(field) = crate::text_input::focused_in(surface, surface.input_root().id())
     {
         // A field in the newest dialog hands its Escape to the dialog, as
         // native dialogs close on the first Escape; the field keeps the
