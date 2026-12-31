@@ -33,6 +33,8 @@ nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a7
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false }
 serde = { version = "1", features = ["derive"] }
+# The update answer's second signature, SLH-DSA-SHA2-128f (docs/development/updates.md).
+slh-dsa = { version = "0.2", default-features = false }
 thiserror = "2"
 tracing = "0.1"
 tracing-appender = "0.2"

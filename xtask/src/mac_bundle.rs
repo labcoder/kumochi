@@ -14,8 +14,9 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_process::AppleSigner;
 use kumochi_protocol::constants::{
     AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE, ProductIdentity,
-    SHELL_EXE, live_budget_arg, live_budget_count,
+    SHELL_EXE, UNMADE_UPDATE_HALF, live_budget_arg, live_budget_count,
 };
+use kumochi_protocol::update::PublicKey;
 use serde_json::{Value, json};
 
 use crate::notices::{
@@ -233,18 +234,19 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "--prepare-beta takes no other options"
         );
         let speech = MAC_BETA_SPEECH.then_some(SPEECH_LIBRARIES);
-        let feature = beta_speech(speech, ProductIdentity::RELEASE.update_keys.len())?;
+        let feature = beta_speech(speech, ProductIdentity::RELEASE.update_keys)?;
         build(Some(feature), Mode::Beta)?;
         return Ok(());
     }
     bundle(&parse(args)?)
 }
 
-fn beta_speech(speech: Option<&str>, keys: usize) -> Result<&str> {
+fn beta_speech<'a>(speech: Option<&'a str>, keys: &[PublicKey]) -> Result<&'a str> {
     let feature = speech.context("Release speech must be enabled before signing")?;
+    let whole = keys.iter().all(|key| key.slh_dsa != UNMADE_UPDATE_HALF);
     ensure!(
-        keys == 2,
-        "both public update keys are required before signing"
+        keys.len() == 2 && whole,
+        "both public update keys are required before signing, each with both of its halves"
     );
     Ok(feature)
 }

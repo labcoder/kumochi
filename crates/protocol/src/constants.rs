@@ -138,8 +138,8 @@ pub struct ProductIdentity {
     pub seal_container: &'static str,
     /// The SVG drawing worker's `AppContainer` profile.
     pub svg_container: &'static str,
-    /// The Ed25519 keys whose signature makes an update answer this edition's
-    /// ([`crate::update`]); either one does, so a lost key strands no copy.
+    /// The keys whose two signatures make an update answer this edition's
+    /// ([`crate::update`]); either key does, so a lost key strands no copy.
     pub update_keys: &'static [crate::update::PublicKey],
 }
 
@@ -177,22 +177,43 @@ const KUMOCHI_UPDATE_SOURCE: UpdateSource = UpdateSource {
 };
 
 /// Kumochi's update keys: the main one, then the spare.
+// shortcut: their SLH-DSA halves are [`UNMADE_UPDATE_HALF`] until the owner has made them, and no
+// Release is signed meanwhile (`mac-bundle --prepare-beta`); the real halves replace both.
 const UPDATE_KEYS: [crate::update::PublicKey; 2] = [
-    update_key(b"cff8ce8a94394eab9c862f06cb7762b27153445a146723300fe1c9f19e2ba3db"),
-    update_key(b"efc3fee94e51acc4eb7e9ba8b8fcad00f5354e64aed87a59086d28f6ca386e5a"),
+    update_key(
+        b"cff8ce8a94394eab9c862f06cb7762b27153445a146723300fe1c9f19e2ba3db",
+        b"0000000000000000000000000000000000000000000000000000000000000000",
+    ),
+    update_key(
+        b"efc3fee94e51acc4eb7e9ba8b8fcad00f5354e64aed87a59086d28f6ca386e5a",
+        b"0000000000000000000000000000000000000000000000000000000000000000",
+    ),
 ];
 
-/// Stand-in update keys for rehearsals, which only Dev and Gate builds trust: the public keys of
-/// RFC 8032's first two Ed25519 test vectors, whose secret halves are published.
+/// Stands where an update key's SLH-DSA half isn't made yet. Nobody takes it for a key, and a
+/// Release whose keys hold it isn't signed.
+pub const UNMADE_UPDATE_HALF: [u8; 32] = [0; 32];
+
+/// Stand-in update keys for rehearsals, which only Dev and Gate builds trust. Their secret halves
+/// are published: the Ed25519 halves are RFC 8032's first two test vectors, and the SLH-DSA
+/// halves the first two keys of NIST's SLH-DSA-SHA2-128f signature generation tests (ACVP
+/// `SLH-DSA-sigGen-FIPS205`, group 1, cases 1 and 2).
 const REHEARSAL_UPDATE_KEYS: [crate::update::PublicKey; 2] = [
-    update_key(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
-    update_key(b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+    update_key(
+        b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        b"61e2cfb46230e632892fe6c715a4d041d71a383d9f0a1ed7fcbd28bd0934f4b0",
+    ),
+    update_key(
+        b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        b"e60c9307fe28b2658c02691ed88c4eacbc5f78469e7dc99bef209373ea480a8f",
+    ),
 ];
 
-const fn update_key(hex: &[u8]) -> crate::update::PublicKey {
-    match crate::update::unhex(hex) {
-        Some(key) => key,
-        None => panic!("an update key is 64 lowercase hex digits"),
+/// An update key from its Ed25519 half and its SLH-DSA half, as `update-answer public` prints them.
+const fn update_key(ed25519: &[u8], slh_dsa: &[u8]) -> crate::update::PublicKey {
+    match (crate::update::unhex(ed25519), crate::update::unhex(slh_dsa)) {
+        (Some(ed25519), Some(slh_dsa)) => crate::update::PublicKey { ed25519, slh_dsa },
+        _ => panic!("each half of an update key is 64 lowercase hex digits"),
     }
 }
 
@@ -968,8 +989,8 @@ mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
         GenerationName, KUMOCHI_UPDATE_SOURCE, ProductIdentity, REHEARSAL_UPDATE_KEYS, SCREEN_LOG,
-        SHELL_LOG, SPEECH_LOG, UPDATE_SOURCE, VOICE_LOG, account_targets, generation_name,
-        generation_target,
+        SHELL_LOG, SPEECH_LOG, UNMADE_UPDATE_HALF, UPDATE_SOURCE, VOICE_LOG, account_targets,
+        generation_name, generation_target,
     };
 
     /// Tests run as Dev, which has no source, so Kumochi's own is read here. A check off HTTPS
@@ -996,12 +1017,21 @@ mod tests {
         assert_eq!(UPDATE_SOURCE.is_some(), kumochi);
     }
 
-    /// One key twice would leave no spare, and a rehearsal key's secret half is published.
+    /// One half twice would leave no spare, and a rehearsal key's secret halves are published.
+    /// Only the two SLH-DSA halves that aren't made yet are the same.
     #[test]
     fn kumochi_has_two_update_keys_of_its_own() {
-        let keys = ProductIdentity::RELEASE.update_keys;
-        assert!(matches!(keys, [main, spare] if main != spare));
-        assert!(keys.iter().all(|key| !REHEARSAL_UPDATE_KEYS.contains(key)));
+        let [main, spare] = ProductIdentity::RELEASE.update_keys else {
+            panic!("a main key and a spare");
+        };
+        assert_ne!(main.ed25519, spare.ed25519);
+        assert!(main.slh_dsa != spare.slh_dsa || main.slh_dsa == UNMADE_UPDATE_HALF);
+        for rehearsal in REHEARSAL_UPDATE_KEYS {
+            for key in [main, spare] {
+                assert_ne!(key.ed25519, rehearsal.ed25519);
+                assert_ne!(key.slh_dsa, rehearsal.slh_dsa);
+            }
+        }
     }
 
     #[test]

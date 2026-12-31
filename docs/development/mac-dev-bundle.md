@@ -376,7 +376,7 @@ exclusive use and remove only this edition's verified container, without followi
 profile `kumochi-notary` (the product's `constants::ProductIdentity::RELEASE` prefix and
 `-notary`: the credentials are the team's, not an edition's). The task never reads the notary
 credentials. On the hosted signing job, `cargo xtask mac-bundle --prepare-beta` first
-requires Release speech and both public update keys, then compiles the beta
+requires Release speech and both public update keys whole, then compiles the beta
 without packaging or launching it. After credential
 import the normal bundle command asks Cargo for the same targets again, so it can
 reuse unchanged outputs without skipping any checks. It passes notarytool the profile
