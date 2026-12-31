@@ -1,4 +1,4 @@
-// Modified for Kumochi: a focus nothing claimed falls back; a sensitive input takes no queued text; a culled view gets its settings before a command; a kept list place is no scroll command (docs/development/shell-nsh.md).
+// Modified for Kumochi: a focus nothing claimed falls back; a culled view gets its settings before a command; a kept list place is no scroll command (docs/development/shell-nsh.md).
 //! Committing a batch: rounds, work counts and tree order tracking.
 
 use super::*;
@@ -617,10 +617,6 @@ impl<M: TextEngine> Core<M> {
                 // silence as the writer having stopped.
                 continue;
             };
-            // Queued before the input turned sensitive, text still goes nowhere.
-            if matches!(command, Command::InsertText(_)) && self.sensitive_input(key) {
-                continue;
-            }
             // A culled view is made for it, with its events and settings
             // first: platforms focus only a view that is a stop already.
             if !self.nodes[key as usize].created {

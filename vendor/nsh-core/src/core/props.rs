@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; reader scroll scope; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; reader scroll scope (docs/development/shell-nsh.md).
 //! Props: set_prop, canvas images, menus, web permissions and shaders.
 
 use super::*;
@@ -2880,9 +2880,7 @@ impl<M: TextEngine> Core<M> {
             // A stamped value's new stamp reaches the input though the text did not change, so the
             // input can report the stamp it shows (`StampedEdit`); the text decides as for `value`.
             Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
-                if let Some(input) = node.input.as_mut()
-                    && !input.config.sensitive
-                {
+                if let Some(input) = node.input.as_mut() {
                     input.value_set = true;
                     if let Some((stamp, stage)) = stamp
                         && input.stamp != stamp
@@ -2901,7 +2899,6 @@ impl<M: TextEngine> Core<M> {
             Prop::DefaultValue(value) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.value_set
-                    && !input.config.sensitive
                 {
                     input.value_set = true;
                     input.value = value;
@@ -2909,23 +2906,6 @@ impl<M: TextEngine> Core<M> {
                     self.measure_input(key);
                 }
             }
-            Prop::Sensitive(true) => {
-                // Sensitivity never turns off, and whatever value came before it goes.
-                if let Some(input) = node.input.as_mut()
-                    && !input.config.sensitive
-                {
-                    input.config.sensitive = true;
-                    input.config.secure = true;
-                    input.value.clear();
-                    input.stage = None;
-                    input.composing = None;
-                    flags |= dirty::INPUT | dirty::INPUT_VALUE;
-                    self.measure_input(key);
-                    let id = self.nodes[key as usize].id;
-                    self.components.forget_text_values(id);
-                }
-            }
-            Prop::Sensitive(false) => {}
             prop => {
                 let Some(input) = node.input.as_mut() else {
                     return Ok(());
@@ -2946,8 +2926,6 @@ impl<M: TextEngine> Core<M> {
                         c.placeholder_color = color;
                         false
                     }
-                    // A sensitive input shows its text only through `sensitive::show`.
-                    Prop::Secure(_) if c.sensitive => return Ok(()),
                     Prop::Secure(secure) => {
                         c.secure = secure;
                         false

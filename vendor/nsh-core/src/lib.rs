@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; a video's open file (docs/development/shell-nsh.md).
 //! Platform-independent core of nsh.
 //!
 //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
@@ -70,7 +70,6 @@ pub mod runtime;
 pub mod runtime_data;
 pub mod scroll;
 pub mod selection;
-pub mod sensitive;
 pub mod shader;
 pub mod shape;
 pub mod share_text;
