@@ -1540,7 +1540,7 @@ index 0000000..bf7b947
 +    result.is_ok()
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index 31ed49e..0855443 100644
+index 31ed49e..8d05eab 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -1656,7 +1656,7 @@ index 31ed49e..0855443 100644
                  Ok((device, queue)) => {
                      opened = Some((instance, adapter, device, queue, trying_vulkan));
                      break;
-@@ -474,18 +486,75 @@ impl Renderer {
+@@ -474,18 +486,81 @@ impl Renderer {
              }
          }
          let Some((_instance, adapter, device, queue, using_vulkan)) = opened else {
@@ -1699,9 +1699,15 @@ index 31ed49e..0855443 100644
 +                    ..wgpu::Limits::downlevel_webgl2_defaults()
 +                }
 +                .using_resolution(adapter.limits()),
-+                // Direct3D 12 charges each allocator block in full: take the smallest wgpu allows.
++                // Below the allocator's 4 MiB floor, our Direct3D 12 backend commits each resource.
 +                memory_hints: wgpu::MemoryHints::Manual {
-+                    suballocated_device_memory_block_size: 4 << 20..64 << 20,
++                    suballocated_device_memory_block_size: if adapter.get_info().backend
++                        == wgpu::Backend::Dx12
++                    {
++                        1 << 20..2 << 20
++                    } else {
++                        4 << 20..64 << 20
++                    },
 +                },
 +                ..Default::default()
 +            }),
@@ -1733,7 +1739,7 @@ index 31ed49e..0855443 100644
          let entry = |binding| wgpu::BindGroupLayoutEntry {
              binding,
              // The vertex stage reads `nsh.size` and `nsh.overflow`.
-@@ -545,7 +614,9 @@ impl Renderer {
+@@ -545,7 +620,9 @@ impl Renderer {
                  immediate_size: 0,
              })
          });
@@ -1744,7 +1750,7 @@ index 31ed49e..0855443 100644
              device,
              queue,
              format,
-@@ -557,18 +628,18 @@ impl Renderer {
+@@ -557,18 +634,18 @@ impl Renderer {
              worker: OnceLock::new(),
              #[cfg(target_vendor = "apple")]
              submitter: OnceLock::new(),
@@ -1769,7 +1775,7 @@ index 31ed49e..0855443 100644
      }
  
      /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
-@@ -577,12 +648,19 @@ impl Renderer {
+@@ -577,12 +654,19 @@ impl Renderer {
      /// wait for. A backend sends the renderer back to its main thread;
      /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
      pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
@@ -1790,7 +1796,7 @@ index 31ed49e..0855443 100644
                  if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                      done(renderer);
                  }
-@@ -917,6 +995,8 @@ impl Renderer {
+@@ -917,6 +1001,8 @@ impl Renderer {
                      .spawn(move || {
                          // Ends once the renderer (the sender) is dropped.
                          while let Ok(job) = rx.recv() {
@@ -1799,7 +1805,7 @@ index 31ed49e..0855443 100644
                              compile(&device, &cache, job);
                          }
                      });
-@@ -949,7 +1029,7 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
+@@ -949,7 +1035,7 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
          label: Some("nsh shader"),
          source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader.wgsl())),
      });
@@ -1808,7 +1814,7 @@ index 31ed49e..0855443 100644
          label: Some("nsh shader"),
          layout: Some(&layout),
          vertex: wgpu::VertexState {
-@@ -973,15 +1053,24 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
+@@ -973,15 +1059,24 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
          }),
          multiview_mask: None,
          cache: None,
@@ -1837,7 +1843,7 @@ index 31ed49e..0855443 100644
      cache
          .pipelines
          .lock()
-@@ -996,6 +1085,10 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
+@@ -996,6 +1091,10 @@ fn compile(device: &wgpu::Device, cache: &Cache, job: Job) {
      if let Some(ready) = ready {
          ready();
      }
@@ -1848,7 +1854,7 @@ index 31ed49e..0855443 100644
  }
  
  /// Which bind group layout a layer's program takes.
-@@ -1068,6 +1161,10 @@ struct Bindings {
+@@ -1068,6 +1167,10 @@ struct Bindings {
      layout: usize,
      /// The uniforms' size it was made for.
      size: u32,
@@ -1859,7 +1865,7 @@ index 31ed49e..0855443 100644
  }
  
  /// The clock of `nsh.time`: seconds while it runs, kept while it is paused.
-@@ -1114,8 +1211,10 @@ pub struct ShaderView {
+@@ -1114,8 +1217,10 @@ pub struct ShaderView {
      layer: Option<Arc<ShaderLayer>>,
      /// The uniforms with the animated slots written in.
      words: Vec<u32>,
@@ -1870,7 +1876,7 @@ index 31ed49e..0855443 100644
      uniform_bytes: Option<Arc<[u8]>>,
      /// `None` until the platform first supplies its geometry.
      layout: Option<(Size<Points>, f32)>,
-@@ -1153,6 +1252,24 @@ pub struct ShaderView {
+@@ -1153,6 +1258,24 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -1895,7 +1901,7 @@ index 31ed49e..0855443 100644
      /// Shows `layer` (`None`: nothing). The animated slots keep the values
      /// written into them while the program and bindings stay.
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
-@@ -1178,7 +1295,10 @@ impl ShaderView {
+@@ -1178,7 +1301,10 @@ impl ShaderView {
              Some(l) => self.words = l.uniforms.to_vec(),
              None => {
                  self.words.clear();
@@ -1907,7 +1913,7 @@ index 31ed49e..0855443 100644
                  self.frames.clear_frame();
                  self.compiling = false;
              }
-@@ -1617,6 +1737,70 @@ impl ShaderView {
+@@ -1617,6 +1743,70 @@ impl ShaderView {
          self.frames.on_window()
      }
  
@@ -1978,7 +1984,7 @@ index 31ed49e..0855443 100644
      /// Windows: the texture of the last frame collected, while its frames go
      /// to textures ([`Self::show_on_surfaces`]): premultiplied BGRA pixels,
      /// the size of the box and its overflow. A new one each time
-@@ -1652,6 +1836,12 @@ impl ShaderView {
+@@ -1652,6 +1842,12 @@ impl ShaderView {
          if poll {
              let _ = renderer.device.poll(wgpu::PollType::Poll);
          }
@@ -1991,7 +1997,7 @@ index 31ed49e..0855443 100644
          let collected = self.frames.collect();
          #[cfg(target_os = "android")]
          if collected && self.on_window() {
-@@ -1701,6 +1891,17 @@ impl ShaderView {
+@@ -1701,6 +1897,17 @@ impl ShaderView {
              return self.pending() && self.collect_frame(renderer);
          }
          let collected = self.collect_frame(renderer);
@@ -2009,7 +2015,7 @@ index 31ed49e..0855443 100644
          if !self.active() {
              self.dirty = false;
              self.compiling = false;
-@@ -1716,6 +1917,9 @@ impl ShaderView {
+@@ -1716,6 +1923,9 @@ impl ShaderView {
          #[cfg(target_os = "android")]
          self.frames
              .configure_window(&renderer.adapter, &renderer.device, width, height);
@@ -2019,7 +2025,7 @@ index 31ed49e..0855443 100644
          let Some(format) =
              self.frames
                  .surface_format(&renderer.device, renderer.format, width, height)
-@@ -1758,31 +1962,33 @@ impl ShaderView {
+@@ -1758,31 +1968,33 @@ impl ShaderView {
          {
              self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
          }
@@ -2071,7 +2077,7 @@ index 31ed49e..0855443 100644
              let view = self.frames.view(destination);
              draw(&mut encoder, view, &pipeline, &bindings.group);
              self.frames.submit_on(
-@@ -1790,11 +1996,19 @@ impl ShaderView {
+@@ -1790,11 +2002,19 @@ impl ShaderView {
                  Some(&|frame| renderer.submit(frame)),
                  destination,
                  encoder,
@@ -2092,7 +2098,7 @@ index 31ed49e..0855443 100644
                  let frame = ShaderFrame {
                      window,
                      pipeline,
-@@ -1818,12 +2032,7 @@ impl ShaderView {
+@@ -1818,12 +2038,7 @@ impl ShaderView {
              return collected;
          }
          self.drew(revision);
@@ -2106,7 +2112,7 @@ index 31ed49e..0855443 100644
      }
  
      /// A frame of source installation `revision` was drawn.
-@@ -1982,9 +2191,52 @@ fn bindings(
+@@ -1982,9 +2197,52 @@ fn bindings(
          group,
          layout,
          size,
@@ -2159,7 +2165,7 @@ index 31ed49e..0855443 100644
  fn words_bytes(words: &[u32]) -> Vec<u8> {
      words.iter().flat_map(|w| w.to_ne_bytes()).collect()
  }
-@@ -1996,7 +2248,7 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
+@@ -1996,7 +2254,7 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
      }
  }
  
@@ -2168,7 +2174,7 @@ index 31ed49e..0855443 100644
  fn builtin_bytes(words: [u32; 8]) -> [u8; 32] {
      let mut bytes = [0; 32];
      write_words(&mut bytes, &words);
-@@ -2005,9 +2257,9 @@ fn builtin_bytes(words: [u32; 8]) -> [u8; 32] {
+@@ -2005,9 +2263,9 @@ fn builtin_bytes(words: [u32; 8]) -> [u8; 32] {
  
  /// The bytes of a frame's uniforms `words`, kept in `last` for the next
  /// frame: the last frame's bytes written again in place once no frame on
@@ -2180,7 +2186,7 @@ index 31ed49e..0855443 100644
  fn frame_uniform_bytes(last: &mut Option<Arc<[u8]>>, words: &[u32]) -> Arc<[u8]> {
      if let Some(bytes) = last
          && bytes.len() == std::mem::size_of_val(words)
-@@ -2319,6 +2571,112 @@ mod tests {
+@@ -2319,6 +2577,112 @@ mod tests {
          assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
      }
  
@@ -2293,7 +2299,7 @@ index 31ed49e..0855443 100644
      #[test]
      fn clearing_retires_pending_readback_before_rebinding() {
          let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
-@@ -3576,6 +3934,234 @@ mod tests {
+@@ -3576,6 +3940,234 @@ mod tests {
          Some(renderer)
      }
  
@@ -2528,7 +2534,7 @@ index 31ed49e..0855443 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -3641,6 +4227,19 @@ mod tests {
+@@ -3641,6 +4233,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");

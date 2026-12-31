@@ -525,9 +525,15 @@ impl Renderer {
                     ..wgpu::Limits::downlevel_webgl2_defaults()
                 }
                 .using_resolution(adapter.limits()),
-                // Direct3D 12 charges each allocator block in full: take the smallest wgpu allows.
+                // Below the allocator's 4 MiB floor, our Direct3D 12 backend commits each resource.
                 memory_hints: wgpu::MemoryHints::Manual {
-                    suballocated_device_memory_block_size: 4 << 20..64 << 20,
+                    suballocated_device_memory_block_size: if adapter.get_info().backend
+                        == wgpu::Backend::Dx12
+                    {
+                        1 << 20..2 << 20
+                    } else {
+                        4 << 20..64 << 20
+                    },
                 },
                 ..Default::default()
             }),

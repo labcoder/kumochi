@@ -1538,7 +1538,16 @@ worker treats internal pipeline errors as refusals too. If a hit fails to link o
 device, the worker retries once without saved bytes. Failure to save costs only
 the next compile. Delete everything and both uninstall choices remove the cache.
 
-To return to the registry version, remove the NativeShell hook and re-record `patch.diff` for
+The other change is a device choice. For a manual range ending below 4 MiB, Direct3D 12
+uses its existing committed-resource path instead of reserving 4 MiB blocks: wgpu-hal and
+`gpu-allocator` both enforce that minimum block size. Each buffer and texture then needs
+its own heap, typically aligned to 64 KiB or more. This suits the few small allocations on
+NativeShell's shader device, not a general renderer. Its shared presentation textures already
+use committed resources. The drawing device keeps `MemoryUsage` and its usual allocator.
+Revisit this choice if the shader workload grows or upstream supports smaller heaps.
+
+To return to the registry version, restore the shader device's 4 to 64 MiB request in the
+engine and the memory benchmark, remove the NativeShell hook and re-record `patch.diff` for
 `nsh-engine` and `nsh-platform-windows`. Remove the shell's cache, registration and profile
 notifications, and its `sha2` and `kumochi-storage` dependencies, including test support. Keep
 cleanup for existing profiles. Remove the cache notes from `docs/user/privacy.md`, `store.md`
