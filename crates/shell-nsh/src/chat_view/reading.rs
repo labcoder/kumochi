@@ -215,8 +215,9 @@ impl List {
         })
     }
 
-    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>, first: bool) {
-        let c = self.conversation;
+    /// `first` is the cell's own: whether its listener hasn't reported yet.
+    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>, first: &std::cell::Cell<bool>) {
+        let (c, first) = (self.conversation, first.replace(false));
         if !self.active.get_untracked() || size.width.0 <= 0.0 || size.height.0 <= 0.0 {
             return;
         }

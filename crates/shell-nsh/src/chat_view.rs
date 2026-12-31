@@ -939,7 +939,7 @@ impl List {
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
-                    self.row_layout(key, bounds.size, first.replace(false));
+                    self.row_layout(key, bounds.size, &first);
                 }
             });
         if older {
