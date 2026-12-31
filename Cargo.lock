@@ -2925,6 +2925,7 @@ dependencies = [
 [[package]]
 name = "nsh-gpu"
 version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "js-sys",
  "log",

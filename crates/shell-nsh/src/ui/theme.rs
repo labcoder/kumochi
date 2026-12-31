@@ -56,7 +56,7 @@ pub(crate) fn text_input() -> Input {
     if !Os::THEMED_SELECTION {
         return field;
     }
-    // Unset, Windows tints a selection for dark ink in either look; a contrast theme's own still wins.
+    // Unset, Windows tints a selection for dark ink in either look.
     // One step under opaque: NativeShell draws a fully opaque selection as a 30% tint.
     field.selection_color(|| color(theme().selection()).opacity(254.0 / 255.0))
 }

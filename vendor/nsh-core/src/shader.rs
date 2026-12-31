@@ -1,4 +1,3 @@
-// Modified for Kumochi: keep the compiler's module only for GLSL (docs/development/shell-nsh.md).
 //! Shaders: GPU programs apps write in WGSL, which a view draws its box with.
 //!
 //! An app writes one function, `fn shade(uv: vec2f) -> vec4f`, giving the
@@ -590,9 +589,11 @@ struct Program {
     hash: u64,
     wgsl: String,
     // The GLSL writer's input.
-    #[cfg(feature = "glsl")]
+    #[cfg(feature = "shader")]
+    #[cfg_attr(not(feature = "glsl"), allow(dead_code))]
     module: Module,
-    #[cfg(feature = "glsl")]
+    #[cfg(feature = "shader")]
+    #[cfg_attr(not(feature = "glsl"), allow(dead_code))]
     info: ModuleInfo,
     uniforms: Vec<UniformField>,
     uniform_size: u32,
@@ -759,9 +760,7 @@ impl Shader {
             source: source.into(),
             hash: source_hash(source),
             wgsl,
-            #[cfg(feature = "glsl")]
             module,
-            #[cfg(feature = "glsl")]
             info,
             uniforms,
             uniform_size,
