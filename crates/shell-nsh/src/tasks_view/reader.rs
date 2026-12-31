@@ -7,7 +7,8 @@ use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::threads::Turn;
 use nsh_core::Points;
 use nsh_core::element::{
-    ElementRef, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
+    ElementRef, Owner, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
+    stored,
 };
 
 use super::TasksState;
@@ -49,29 +50,34 @@ impl Seam {
         send: impl Fn(TasksInput) + Clone + 'static,
     ) -> S {
         let Self { scope } = self;
-        effect(move || {
-            let landed = cards.with(|c| {
-                c.pager
-                    .as_ref()
-                    .filter(|pager| placed(pager.open))
-                    .and_then(|pager| pager.reveal)
-            });
-            let Some(turn) = landed else {
+        let (owner, pending) = (Owner::current(), stored(None));
+        let shown = move |c: &Cards| {
+            let pager = c.pager.as_ref().filter(|pager| placed(pager.open))?;
+            Some((pager.paging, pager.reveal))
+        };
+        let reveal = move |_| {
+            let Some((page, turn)) = pending.replace(None) else {
                 return;
             };
-            // An editor took words since the turn: keep the view, and let the reader act.
-            if editing(state, cards) {
+            if cards.with_untracked(shown).map(|(p, _)| p) != Some(page) || editing(state, cards) {
                 return;
             }
-            // A frame later, once the new page is laid out: its end is the new page's.
-            drop(request_animation_frame(move |_| match turn {
+            match turn {
                 Turn::More => at.scroll_to_offset(Points(0.0), false),
                 Turn::Previous => at.scroll_to_end(false),
                 Turn::Retry => {}
-            }));
+            }
+        };
+        effect(move || {
+            let Some((page, Some(turn))) = cards.with(shown) else {
+                return;
+            };
+            if !editing(state, cards) && pending.replace(Some((page, turn))).is_none() {
+                owner.run(|| drop(request_animation_frame(reveal)));
+            }
         });
         list.on_reader_scroll(Some(scope), move |event: &ReaderScrollEvent| {
-            if event.scope != scope {
+            if event.scope != scope || pending.get().is_some() {
                 return;
             }
             let Some(turn) = edge_of(event) else {

@@ -83,7 +83,7 @@ struct Sent {
     turn: Turn,
     offered: Paging,
     seek: TaskSeek,
-    open: Open,
+    overview: bool,
 }
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
@@ -442,13 +442,16 @@ impl Pump {
         self.turned = None;
     }
 
-    /// Only an explicit step forward or back asks for a reveal, not a retry.
+    /// Retry repeats the original read, including any reveal it still owes.
     pub(super) fn turning(&mut self, pager: &Pager, turn: Turn, seek: TaskSeek) {
-        self.turned = (turn != Turn::Retry).then_some(Sent {
+        if turn == Turn::Retry {
+            return;
+        }
+        self.turned = Some(Sent {
             turn,
             offered: pager.paging,
             seek,
-            open: pager.open,
+            overview: pager.open == Open::Overview,
         });
     }
 
@@ -598,11 +601,12 @@ impl super::Model {
     /// Only the turn's own page and placement get its reveal, once.
     fn reveal(&mut self, paging: Paging) -> Option<Turn> {
         let sent = self.overview.turned?;
-        if !paging.landed_since(sent.offered) && !paging.retry {
+        if !paging.landed_since(sent.offered) {
             return None;
         }
         self.overview.turned = None;
-        (self.browse.task_shown() == Some(sent.seek) && self.overview.open == sent.open)
+        (self.browse.task_shown() == Some(sent.seek)
+            && (self.overview.open == Open::Overview) == sent.overview)
             .then_some(sent.turn)
     }
 

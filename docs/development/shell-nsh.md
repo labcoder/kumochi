@@ -3517,8 +3517,9 @@ while an editor or a question holds words, or a failed page offers Retry.
 
 Both a scroll and a button send the same turn. Browse accepts it once from the shown page.
 The pump keeps its seek until that page lands, then asks the list to show the start for More
-or the end for Previous on the next frame, after layout. That reveal is not a reader movement
-and doesn't block the next one. A failed read, a different page or a Retry asks for no reveal.
+or the end for Previous on the next frame, after layout. Until that scroll is sent, a glide
+can't turn another page. The reveal belongs to the list, so switching tasks keeps it in the
+sidebar. A failed turn stays put; Retry reveals the requested page only if it lands.
 
 shortcut: card times refresh with each change or visit, not on a timer.
 

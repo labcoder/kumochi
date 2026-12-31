@@ -987,6 +987,9 @@ fn a_reader_can_reach_the_next_edge_on_the_page_that_just_landed() {
         } else {
             (end, Points(0.0))
         };
+        let glide = reader_sample("tasks:page", scope, end.0, 1.0, content.0, height.0);
+        assert!(core.reader_scrolled(node, 0, glide));
+        assert!(SENT.take().is_empty(), "a glide can't skip the new page");
         let frame = super::edits_tests::settled(&mut core, &mut items);
         assert!(frame.iter().any(|item| matches!(item,
             MountItem::Command { id, command: nsh_core::Command::ScrollTo { y, .. } }
