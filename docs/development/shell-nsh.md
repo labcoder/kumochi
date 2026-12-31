@@ -1119,8 +1119,7 @@ NativeShell then drops the brush, and nothing in the panel-sized overlay is blur
 
 While the ground shows Blurred, NativeShell redraws the whole overlay each frame instead of only
 what changed, since it finds the backdrop's place by drawing the views. It places the blur after
-the swap chain presents. The vendored Windows backend carries upstream's reuse of the placement
-list (longbridge/nsh#5540, merged after 0.9.0): the surface keeps one list for all its windows,
+the swap chain presents. NativeShell reuses the placement list: the surface keeps one for all its windows,
 and each see-through frame takes it, fills it and gives it back emptied, so a see-through frame
 with no backdrop views keeps its capacity. A present that never took the list, such as an opaque
 sibling window's, replaces it with an empty one, and a draw or present that fails after taking
@@ -1731,7 +1730,7 @@ proxy's window destroyed from outside is told to the pump as the surface's `Dest
 placement answers `Gone`.
 
 On Windows, NativeShell's `WindowPointerEvents::BoxNone` samples the cursor and switches
-transparency for the entire window. This was measured on 0.8.0; 0.9.0's code for it is unchanged.
+transparency for the entire window. This was measured on 0.8.0; 0.12.0's code for it is unchanged.
 In a native point-ownership check, the clipped corner and clear margin belonged to the overlay
 while the cursor was over its child; with the cursor over the corner, even that child belonged
 to the window underneath. This is why the visual window
@@ -1912,8 +1911,8 @@ a shown window without focus: a UIA notification (three processing modes), a pol
 change and a tooltip opening all reached a UI Automation client and none was spoken; the system
 alert was spoken on each of three peek openings; a notification was spoken once its window was
 made foreground. NativeShell's `announce_for_accessibility` raises its notification from the
-app's hidden host window, which was silent too when measured on 0.8 (0.9.0's code for it is
-unchanged), so it isn't used. An event raised on a window's
+app's hidden host window, which was silent too when measured on 0.8 (0.12.0 still raises it
+there), so it isn't used. An event raised on a window's
 host provider reached no UI Automation client, so the alert has its own provider, written by hand
 because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
 isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
