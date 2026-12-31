@@ -993,12 +993,11 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
   the end of `ErrorKey` (provider refusal keys occupy 75–89 after `LocalOllamaOld` at 74; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
-  also in its feature's group in the catalog list,
-  `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
-  `locales/en/shell.ftl`.
+  in its feature's group in `error_id` in `shell-core`'s `strings.rs` and `locales/en/shell.ftl`.
+  Catalog tests enumerate the one-byte tags in wire order and check that no key needs two bytes.
   Non-wire text entries go in their feature's section, never at the file's tail:
   keep `Text`, its catalog list and ID mapping in `crates/shell-core/src/strings.rs`,
-  `ErrorKey`'s catalog list and mapping, and `locales/en/shell.ftl` grouped together.
+  and `locales/en/shell.ftl` grouped together.
   The [shell selects its catalog](shell-nsh.md#the-app) locally. Language choice
   changes neither the error keys and arguments nor the session greeting.
   Catalog array lengths are derived from their lists. Wire enums, including `ErrorKey`,

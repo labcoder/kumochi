@@ -245,7 +245,7 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ClaudeCodeFolder));
+    assert_eq!(ErrorKey::all().last(), Some(ErrorKey::ClaudeCodeFolder));
 }
 
 /// The two reasons a hold for the model on this computer is refused are appended: every older reason

@@ -8,9 +8,7 @@ pub const MAX_ERROR_ARGS: usize = 4;
 /// The most actions a [`UserError`] offers.
 pub const MAX_ERROR_ACTIONS: usize = 3;
 
-/// What went wrong, as the shell's catalog names it. The tags travel only between a brain and a
-/// shell of the same build, since the handshake refuses another build (`BuildMismatch`), and no
-/// key is stored, so removing one is safe.
+/// What went wrong, as the shell's catalog names it. Append only: taps can record these tags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorKey {
     /// A settings change couldn't be saved.
@@ -222,131 +220,10 @@ pub enum ErrorKey {
     ClaudeCodeFolder,
 }
 
-macro_rules! catalog {
-    ($($key:ident),* $(,)?) => {
-        /// Every key, for the shell's catalog test.
-        pub const ALL: [Self; [$(stringify!($key)),*].len()] = [$(Self::$key),*];
-    };
-}
-
 impl ErrorKey {
-    catalog! {
-        // Settings
-        SettingsRefused,
-        ConfigUnreadable,
-
-        // ChatGPT and provider errors
-        SignInTimedOut,
-        SignInFailed,
-        SignInOtherAccount,
-        BrowserUnavailable,
-        AccountOffline,
-        CredentialsUnavailable,
-        RevocationBacklog,
-        TrustStoreUnavailable,
-        PlanNotEnabled,
-        AccountMisconfigured,
-        SignOutNotDurable,
-        SessionEnded,
-        PlanUnavailable,
-        UsageLimit,
-        AccountRefused,
-        RequestRefused,
-        ResponseUnreadable,
-        SignInNeeded,
-        ModelUnavailable,
-        RenewalUnconfirmed,
-        ChatGptPlanOffline,
-        ChatGptUnsupported,
-        ChatGptInvalid,
-
-        // Anthropic
-        AnthropicKeyRejected,
-        AnthropicKeyFormat,
-        AnthropicUnreachable,
-        AnthropicRateLimited,
-        AnthropicCredit,
-        AnthropicAnswerLimit,
-        AnthropicRetention,
-        AnthropicSpendLimit,
-        AnthropicBilling,
-        AnthropicPermission,
-        AnthropicTooLarge,
-        AnthropicInvalid,
-        AnthropicBusy,
-
-        // Claude Code
-        ClaudeCodeNotFound,
-        ClaudeCodeUnsupported,
-        ClaudeCodeSignedOut,
-        ClaudeCodeFailed,
-        ClaudeCodeBudget,
-        ClaudeCodeCleanupPending,
-        ClaudeCodeUnavailable,
-        ClaudeCodeBusy,
-        ClaudeCodeDrawAsText,
-        ClaudeCodeBilling,
-        ClaudeCodeAuth,
-        ClaudeCodeAccess,
-        ClaudeCodeRateLimited,
-        ClaudeCodeInvalid,
-        ClaudeCodeOverloaded,
-
-        // Voice
-        VoiceNoSpace,
-        VoiceDownload,
-        VoiceCorrupt,
-        VoiceStorage,
-        VoiceLoad,
-        VoiceRuntimeMissing,
-        VoiceUnavailable,
-        VoiceModelPath,
-        HoldToTalkOff,
-
-        GitHubUnavailable,
-        DrawingReplacementFailed,
-        DrawingNotReturned,
-        ScreenUnavailable,
-        ScreenPictureStopped,
-        ScreenConnectionChanged,
-        ConnectionNeeded,
-        UnsupportedPlatform,
-        LiveBudgetSpent,
-
-        // This computer
-        LocalOff,
-        LocalUnfinished,
-        LocalRefused,
-        LocalIncomplete,
-        LocalUnreadable,
-
-        // Chat
-        NotRepeatable,
-        // This computer's newest: the tag order is append-only, so it sits after Chat's.
-        LocalMoved,
-
-        // Attached images
-        ImageUnreadable,
-        ImageBusy,
-        ImageModelChanged,
-        ImageModelCantSee,
-        ImageUnavailable,
-        ImageStopped,
-        ImageScreenOff,
-
-        // This computer's newest
-        LocalNotAnswering,
-        LocalModelGone,
-        LocalUnsent,
-        LocalTooLong,
-        LocalRemote,
-        LocalOllamaOld,
-
-        // A typed message's screen
-        ScreenDisplayChanged,
-        ScreenMirrored,
-        ScreenNotPermitted,
-        ClaudeCodeFolder,
+    /// Every key in wire order, for catalog tests.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..=127).map_while(|tag| postcard::from_bytes(&[tag]).ok())
     }
 }
 
@@ -499,10 +376,11 @@ mod tests {
 
     #[test]
     fn every_key_that_decodes_is_in_all() {
-        let decoded: Vec<ErrorKey> = (0..=u8::MAX)
-            .filter_map(|tag| postcard::from_bytes(&[tag]).ok())
-            .collect();
-        assert!(decoded.iter().all(|key| ErrorKey::ALL.contains(key)));
-        assert_eq!(decoded.len(), ErrorKey::ALL.len());
+        let decoded = (0..=u8::MAX).filter_map(|tag| postcard::from_bytes::<ErrorKey>(&[tag]).ok());
+        assert!(ErrorKey::all().eq(decoded));
+        assert!(
+            postcard::from_bytes::<ErrorKey>(&[0x80, 1]).is_err(),
+            "two-byte key"
+        );
     }
 }
