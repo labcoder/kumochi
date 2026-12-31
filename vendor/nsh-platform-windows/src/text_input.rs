@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection; only a plain Escape is reported (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -1306,11 +1306,12 @@ impl InputState {
             if old != RECT::default() {
                 e.shift_caret(client.left - old.left, client.top - old.top);
             }
-            let settles = resized != 0 && self.multiline() && !self.is_composing();
-            let caret = settles.then(|| self.caret_in_view(e)).flatten();
+            let caret = (resized != 0 && self.multiline() && !self.is_composing())
+                .then(|| self.caret_in_view(e))
+                .flatten();
             e.update(|p| p.client = client, TXTBIT_CLIENTRECTCHANGE | resized);
-            if settles {
-                self.settle_scroll(e, caret);
+            if let Some(at) = caret {
+                self.show_line_of(e, at);
             }
         } else if transform_changed {
             // The client rectangle stayed put (e.g. a zoom around the field's
@@ -1882,8 +1883,12 @@ impl InputState {
             self.apply_fallback_faces_to(e, resolved, &text, had_fallback);
         }
         if let Some((mut scroll, caret)) = viewport {
+            // RichEdit takes an offset past the end, as the old one is once the text is shorter.
+            scroll.y = scroll.y.min(e.scroll_limit());
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            self.settle_scroll(e, caret);
+            if let Some(at) = caret {
+                self.show_line_of(e, at);
+            }
         }
     }
 
@@ -1897,22 +1902,17 @@ impl InputState {
         .then_some(end)
     }
 
-    /// Fits several lines' scroll to a new layout: moved just enough to show
-    /// the line of `caret`, and never past the last line at the box's bottom.
-    fn settle_scroll(&self, e: &Editor, caret: Option<u32>) {
-        let mut scroll = windows::Win32::Foundation::POINT::default();
-        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-        let mut y = scroll.y;
-        if let Some(at) = caret {
-            let client = e.props().client;
-            let line = line_pitch(&self.config.borrow().style) * self.scale.get().max(0.01);
-            let last = (client.bottom - line.ceil() as i32).max(client.top);
-            let top = e.position(at).y;
-            y += top - top.clamp(client.top, last);
-        }
-        y = y.min(e.scroll_limit()).max(0);
-        if y != scroll.y {
-            scroll.y = y;
+    /// Scrolls several lines just enough to show the line of `at` after a new layout.
+    fn show_line_of(&self, e: &Editor, at: u32) {
+        let client = e.props().client;
+        let line = line_pitch(&self.config.borrow().style) * self.scale.get().max(0.01);
+        let last = (client.bottom - line.ceil() as i32).max(client.top);
+        let top = e.position(at).y;
+        let dy = top - top.clamp(client.top, last);
+        if dy != 0 {
+            let mut scroll = windows::Win32::Foundation::POINT::default();
+            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            scroll.y = (scroll.y + dy).max(0);
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
             e.mark_visual_dirty();
         }
@@ -4475,14 +4475,6 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         input.invalidate_native_line();
         input.with_editor(|e| input.update_client_on(e));
     }
-    if (notes.changed || notes.selection || notes.composition_end)
-        && input.multiline()
-        && !input.is_composing()
-    {
-        // Modified for Kumochi: RichEdit follows the caret by whole lines, which passes the last
-        // one's place at the bottom of a box that holds part of a line.
-        input.with_editor(|e| input.settle_scroll(e, None));
-    }
     // An editor's sink reports its document's changes instead (from its
     // accessibility value, `crate::access`): its own text is the keyboard's.
     let sink = crate::access::is_editor_sink(&view.state());
@@ -6283,7 +6275,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
                 notify_composition(surface, &view, CPS_CANCEL);
                 return true;
             }
-            if m == Modifiers::default() && !event.repeat {
+            if !m.ctrl && !m.alt && !event.repeat {
                 key_press(surface, &view, "Escape");
                 if input.is_sensitive() {
                     input.empty();
@@ -7017,97 +7009,25 @@ mod tests {
         resize(view, (460.0, height));
     }
 
-    /// The pixels left blank under the draft's last line.
-    fn blank_below(input: &InputState, scale: f32) -> i32 {
-        let last = editor(input).position(input.units().len() as u32).y;
-        input.client().bottom - (last + (20.0 * scale) as i32)
-    }
-
-    fn check_filled_box(from: (f32, f32), to: (f32, f32)) {
+    #[test]
+    fn a_draft_keeps_the_typing_position_in_view_when_text_shrinks() {
         let surface = Surface::new(Default::default());
         let words = "a line of words that wraps in the draft ".repeat(20);
         let (view, input) = typed_draft(&surface, &words);
-        text_size(&surface, &view, from.0, from.1);
-        assert_eq!(blank_below(&input, from.0), 0, "at {from:?}");
-        text_size(&surface, &view, to.0, to.1);
-        assert!(scrolled(&input) > 0);
-        assert_eq!(blank_below(&input, to.0), 0, "{from:?} to {to:?}");
-        char_input(&surface, "x");
-        assert_eq!(input.text(), format!("{words}x"));
-        assert_eq!(blank_below(&input, to.0), 0, "typed at {to:?}");
-        destroyed(&surface);
-    }
-
-    #[test]
-    fn a_draft_fills_its_box_after_text_shrinks() {
-        check_filled_box((1.5, 120.0), (1.0, 120.0));
-        check_filled_box((1.5, 120.0), (1.0, 80.0));
-    }
-
-    #[test]
-    fn a_draft_fills_a_box_that_grows_with_its_text() {
-        let surface = Surface::new(Default::default());
-        let words = "a line of words that wraps in the draft ".repeat(5);
-        let (view, input) = typed_draft(&surface, &words);
-        text_size(&surface, &view, 1.0, 80.0);
-        assert_eq!(scrolled(&input), 0);
-        text_size(&surface, &view, 1.5, 115.0);
-        assert!(scrolled(&input) > 0);
-        assert_eq!(blank_below(&input, 1.5), 0);
-        destroyed(&surface);
-        check_filled_box((1.0, 80.0), (1.5, 120.0));
-    }
-
-    /// The box holds two lines and two thirds of a third.
-    #[test]
-    fn a_draft_fills_its_box_as_lines_are_typed() {
-        let surface = Surface::new(Default::default());
-        let (view, input) = typed_draft(&surface, "");
-        text_size(&surface, &view, 2.25, 120.0);
-        for (line, word) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
-            if line > 0 {
-                replace_selection(&input, "\r");
-                process(&surface, &view, &input);
-            }
-            if line > 2 {
-                assert_eq!(blank_below(&input, 2.25), 0, "after line break {line}");
-            }
-            char_input(&surface, word);
-            if line > 2 {
-                assert_eq!(blank_below(&input, 2.25), 0, "after {word}");
-            }
+        text_size(&surface, &view, 1.5, 120.0);
+        for height in [120.0, 80.0] {
+            text_size(&surface, &view, 1.0, height);
+            let client = input.client();
+            let y = editor(&input).position(words.len() as u32).y;
+            assert!((client.top..client.bottom).contains(&y), "caret at {y}");
+            let limit = editor(&input).scroll_limit();
+            assert!((1..=limit).contains(&scrolled(&input)), "past the end");
         }
-        assert_eq!(input.text(), "a\nb\nc\nd\ne");
-        destroyed(&surface);
-    }
-
-    /// Its end can come alone, after its last edit was reported. Mutation: fill the box only as the
-    /// text or the selection changes.
-    #[test]
-    fn a_draft_fills_its_box_when_a_composition_ends_alone() {
-        let surface = Surface::new(Default::default());
-        let (view, input) = typed_draft(&surface, "");
-        text_size(&surface, &view, 2.25, 120.0);
-        for (line, word) in ["a", "b", "c"].into_iter().enumerate() {
-            if line > 0 {
-                replace_selection(&input, "\r");
-                process(&surface, &view, &input);
-            }
-            char_input(&surface, word);
-        }
-        input.with_editor(Editor::start_composition);
-        replace_selection(&input, "\r");
-        process(&surface, &view, &input);
-        assert!(blank_below(&input, 2.25) > 0, "left alone while composing");
-        input.with_editor(Editor::end_composition);
-        process(&surface, &view, &input);
-        assert_eq!(blank_below(&input, 2.25), 0);
-        assert_eq!(input.text(), "a\nb\nc\n");
         destroyed(&surface);
     }
 
     #[test]
-    fn a_draft_scrolled_off_its_caret_moves_only_to_fill_its_box() {
+    fn a_draft_scrolled_off_its_caret_stays_there_when_text_size_changes() {
         let surface = Surface::new(Default::default());
         let words = "a line of words that wraps in the draft ".repeat(20);
         let (view, input) = typed_draft(&surface, &words);
@@ -7115,14 +7035,6 @@ mod tests {
         scroll_to(&view, Points(40.0));
         text_size(&surface, &view, 1.0, 80.0);
         assert_eq!(scrolled(&input), 40);
-        text_size(&surface, &view, 1.5, 120.0);
-        input.send(EM_SETSEL, 0, 0);
-        process(&surface, &view, &input);
-        scroll_to(&view, Points(360.0));
-        assert_eq!(blank_below(&input, 1.5), 0);
-        text_size(&surface, &view, 1.0, 120.0);
-        assert_eq!(blank_below(&input, 1.0), 0);
-        assert_eq!(input.selection(), (0, 0));
         destroyed(&surface);
     }
 
