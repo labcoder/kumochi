@@ -924,7 +924,7 @@ request; they do not own replacement policy.
 The runtime picks the engine once at start (`runtime::Selected`). A dev build with
 `KUMOCHI_FIXTURE` set plays that script for every run, ready with no account; a release build
 can't pick it. The debug brain logs `fixture engine active` at INFO when it selects the fixture,
-and its connected Chat window shows **Fixture mode**. For a normal desk build, launch from a fresh
+and Chat can send to that brain without an account. For a normal desk build, launch from a fresh
 terminal with `KUMOCHI_FIXTURE` unset, and quit any running fixture instance first: a running
 brain doesn't change engines. Without the fixture, the Responses engine answers once the account
 is ready (engines.md, "The Responses engine"). A Gate build with `kumochi-brain/gate-fixture`
