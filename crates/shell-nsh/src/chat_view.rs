@@ -14,10 +14,10 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
-    Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    font_scale, list, provide_context, px, relative, request_animation_frame, signal, spawn,
-    stored, timer, untracked, view, when,
+    ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, font_scale,
+    list, provide_context, px, relative, request_animation_frame, signal, spawn, stored, timer,
+    untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -637,6 +637,8 @@ enum Viewport {
     Measured,
     FollowingEnd(Size<Points>),
     NeedsMeasurement,
+    /// A reader's sample reached rows no cell showed: the next row layout measures the place.
+    Unseen,
     OffsetNotInstalled,
 }
 
@@ -869,7 +871,9 @@ impl List {
                             .map(|(_, state)| state)
                         {
                             Some(Viewport::OffsetNotInstalled) => {}
-                            Some(Viewport::NeedsMeasurement) => self.remeasure(),
+                            Some(Viewport::NeedsMeasurement | Viewport::Unseen) => {
+                                self.remeasure();
+                            }
                             Some(Viewport::Measured | Viewport::FollowingEnd(_))
                                 if reading == Reading::Paused =>
                             {
@@ -921,12 +925,7 @@ impl List {
         })
     }
 
-    fn cell(
-        self,
-        at: Position,
-        cell: &Cell,
-        first_visible: Signal<bool>,
-    ) -> impl IntoElement + use<> {
+    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
             key,
@@ -936,7 +935,6 @@ impl List {
             ..
         } = cell;
         let mut view = view()
-            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -1002,9 +1000,7 @@ impl List {
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || {
-                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
-                    })
+                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
                 },
             )
             .element_ref(&self.element)

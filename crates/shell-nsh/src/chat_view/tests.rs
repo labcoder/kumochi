@@ -626,14 +626,11 @@ impl Mounted {
                 .0
     }
 
-    fn physical_sample(&self) -> ReaderScrollEvent {
+    /// The first cell in view: how far its top is above the list's, and its size.
+    fn first_row(&self) -> (Points, Size<Points>, Points) {
         let list = self.list();
         let viewport = self.core.measure(list).expect("mounted viewport");
-        let host = self.props[&list]
-            .native_id
-            .as_deref()
-            .expect("marked conversation host");
-        let (mut node, cell) = self
+        let cell = self
             .parents
             .iter()
             .filter_map(|(&id, &parent)| {
@@ -645,30 +642,22 @@ impl Mounted {
                 (bounds.frame.size.height.0 > 0.0
                     && top < viewport.frame.size.height.0
                     && top + bounds.frame.size.height.0 > 0.0)
-                    .then_some((id, bounds))
+                    .then_some(bounds)
             })
-            .min_by(|a, b| a.1.page.y.0.total_cmp(&b.1.page.y.0))
+            .min_by(|a, b| a.page.y.0.total_cmp(&b.page.y.0))
             .expect("gesture crosses a mounted list cell");
-        // The viewport may start in an unmarked header, not in a message.
-        let (row, inset, row_size) = loop {
-            if let Some(mark) = self.props.get(&node).and_then(|p| p.native_id.as_deref()) {
-                let bounds = self.core.measure(node).expect("mounted marked row");
-                break (
-                    Some(mark.to_owned()),
-                    viewport.page.y - bounds.page.y,
-                    bounds.frame.size,
-                );
-            }
-            let mut children = self
-                .parents
-                .iter()
-                .filter_map(|(&child, &parent)| (parent == node).then_some(child));
-            match (children.next(), children.next()) {
-                (Some(only), None) => node = only,
-                _ => break (None, Points(0.0), Size::default()),
-            }
-        };
-        let y = cell.frame.origin.y + viewport.page.y - cell.page.y;
+        let inset = viewport.page.y - cell.page.y;
+        (inset, cell.frame.size, cell.frame.origin.y + inset)
+    }
+
+    fn physical_sample(&self) -> ReaderScrollEvent {
+        let list = self.list();
+        let viewport = self.core.measure(list).expect("mounted viewport");
+        let host = self.props[&list]
+            .native_id
+            .as_deref()
+            .expect("marked conversation host");
+        let (.., y) = self.first_row();
         ReaderScrollEvent {
             scope: host
                 .strip_prefix("chat:")
@@ -680,9 +669,7 @@ impl Mounted {
             offset_installed: false,
             geometry_available: true,
             host: host.to_owned(),
-            row,
-            inset,
-            row_size,
+            row: None,
             size: viewport.frame.size,
             content_size: self.content_sizes[&list],
             offset: point(Points(0.0), y),
@@ -715,9 +702,6 @@ impl Mounted {
 
     fn unmarked_sample(&self, dy: f32, geometry: Geometry) -> ReaderScrollEvent {
         let mut sample = self.physical_sample();
-        sample.row = None;
-        sample.row_size = Size::default();
-        sample.inset = Points(0.0);
         sample.geometry_available = matches!(geometry, Geometry::Available);
         if !sample.geometry_available {
             sample.size = Size::default();
@@ -2278,6 +2262,180 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     m.assert_at(at);
 }
 
+/// One raw thumb offset `inset` points into where the list expects the tall message, which no
+/// layout has shown: until its cells are bound the list can only place it by its estimate.
+fn jump_into_the_unseen_tall_message(m: &mut Mounted, inset: f32) {
+    let mut probe = Mounted::ending_at(1, 1025);
+    probe.move_to(1000.0);
+    let at = probe.position();
+    let rows = 25 - i16::try_from(at.index).expect("a short page");
+    let y = 1000.0 + f32::from(rows) * 82.0 + inset - at.offset.0;
+    probe.move_to(y);
+    let at = probe.position();
+    assert!(
+        at.index == 25 && (at.offset.0 - inset).abs() < 0.5,
+        "the estimate's place: {at:?}"
+    );
+    let from = m.physical_sample().offset.y.0;
+    m.unmarked_gesture(y - from, Geometry::Available);
+}
+
+/// Mutation: let a reader's sample name the row an estimate puts at the list's top, or measure
+/// the place before the rows it reached are laid out.
+#[test]
+fn a_thumb_jump_into_rows_never_shown_saves_the_place_the_list_settles_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    jump_into_the_unseen_tall_message(&mut m, 30.0);
+    let at = m.reading(INSIDE);
+    let (shown, height) = (m.position(), m.tall_row_height());
+    assert!(
+        shown.index == 25 && shown.offset.0 > 240.0,
+        "its measured height moved the place its estimate gave: {shown:?}"
+    );
+    m.assert_at(at);
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    let narrow = m.position();
+    let (before, after) = (
+        shown.offset.0 / height,
+        narrow.offset.0 / m.tall_row_height(),
+    );
+    assert!(
+        narrow.index == 25 && (after - before).abs() <= 0.02,
+        "narrower: {after} of the message is past, not {before}"
+    );
+}
+
+/// Mutation: save the estimated row of a sample whose cells were never bound.
+#[test]
+fn closing_before_a_thumb_jump_is_drawn_keeps_the_last_place_the_reader_saw() {
+    let mut m = Mounted::ending_at(1, 1025);
+    m.scroll(m.end() - 300.0);
+    let seen = m.reading(INSIDE);
+    jump_into_the_unseen_tall_message(&mut m, 30.0);
+    m.changes
+        .try_send(Change::Active(false))
+        .expect("leave tab");
+    m.changes.try_send(Change::Open(false)).expect("close host");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    m.assert_at(seen);
+}
+
+/// The list keeps its own offset within a platform's rounding of a report, and the reader has
+/// crossed into the next row all the same. Mutation: read the sample's row at the list's offset.
+#[test]
+fn a_small_step_across_a_row_boundary_names_the_row_it_reached() {
+    let mut m = Mounted::new(1);
+    m.scroll(543.0);
+    m.reading(INSIDE);
+    let (inset, row, y) = m.first_row();
+    m.scroll((y + row.height - inset).0 - 1.0);
+    let above = m.reading(INSIDE);
+    assert!(
+        (above.offset - (row.height.0 - 1.0)).abs() <= 0.5,
+        "a point above the boundary: {above:?}"
+    );
+    m.unmarked_gesture(2.0, Geometry::Available);
+    let below = m.reading(INSIDE);
+    assert_eq!(below.event, EventId(above.event.0 + 1), "the row under it");
+    assert!(
+        (below.offset - 1.0).abs() <= 0.5,
+        "a point into it: {below:?}"
+    );
+}
+
+/// A sample can be delivered after a row above its offset changed height with the same rows, scrolls
+/// and viewport. Its row is read from the layout it is installed into, which is the one the list
+/// then shows. Mutation: name the row the sample's own frames had under it.
+#[test]
+fn a_sample_delivered_after_the_row_over_it_grew_saves_what_the_list_shows() {
+    let mut m = Mounted::new(0);
+    receive_day(&mut m, None, one_day(), None);
+    read_into(&mut m, 7, 2.0);
+    let (inset, row, _) = m.first_row();
+    let list = m.list();
+    let layout = |m: &Mounted| {
+        (
+            m.applied.get(&list).copied(),
+            m.chat.read(|_, rows, _| rows.mapping()),
+        )
+    };
+    let taken = layout(&m);
+    // Taken 3 points into the answer under the closed activity row.
+    let sample = m.unmarked_sample((row.height - inset).0 + 3.0, Geometry::Available);
+    press_work(&mut m);
+    assert_eq!(layout(&m), taken, "only the row's height changed");
+    m.native_reader(sample);
+    let shown = m.position();
+    assert!(
+        shown.index == 7 && (shown.offset.0 - (row.height.0 + 3.0)).abs() <= 0.5,
+        "the opened row now reaches under the offset: {shown:?}"
+    );
+    m.changes
+        .try_send(Change::Active(false))
+        .expect("leave tab");
+    m.changes.try_send(Change::Open(false)).expect("close host");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    let reopened = m.position();
+    assert!(
+        reopened.index == 7 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
+/// The list remembers a row's size after its cell is reused, and the window or the text can change
+/// while the reader is elsewhere. Mutation: name the row of a sample from a size the list remembers.
+#[test]
+fn a_thumb_jump_back_into_a_row_whose_cell_was_reused_saves_the_place_it_shows() {
+    for change in ["narrower", "larger text", "nothing"] {
+        let mut m = Mounted::new(0);
+        let mut events = one_day();
+        for _ in 0..20 {
+            let mut newest = events[0].clone();
+            newest.id = EventId(newest.id.0 + 1);
+            events.insert(0, newest);
+        }
+        receive_day(&mut m, None, events, None);
+        open_work(&mut m, 7);
+        read_into(&mut m, 7, 60.0);
+        let back = m.physical_sample().offset.y.0;
+        m.scroll(m.end());
+        apply_reader_inputs(&mut m);
+        assert!(
+            !m.words().iter().any(|w| w.contains("tool call")),
+            "{change}: the opened row's cell shows another row"
+        );
+        match change {
+            "narrower" => {
+                m.core.set_viewport(Size::new(Points(300.0), Points(240.0)));
+                m.settle();
+            }
+            "larger text" => resize_text(&mut m, 1.5, Size::new(Points(480.0), Points(240.0))),
+            _ => {}
+        }
+        apply_reader_inputs(&mut m);
+        let from = m.physical_sample().offset.y.0;
+        m.unmarked_gesture(back - from, Geometry::Available);
+        apply_reader_inputs(&mut m);
+        apply_reader_inputs(&mut m);
+        let shown = m.position();
+        assert_eq!(shown.index, 7, "{change}: in the opened row");
+        m.change(Change::Active(false));
+        m.change(Change::Open(false));
+        m.change(Change::Open(true));
+        m.change(Change::Active(true));
+        let reopened = m.position();
+        assert!(
+            reopened.index == 7 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+            "{change}: reopened at {reopened:?}, shown {shown:?}"
+        );
+    }
+}
+
 #[test]
 fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     let mut m = Mounted::new(4);
@@ -3173,7 +3331,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
     });
     m.change(Change::Publish);
     let bottom = m.position();
-    let old_row = m.physical_sample().row_size.height.0;
+    let old_row = m.first_row().1.height.0;
     assert_eq!(bottom.index, 50, "following the tall live answer");
     assert!(bottom.offset.0 > 240.0);
     assert!(
@@ -3209,7 +3367,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
         detached.index, bottom.index,
         "first unresolved movement must reopen near the previous bottom"
     );
-    let reopened_row = m.physical_sample().row_size.height.0;
+    let reopened_row = m.first_row().1.height.0;
     assert!(
         reopened_row - old_row > 240.0,
         "the stored row grew by more than a viewport"
@@ -3289,13 +3447,11 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
     m.assert_at(verified);
     let position = m.position();
     let mut first = m.physical_sample();
-    let cross = first.row_size.height - first.inset + Points(12.0);
-    let small = Points(if first.inset.0 >= 8.0 { -4.0 } else { 4.0 });
-    assert!(first.inset + small >= Points(0.0) && first.inset + small < first.row_size.height);
+    let (inset, row, _) = m.first_row();
+    let cross = row.height - inset + Points(12.0);
+    let small = Points(if inset.0 >= 8.0 { -4.0 } else { 4.0 });
+    assert!(inset + small >= Points(0.0) && inset + small < row.height);
     first.geometry_available = false;
-    first.row = None;
-    first.row_size = Size::default();
-    first.inset = Points(0.0);
     first.size = Size::default();
     first.content_size = Size::default();
     first.offset.y += cross;

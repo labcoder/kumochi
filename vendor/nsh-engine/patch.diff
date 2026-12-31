@@ -2973,7 +2973,7 @@ index 107bee8..8ac325b 100644
      );
      seen.drain(&rx);
 diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
-index 71d8552..59d517d 100644
+index 71d8552..37d784e 100644
 --- a/tests/engine/rust_scrolling.rs
 +++ b/tests/engine/rust_scrolling.rs
 @@ -1,3 +1,4 @@
@@ -2995,7 +2995,7 @@ index 71d8552..59d517d 100644
  use crate::ChannelSink;
  
 +thread_local! {
-+    static READER_FLAGS: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
++    static READER_FLAGS: std::cell::Cell<Option<(bool, bool, Option<(u32, nsh_core::geometry::Points)>)>> = const { std::cell::Cell::new(None) };
 +}
 +
  /// Snapping cards, a zooming view and a list with a sticky first row,
@@ -3017,7 +3017,7 @@ index 71d8552..59d517d 100644
 +            .element_ref(&list_ref)
 +            .native_id("pages")
 +            .on_reader_scroll(Some(37), move |e: &ReaderScrollEvent| {
-+                READER_FLAGS.set(Some((e.offset_installed, e.geometry_available)));
++                READER_FLAGS.set(Some((e.offset_installed, e.geometry_available, e.row)));
 +                let installed = e.offset_installed;
 +                let measured = list_ref.measure_scroll_position();
 +                spawn(async move {
@@ -3038,7 +3038,7 @@ index 71d8552..59d517d 100644
  }
  
  /// What the platform was sent about scrolling, by node.
-@@ -211,6 +232,95 @@ fn rust_scroll_views_and_lists_send_how_they_scroll() {
+@@ -211,6 +232,93 @@ fn rust_scroll_views_and_lists_send_how_they_scroll() {
      assert!(seen.shows("refreshing"), "{:?}", seen.texts);
  }
  
@@ -3066,8 +3066,6 @@ index 71d8552..59d517d 100644
 +        geometry_available: true,
 +        host: host.into(),
 +        row: None,
-+        inset: px(0.0),
-+        row_size: Default::default(),
 +        size: Default::default(),
 +        content_size: Default::default(),
 +        offset: point(px(0.0), px(y)),
@@ -3109,10 +3107,10 @@ index 71d8552..59d517d 100644
 +    assert_eq!(READER_FLAGS.take(), None);
 +    assert_eq!(core.list_scroll_position(list), Some(start));
 +    assert!(core.reader_scrolled(list, 0, receipt(38, "pages", 123.0)));
-+    assert_eq!(READER_FLAGS.take(), Some((false, false)));
++    assert_eq!(READER_FLAGS.take(), Some((false, false, None)));
 +    assert_eq!(core.list_scroll_position(list), Some(start));
 +    assert!(core.reader_scrolled(list, 0, receipt(38, "other-pages", 84.0)));
-+    assert_eq!(READER_FLAGS.take(), Some((true, true)));
++    assert_eq!(READER_FLAGS.take(), Some((true, true, Some((2, px(4.0))))));
 +    let at = core.list_scroll_position(list).unwrap();
 +    assert_eq!((at.index, at.offset), (2, px(4.0)));
 +    core.apply(Op::Command {
@@ -3126,7 +3124,7 @@ index 71d8552..59d517d 100644
 +    .unwrap();
 +    core.commit();
 +    assert!(core.reader_scrolled(list, 0, receipt(38, "other-pages", 100.0)));
-+    assert_eq!(READER_FLAGS.take(), Some((false, false)));
++    assert_eq!(READER_FLAGS.take(), Some((false, false, None)));
 +    let at = core.list_scroll_position(list).unwrap();
 +    assert_eq!((at.index, at.offset), (6, px(0.0)));
 +}

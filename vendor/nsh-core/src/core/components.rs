@@ -8673,13 +8673,16 @@ impl<M: TextEngine> Core<M> {
         if !sample.offset_installed {
             // The mapping changed or a newer command still wins: only the direction is authoritative.
             sample.geometry_available = false;
-            sample.row = None;
-            sample.inset = Points::ZERO;
-            sample.row_size = Default::default();
             sample.size = Default::default();
             sample.content_size = Default::default();
             sample.offset = Default::default();
         }
+        let node = &self.nodes[key as usize];
+        let horizontal = node.scroll.as_ref().is_some_and(|s| s.horizontal);
+        let at = sample.offset;
+        sample.row = (node.list.as_ref().filter(|_| sample.offset_installed))
+            .and_then(|list| list.read_position(if horizontal { at.x.0 } else { at.y.0 }))
+            .map(|(index, inset)| (index, Points(inset)));
         self.component_event(id, EventKind::NativeEvent, &sample.into_payload())
     }
 

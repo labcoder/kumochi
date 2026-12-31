@@ -177,6 +177,10 @@ impl List {
             return;
         }
         self.sizes.with(|sizes| sizes.insert(key, size));
+        if self.viewport.get() == self.visit.get_untracked().map(|v| (v, Viewport::Unseen)) {
+            self.track_viewport(Viewport::NeedsMeasurement);
+            self.remeasure();
+        }
         if c.reading.get_untracked() == Reading::Following
             && c.page
                 .with_untracked(|p| p.rows.last().is_some_and(|r| r.0 == key))
@@ -258,16 +262,17 @@ impl List {
             self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
-        let index = event.row.as_deref().and_then(|tag| {
-            let (host, index) = tag.rsplit_once(':')?;
-            (host == event.host)
-                .then(|| index.parse::<usize>().ok())
-                .flatten()
-        });
+        // The engine names the row its list starts in, while one of its cells shows that row.
+        let index = event.row.and_then(|(index, _)| usize::try_from(index).ok());
+        let inset = event.row.map_or(px(0.0), |(_, inset)| inset);
+        let key = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)));
+        let row_size = key
+            .and_then(|key| self.sizes.with(|sizes| sizes.get(&key).copied()))
+            .unwrap_or_default();
         let anchor = index.and_then(|i| {
             c.chat.with(|chat| {
                 chat.read(|threads, rows, _| {
-                    rows.measured_anchor(threads, mapping, i, event.inset.0.max(0.0))
+                    rows.measured_anchor(threads, mapping, i, inset.0.max(0.0))
                 })
             })
         });
@@ -275,26 +280,26 @@ impl List {
         if let Some(a) = anchor {
             self.track_viewport(Viewport::Measured);
             c.passage
-                .replace((event.row_size.height.0 > 0.0).then(|| Passage {
+                .replace((row_size.height.0 > 0.0).then(|| Passage {
                     event: a.event,
-                    width: event.row_size.width,
+                    width: row_size.width,
                     text: untracked(font_scale),
-                    fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
-                    by_fraction: event.row_size.height > event.size.height,
+                    fraction: (a.offset / row_size.height.0).clamp(0.0, 1.0),
+                    by_fraction: row_size.height > event.size.height,
                 }));
             c.reading.set(reading);
         } else {
             self.confirm_depth(event.content_size.height - event.offset.y);
             self.keep_place();
         }
-        if let Some(key) = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)))
-            && event.row_size.width == self.column_width()
-            && event.row_size.height.0 > 0.0
+        if let Some(key) = key
+            && row_size.width == self.column_width()
+            && row_size.height.0 > 0.0
         {
             let place = RowPlace {
                 key,
-                inset: event.inset,
-                size: event.row_size,
+                inset,
+                size: row_size,
                 text: untracked(font_scale),
                 joined: false,
             };
@@ -304,7 +309,18 @@ impl List {
         self.send(Input::Scrolled(mapping, reading, at));
         self.near(event, mapping, reading);
         if anchor.is_none() {
+            self.measure_unnamed(event);
+        }
+    }
+
+    /// Measures the place of a sample that named no message. Rows no cell shows are placed by an
+    /// estimate or an old size, so theirs is measured when rows are next laid out
+    /// ([`Self::row_layout`]).
+    fn measure_unnamed(self, event: &ReaderScrollEvent) {
+        if event.row.is_some() {
             self.remeasure();
+        } else {
+            self.track_viewport(Viewport::Unseen);
         }
     }
 

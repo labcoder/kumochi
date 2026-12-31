@@ -263,13 +263,13 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      # The carried backend's reader rows (OSC-1715) and focused scroll keys, its
+      # The carried backend's reader samples (OSC-1715) and focused scroll keys, its
       # file-request worker's answer when its thread can't start (#1479), the system's scheme
       # it keeps reporting under a forced look (OSC-924), animation cadence, text input with the
       # stamps its edits report (OSC-939), and the reuse of a see-through frame's backdrop
       # placement list (OSC-1380), and the focus a closing dialog gives
       # back (OSC-1988).
-      - name: Test (the Windows backend's graphics startup, reader rows, file requests, color scheme, animation cadence, text input, backdrop reuse and dialog focus)
+      - name: Test (the Windows backend's graphics startup, reader samples, file requests, color scheme, animation cadence, text input, backdrop reuse and dialog focus)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |

@@ -69,7 +69,7 @@ use nsh_core::{
     geometry::{Bounds, point, size},
     input::scroll_target,
     scroll::{
-        EdgeFade, MovedBars, ReaderCell, clear_of_bars, ease_out, fading_edges, indicator_alpha, indicator_hold_left,
+        EdgeFade, MovedBars, clear_of_bars, ease_out, fading_edges, indicator_alpha, indicator_hold_left,
         indicator_span_within, projected, rate, reveal_focus_delta, snap_duration, thumb_place,
         thumb_scroll, visible_bar_shift, visible_edges,
         wheel_glide::{Glide, Notches},
@@ -1784,61 +1784,31 @@ fn reader_before(state: &ViewState, cause: Cause) -> Option<(f32, f32)> {
 /// typed sample, which the engine orders with the offset.
 fn reader_moved(surface: &Surface, view: &NshView, before: (f32, f32)) {
     // Input pumped inside a mount item is real, but the geometry is not yet committed.
-    // shortcut: collects the mounted cells on each reader move where Windows walks them in place;
-    // visit them without a list if native checklist §16.6's CPU measurement shows the cost.
-    let cells = surface
-        .mounter
-        .try_borrow()
-        .is_ok()
-        .then(|| view.child_views());
-    let sample = reader_sample(&view.state(), before, cells);
+    let committed = surface.mounter.try_borrow().is_ok();
+    let sample = reader_sample(&view.state(), before, committed);
     if let Some((applied, sample)) = sample {
         surface.reader_scrolled(view.id(), applied, sample);
     }
 }
 
-/// A view a reader sample looks at: an [`NshView`], or a test's plain tree.
-trait Cell: Sized {
-    fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_;
-    fn cells(&self) -> Vec<Self>;
-}
-
-impl Cell for NshView {
-    fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_ {
-        self.state()
-    }
-
-    fn cells(&self) -> Vec<Self> {
-        self.child_views()
-    }
-}
-
 /// The sample of reader input that moved `state`'s marked viewport from
-/// `before`, with the count of the core's scrolls applied. `cells` are its
-/// children, `None` while their geometry is not committed.
-fn reader_sample<C: Cell>(
+/// `before`, with the count of the core's scrolls applied. Its geometry is
+/// left out while it is not committed.
+fn reader_sample(
     state: &ViewState,
     before: (f32, f32),
-    cells: Option<Vec<C>>,
+    geometry_available: bool,
 ) -> Option<(u32, ReaderScrollEvent)> {
     let host = state.props().native_id.as_ref()?;
     let s = state.scroll.as_ref()?;
     let scope = s.behavior.reader_scope?;
     let (x, y) = reported(state);
-    let geometry_available = cells.is_some();
-    let (row, inset, row_size) = cells
-        .and_then(|cells| first_marked_row(state, cells))
-        .map_or_else(Default::default, |(id, inset, size)| {
-            (Some(id), inset, size)
-        });
     let sample = ReaderScrollEvent {
         scope,
         offset_installed: false,
         geometry_available,
         host: host.to_string(),
-        row,
-        inset,
-        row_size,
+        row: None,
         size: if geometry_available {
             state.frame.size
         } else {
@@ -1853,80 +1823,6 @@ fn reader_sample<C: Cell>(
         delta: point(Points(x - before.0), Points(y - before.1)),
     };
     Some((s.applied, sample))
-}
-
-/// The first visible cell's marked row in `state`'s viewport, how far the
-/// viewport starts into it, and its size ([`nsh_core::scroll::first_marked_row`]).
-fn first_marked_row<C: Cell>(
-    state: &ViewState,
-    cells: Vec<C>,
-) -> Option<(String, Points, Size<Points>)> {
-    let s = state.scroll.as_ref()?;
-    if s.zoom != 1.0 || s.mirrored {
-        return None;
-    }
-    // The container's bounds origin ([`bounds_origin`], unzoomed and unmirrored).
-    let inset = s.behavior.content_inset.map(|v| v.0);
-    let room = centered(state);
-    let (ox, oy) = (s.x - inset.left - room.x, s.y - inset.top - room.y);
-    nsh_core::scroll::first_marked_row(
-        state.frame.size,
-        s.horizontal,
-        cells.into_iter().map(|cell| {
-            let at = {
-                let c = cell.look();
-                point(
-                    Points(c.frame.origin.x.0 + c.shift.0 - ox),
-                    Points(c.frame.origin.y.0 + c.shift.1 - oy),
-                )
-            };
-            (Mounted(cell), at)
-        }),
-    )
-}
-
-/// A [`Cell`] as the shared row walk reads it.
-struct Mounted<C>(C);
-
-impl<C: Cell> ReaderCell for Mounted<C> {
-    fn drawn(&self) -> bool {
-        let c = self.0.look();
-        !(c.nav_hidden || c.style().hidden || c.opacity() <= 0.0)
-    }
-
-    fn transformed(&self) -> bool {
-        self.0.look().transform().is_some()
-    }
-
-    fn size(&self) -> Size<Points> {
-        self.0.look().frame.size
-    }
-
-    fn row(&self) -> Option<String> {
-        self.0
-            .look()
-            .props()
-            .native_id
-            .as_ref()
-            .map(|id| id.to_string())
-    }
-
-    fn only_child(&self) -> Option<(Self, Point<Points>)> {
-        if self.0.look().scroll.is_some() {
-            return None;
-        }
-        let Ok([row]) = <[C; 1]>::try_from(self.0.cells()) else {
-            return None;
-        };
-        let at = {
-            let r = row.look();
-            point(
-                Points(r.frame.origin.x.0 + r.shift.0),
-                Points(r.frame.origin.y.0 + r.shift.1),
-            )
-        };
-        Some((Mounted(row), at))
-    }
 }
 
 /// Eases to `to` (clamped to the rest limits).
@@ -6123,85 +6019,11 @@ mod tests {
         );
     }
 
-    struct Node(ViewState, Vec<Node>);
-
-    /// The shared reader-row cases on Mac view states
-    /// ([`nsh_core::scroll::check_reader_rows`]).
+    /// Reader input on a marked viewport reports where it left the viewport
+    /// and by how much; a command's move reports nothing, nor does a viewport
+    /// that did not opt in. While a mount item runs only the movement is known.
     #[test]
-    fn reader_rows_pass_the_shared_cases() {
-        use nsh_core::scroll::ReaderFixture;
-        fn mount(fixtures: &[ReaderFixture]) -> Vec<Node> {
-            fixtures
-                .iter()
-                .map(|f| {
-                    let kind = if f.scrolls {
-                        ViewKind::Scroll
-                    } else {
-                        ViewKind::View
-                    };
-                    let mut state = ViewState::new(3, kind);
-                    state.frame = nsh_core::Bounds {
-                        origin: f.origin,
-                        size: f.size,
-                    };
-                    state.style_box_mut().hidden = f.hidden;
-                    state.nav_hidden = f.concealed;
-                    if f.faded {
-                        state.style_box_mut().opacity = 0.0;
-                    }
-                    if f.transformed {
-                        state
-                            .style_box_mut()
-                            .transform
-                            .push(nsh_core::TransformKind::TranslateY, 1.0);
-                    }
-                    state.props_mut().native_id = f.row.map(Into::into);
-                    Node(state, mount(&f.children))
-                })
-                .collect()
-        }
-        nsh_core::scroll::check_reader_rows(|at, fixtures| {
-            let mut viewport = ViewState::new(2, ViewKind::Scroll);
-            viewport.frame.size = size(Points(300.0), Points(100.0));
-            {
-                let s = viewport.scroll.as_mut().unwrap();
-                s.content = (2000.0, 2000.0);
-                s.behavior.content_inset.top = Points(20.0);
-                (s.x, s.y) = (at.offset.x.0, at.offset.y.0);
-                s.horizontal = at.horizontal;
-                s.zoom = at.zoom;
-                s.mirrored = at.mirrored;
-            }
-            let cells = mount(fixtures);
-            first_marked_row(&viewport, cells.iter().collect())
-        });
-    }
-
-    impl Cell for &Node {
-        fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_ {
-            &self.0
-        }
-
-        fn cells(&self) -> Vec<Self> {
-            self.1.iter().collect()
-        }
-    }
-
-    fn placed(id: nsh_core::NodeId, x: f32, y: f32, w: f32, h: f32) -> ViewState {
-        let mut state = ViewState::new(id, ViewKind::View);
-        state.frame = nsh_core::Bounds {
-            origin: point(Points(x), Points(y)),
-            size: size(Points(w), Points(h)),
-        };
-        state
-    }
-
-    /// Reader input on a marked viewport names its first visible cell's
-    /// marked row and how far the viewport starts into it, past the content
-    /// inset; a command's move names nothing, nor does a viewport that did
-    /// not opt in. While a mount item runs only the movement is known.
-    #[test]
-    fn reader_input_names_the_first_marked_row_and_its_inset() {
+    fn reader_input_reports_the_viewport_and_its_movement() {
         let mut viewport = ViewState::new(2, ViewKind::Scroll);
         viewport.frame.size = size(Points(300.0), Points(100.0));
         viewport.props_mut().native_id = Some("pages".into());
@@ -6212,15 +6034,6 @@ mod tests {
             s.behavior.content_inset.top = Points(20.0);
             s.y = 30.0;
         }
-        let mut row = placed(3, 0.0, 2.0, 290.0, 48.0);
-        row.props_mut().native_id = Some("row-A".into());
-        let mut header = placed(5, 0.0, 95.0, 290.0, 60.0);
-        header.nav_hidden = true;
-        let cells = [
-            Node(header, vec![]),
-            Node(placed(4, 5.0, 100.0, 290.0, 50.0), vec![Node(row, vec![])]),
-            Node(placed(6, 5.0, 150.0, 290.0, 50.0), vec![]),
-        ];
         assert_eq!(reader_before(&viewport, Cause::Reader), None);
         viewport.scroll.as_mut().unwrap().behavior.reader_scope = Some(37);
         assert_eq!(reader_before(&viewport, Cause::Other), None);
@@ -6232,13 +6045,7 @@ mod tests {
             offset_installed: false,
             geometry_available: geometry,
             host: "pages".into(),
-            row: geometry.then(|| "row-A".into()),
-            inset: Points(if geometry { 8.0 } else { 0.0 }),
-            row_size: if geometry {
-                size(Points(290.0), Points(48.0))
-            } else {
-                Size::default()
-            },
+            row: None,
             size: if geometry {
                 size(Points(300.0), Points(100.0))
             } else {
@@ -6253,13 +6060,11 @@ mod tests {
             delta: point(Points(0.0), Points(100.0)),
         };
         assert_eq!(
-            reader_sample(&viewport, before, Some(cells.iter().collect()))
-                .map(|(applied, s)| (applied, s.into_payload())),
+            reader_sample(&viewport, before, true).map(|(applied, s)| (applied, s.into_payload())),
             Some((4, sample(true).into_payload()))
         );
         assert_eq!(
-            reader_sample::<&Node>(&viewport, before, None)
-                .map(|(applied, s)| (applied, s.into_payload())),
+            reader_sample(&viewport, before, false).map(|(applied, s)| (applied, s.into_payload())),
             Some((4, sample(false).into_payload()))
         );
     }

@@ -255,8 +255,7 @@ pub trait Scrollable: Element {
 
     /// Opts a named viewport into native reader movement samples on supporting hosts.
     /// Change `scope` when the same node starts a new reader session; `None` opts out.
-    /// Change the viewport's `native_id` when its row mapping changes. Mark each row's
-    /// outer view with a `native_id` to receive its committed identity.
+    /// Change the viewport's `native_id` when its row mapping changes.
     fn on_reader_scroll<M>(
         self,
         scope: Option<u64>,

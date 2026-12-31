@@ -156,8 +156,6 @@ mod tests {
             geometry_available: true,
             host: "tasks:page".into(),
             row: None,
-            inset: Points(0.0),
-            row_size: Size::default(),
             size: Size::new(Points(0.0), Points(size)),
             content_size: Size::new(Points(0.0), Points(content)),
             offset: point(Points(0.0), Points(offset)),
