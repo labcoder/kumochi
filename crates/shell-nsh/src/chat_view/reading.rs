@@ -262,8 +262,7 @@ impl List {
             self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
-        // The engine names the row its list starts in once this sample's offset is installed and
-        // a layout has measured that row: before one has, the list only estimates where it is.
+        // The engine names the row its list starts in, once a layout has measured that row.
         let index = event.row.and_then(|(index, _)| usize::try_from(index).ok());
         let inset = event.row.map_or(px(0.0), |(_, inset)| inset);
         let key = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)));
