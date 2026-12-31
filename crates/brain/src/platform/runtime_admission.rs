@@ -139,11 +139,17 @@ mod tests {
                 ordinary && identity != ProductIdentity::GATE
             );
         }
-        if supports(Mode::Detached) {
-            assert_eq!(super::claude_mode(), Some(Mode::Detached));
-        } else if matches!(super::MAC_CLAUDE, ClaudeSetting::Disabled) {
-            assert_eq!(super::claude_mode(), None);
-        }
+        let expected = if supports(Mode::Detached) {
+            Some(Mode::Detached)
+        } else if ordinary
+            && ProductIdentity::ACTIVE != ProductIdentity::GATE
+            && matches!(super::MAC_CLAUDE, ClaudeSetting::Enabled)
+        {
+            Some(Mode::ParentBound)
+        } else {
+            None
+        };
+        assert_eq!(super::claude_mode(), expected);
     }
 
     /// Dev and Release each start the ordinary workers only where the one build rule,

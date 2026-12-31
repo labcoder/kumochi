@@ -222,7 +222,7 @@ impl Claude {
         claude
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn start(lane: Lane, sign_in: SignInStore) -> Self {
         Self::start_with_budget(lane, sign_in, Budget::default())
     }
