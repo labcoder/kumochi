@@ -1257,10 +1257,11 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
                     .accessibility_elements_hidden(true)
             },
         ));
-    slot.items_center().child(when(
-        move || shown.get(),
-        move || {
-            let visit = list.visit.get();
+    // Made again in each visit, as the rows are: a press is its visit's alone, and Latest stays up
+    // while Chat closes and reopens.
+    slot.items_center().child(dynamic(move || {
+        let visit = list.visit.get();
+        shown.get().then(|| {
             let label = move || {
                 conversation.page.with(|p| {
                     conversation.strings.with(|s| {
@@ -1282,8 +1283,8 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
                         list.latest();
                     }
                 })
-        },
-    ))
+        })
+    }))
 }
 
 /// File issue's question over the conversation: the exact card it files, Cancel first. Esc and
