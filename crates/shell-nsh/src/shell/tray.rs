@@ -415,9 +415,16 @@ impl Shell {
                         .link
                         .send_control(session, ControlToBrain::RestartToUpdate)
             });
-        if told && !self.quitting_or_restarting() {
+        if self.quitting_or_restarting() {
+            return;
+        }
+        if told {
             let act = self.end(if update { Act::Update } else { Act::Quit });
             self.owed.extend(act.map(Owed::Act));
+        } else {
+            // A Quit that joined the question is declined with it, or the system would wait on
+            // it and hear no later one.
+            self.owed.push(Owed::Next(Next::Tray(Ask::Declined)));
         }
     }
 

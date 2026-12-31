@@ -160,8 +160,8 @@ for a session end, and the quit Apple event of another process, such as the Dock
 Settings' Quit & Reopen after a privacy grant. The shell's quit approves them. The pump's decline
 is `Ask::Declined`, which calls `cancel_quit_request`: it refuses them at once and makes a later
 Quit a new request. The pump sends it when it accepts a Cancel (the question's or General's), when
-a question closes before anyone answers it, and when a quit is asked for while a cancelled
-question closes. A Cancel the pump ignores, because Quit already won, declines nothing. Answering
+a question closes before anyone answers it, when a quit is asked for while a cancelled
+question closes, and when Restart to update can't tell the brain, so nothing quits. A Cancel the pump ignores, because Quit already won, declines nothing. Answering
 Cancel and then quitting anyway closed Kumochi without Settings reopening it (OSC-1741). Requests
 that arrive during the decision share it. NativeShell refuses a session end or another process's
 request left unanswered for 110 seconds, before AppKit's own logout timeout; the question stays
