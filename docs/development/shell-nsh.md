@@ -3108,10 +3108,9 @@ answer), or with `TYPED_SCREEN` off.
   panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
   since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. A
-  field reports only a plain Esc: upstream's Windows field also took one with Shift or the Windows
-  key held, which our patch leaves alone, as the Mac's does (OSC-2017). An
-  Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
-  it on Esc.
+  Windows field also reports an Esc with Shift or the Windows key held; the Mac's reports only a
+  plain one. An Esc from the field that stops or clears takes the focus back too, since the pin's
+  navigation takes it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
   from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
   permits, and the hold that may own the run. The mounted route (`ChatMount::composing`) checks the
@@ -5958,21 +5957,19 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
-After reflow, the field restores the scroll offset. If the insertion point was in view, the
-field scrolls just enough to reveal its line. This uses the character's position because
-RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
-The field then limits the offset to where the last line meets the bottom of the box, because
-RichEdit itself accepts any offset up to the text's height. It does both again when the layout
-changes the box's size, which comes after the new text size.
-Typing and moving the caret get the same limit: RichEdit follows the caret by whole lines, which
-left part of a line empty under the draft in a box that doesn't hold a whole number of them.
+After reflow, the field restores the scroll offset, no farther than the text's end. If the
+insertion point was in view, the field scrolls just enough to reveal its line. This uses the
+character's position because RichEdit can ignore a request to reveal the caret while Windows
+Settings has focus.
+It reveals the line again when the layout changes the box's size, which comes after the new text
+size. Typing scrolls as RichEdit does, by whole lines, so a box that doesn't hold a whole number of
+them can show part of an empty line under the draft.
 On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
 do. A field with several lines, such as the message box, keeps its caret and selection, so the next
 letter doesn't replace the draft.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft, a box filled to its last line after text or the
-box changes size or as lines are typed, the final metrics after a simulated composition, and the
-caret and selection after Tab leaves and returns.
+switch, the typing position in a scrolled draft as text grows or shrinks, the final metrics after a
+simulated composition, and the caret and selection after Tab leaves and returns.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

@@ -114,5 +114,5 @@ Esc does one thing at a time, in this order:
 - If the system won't give Kumochi the key, point at the dock: its card shows **Stop** or **Clear**,
   and so does the tray menu.
 - In a name or **How Kumo should help** in Settings, the first Esc puts the saved text back. To
-  leave a task's **Rename**, choose **Cancel**. Shift+Esc does nothing in Kumochi's text fields.
+  leave a task's **Rename**, choose **Cancel**.
 - Esc doesn't close [an answer shown in the peek](voice.md#when-the-answer-isnt-read-aloud).
