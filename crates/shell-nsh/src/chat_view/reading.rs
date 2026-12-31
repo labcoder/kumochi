@@ -308,10 +308,18 @@ impl List {
         }
         self.send(Input::Scrolled(mapping, reading, at));
         self.near(event, mapping, reading);
-        if event.row.is_none() {
-            self.track_viewport(Viewport::Unseen);
-        } else if anchor.is_none() {
+        if anchor.is_none() {
+            self.measure_unnamed(event);
+        }
+    }
+
+    /// Measures the place of a sample that named no message. Rows no layout has shown are only
+    /// estimated, so theirs is measured when they are first laid out ([`Self::row_layout`]).
+    fn measure_unnamed(self, event: &ReaderScrollEvent) {
+        if event.row.is_some() {
             self.remeasure();
+        } else {
+            self.track_viewport(Viewport::Unseen);
         }
     }
 
