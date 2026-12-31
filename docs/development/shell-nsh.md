@@ -2842,12 +2842,13 @@ some of the live answer waits for the saved one, since the live answer can't be 
 An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
 finished one whose conversation is opened again is: the model tells the reopened history that the
 answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
-Each history member's `pump_requests` reads the
+Each history member's `Threads::requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
 current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
-app's one review route live in the chat model's `Issues`.
+app's one review route live in the chat model's `Issues`. A notice for an unknown draft marks
+the open pages for a reread through the same history pump; it does not fetch the draft by id.
 
 `Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
 title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
@@ -3813,54 +3814,51 @@ creation. One zero-height polite text stays mounted with the row and changes to 
 status or refusal, then **Verified** after a successful check or save, not on initial display. A recheck
 can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
 draft, pending replacement, uncertain save, removal or entry error hides the dots. The eye is a named
-toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
-completed press spends the original intent only if its observation is still current.
+toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus.
+
+The field is the system's password field (`secret_input`): `masked`, marked as a password for
+autofill, with spelling, correction and capitals off, and limited to 2,048 characters. Hidden, a
+screen reader hears a password and no value. Shown, it's an ordinary text field that the system
+still treats as a password, and a screen reader can read it, as in other apps. Typing, Paste,
+undo and the edit menu are the system's. Each change replaces the row's `Draft`
+([accounts](accounts.md#anthropic-api-key)); nothing of it goes into a signal, a log or a prop sent
+back to the platform.
+
+A field that held a key is never emptied in place: Submit, Escape and a lost loan mount a new
+native field, so the old one's text and undo history go with it. The new field takes the keyboard
+only if the old one had it, so Enter keeps the focus and a pressed Submit keeps its own.
+
+Show ends when the keyboard is on neither the field nor its eye, when the window loses the
+keyboard, hides or is minimized, at Submit, and when the draft is emptied. The check waits a turn
+after the keyboard leaves, because Tab passes between the two and the Mac swaps its native field
+to show or hide the text. Leaving the page or opening removal consent unmounts the editor. The
+eye cannot show while the window lacks the keyboard.
 
 The field starts read-only. The pump must admit the exact host, visit and projected session
-grant. A refused native bind can retry only on a newer empty observation of that still-live
-mount, with one bind in flight. A successful bind is final; edits never retry.
-Welcome keeps its Connections visit when minimized, but its editor follows the visibility
-of that window. Before reporting a hidden or minimized Welcome window, the Mac adapter
-retires its bound editor. Restoring focus before the engine processes the report cannot
-reopen that editor for typing or Paste. Restore mounts an empty read-only field that needs
-its own admission. Focus loss alone masks the draft without retiring the editor. Settings
-hosts do not opt into permanent retirement on hide because they may keep the same editor.
-Losing the link revokes that grant; reconnecting creates a new, empty native node even
-if the user stayed on the same page. A late binding cannot use the new grant. The Mac adapter also
-requires the app to be active, except for the nonactivating panel: the actual key window must
-be both the window captured when the panel took the keyboard and the one its marker identifies
-now, on the same still-confirmed opening. Other backends refuse binding by default.
+grant (`Input::BindKey`). A refusal is silent, so the row asks again when the field takes the
+keyboard, with one request in flight. Welcome keeps its Connections visit when minimized, but its
+editor follows the visibility of that window: restore mounts an empty read-only field that needs
+its own admission. Settings hosts may keep the same editor. Losing the link revokes that grant;
+reconnecting creates a new, empty native node even if the user stayed on the same page.
 
-At the accepted native Paste command, a private single-use receipt pins the clipboard owner,
-selection epoch and 30-second deadline. Only the bounded worker reads text. Moving the
-selection or losing admission revokes its permit immediately, even before event delivery.
-A complete single line can replace the selection; it cannot submit. The raw byte limit
-applies before wiping and trimming trailing line endings. Empty, multiline or unreadable
-text and overlong pastes show a reason without changing the draft. While waiting, Submit
-and Show are disabled, Return is ignored and Hide cancels the read. The gesture callback
-blocks Show even before the queued Paste reaches the view. Submit and a focused plain Return
-share one guarded take without a forced blur. Accepting Submit revokes the binding's earlier
-Show permits before either queue runs again. Only a revoked Show can yield its pending slot;
-its late reply cannot release the replacement. Hide does not depend on a Show permit.
-A refusal or timeout can clear and report only
-on the original epoch. A returned take can also report on its own empty epoch, never on an
-unrelated empty observation such as Escape. A different editor visit revokes the request.
-If a native clear retires the editor instead of emptying it, the row mounts a fresh field
-and asks the person to try again if a draft was lost. A refusal stays until the person
-edits, submits again or leaves, or a later status supersedes it. Opening and cancelling
-Disconnect keep it; checking, removal or losing admission replace it. Removal and
-retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
-and block entry until settled. Welcome points to Settings for the retry.
-Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
-The native take checks both the editor epoch and the loan's lifetime. A private one-shot
-channel returns that same frame; the ordinary input queue carries only a wake. A dropped
-return or expired loan cannot start a check. The pump schedules the owner's deadline and
-routes Escape to the submitting host. Quitting or covering that visit also cancels it.
+Submit and a focused plain Return make the field read-only and request the
+[one frame loan](accounts.md#saved-keys-and-verification). When the loan arrives, the draft's
+bytes move into its frame untrimmed and the draft is wiped; a draft longer than the frame goes
+back as too long and is refused as a wrong format. A loan whose visit or check ended on the way
+goes back unfilled. A private one-shot channel returns that same frame; the ordinary input queue
+carries only a wake. A dropped return or expired loan cannot start a check, and a loan that
+doesn't come within 30 seconds clears the draft and asks the person to try again.
+The pump schedules the owner's deadline and routes Escape to the submitting host: Escape in the
+field cancels a check in progress, and otherwise clears the draft. Quitting or covering that
+visit also cancels it.
+A refusal stays until the person types a new draft, submits again or leaves, or a later status
+supersedes it. Opening and cancelling Disconnect keep it; checking, removal or losing admission
+replace it. Removal and retry come from the model's `Removal`, not the heading or notice. Both
+hide saved dots and block entry until settled. Welcome points to Settings for the retry.
 Only losing the panel to another app leaves a retry notice for the next visit, and only
 before Commit. The notice is spent once; Disconnect and Delete everything discard it.
-A focused Submit stays in the tab order, unavailable until another draft.
-On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
-only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
+A focused Submit stays in the tab order, unavailable until another draft. A later refusal never
+asks for focus. An accepted Commit makes the
 old image recipient unknown until the new authority is confirmed. No staging fallback exists.
 
 **ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
@@ -5769,8 +5767,9 @@ fresh press. Run `cargo test -p nsh-platform-macos
 detached tests cover mounted transitions, focus intent, key routing and the paste selector,
 not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field. Windows and macOS install `sensitive::Editors`; until then,
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`).
+Kumochi mounts none: the Anthropic key field is the ordinary secure input, described under
+Connections. Windows and macOS install `sensitive::Editors`; until then,
 `sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
@@ -5808,8 +5807,7 @@ hand-rolled with volatile writes and a fence, as `zeroize` does it, because a ve
 can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
 to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
 its own bounded reader. The backends adopt it with their editors; until then they treat it as
-`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
-CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+`report`, whose text the seal drops. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
 with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming

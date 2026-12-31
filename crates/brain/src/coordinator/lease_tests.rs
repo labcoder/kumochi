@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
     ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, ThreadId,
 };
 
-use super::{R, T, build_context, built, ends_failed, fresh, kept, start_engine};
+use super::{R, T, build_context, built, ends_failed, fresh, kept, start_engine, typed_turn};
 use crate::coordinator::{
     BuildKey, ClearMainKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, MainChatStored,
     SEND_DEADLINE, SendKey, Stale, StoreOp,
@@ -97,12 +97,8 @@ fn noted() -> Effect {
 /// Run 10 in a new task 4, its build of `sources` admitted and its first send granted.
 fn sending(sources: &[ThreadId]) -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
         vec![kept(R), build_context(R, T, 1)]
@@ -126,12 +122,8 @@ fn replace(core: &mut Coordinator) {
     })
     .expect("current");
     core.handle(Input::RunStored { run: R }).expect("ending");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "again".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(T), "again"))
+        .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R2 }).expect("current"),
         vec![kept(R2), build_context(R2, T, 2)]
@@ -185,12 +177,7 @@ fn clear_refuses_an_unsettled_main_lease_after_its_task_run_ends() {
 fn a_task_request_built_from_main_history_cannot_send_after_clear_commits() {
     let main = ThreadId(1);
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "new task".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, None, "new task")).unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     assert_eq!(
         core.handle(built(R, 1, &[T, main])).unwrap(),
@@ -240,12 +227,8 @@ fn two_deletes_held_by_one_lease_are_each_emitted_once() {
 #[test]
 fn a_delete_while_waiting_goes_out_and_the_body_is_rebuilt_unsent() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(built(R, 1, &[T, B])).expect("current");
     assert_eq!(
@@ -266,12 +249,8 @@ fn a_delete_while_waiting_goes_out_and_the_body_is_rebuilt_unsent() {
 #[test]
 fn the_run_deadline_does_not_reset_on_rebuild_or_retry() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     assert_eq!(
         core.handle(built(R, 1, &[T, B])),
@@ -413,12 +392,8 @@ fn a_failed_transport_grants_nothing_until_the_brain_restarts() {
     let mut core = sending(&[T]);
     core.handle(due(lease(R, 1, 1))).expect("granted");
     core.handle(Input::RunStored { run: R }).expect("ending");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "again".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(T), "again"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R2 }).expect("current");
     core.handle(built(R2, 2, &[T])).expect("current");
     assert_eq!(
@@ -504,12 +479,8 @@ fn a_held_delete_survives_a_shell_reconnect() {
 fn armed_for_build(hold: Option<Duration>, send_lease_s: u64) -> Vec<Effect> {
     let mut core = fresh();
     core.tuning.send_lease = Duration::from_secs(send_lease_s);
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(built(R, 1, &[T])).expect("current");
     core.handle(Input::SendReady {
@@ -552,12 +523,8 @@ async fn a_held_build_send_arms_its_hold_capped_at_165_seconds() {
 #[test]
 fn a_held_send_past_its_hold_fails_the_run_and_keeps_its_deletes() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(built(R, 1, &[T, B])).expect("current");
     core.handle(Input::SendReady {
@@ -601,12 +568,8 @@ fn an_erase_waits_for_the_current_run_its_ending_and_an_unsettled_send() {
 #[test]
 fn an_erase_waits_for_a_send_that_failed_closed() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(built(R, 1, &[T])).expect("current");
     core.handle(Input::SendReady {

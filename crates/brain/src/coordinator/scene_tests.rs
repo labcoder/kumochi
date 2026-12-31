@@ -7,7 +7,7 @@ use kumochi_protocol::message::{Phase, RunId, SceneId, Step, ThreadId};
 
 use super::{
     R, S, T, ack, commit_in_scene, committed, delta, draw_call, draw_step, end_run,
-    end_run_clearing, engine, run_end, started, state, step,
+    end_run_clearing, engine, run_end, started, state, step, typed_turn,
 };
 use crate::coordinator::{Coordinator, Effect, Input, SendKey, StoreOp};
 use crate::engines::{Finish, TurnEvent};
@@ -34,12 +34,8 @@ fn ids(core: &Coordinator) -> Vec<u64> {
 fn started_over(scenes: &[u64]) -> Coordinator {
     let mut core =
         Coordinator::ready_for_tests(ThreadId(1), ThreadId(3), RunId(9), visible(scenes));
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     super::admit(&mut core, R);
     core
 }
@@ -119,13 +115,7 @@ fn a_clear_leaves_the_set_at_once_and_counts_only_once_durable() {
     assert_eq!(core.handle(failed), Ok(vec![arm(500)]));
     assert!(!core.settled(), "a failed clear never turns into a no-op");
     assert!(!core.clears_in_flight());
-    let turn = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("turn");
+    let turn = core.handle(typed_turn(1, None, "hi")).expect("turn");
     assert!(
         turn.ends_with(&[clear_scenes(&[1]), Effect::CancelRetry]),
         "retried with the next store operation, so its timer goes"
@@ -323,13 +313,7 @@ fn a_replacement_drops_steps_waiting_for_the_scene_and_the_run_settles() {
     let key = SendKey::Build(super::engine_key(&core, R));
     core.handle(Input::SendReady { key, hold: None })
         .expect("current");
-    let next = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "next".into(),
-        })
-        .expect("turn");
+    let next = core.handle(typed_turn(1, Some(T), "next")).expect("turn");
     assert_eq!(written(&next), Vec::<&str>::new());
     let acked = core.handle(ack(0, "a")).expect("ending");
     assert_eq!(

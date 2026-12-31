@@ -218,6 +218,8 @@ pub enum ErrorKey {
     /// A typed message's screen wasn't captured because the system didn't permit it, so nothing
     /// was sent on. Appended.
     ScreenNotPermitted,
+    /// Kumochi couldn't make or use its Claude Code folder.
+    ClaudeCodeFolder,
 }
 
 macro_rules! catalog {
@@ -344,6 +346,7 @@ impl ErrorKey {
         ScreenDisplayChanged,
         ScreenMirrored,
         ScreenNotPermitted,
+        ClaudeCodeFolder,
     }
 }
 

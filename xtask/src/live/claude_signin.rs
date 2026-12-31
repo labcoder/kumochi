@@ -238,6 +238,7 @@ pub(super) fn state(view: ClaudeCodeView) -> String {
         ClaudeCodeView::SigningIn => "signing in".to_owned(),
         ClaudeCodeView::Ready { version: _ } => "ready".to_owned(),
         ClaudeCodeView::Failed => "failed".to_owned(),
+        ClaudeCodeView::FolderUnavailable => "folder unavailable".to_owned(),
         ClaudeCodeView::CleanupPending => "cleanup pending".to_owned(),
         ClaudeCodeView::Disconnecting => "disconnecting".to_owned(),
         ClaudeCodeView::InUse => "in use".to_owned(),

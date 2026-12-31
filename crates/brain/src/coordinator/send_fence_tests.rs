@@ -18,7 +18,7 @@ use super::routes::{
     CANT_SEE, built_for, choice, failure, held, jpeg, key, line, pictured, started_input,
     told_cant_see, user, written_settlement,
 };
-use super::{R, T};
+use super::{R, T, typed_turn};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{Connect, ModelClient};
 use crate::context::{Built, ModelRequest, Screen};
@@ -942,11 +942,7 @@ async fn a_digest_only_send_writes_only_while_its_digest_grant_stays_open() {
         assert!(digest.contains("private_overlay_sentinel"), "{revoke}");
 
         let next = RunId(R.0 + 1);
-        rig.handle(Input::Turn {
-            turn: 2,
-            thread: Some(T),
-            text: "follow-up".into(),
-        });
+        rig.handle(typed_turn(2, Some(T), "follow-up"));
         let stored = rig.handle(Input::TurnStored { run: next });
         let build_key = stored
             .iter()

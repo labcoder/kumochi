@@ -20,6 +20,7 @@ impl Strings {
             Some(ClaudeCodeView::Unavailable) => "claude-status-unavailable",
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
             Some(ClaudeCodeView::Failed) => "error-claude-code-failed",
+            Some(ClaudeCodeView::FolderUnavailable) => "error-claude-code-folder",
             Some(
                 view @ (ClaudeCodeView::SignedOut { version }
                 | ClaudeCodeView::Ready { version, .. }),

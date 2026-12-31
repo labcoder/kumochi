@@ -23,7 +23,7 @@ use crate::sign_in_mark::SignInMark;
 use crate::strings::Text;
 use github::GitHubAdmission;
 pub use github::RepoChoices;
-pub use key_entry::{EntryView, Lent, Taken, Ticket};
+pub use key_entry::{Draft, EntryView, Lent, Taken, Ticket};
 
 /// The connections supported as engines or integrations in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

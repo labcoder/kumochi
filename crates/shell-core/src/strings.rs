@@ -1848,6 +1848,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeUnsupported => "error-claude-code-unsupported",
         ErrorKey::ClaudeCodeSignedOut => "error-claude-code-signed-out",
         ErrorKey::ClaudeCodeFailed => "error-claude-code-failed",
+        ErrorKey::ClaudeCodeFolder => "error-claude-code-folder",
         ErrorKey::ClaudeCodeBudget => "error-claude-code-budget",
         ErrorKey::ClaudeCodeCleanupPending => "error-claude-code-cleanup-pending",
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",

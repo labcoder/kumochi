@@ -1,6 +1,5 @@
 use kumochi_protocol::message::{
-    AssistantName, ErrorKey, MaxFrameRate, PartState, SettingsView, SttUnload, ThreadId, UserError,
-    VoiceView,
+    AssistantName, ErrorKey, MaxFrameRate, PartState, SettingsView, SttUnload, UserError, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart::{SpeechInput, SpokenReplies};
 
@@ -18,26 +17,9 @@ fn input_view(speech_input: PartState) -> VoiceView {
 
 pub(in crate::settings) fn saved(policy: SttUnload) -> SettingsView {
     SettingsView {
-        assistant_name: AssistantName::new("Kumo").expect("valid"),
-        user_name: None,
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
         max_frame_rate: MaxFrameRate::default(),
-        default_model: None,
-        dock_position: kumochi_protocol::message::DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
         stt_unload: policy,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
+        ..crate::settings::tests::view("Kumo", None)
     }
 }
 

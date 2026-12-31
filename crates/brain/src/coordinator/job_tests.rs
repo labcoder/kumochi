@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
     ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RunId, ThreadId, ThreadTitle,
 };
 
-use super::{R, T, admit, built, ends_failed, engine, fresh, request, run_end, state};
+use super::{R, T, admit, built, ends_failed, engine, fresh, request, run_end, state, typed_turn};
 use crate::context::compact::COMPACT_AT;
 use crate::context::{Built, ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::availability::model_unavailable;
@@ -66,12 +66,8 @@ fn signed_in() -> Coordinator {
 /// Takes a turn in `thread` (a new task when `None`) and runs it to a stored `Done`; what that
 /// stored outcome did.
 fn run_done(core: &mut Coordinator, thread: Option<ThreadId>, run: RunId) -> Vec<Effect> {
-    core.handle(Input::Turn {
-        turn: 1,
-        thread,
-        text: "Plan a trip".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, thread, "Plan a trip"))
+        .expect("a turn is never stale");
     admit(core, run);
     core.handle(engine(
         super::engine_key(core, run),
@@ -282,12 +278,7 @@ fn cancelling_our_summary_defers_the_gap_notice_for_only_this_answer() {
     let mut core = signed_in();
     run_done(&mut core, Some(MAIN), R);
     for (turn, run, attempt, notice) in [(2, R2, 3, false), (3, RunId(12), 5, true)] {
-        core.handle(Input::Turn {
-            turn,
-            thread: Some(MAIN),
-            text: "next".into(),
-        })
-        .unwrap();
+        core.handle(typed_turn(turn, Some(MAIN), "next")).unwrap();
         core.handle(Input::TurnStored { run }).unwrap();
         let Input::ContextBuilt(mut done) = built(run, attempt, &[MAIN]) else {
             unreachable!()
@@ -423,11 +414,7 @@ fn a_new_run_cancels_the_job_and_its_late_answers_are_stale() {
         Ok(vec![start_job(key(2), R)])
     );
     let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "More".into(),
-        })
+        .handle(typed_turn(1, Some(T), "More"))
         .expect("a turn is never stale");
     assert_eq!(effects.first(), Some(&Effect::CancelJob(key(2))));
     assert_eq!(
@@ -514,12 +501,8 @@ fn an_older_sign_out_leaves_a_newer_accounts_job_running() {
 #[test]
 fn a_done_whose_write_failed_starts_no_job() {
     let mut core = signed_in();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "Plan a trip".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "Plan a trip"))
+        .expect("a turn is never stale");
     admit(&mut core, R);
     core.handle(engine(
         super::engine_key(&core, R),
@@ -601,12 +584,8 @@ fn a_held_send_past_its_hold_fences_its_sources_and_leaves_other_sends_granted()
         })
     };
     let mut core = signed_in();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(built(R, 1, &[T, B])).expect("current");
     let held = LeaseId {
@@ -636,12 +615,8 @@ fn a_held_send_past_its_hold_fences_its_sources_and_leaves_other_sends_granted()
     );
     core.handle(Input::RunStored { run: R }).expect("ending");
 
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "again".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(T), "again"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R2 }).expect("current");
     core.handle(built(R2, 2, &[T])).expect("current");
     let next = LeaseId {
@@ -1028,12 +1003,8 @@ fn run_done_on(
     run: RunId,
     choice: ModelChoice,
 ) -> Vec<Effect> {
-    core.handle(Input::Turn {
-        turn: 1,
-        thread,
-        text: "Plan a trip".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, thread, "Plan a trip"))
+        .expect("a turn is never stale");
     let effects = core.handle(Input::TurnStored { run }).expect("current");
     let attempt = effects
         .iter()
@@ -1099,12 +1070,8 @@ fn an_oversized_local_turn_fails_its_budget_and_compacts_nothing() {
     ] {
         let mut core = Coordinator::new(MAIN, ThreadId(3), RunId(9), Vec::new());
         core.handle(ready_on(kind, 7)).expect("never stale");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "Plan a trip".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "Plan a trip"))
+            .expect("a turn is never stale");
         let effects = core.handle(Input::TurnStored { run: R }).expect("current");
         let attempt = effects
             .iter()
@@ -1559,11 +1526,11 @@ fn an_obsolete_job_cannot_read_history_or_select_the_next_accounts_bearer() {
         );
         assert_eq!(core.sending(old), Some(ConnectionTag(0)));
 
-        core.handle(Input::Turn {
-            turn: 2,
-            thread: Some(thread),
-            text: "Finish this on the original account".into(),
-        })
+        core.handle(typed_turn(
+            2,
+            Some(thread),
+            "Finish this on the original account",
+        ))
         .unwrap();
         admit(&mut core, R2);
         core.handle(engine(

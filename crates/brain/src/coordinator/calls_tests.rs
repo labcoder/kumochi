@@ -5,7 +5,9 @@ mod history;
 
 use kumochi_protocol::message::{ControlToShell, DataToShell, Deleted, RunId, ThreadId};
 
-use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, Stale, StoreOp, T, fresh};
+use super::{
+    BuildKey, ContextBuilt, Coordinator, Effect, Input, R, Stale, StoreOp, T, fresh, typed_turn,
+};
 use crate::bridge::{CallKey, LaunchId};
 use crate::context::{Built, ModelRequest, Origin};
 use crate::coordinator::{BuildContext, LeaseId, SendKey};
@@ -23,12 +25,8 @@ const ARGS: &[u8] = br#"{"word":"hi"}"#;
 /// Starts run `run`'s turn in `thread` (a new one when `None`) and admits a build that offers
 /// the test tools.
 fn running(core: &mut Coordinator, run: RunId, thread: Option<ThreadId>) {
-    core.handle(Input::Turn {
-        turn: 1,
-        thread,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, thread, "hi"))
+        .expect("a turn is never stale");
     let effects = core.handle(Input::TurnStored { run }).expect("current");
     let key = effects
         .iter()
@@ -78,12 +76,8 @@ fn build_key(attempt: u64) -> BuildKey {
 /// Kumo's run 10, whose admitted build rendered task B and whose request was sent.
 fn kumo_rendered_b() -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(KUMO),
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, Some(KUMO), "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(rendering(build_key(1), Origin::Kumo, vec![KUMO, B]))
         .expect("admitted");
@@ -227,12 +221,7 @@ fn a_call_is_answered_only_on_its_writes_acknowledgement() {
 #[test]
 fn a_call_before_the_build_is_admitted_runs_nothing() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     assert_eq!(call(&mut core, model(R, "c1")), (ended(), false));
 }
 
@@ -568,11 +557,7 @@ fn created(caller: &Caller, focus: bool) -> Input {
 /// The thread the next ordinary new task's turn is stored under.
 fn next_new_task(core: &mut Coordinator) -> ThreadId {
     let effects = core
-        .handle(Input::Turn {
-            turn: 2,
-            thread: None,
-            text: "another".into(),
-        })
+        .handle(typed_turn(2, None, "another"))
         .expect("a turn is never stale");
     effects
         .iter()
