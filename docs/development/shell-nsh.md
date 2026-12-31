@@ -5441,6 +5441,10 @@ whose content isn't here.
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
+Two of NativeShell 0.12.0's own core tests take Unix paths for granted and fail on Windows
+(`bytes_in_memory_decode_at_another_size_without_a_download_slot` and
+`an_asset_program_resolves_within_the_asset_directories`); CI skips them by name until the next
+upgrade.
 The source tree supplies the gallery and compatibility fonts, engine example apps, and the
 Android `Native.java` event table. This checks the real Java codes against every Rust kind
 without building Android. To also run the engine integration target, use the commands below.
