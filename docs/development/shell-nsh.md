@@ -5788,8 +5788,8 @@ frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 Each shader view reuses upload buffers instead of asking wgpu to stage its built-ins and
 uniforms on every frame. The frame copies only changed blocks before its draw. Its upload
 buffer starts mapped and is free again when the GPU has finished and wgpu maps it for writing.
-If an upload fails, the view skips the draw and tries again on the next visible frame, without
-reporting the skipped frame as ready. A new renderer starts with an empty pool.
+If an upload fails, the view skips the draw without reporting it as ready. It tries again on
+the next visible frame unless the device is lost. A new renderer starts with an empty pool.
 Kumo reads size and scale but not the clock; `animated()` detects
 direct reads of `nsh.time`, so don't read it through an alias. With Kumo working at 144 Hz
 on Windows, this saved 0.068 ms of UI thread work per present (11% across four pairs).

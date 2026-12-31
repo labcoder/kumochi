@@ -164,9 +164,8 @@ pub struct Renderer {
     instance: wgpu::Instance,
     #[cfg(any(target_os = "android", windows))]
     adapter: wgpu::Adapter,
-    /// Android and Windows: set once the device is lost
+    /// Set once the device is lost
     /// ([`crate::frames::track_device_loss`], or its Direct3D 12 watcher).
-    #[cfg(any(target_os = "android", windows))]
     lost: Arc<std::sync::atomic::AtomicBool>,
     /// Android Vulkan crash guard when the opened device uses Vulkan.
     vulkan_guard: Option<Arc<VulkanGuard>>,
@@ -549,7 +548,7 @@ impl Renderer {
         device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
             log::warn!("shaders: {e}");
         }));
-        #[cfg(target_os = "android")]
+        #[cfg(not(windows))]
         let lost = crate::frames::track_device_loss(&device);
         #[cfg(windows)]
         let lost = match &dx12 {
@@ -633,7 +632,6 @@ impl Renderer {
             instance,
             #[cfg(any(target_os = "android", windows))]
             adapter,
-            #[cfg(any(target_os = "android", windows))]
             lost,
             vulkan_guard,
             #[cfg(target_os = "android")]
@@ -1895,6 +1893,8 @@ impl ShaderView {
         // The watcher's flag on Direct3D 12, the generic one elsewhere.
         #[cfg(windows)]
         if renderer.lost.load(Ordering::Acquire) {
+            self.dirty = false;
+            self.compiling = false;
             return false;
         }
         #[cfg(windows)]
@@ -1987,7 +1987,7 @@ impl ShaderView {
                 &self.words,
             ) {
                 self.frames.abandon();
-                self.dirty = true;
+                self.dirty = !renderer.lost.load(Ordering::Acquire);
                 return collected;
             }
             let view = self.frames.view(destination);
@@ -2627,6 +2627,89 @@ mod tests {
         let (w, h, p) = shown(&mut view, 1.0);
         assert_eq!((w, h), (4, 4));
         assert!(near(p, [255, 64, 128, 255]), "{p:?}");
+    }
+
+    #[test]
+    #[cfg_attr(
+        all(windows, feature = "dx12-shader-recovery"),
+        ignore = "device loss closes process-wide DX12 admission; run a_lost_device_does_not_keep_a_still_shader_due --ignored alone"
+    )]
+    fn a_lost_device_does_not_keep_a_still_shader_due() {
+        let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        #[cfg(windows)]
+        let replacement =
+            Renderer::new(PixelFormat::Rgba).expect("open before DX12 admission closes");
+        let mut fill = layer(
+            "fn shade(uv: vec2f) -> vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }",
+            &[],
+        );
+        Arc::make_mut(&mut fill).source_revision = 7;
+        let still = || {
+            let mut view = ShaderView::default();
+            view.set_size(size(px(2.0), px(2.0)), 1.0);
+            view.set_layer(Some(fill.clone()));
+            view
+        };
+        let mut waiting = still();
+        prepare(&mut waiting, &renderer);
+        let mut shown = still();
+        assert_eq!(pixel(&frame(&mut shown, &renderer), 0, 0), [255, 0, 0, 255]);
+        assert_eq!(shown.take_first_frame(), Some(7));
+        assert!(!shown.wants_frame());
+        #[cfg(windows)]
+        let mut pending = crate::shader_surfaces::Stall::new(&renderer.device, &renderer.queue)
+            .map(|_stall| {
+                let mut view = still();
+                assert!(!view.render(&renderer, Instant::now()));
+                assert!(view.pending());
+                assert_eq!(view.take_first_frame(), Some(7));
+                view
+            });
+
+        renderer.device.destroy();
+        renderer
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("device loss is reported once the queue drains");
+        assert!(renderer.lost.load(Ordering::Acquire));
+        shown.set_size(size(px(1.0), px(1.0)), 2.0);
+        for view in [&mut waiting, &mut shown] {
+            let mut draws = 0;
+            for _ in 0..200 {
+                if view.wants_frame() {
+                    draws += 1;
+                    view.render(&renderer, Instant::now());
+                }
+            }
+            assert_eq!(draws, 1);
+            assert_eq!(view.take_first_frame(), None);
+        }
+        #[cfg(windows)]
+        {
+            if let Some(view) = &mut pending {
+                assert!(!view.render(&renderer, Instant::now()));
+            } else {
+                eprintln!("no DX12 stall: pending readback skipped");
+            }
+            for view in [&mut waiting, &mut shown].into_iter().chain(&mut pending) {
+                view.reset_renderer();
+                assert!(view.wants_frame());
+                assert_eq!(pixel(&frame(view, &replacement), 0, 0), [255, 0, 0, 255]);
+                assert!(!view.wants_frame());
+            }
+            assert_eq!(waiting.take_first_frame(), Some(7));
+            assert_eq!(shown.take_first_frame(), None);
+            assert_eq!(
+                pending.as_mut().and_then(ShaderView::take_first_frame),
+                None
+            );
+        }
     }
 
     #[test]
