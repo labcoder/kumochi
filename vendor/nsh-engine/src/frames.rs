@@ -70,6 +70,8 @@ pub(crate) struct Uploads {
     buffers: Vec<Upload>,
     #[cfg(test)]
     pub(crate) created: usize,
+    #[cfg(test)]
+    pub(crate) fail_next: bool,
     /// The next upload's bytes, before they are copied into its buffer.
     bytes: Vec<u8>,
 }
@@ -92,6 +94,10 @@ impl Uploads {
         size: u64,
         fill: impl FnOnce(&mut [u8]),
     ) -> Option<&wgpu::Buffer> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next) {
+            return None;
+        }
         if self.size != size {
             self.buffers.clear();
             self.size = size;
@@ -128,27 +134,18 @@ impl Uploads {
 
 impl Upload {
     /// A mapped buffer of `size` bytes, or `None` when it can't be made.
-    /// Mapped once made, not at creation: wgpu reports a failed creation's
-    /// map as an error, where reading a buffer mapped at creation panics.
     fn new(device: &wgpu::Device, size: u64) -> Option<Self> {
-        let upload = Upload {
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("nsh shader upload"),
-                size,
-                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            }),
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nsh shader upload"),
+            size,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        drop(buffer.slice(..).get_mapped_range_mut().ok()?);
+        Some(Self {
+            buffer,
             mapped: Arc::new(AtomicBool::new(false)),
-        };
-        upload
-            .buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Write, upload.on_mapped());
-        let _ = device.poll(wgpu::PollType::Poll);
-        upload
-            .mapped
-            .swap(false, Ordering::AcqRel)
-            .then_some(upload)
+        })
     }
 
     /// Marks it free once a map of it succeeds.
@@ -1180,8 +1177,13 @@ impl FrameTarget {
     /// The frame for the last [`Self::destination`] is not coming. Android's
     /// window is configured again before its next one: dropping the texture
     /// acquired from it does not give it back on Vulkan, only a new swapchain
-    /// does. The other destinations are free until submitted to.
+    /// does. A Windows visual gives its texture back but keeps its turn
+    /// to present. The other destinations are free until submitted to.
     pub(crate) fn abandon(&mut self) {
+        #[cfg(windows)]
+        if let Some(visual) = &mut self.visual {
+            visual.current = None;
+        }
         #[cfg(target_os = "android")]
         if let Some(window) = &mut self.window {
             window.current = None;

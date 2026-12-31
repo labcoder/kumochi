@@ -1977,14 +1977,18 @@ impl ShaderView {
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             // Copied ahead of the draw by the frame's own commands, wherever it is submitted.
-            write_changed(
+            if !write_changed(
                 &mut self.uploads,
                 &renderer.device,
                 &mut encoder,
                 bindings,
                 &nsh,
                 &self.words,
-            );
+            ) {
+                self.frames.abandon();
+                self.dirty = true;
+                return collected;
+            }
             let view = self.frames.view(destination);
             draw(&mut encoder, view, &pipeline, &bindings.group);
             self.frames.submit_on(
@@ -2199,13 +2203,13 @@ fn write_changed(
     bindings: &mut Bindings,
     nsh: &[u32; 8],
     words: &[u32],
-) {
+) -> bool {
     let builtins = bindings.builtins_written.as_ref() != Some(nsh);
     let uniforms = bindings.uniforms.is_some()
         && !words.is_empty()
         && bindings.uniforms_written.as_deref() != Some(words);
     if !builtins && !uniforms {
-        return;
+        return true;
     }
     let len = std::mem::size_of_val(words) as u64;
     let Some(upload) = uploads.fill(device, encoder, 32 + len, |bytes| {
@@ -2217,7 +2221,7 @@ fn write_changed(
             write_words(tail, words);
         }
     }) else {
-        return;
+        return false;
     };
     if builtins {
         encoder.copy_buffer_to_buffer(upload, 0, &bindings.builtins, 0, 32);
@@ -2229,6 +2233,7 @@ fn write_changed(
         written.clear();
         written.extend_from_slice(words);
     }
+    true
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -2621,6 +2626,31 @@ mod tests {
         let (w, h, p) = shown(&mut view, 1.0);
         assert_eq!((w, h), (4, 4));
         assert!(near(p, [255, 64, 128, 255]), "{p:?}");
+    }
+
+    #[test]
+    fn a_failed_upload_leaves_the_first_still_frame_due() {
+        let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut view = ShaderView::default();
+        view.set_size(size(px(2.0), px(2.0)), 1.0);
+        let mut fill = layer(
+            "struct Uniforms { color: vec4f }
+             fn shade(uv: vec2f) -> vec4f { return uniforms.color; }",
+            &[("color", UniformValue::Color(Color(0x00ff00ff)))],
+        );
+        Arc::make_mut(&mut fill).source_revision = 7;
+        view.set_layer(Some(fill));
+        prepare(&mut view, &renderer);
+        view.uploads.fail_next = true;
+        assert!(!view.render(&renderer, Instant::now()));
+        assert_eq!(view.take_first_frame(), None);
+        assert!(view.due() && !view.pending());
+        assert_eq!(pixel(&frame(&mut view, &renderer), 0, 0), [0, 255, 0, 255]);
+        assert_eq!(view.take_first_frame(), Some(7));
+        assert!(!view.wants_frame());
     }
 
     #[test]
