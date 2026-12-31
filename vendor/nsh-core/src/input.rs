@@ -1,4 +1,3 @@
-// Modified for Kumochi: inline context menus and keyboard links (docs/development/shell-nsh.md).
 //! The decisions of pointer input the desktop backends share, over plain
 //! data: what a pointer going down may start along the views under it
 //! ([`Grab`]: touch listeners, pans, scroll drags, a pinch, `PRESSED`
@@ -2032,22 +2031,6 @@ pub fn presses_focused_control(
             key,
             crate::keymap::Key::Enter | crate::keymap::Key::Char(' ')
         )
-}
-
-/// A keyboard action on a link needs some of its text in sight. Otherwise
-/// this key only reveals the first stretch; it never goes to another control.
-pub fn link_ready<R: Copy>(
-    stretches: &[R],
-    visible: impl FnMut(&R) -> bool,
-    reveal: impl FnOnce(R),
-) -> bool {
-    if stretches.iter().any(visible) {
-        return true;
-    }
-    if let Some(&first) = stretches.first() {
-        reveal(first);
-    }
-    false
 }
 
 /// What a view on the way out from a secondary click is to its context

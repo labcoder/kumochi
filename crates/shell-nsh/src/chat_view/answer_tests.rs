@@ -438,7 +438,6 @@ fn a_linked_picture_has_one_named_stop_not_an_empty_span_too() {
     let mut m = Mounted::new("See [![cat](https://img.example/c)](https://example.org/page) here.");
     let picture = m.named(AccessibilityRole::Link, "cat");
     assert!(m.props[&picture].focus_stop(true));
-    assert!(m.text.values().all(|t| t.focus_links().is_empty()));
     m.press(picture, 0);
     assert_eq!(m.opened(), ["https://example.org/page"]);
 }

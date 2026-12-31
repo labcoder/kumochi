@@ -1,4 +1,4 @@
-// Modified for Kumochi: a test of the system's color scheme under the app's appearance; the app's own windows hear it hide and unhide; the first focus shows after a key; a text's focused link (docs/development/shell-nsh.md).
+// Modified for Kumochi: a test of the system's color scheme under the app's appearance; the app's own windows hear it hide and unhide; the first focus shows after a key (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, announcements,
 //! the clipboard, exiting; the system's settings followed into
 //! [`Environment`].
@@ -1651,7 +1651,7 @@ fn restore_focus(surface: &Surface, before: &FocusBefore) {
                 crate::text_input::focus(&view);
                 return;
             }
-        } else if crate::input::keeps_focus(&view)
+        } else if crate::input::is_key_stop(&view)
             && crate::popup::make_first_responder(&window, Some(view.ns()))
         {
             return;

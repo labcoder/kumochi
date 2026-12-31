@@ -487,10 +487,7 @@ fn an_address_stays_inert_until_its_boundary_even_in_a_link_label() {
                 for item in &batch.items {
                     match item {
                         MountItem::Text { text, .. } => {
-                            assert!(
-                                text.links.is_empty() && text.focus_links().is_empty(),
-                                "{source}"
-                            );
+                            assert!(text.links.is_empty(), "{source}");
                         }
                         MountItem::ViewProps { props, .. } => assert!(
                             !matches!(

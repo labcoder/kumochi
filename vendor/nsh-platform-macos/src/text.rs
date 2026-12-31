@@ -1,4 +1,4 @@
-// Modified for Kumochi: reuse detached test views and the content fit check; a text's focused link (docs/development/shell-nsh.md).
+// Modified for Kumochi: reuse detached test views and the content fit check (docs/development/shell-nsh.md).
 //! CoreText text engine: typesets on the engine thread, draws on the main
 //! thread from finished `CTLine`s, so every text is laid out once.
 
@@ -2798,11 +2798,6 @@ pub(crate) struct DrawnText {
     /// Its picture painted off the main thread, until it is first drawn
     /// ([`show_raster`]).
     raster: std::cell::Cell<Option<raster::Raster>>,
-    /// The link span the view's keyboard focus is on, by its node, kept
-    /// across new content and once the focus leaves, so that giving the
-    /// focus back to the view gives it to the link
-    /// ([`crate::input::held_link`]).
-    pub(crate) focused_link: std::cell::Cell<Option<nsh_core::NodeId>>,
     /// Dedicated highlight layer for text selection, kept separate from the
     /// glyph backing store so dragging a selection never invalidates the
     /// off-thread IOSurface raster or forces main-thread CoreText redraws.
@@ -2832,7 +2827,6 @@ impl DrawnText {
             selection: None,
             area_range: std::cell::Cell::new(None),
             raster: std::cell::Cell::new(None),
-            focused_link: std::cell::Cell::new(None),
             selection_layer: RefCell::new(None),
         }
     }
@@ -2898,7 +2892,6 @@ pub(crate) fn set(
     let mut old = view.state_mut().text.take();
     let was = old.as_ref().is_some_and(|o| o.text.is_selectable());
     let cut = old.as_ref().is_some_and(|o| o.cut.get());
-    let focused_link = old.as_ref().and_then(|o| o.focused_link.get());
     // The area's selection is set again at the end of the batch; the same
     // content keeps its part until then.
     let area_range = old
@@ -2935,7 +2928,6 @@ pub(crate) fn set(
         selection,
         area_range: std::cell::Cell::new(area_range),
         raster: std::cell::Cell::new(raster),
-        focused_link: std::cell::Cell::new(focused_link),
         selection_layer: RefCell::new(old_layer),
     }));
     if was != text.is_selectable() {
@@ -4094,16 +4086,6 @@ pub(crate) fn range_rects(state: &crate::view::ViewState, start: u32, end: u32) 
         return Vec::new();
     };
     selection_rects(layout, drawn.content, (start, end))
-}
-
-/// The box around [`range_rects`], none for characters that take no room.
-pub(crate) fn range_box(state: &crate::view::ViewState, start: u32, end: u32) -> Option<CGRect> {
-    range_rects(state, start, end).into_iter().reduce(|a, b| {
-        let (left, top) = (a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y));
-        let right = (a.origin.x + a.size.width).max(b.origin.x + b.size.width);
-        let bottom = (a.origin.y + a.size.height).max(b.origin.y + b.size.height);
-        CGRect::new(CGPoint::new(left, top), CGSize::new(right - left, bottom - top))
-    })
 }
 
 /// The rectangles (view coordinates) the selected `range` covers: the
@@ -7257,7 +7239,6 @@ mod tests {
             selection: None,
             area_range: Cell::new(None),
             raster: Cell::new(None),
-            focused_link: Cell::new(None),
             selection_layer: std::cell::RefCell::new(None),
         }));
 

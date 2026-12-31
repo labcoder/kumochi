@@ -2723,22 +2723,15 @@ scroll. Chat and the Tasks detail share it. A tint over the rows would stack on 
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
-elements. A link inside the text is a span. Both desktops stop Tab at pressable spans in text
-order (`AttributedText::focus_links`). A linked picture has its own named stop, not another
-on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
-Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. On the Mac, if
-scrolling then hides every stretch of the link, Return only brings it back (`input::link_ready`).
-Any part in sight is enough to act. The visible area excludes bars like Latest, using the same
-insets as reveal (`scroll::clear_of_bars`). Return uses the same opener and scheme check as a
-click. There Space scrolls the page on a text link, but works like Return
-on a linked picture. On Windows NativeShell's own rule applies: Return, Space and the menu keys
-act at once, wherever the link is. A screen reader's own press doesn't need a reveal.
+elements. A link inside the text is a span. The keyboard reaches it as NativeShell has it on each
+system. On Windows Tab stops at each pressable span in text order, scrolls it into view and gives
+the span `focus:`, `Focus` and `Blur`, and Return, Space and the menu keys act at once, wherever
+the link is. On the Mac Tab moves between controls and passes the links of a text, as in other
+Mac apps: the pointer opens one, and so does VoiceOver. A linked picture is a control of its own
+and a Tab stop on both. Return uses the same opener and scheme check as a click.
 In UI Automation each link is a Hyperlink element under the text's element, named by its
-words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
-focus to views only, so the text's view holds it and remembers which link it is on. A text with such
-links must then be a view, not just a layer in its parent's, and its sibling texts under the same
-parent become views with it. `cargo test -p nsh-platform-macos --test link_focus` checks it in a
-window that never shows. The answer's `TextViewClasses` link class fills a focused link with
+words; on macOS each is a link element VoiceOver reaches and presses. The answer's
+`TextViewClasses` link class fills a focused link with
 `info`. Inline code follows its link's focus group so its own tint can't cover that fill.
 A modal that closes gives the focus back to the link it took it from. A batch that removes
 the focused link, or makes it no stop, clears that focus and reports its `Blur` in the same

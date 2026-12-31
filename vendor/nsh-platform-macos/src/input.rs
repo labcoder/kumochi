@@ -1,4 +1,4 @@
-// Modified for Kumochi: end sensitive edits on removal; inline link Tab stops and shared context menus (docs/development/shell-nsh.md).
+// Modified for Kumochi: end sensitive edits on removal; a sensitive field's own controls (docs/development/shell-nsh.md).
 //! Pointer and keyboard input of a surface: hit testing, touches for the
 //! JS responder system, presses, hover / pressed states, cursors, native
 //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
@@ -62,7 +62,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use nsh_core::{
     AuxClickButton, AuxClickEvent, Command, Cursor, EventKind, EventPayload, GestureValues,
     MouseButton, MouseEvent, NodeId, PayloadValue, PinchEvent, PinchPhase, PointerEvents, ROOT_ID,
-    TextLink, TouchEvent, TouchPhase, TouchPoint, ViewKind,
+    TouchEvent, TouchPhase, TouchPoint, ViewKind,
     desktop::{ResizeEdge, WindowControl},
     geometry::{Point, Points, point},
     input::{
@@ -468,7 +468,6 @@ pub(crate) fn end_focus(surface: &Surface, view: &NshView) -> Option<NshView> {
         .and_then(|obj| NshView::from_ns(obj))
     {
         Some(focused) => {
-            hold_link(&focused, None);
             crate::text_input::custom_cancel_view(surface, &focused);
             set_state(surface, &focused, FOCUSED, false);
             Some(focused)
@@ -572,7 +571,7 @@ pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView, old: &nsh_cor
 /// key stop ([`is_key_stop`]), or a field (an input's, a hosted view) in a
 /// view of ours that it hid ([`NshView::seen_by_keys`]: `display: none` or
 /// `visibility: hidden` around it) or disabled a view around, for the root
-/// of its window, and a link that is no stop of its text any more. Checking the window group's active focus window once per
+/// of its window. Checking the window group's active focus window once per
 /// batch avoids mistaking an inactive popup panel's `firstResponder` for the
 /// window's keyboard focus.
 pub(crate) fn release_hidden_focus(surface: &Surface) {
@@ -603,11 +602,11 @@ pub(crate) fn release_hidden_focus(surface: &Surface) {
         };
         if let Some(view) = view
             && view != root
-            && (if is_stop_self {
-                !keeps_focus(&view)
+            && if is_stop_self {
+                !is_key_stop(&view)
             } else {
                 !view.seen_by_keys()
-            } || focused_link(&view).is_some() && held_link(&view).is_none())
+            }
         {
             crate::popup::make_first_responder(&window, Some(root.ns()));
         }
@@ -1757,37 +1756,12 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
     if down && !modifiers(event.modifierFlags()).holds_shortcut() {
         surface.control(|c| c.set_input_modality(InputModality::Keyboard));
     }
-    if let Some(pressed) = control_activation_target(surface, event) {
-        if down && !event.isARepeat() {
-            match pressed {
-                Pressed::Link(view, link) => {
-                    let sight = link_sight(&view);
-                    let rects = link_rects(&view, link);
-                    if input::link_ready(
-                        &rects,
-                        |r| nsh_platform_apple::sight::admits(sight, crate::sight::placed(*r)),
-                        |r| crate::scroll::reveal_rect(surface, &view, r),
-                    ) {
-                        activate(surface, link.node, link.events, "keyboard");
-                    }
-                }
-                Pressed::Control(view) => {
-                    if view.state().props().accessibility.role == nsh_core::AccessibilityRole::Link
-                        && !nsh_platform_apple::sight::admits(
-                            link_sight(&view),
-                            crate::sight::placed(view.ns().bounds()),
-                        )
-                    {
-                        crate::scroll::reveal(surface, &view);
-                        return true;
-                    }
-                    if crate::text_input::activate_control(surface, &view, None)
-                        == Activation::Press
-                    {
-                        activate(surface, view.id(), view.state().events, "keyboard");
-                    }
-                }
-            }
+    if let Some(view) = control_activation_target(surface, event) {
+        if down
+            && !event.isARepeat()
+            && crate::text_input::activate_control(surface, &view, None) == Activation::Press
+        {
+            activate(surface, view.id(), view.state().events, "keyboard");
         }
         return true;
     }
@@ -1896,129 +1870,6 @@ fn reachable_by_keys(view: &NshView) -> bool {
     view.can_target() && !view.ns().isHiddenOrHasHiddenAncestor() && view.seen_by_keys()
 }
 
-/// The links of `view`'s text that Tab stops at after the view, in text
-/// order ([`nsh_core::TextLink::focus_stop`]).
-fn link_stops(view: &NshView, node: Option<NodeId>) -> Vec<TextLink> {
-    let mut links = {
-        let state = view.state();
-        match &state.text {
-            Some(drawn) if !state.props().accessibility.state.disabled => drawn.text.focus_links(),
-            _ => return Vec::new(),
-        }
-    };
-    if links.is_empty() || !reachable_by_keys(view) {
-        return Vec::new();
-    }
-    links.retain(|link| node.is_none_or(|n| n == link.node) && !link_rects(view, *link).is_empty());
-    links
-}
-
-fn link_rects(view: &NshView, link: TextLink) -> Vec<objc2_foundation::NSRect> {
-    let mut rects = crate::text::range_rects(&view.state(), link.start, link.end);
-    rects.retain(|r| r.size.width > 0.0 && r.size.height > 0.0);
-    rects
-}
-
-/// AppKit's visibleRect can lag the scroll offset while a layer is moving.
-fn link_sight(view: &NshView) -> nsh_platform_apple::sight::Sight {
-    use crate::{sight::Tree, view::Views};
-    use nsh_platform_apple::sight::{Sight, inner};
-
-    let outer = Views
-        .parent(view)
-        .map_or(Sight::All, |parent| link_sight(&parent));
-    let (origin, zoom, clips) = Views.content(view);
-    let sight = inner(
-        outer,
-        Views.frame(view),
-        (origin, zoom),
-        clips,
-        Views.transform(view),
-    );
-    let state = view.state();
-    let (Sight::Within((l, t, r, b)), Some(scroll)) = (sight, &state.scroll) else {
-        return sight;
-    };
-    let clear = nsh_core::scroll::clear_viewport(&scroll.behavior, state.frame.size);
-    let left = l.max(origin.0 + clear.left().0 / zoom);
-    let top = t.max(origin.1 + clear.top().0 / zoom);
-    let right = r.min(origin.0 + clear.right().0 / zoom);
-    let bottom = b.min(origin.1 + clear.bottom().0 / zoom);
-    if right > left && bottom > top {
-        Sight::Within((left, top, right, bottom))
-    } else {
-        Sight::Hidden
-    }
-}
-
-/// The link of `view`'s text with span `node`, while Tab stops at it.
-pub(crate) fn link_stop(view: &NshView, node: NodeId) -> Option<TextLink> {
-    link_stops(view, Some(node)).pop()
-}
-
-/// The span of `view`'s text its keyboard focus is on, or was on when the
-/// focus left the view.
-pub(crate) fn focused_link(view: &NshView) -> Option<NodeId> {
-    view.state().text.as_ref()?.focused_link.get()
-}
-
-/// [`focused_link`], while Tab stops at it.
-pub(crate) fn held_link(view: &NshView) -> Option<TextLink> {
-    link_stop(view, focused_link(view)?)
-}
-
-/// Puts the keyboard focus `view` has, or gets next, on link `link` of its
-/// text, or on the view itself.
-pub(crate) fn hold_link(view: &NshView, link: Option<NodeId>) {
-    if let Some(drawn) = &view.state().text {
-        drawn.focused_link.set(link);
-    }
-}
-
-/// Whether `view` can have the keyboard focus: itself, or for the link of
-/// its text that holds it.
-pub(crate) fn keeps_focus(view: &NshView) -> bool {
-    is_key_stop(view) || held_link(view).is_some()
-}
-
-/// The stop of `view` Tab reaches from `from` (none: from outside the view):
-/// the view itself (`None`), then the links of its text.
-pub(crate) fn next_stop(
-    view: &NshView,
-    from: Option<Option<NodeId>>,
-    backward: bool,
-) -> Option<Option<NodeId>> {
-    let mut stops: Vec<Option<NodeId>> = is_key_stop(view).then_some(None).into_iter().collect();
-    stops.extend(link_stops(view, None).iter().map(|link| Some(link.node)));
-    if backward {
-        stops.reverse();
-    }
-    let mut stops = stops.into_iter();
-    if let Some(from) = from {
-        stops.find(|stop| *stop == from)?;
-    }
-    stops.next()
-}
-
-/// Moves the keyboard focus of `window` to `view`, or to link `link` of its
-/// text.
-pub(crate) fn focus_stop(window: &NSWindow, view: &NshView, link: Option<NodeId>) -> bool {
-    if has_key_focus(view)
-        && let Some(surface) = view.surface()
-    {
-        // AppKit moves nothing between the links of one view.
-        if focused_link(view) != link {
-            crate::view::focus_lost(&surface, view);
-            hold_link(view, link);
-            crate::view::focus_gained(&surface, view);
-            crate::access::text_spans::focus_moved(view);
-        }
-        return true;
-    }
-    hold_link(view, link);
-    crate::popup::make_first_responder(window, Some(view.ns()))
-}
-
 /// A stop that Return and Space press ([`is_key_stop`] taking presses): a
 /// stop that takes none hears its keys through the app's keymap.
 pub(crate) fn is_key_control(view: &NshView) -> bool {
@@ -2051,21 +1902,14 @@ pub(crate) fn focusing_in_place() -> bool {
 }
 
 fn focus_control_with(surface: &Surface, view: &NshView, reveal: bool) {
-    if !is_key_stop(view) || crate::native::holds_focus(surface, view) {
+    if !is_key_stop(view) || has_key_focus(view) || crate::native::holds_focus(surface, view) {
         return;
     }
     let Some(window) = view.key_window() else {
         return;
     };
     let before = IN_PLACE.replace(!reveal);
-    if has_key_focus(view) {
-        // On a link of its text: the focus comes to the view itself.
-        crate::text_input::focus_claimed(surface, view);
-        focus_stop(&window, view, None);
-    } else {
-        hold_link(view, None);
-        hand_focus(surface, &window, view.ns());
-    }
+    hand_focus(surface, &window, view.ns());
     IN_PLACE.set(before);
 }
 
@@ -2147,7 +1991,7 @@ pub(crate) fn release_focus(surface: &Surface, window: &objc2_app_kit::NSWindow)
 }
 
 /// Whether `view` itself is its window's first responder.
-pub(crate) fn has_key_focus(view: &NshView) -> bool {
+fn has_key_focus(view: &NshView) -> bool {
     view.key_window()
         .and_then(|window| crate::popup::focus_window(&window).firstResponder())
         .is_some_and(|responder| {
@@ -2157,20 +2001,11 @@ pub(crate) fn has_key_focus(view: &NshView) -> bool {
         })
 }
 
-/// The focus a key presses.
-pub(crate) enum Pressed {
-    /// A view that takes presses: Return and Space.
-    Control(NshView),
-    /// A link of a text: Return only, as browsers do (Space scrolls).
-    Link(NshView, TextLink),
-}
-
-/// Enter or Space addressed to a focused control inside the current modal,
-/// or Enter to a focused link.
+/// Enter or Space addressed to a focused control inside the current modal.
 /// The keymap leaves these keys to the responder, but for the bindings of
 /// the focus itself (`Keymap::find_at`), so a global Enter binding cannot
 /// activate an unrelated control underneath keyboard focus.
-pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> Option<Pressed> {
+pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> Option<NshView> {
     if !matches!(event.keyCode(), 36 | 49 | 76)
         || event.modifierFlags().intersects(
             NSEventModifierFlags::Command
@@ -2186,11 +2021,7 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
     if !crate::view::is_descendant(native, &crate::navigation::focus_scope(surface)) {
         return None;
     }
-    let view = NshView::from_ns(native)?;
-    match held_link(&view) {
-        Some(link) => (event.keyCode() != 49).then_some(Pressed::Link(view, link)),
-        None => is_key_control(&view).then_some(Pressed::Control(view)),
-    }
+    NshView::from_ns(native).filter(is_key_control)
 }
 
 /// Whether the keyboard focus is on a view of the window the newest modal
@@ -2381,7 +2212,7 @@ fn tab(surface: &Surface, event: &NSEvent) -> bool {
     let from = responder
         .as_ref()
         .and_then(|responder| responder.downcast_ref::<objc2_app_kit::NSView>())
-        .filter(|view| NshView::from_ns(view).is_some_and(|view| keeps_focus(&view)))
+        .filter(|view| NshView::from_ns(view).is_some_and(|view| is_key_stop(&view)))
         .unwrap_or(root.ns());
     crate::text_input::tab(surface, from, flags.contains(NSEventModifierFlags::Shift));
     true
@@ -2960,7 +2791,7 @@ pub(crate) fn down(
             crate::popup::make_first_responder(&window, None);
         }
         if let Some(target) = target {
-            focus_stop(&window, target, None);
+            crate::popup::make_first_responder(&window, Some(target.ns()));
         } else if leaves_field {
             crate::popup::make_first_responder(&window, Some(root_in(surface, &window).ns()));
         }
@@ -5570,6 +5401,33 @@ mod tests {
             pan_event((0.0, 0.0), (1.0, 2.0), (3.0, 4.0), None, None, false),
             EventPayload::Pan { .. }
         ));
+    }
+
+    #[test]
+    fn inline_context_menu_ignores_hover_only_nested_spans() {
+        let link = |start, end, node, kind| {
+            let mut events = nsh_core::EventMask::default();
+            events.set(kind, true);
+            nsh_core::TextLink {
+                start,
+                end,
+                node,
+                events,
+                focus_stop: false,
+            }
+        };
+        let outer = link(0, 10, 2, nsh_core::EventKind::ContextMenu);
+        let hover = link(2, 8, 3, nsh_core::EventKind::MouseEnter);
+        let inner = link(3, 7, 4, nsh_core::EventKind::ContextMenu);
+        assert_eq!(
+            super::context_link(&[outer, hover], 4).map(|l| l.node),
+            Some(2)
+        );
+        assert_eq!(
+            super::context_link(&[outer, hover, inner], 4).map(|l| l.node),
+            Some(4)
+        );
+        assert!(super::context_link(&[outer, hover], 10).is_none());
     }
 
     use super::*;

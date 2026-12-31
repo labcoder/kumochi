@@ -1,4 +1,4 @@
-// Modified for Kumochi: track logical removal and clip retained text; a text's focused link (docs/development/shell-nsh.md).
+// Modified for Kumochi: track logical removal and clip retained text (docs/development/shell-nsh.md).
 //! `NshView`: the AppKit view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -1528,7 +1528,7 @@ define_class!(
             // views in a window under a modal dialog still refuse first responder.
             let view = NshView(self.retain());
             let root = self.is_window_root();
-            (root || crate::input::keeps_focus(&view))
+            (root || crate::input::is_key_stop(&view))
                 && self
                     .root_surface(Self::unblocked_content_surface)
                     .is_some_and(|s| {
@@ -1545,10 +1545,22 @@ define_class!(
             // SAFETY: NSView's standard responder transition.
             let accepted: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
             if accepted && !crate::popup::refocusing() && let Some(surface) = self.keyboard_surface() {
+                let view = NshView(self.retain());
                 // A component whose own views had the focus loses it
                 // (AppKit's key view loop moved it here).
                 crate::native::focus_moved(Some(self));
-                focus_gained(&surface, &NshView(self.retain()));
+                crate::input::set_state(&surface, &view, nsh_core::tailwind::state::FOCUSED, true);
+                // The stops Tab reaches report it, as inputs do.
+                if !self.is_window_root() {
+                    crate::text_input::focus_claimed(&surface, &view);
+                    surface.event(view.id(), nsh_core::EventKind::Focus, nsh_core::EventPayload::None);
+                    // A stop the keyboard or the app focuses scrolls into
+                    // view, as a field does; one a click or the pointer
+                    // focuses is where the pointer is already, and stays.
+                    if !pressing(self.mtm()) && !crate::input::focusing_in_place() {
+                        crate::scroll::reveal(&surface, &view);
+                    }
+                }
             }
             accepted
         }
@@ -1568,7 +1580,14 @@ define_class!(
                 let view = NshView(self.retain());
                 // The composition does not outlive the focus.
                 crate::text_input::custom_cancel_view(&surface, &view);
-                focus_lost(&surface, &view);
+                // Not when leaving the tree: its focus went unannounced
+                // (`input::removed`).
+                let focused = view.state().states & nsh_core::tailwind::state::FOCUSED != 0;
+                crate::input::set_state(&surface, &view, nsh_core::tailwind::state::FOCUSED, false);
+                // The stops Tab reaches report it, as inputs do.
+                if focused && !self.is_window_root() {
+                    surface.event(view.id(), nsh_core::EventKind::Blur, nsh_core::EventPayload::None);
+                }
             }
             accepted
         }
@@ -2092,15 +2111,6 @@ define_class!(
                     // SAFETY: NSView's own hit test, which ends at an ancestor.
                     None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
                 }
-            })
-        }
-
-        // The link of its text the keyboard focus is on, else the view.
-        #[unsafe(method_id(accessibilityFocusedUIElement))]
-        fn accessibility_focused_element(&self) -> Option<Retained<AnyObject>> {
-            crate::access::text_spans::focused(&NshView(self.retain())).or_else(|| {
-                // SAFETY: NSView's own answer.
-                unsafe { msg_send![super(self), accessibilityFocusedUIElement] }
             })
         }
 
@@ -3234,64 +3244,6 @@ fn container_frame(view: &NshView, rect: Bounds<Points>) -> NSRect {
         rect.size.width.0 / zoom,
         rect.size.height.0 / zoom,
     )
-}
-
-/// The keyboard focus came to `view`: `focus:` and `Focus`, of the link of its
-/// text it is on ([`crate::input::held_link`]), else of the view.
-pub(crate) fn focus_gained(surface: &std::rc::Rc<Surface>, view: &NshView) {
-    use nsh_core::tailwind::state::FOCUSED;
-    let link = crate::input::held_link(view);
-    crate::input::hold_link(view, link.map(|link| link.node));
-    match link {
-        Some(link) => {
-            surface.control(|c| c.set_states(link.node, FOCUSED));
-        }
-        None => crate::input::set_state(surface, view, FOCUSED, true),
-    }
-    // The stops Tab reaches report it, as inputs do.
-    if view.0.is_window_root() {
-        return;
-    }
-    crate::text_input::focus_claimed(surface, view);
-    let node = link.map_or(view.id(), |link| link.node);
-    surface.event(node, nsh_core::EventKind::Focus, nsh_core::EventPayload::None);
-    // A stop the keyboard or the app focuses scrolls into view, as a field
-    // does; one a click or the pointer focuses is where the pointer is
-    // already, and stays.
-    if pressing(view.ns().mtm()) || crate::input::focusing_in_place() {
-        return;
-    }
-    match link {
-        Some(link) => {
-            if let Some(rect) = crate::text::range_box(&view.state(), link.start, link.end) {
-                crate::scroll::reveal_rect(surface, view, rect);
-            }
-        }
-        None => crate::scroll::reveal(surface, view),
-    }
-}
-
-/// The keyboard focus left `view`, or the link of its text it was on.
-pub(crate) fn focus_lost(surface: &Surface, view: &NshView) {
-    use nsh_core::tailwind::state::FOCUSED;
-    let node = match crate::input::focused_link(view) {
-        Some(node) => {
-            // shortcut: this also drops a hover core holds for the span, until the pointer next enters it.
-            surface.control(|c| c.set_states(node, 0));
-            node
-        }
-        None => {
-            // Not when leaving the tree: its focus went unannounced
-            // (`input::removed`).
-            let focused = view.state().states & FOCUSED != 0;
-            crate::input::set_state(surface, view, FOCUSED, false);
-            if !focused || view.0.is_window_root() {
-                return;
-            }
-            view.id()
-        }
-    };
-    surface.event(node, nsh_core::EventKind::Blur, nsh_core::EventPayload::None);
 }
 
 /// Only our view and container classes remain ours regardless of changes
@@ -6508,9 +6460,6 @@ impl NshView {
             && s.tracked == 0
             && s.natives().is_empty()
             && s.input_count == 0
-            // Tab stops at its links, which takes a view that can have the
-            // keyboard focus.
-            && s.text.as_ref().is_none_or(|t| t.text.focus_links().is_empty())
     }
 
     /// The window whose first responder it is when it has the keyboard

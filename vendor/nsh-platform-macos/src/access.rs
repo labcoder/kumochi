@@ -1,5 +1,4 @@
-// Modified for Kumochi: a live region is announced only from a window on the screen; a text's focused link
-// (docs/development/shell-nsh.md).
+// Modified for Kumochi: a live region is announced only from a window on the screen (docs/development/shell-nsh.md).
 //! Accessibility: roles, labels, values and states of views for VoiceOver
 //! (`NSAccessibility`), from the views' `ViewProps` and text.
 //!
@@ -1376,7 +1375,7 @@ pub(crate) fn focus(view: &NshView) {
     } else if crate::input::is_key_stop(view)
         && let Some(window) = view.key_window()
     {
-        crate::input::focus_stop(&window, view, None);
+        crate::popup::make_first_responder(&window, Some(view.ns()));
     }
     // An input's element is its editor (`editor_field`).
     let element = crate::text_input::accessibility_element(view);

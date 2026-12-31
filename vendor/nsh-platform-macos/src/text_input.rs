@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once; a text's focused link (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -1659,15 +1659,6 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
         Some(input) => Retained::from(input.ns()),
         None => Retained::from(from),
     };
-    // The stops inside the view it is on come first: the links of its text.
-    // Not for a view a modal covers.
-    let here = NshView::from_ns(from).filter(|view| view.ns().isDescendantOf(&scope));
-    if let Some(view) = &here
-        && let Some(stop) =
-            crate::input::next_stop(view, Some(crate::input::focused_link(view)), backward)
-    {
-        return crate::input::focus_stop(&window, view, stop);
-    }
     let mut at = start.clone();
     // Bounded: a loop always comes back, but a broken one must not hang.
     for _ in 0..1 << 16 {
@@ -1677,34 +1668,28 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
         // A raised field can come between its input and the end of the
         // panel. Pass over it until we return to the input's own place.
         if next == start {
-            // Nothing else takes the focus: around to its own other end.
-            return here.is_some_and(|view| {
-                crate::input::next_stop(&view, None, backward)
-                    .is_some_and(|stop| crate::input::focus_stop(&window, &view, stop))
-            });
+            return false;
         }
         if raised_input(&next).is_some() {
             at = next;
             continue;
         }
-        let mut ours = None;
         let (target, stop) = match raised_editor(&next) {
             Some((input, editor)) => {
                 let stop = input.seen_by_keys() && held_stop(&editor);
                 (editor, stop)
             }
             None if crate::view::is_ours(&next) => {
-                ours = NshView::from_ns(&next)
-                    .and_then(|view| Some((crate::input::next_stop(&view, None, backward)?, view)));
-                (next.clone(), ours.is_some())
+                let stop =
+                    NshView::from_ns(&next).is_some_and(|view| crate::input::is_key_stop(&view));
+                (next.clone(), stop)
             }
             None => {
                 let stop = held_seen(&next) && held_stop(&next);
                 (next.clone(), stop)
             }
         };
-        // A text takes the focus only for a link of its own.
-        let stop = stop && (matches!(ours, Some((Some(_), _))) || target.canBecomeKeyView());
+        let stop = stop && target.canBecomeKeyView();
         // A text view's clip view comes right before it in the loop and
         // gives the focus back to it: skip the views around `from`.
         if stop
@@ -1718,9 +1703,8 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
             } else {
                 nsh_core::FocusDirection::Forward
             };
-            return crate::native::moving_focus(direction, || match ours {
-                Some((link, view)) => crate::input::focus_stop(&window, &view, link),
-                None => crate::popup::make_first_responder(&window, Some(&target)),
+            return crate::native::moving_focus(direction, || {
+                crate::popup::make_first_responder(&window, Some(&target))
             });
         }
         at = next;
