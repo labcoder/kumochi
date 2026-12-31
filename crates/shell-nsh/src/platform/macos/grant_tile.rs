@@ -21,9 +21,8 @@ use nsh_platform_macos::objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use nsh_platform_macos::objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSColor, NSDragOperation, NSDraggingContext,
-    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSImage, NSImageView,
-    NSResponder, NSTextField, NSView,
+    NSApplication, NSColor, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
+    NSDraggingSource, NSEvent, NSImage, NSImageView, NSResponder, NSTextField, NSView,
 };
 use nsh_platform_macos::objc2_foundation::{
     NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string,
@@ -133,15 +132,15 @@ struct Parts {
     context: ComponentContext,
     /// The icon and the name, which a drag hides until it ends.
     lifts: Retained<NSView>,
+    icon: Retained<NSImageView>,
     name: Retained<NSTextField>,
 }
 
-/// The row before NSH lays it out, in points: as tall as a row of System Settings' list.
-const ROW: NSSize = NSSize::new(120.0, 40.0);
-/// The icon's side and where it and the name start, as that list draws its rows.
-const ICON: f64 = 22.0;
-const ICON_X: f64 = 10.0;
-const NAME_X: f64 = 40.0;
+/// The icon's side and where it and the name start in points, which puts them where System
+/// Settings' list puts a row's.
+const ICON: f64 = 24.0;
+const ICON_X: f64 = 6.0;
+const NAME_X: f64 = 36.0;
 
 define_class!(
     // SAFETY: matches the NSView ancestry and its AppKit event signatures.
@@ -190,6 +189,12 @@ define_class!(
                 .then(|| Retained::into_super(self.retain()))
         }
 
+        // NSH sizes the row up from nothing, which springs and struts don't come back from.
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _old: NSSize) {
+            self.arrange();
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {}
 
@@ -202,46 +207,48 @@ define_class!(
 
 impl Tile {
     fn new(context: ComponentContext, mtm: MainThreadMarker) -> Retained<Self> {
-        let centered =
-            NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin;
         let icon = NSImageView::new(mtm);
         icon.setImage(
             NSApplication::sharedApplication(mtm)
                 .applicationIconImage()
                 .as_deref(),
         );
-        icon.setFrame(NSRect::new(
-            NSPoint::new(ICON_X, (ROW.height - ICON) / 2.0),
-            NSSize::new(ICON, ICON),
-        ));
-        icon.setAutoresizingMask(centered);
         let name = NSTextField::labelWithString(
             &NSString::from_str(ProductIdentity::ACTIVE.display_name),
             mtm,
         );
-        let line = name.fittingSize().height;
-        name.setFrame(NSRect::new(
-            NSPoint::new(NAME_X, (ROW.height - line) / 2.0),
-            NSSize::new(ROW.width - NAME_X - ICON_X, line),
-        ));
-        name.setAutoresizingMask(centered | NSAutoresizingMaskOptions::ViewWidthSizable);
-        let frame = NSRect::new(NSPoint::ZERO, ROW);
-        let lifts = NSView::initWithFrame(NSView::alloc(mtm), frame);
-        lifts.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
+        let lifts = NSView::new(mtm);
         lifts.addSubview(&icon);
         lifts.addSubview(&name);
         let view = Self::alloc(mtm).set_ivars(Parts {
             context,
             lifts,
+            icon,
             name,
         });
-        // SAFETY: initializes the allocated NSView subclass with its first frame.
-        let view: Retained<Self> = unsafe { msg_send![super(view), initWithFrame: frame] };
+        // SAFETY: initializes the allocated NSView subclass.
+        let view: Retained<Self> = unsafe { msg_send![super(view), init] };
         view.addSubview(&view.ivars().lifts);
         view
+    }
+
+    /// Puts the icon and the name at the row's left, each in the middle of its height.
+    fn arrange(&self) {
+        let Parts {
+            lifts, icon, name, ..
+        } = self.ivars();
+        let row = self.bounds();
+        let middle = |height: f64| (row.size.height - height) / 2.0;
+        let line = name.fittingSize().height;
+        lifts.setFrame(row);
+        icon.setFrame(NSRect::new(
+            NSPoint::new(ICON_X, middle(ICON)),
+            NSSize::new(ICON, ICON),
+        ));
+        name.setFrame(NSRect::new(
+            NSPoint::new(NAME_X, middle(line)),
+            NSSize::new((row.size.width - NAME_X - ICON_X).max(0.0), line),
+        ));
     }
 
     /// The row as it shows now, for the drag to carry.

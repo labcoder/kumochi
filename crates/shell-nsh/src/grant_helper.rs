@@ -109,6 +109,8 @@ pub(crate) fn attributes(grant: Grant) -> WindowAttributes {
     ] {
         *off = Some(false);
     }
+    // Clear outside the card's round corners, which the shadow then follows.
+    attributes.transparent = Some(true);
     attributes.shadow = Some(true);
     attributes.level = Some(WindowLevel::Floating);
     attributes.workspaces = Some(Workspaces::Current);

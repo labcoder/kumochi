@@ -500,7 +500,7 @@ and **Not now**, a quiet button that ends the attempt the helper shows for.
 
 | Guide | The line | Under it |
 | --- | --- | --- |
-| `Tile` | Drag Kumochi to the list above, naming the permission that allows | Kumochi's row: its icon and name, which a drag lifts ("The pump" above) |
+| `Tile` | Drag Kumochi to the list, naming the permission that allows | Kumochi's row: its icon and name, which a drag lifts ("The pump" above) |
 | `List` | Turn Kumochi on in the list, or add it with + | Nothing |
 | `Switch` | Turn Kumochi on in the list | Nothing |
 | `Choose` | Press +, pick Kumochi, then choose which apps it may use | Nothing |

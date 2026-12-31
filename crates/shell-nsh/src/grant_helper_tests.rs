@@ -169,15 +169,15 @@ fn the_row_is_named_under_its_permission_s_line_and_reports_only_its_drag_ending
     for (grant, line) in [
         (
             Grant::Keys,
-            "Drag Kumochi to the list above to allow Input Monitoring.",
+            "Drag Kumochi to the list to allow Input Monitoring.",
         ),
         (
             Grant::Screen,
-            "Drag Kumochi to the list above to allow Screen Recording.",
+            "Drag Kumochi to the list to allow Screen Recording.",
         ),
         (
             Grant::Control,
-            "Drag Kumochi to the list above to let it use other apps.",
+            "Drag Kumochi to the list to let it use other apps.",
         ),
     ] {
         let shown = Wanted {
