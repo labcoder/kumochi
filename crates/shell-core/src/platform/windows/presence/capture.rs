@@ -1,15 +1,22 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::iter;
+use std::ptr;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_DISPLAY_AFFINITY,
+    CWPRETSTRUCT, CallNextHookEx, DestroyWindow, EnumThreadWindows, GW_OWNER, GetWindow,
+    GetWindowDisplayAffinity, GetWindowThreadProcessId, HC_ACTION, HHOOK, IsWindow,
+    SetWindowDisplayAffinity, SetWindowsHookExW, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
+    WH_CALLWNDPROCRET, WINDOW_DISPLAY_AFFINITY, WM_CREATE,
 };
+use windows::core::BOOL;
 
-use super::WindowError;
+use super::{WindowError, os_code};
 
-/// A window's display affinity before capture exclusion, with the destruction witness of the
+/// A window's display affinity before capture exclusion, and that of each window it owns (its open
+/// menus and tips, which Windows doesn't cover with it), with the destruction witness of the
 /// window it was read from. A snapshot and an exclusion refuse a destroyed window; restoring a
 /// destroyed snapshot does nothing and reports success. An exclusion, and a restore of a live
 /// snapshot, refuse any witness but the snapshot's. None of them can tell whether a handle and a
@@ -18,12 +25,15 @@ use super::WindowError;
 #[derive(Debug)]
 pub struct Affinity {
     value: u32,
+    owned: Vec<(HWND, u32)>,
+    /// Covers what opens over the window, from its exclusion to its restore.
+    opening: RefCell<Option<Opening>>,
     destroyed: Rc<Cell<bool>>,
 }
 
 impl Affinity {
-    /// Reads `hwnd`'s display affinity. `destroyed` must be that same window's destruction
-    /// witness: its owner sets it when the window is destroyed.
+    /// Reads the display affinity of `hwnd` and of each window it owns. `destroyed` must be that
+    /// same window's destruction witness: its owner sets it when the window is destroyed.
     ///
     /// # Errors
     /// Refuses an invalid handle or a destroyed window, and fails when Windows can't read it.
@@ -31,8 +41,18 @@ impl Affinity {
         if hwnd.is_invalid() || destroyed.get() {
             return Err(WindowError::NotWin32);
         }
+        let mut before = Vec::new();
+        for window in owned(hwnd)? {
+            match read(window) {
+                Ok(value) => before.push((window, value)),
+                Err(_) if closed(window) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Self {
             value: read(hwnd)?,
+            owned: before,
+            opening: RefCell::new(None),
             destroyed,
         })
     }
@@ -42,17 +62,20 @@ impl Affinity {
         self.destroyed.get()
     }
 
-    /// Keeps `hwnd` out of capture. `life` must be that same window's current destruction
-    /// witness, read on its UI thread for this call.
+    /// Keeps `hwnd` and every window it owns out of capture, and each one that opens over it
+    /// until [`Affinity::restore`]. `life` must be that same window's current destruction witness,
+    /// read on its UI thread for this call.
     ///
     /// # Errors
     /// Refuses a destroyed window, another window's witness or an invalid handle, and fails when
-    /// Windows refuses the affinity.
+    /// Windows refuses the affinity of any of them or the hook that covers what opens.
     pub fn exclude(&self, hwnd: HWND, life: &Rc<Cell<bool>>) -> Result<(), WindowError> {
-        self.apply(hwnd, life, WDA_EXCLUDEFROMCAPTURE)
+        self.opening.replace(Some(Opening::cover()?));
+        self.apply(hwnd, life, |_| WDA_EXCLUDEFROMCAPTURE.0)
     }
 
-    /// Puts back the affinity read by [`Affinity::snapshot`]; a destroyed window has none.
+    /// Puts back the affinity read by [`Affinity::snapshot`]; a destroyed window has none. A
+    /// window it came to own since gets its own.
     ///
     /// # Errors
     /// As [`Affinity::exclude`], except that a destroyed window is not an error.
@@ -60,25 +83,125 @@ impl Affinity {
         if self.gone() {
             return Ok(());
         }
-        self.apply(hwnd, life, WINDOW_DISPLAY_AFFINITY(self.value))
+        self.apply(hwnd, life, |window| {
+            self.owned
+                .iter()
+                .find(|(owned, _)| *owned == window)
+                .map_or(self.value, |(_, value)| *value)
+        })?;
+        self.opening.take();
+        Ok(())
     }
 
     fn apply(
         &self,
         hwnd: HWND,
         life: &Rc<Cell<bool>>,
-        value: WINDOW_DISPLAY_AFFINITY,
+        value: impl Fn(HWND) -> u32,
     ) -> Result<(), WindowError> {
         if self.gone() || !Rc::ptr_eq(&self.destroyed, life) || hwnd.is_invalid() {
             return Err(WindowError::NotWin32);
         }
-        // SAFETY: the live owner's destruction witness matches this receipt on the UI thread.
-        unsafe { SetWindowDisplayAffinity(hwnd, value) }?;
-        if read(hwnd)? == value.0 {
-            Ok(())
-        } else {
-            Err(WindowError::AffinityNotApplied)
+        // Each of them is asked, whatever another answered.
+        let mut done = set(hwnd, value(hwnd));
+        for window in owned(hwnd)? {
+            let set = set(window, value(window));
+            if !closed(window) {
+                done = done.and(set);
+            }
         }
+        done
+    }
+}
+
+/// A hook on the calling thread's window creations, gone as it drops: a window opened over an
+/// excluded one is excluded before it can show, or never opens.
+#[derive(Debug)]
+struct Opening(HHOOK);
+
+impl Opening {
+    fn cover() -> Result<Self, WindowError> {
+        extern "system" fn sent(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if u32::try_from(code) == Ok(HC_ACTION) {
+                let message =
+                    ptr::with_exposed_provenance::<CWPRETSTRUCT>(lparam.0.cast_unsigned());
+                // SAFETY: for this code Windows passes the message its window just handled.
+                let CWPRETSTRUCT { message, hwnd, .. } = unsafe { *message };
+                if message == WM_CREATE {
+                    follow_owner(hwnd);
+                }
+            }
+            // SAFETY: the arguments Windows passed to this hook.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+        // SAFETY: a plain read of the calling thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: `sent` lives for the program, and this thread alone calls it.
+        let hook = unsafe { SetWindowsHookExW(WH_CALLWNDPROCRET, Some(sent), None, thread) }?;
+        Ok(Self(hook))
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        // SAFETY: the hook this value made, removed once.
+        if let Err(error) = unsafe { UnhookWindowsHookEx(self.0) } {
+            tracing::warn!(code = %os_code(&error), "can't stop covering opening windows");
+        }
+    }
+}
+
+fn follow_owner(window: HWND) {
+    let covered = WDA_EXCLUDEFROMCAPTURE.0;
+    // SAFETY: a read of the owner of a window being created; none when it has none.
+    let owner = unsafe { GetWindow(window, GW_OWNER) };
+    if owner.is_ok_and(|owner| read(owner).is_ok_and(|value| value == covered))
+        && let Err(error) = set(window, covered)
+    {
+        tracing::warn!(
+            ?error,
+            "a window that can't be kept out of a capture won't open"
+        );
+        // SAFETY: a window this thread is creating.
+        unsafe { DestroyWindow(window) }.ok();
+    }
+}
+
+/// The windows of `owner`'s thread that it owns, or that one of those owns, hidden ones included.
+fn owned(owner: HWND) -> Result<Vec<HWND>, WindowError> {
+    extern "system" fn found(window: HWND, windows: LPARAM) -> BOOL {
+        let windows = ptr::with_exposed_provenance_mut::<Vec<HWND>>(windows.0.cast_unsigned());
+        // SAFETY: the list `owned` keeps alive, and leaves alone, for the whole enumeration.
+        unsafe { &mut *windows }.push(window);
+        true.into()
+    }
+    let mut windows = Vec::new();
+    let list = LPARAM((&raw mut windows).expose_provenance().cast_signed());
+    // SAFETY: a read of the window's thread; 0, which has no windows, for one that is gone.
+    let thread = unsafe { GetWindowThreadProcessId(owner, None) };
+    // SAFETY: `found` only adds to `windows`, which outlives the call.
+    if !unsafe { EnumThreadWindows(thread, Some(found), list) }.as_bool() {
+        return Err(WindowError::NotWin32);
+    }
+    // SAFETY: a read of a window's owner; none when it has none or is gone.
+    let owner_of = |window: &HWND| unsafe { GetWindow(*window, GW_OWNER) }.ok();
+    windows.retain(|window| iter::successors(owner_of(window), owner_of).any(|by| by == owner));
+    Ok(windows)
+}
+
+fn closed(window: HWND) -> bool {
+    // SAFETY: reads only whether the handle names a window.
+    !unsafe { IsWindow(Some(window)) }.as_bool()
+}
+
+/// Sets `window`'s display affinity and reads it back.
+fn set(window: HWND, value: u32) -> Result<(), WindowError> {
+    // SAFETY: a window of the calling UI thread, live or refused.
+    unsafe { SetWindowDisplayAffinity(window, WINDOW_DISPLAY_AFFINITY(value)) }?;
+    if read(window)? == value {
+        Ok(())
+    } else {
+        Err(WindowError::AffinityNotApplied)
     }
 }
 
@@ -108,6 +231,10 @@ mod tests {
 
     impl TestWindow {
         fn new() -> Self {
+            Self::owned_by(None)
+        }
+
+        fn owned_by(owner: Option<&Self>) -> Self {
             // SAFETY: creates a hidden, disabled window of the system STATIC class on this thread.
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -119,7 +246,7 @@ mod tests {
                     0,
                     1,
                     1,
-                    None,
+                    owner.map(|owner| owner.0),
                     None,
                     None,
                     None,
@@ -167,6 +294,36 @@ mod tests {
             .restore(window.0, &life)
             .expect("the prior is restored");
         assert_eq!(window.affinity(), WDA_MONITOR.0, "restored to the prior");
+    }
+
+    /// Mutations: cover the window alone; stop at the windows it owns itself; fail for one that
+    /// closed; miss one that opens under it, or leave it covered; go on covering after the restore.
+    #[test]
+    fn the_windows_it_owns_are_excluded_and_restored_with_it() {
+        let window = TestWindow::new();
+        let menu = TestWindow::owned_by(Some(&window));
+        let submenu = TestWindow::owned_by(Some(&menu));
+        let tip = TestWindow::owned_by(Some(&window));
+        let apart = TestWindow::new();
+        // SAFETY: this thread created the live window.
+        unsafe { SetWindowDisplayAffinity(submenu.0, WDA_MONITOR) }
+            .expect("Windows sets the prior affinity");
+        let life = Rc::new(Cell::new(false));
+        let prior = Affinity::snapshot(window.0, Rc::clone(&life)).expect("the affinities read");
+        drop(tip);
+        let excluded = WDA_EXCLUDEFROMCAPTURE.0;
+        prior.exclude(window.0, &life).expect("all are excluded");
+        let all = [&window, &menu, &submenu, &apart].map(TestWindow::affinity);
+        assert_eq!(all, [excluded, excluded, excluded, 0]);
+        let late = TestWindow::owned_by(Some(&window));
+        let nested = TestWindow::owned_by(Some(&late));
+        let beside = TestWindow::owned_by(Some(&apart));
+        let all = [&late, &nested, &beside].map(TestWindow::affinity);
+        assert_eq!(all, [excluded, excluded, 0], "opened under the exclusion");
+        prior.restore(window.0, &life).expect("all are restored");
+        let after = TestWindow::owned_by(Some(&window));
+        let all = [&window, &menu, &submenu, &late, &nested, &after].map(TestWindow::affinity);
+        assert_eq!(all, [0, 0, WDA_MONITOR.0, 0, 0, 0]);
     }
 
     #[test]

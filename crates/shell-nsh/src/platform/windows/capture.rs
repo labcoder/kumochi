@@ -124,9 +124,24 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, IsIconic, WDA_EXCLUDEFROMCAPTURE,
+    use std::iter;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    use nsh_core::element::Root;
+    use nsh_core::prelude::{
+        IntoElement, ParentElement, Styled, component, overlay, point, px, signal, spawn, view,
+        when,
     };
+    use nsh_platform_windows::{App, AppOptions, AppView};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, DispatchMessageW, EndMenu, FindWindowExW,
+        GetWindowDisplayAffinity, GetWindowThreadProcessId, IsIconic, KillTimer, MF_STRING, MSG,
+        PM_REMOVE, PeekMessageW, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, TPM_RETURNCMD,
+        TrackPopupMenuEx, WDA_EXCLUDEFROMCAPTURE,
+    };
+    use windows::core::{PCWSTR, w};
 
     use super::super::binding::tests::{Window, dock_under, panel_under};
     use super::*;
@@ -169,6 +184,156 @@ mod tests {
         );
         assert_eq!(answer(Slot::Threads, Op::Snapshot, None), Reply::Read(None));
         PROXY.set(None);
+    }
+
+    /// The shown windows of `class` on this thread.
+    fn showing(class: PCWSTR) -> Vec<HWND> {
+        let next = |after| {
+            // SAFETY: a search among the system's top-level windows by class.
+            unsafe { FindWindowExW(None, after, class, PCWSTR::null()) }.ok()
+        };
+        // SAFETY: a plain read of the calling thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        iter::successors(next(None), |after| next(Some(*after)))
+            // SAFETY: a read of the window's thread.
+            .filter(|window| unsafe { GetWindowThreadProcessId(*window, None) } == thread)
+            .filter(|window| presence::shown(*window))
+            .collect()
+    }
+
+    /// `NativeShell` shows a tip, and the whole of a cut-off text, in a popup of its own that the
+    /// panel's window owns. Mutations: cover the panel's window alone; put it alone back.
+    #[test]
+    fn a_tip_open_before_a_capture_or_opened_under_it_stays_out_of_it() {
+        /// Asks the engine's thread for the second tip.
+        static ASKED: OnceLock<async_channel::Receiver<()>> = OnceLock::new();
+
+        #[component]
+        fn Tips() -> impl IntoElement {
+            let tip = |top: f32| {
+                overlay()
+                    .anchor_point(move || point(px(10.0), px(top)))
+                    .child(view().w(px(40.0)).h(px(20.0)))
+            };
+            let another = signal(false);
+            spawn(async move {
+                if let Some(asked) = ASKED.get()
+                    && asked.recv().await.is_ok()
+                {
+                    another.set(true);
+                }
+            });
+            view()
+                .size_full()
+                .child(tip(10.0))
+                .child(when(move || another.get(), move || tip(60.0)))
+        }
+
+        let panel = AppView::new(None, AppOptions::default()).expect("a window");
+        let (ask, asked) = async_channel::bounded(1);
+        assert!(ASKED.set(asked).is_ok(), "asked once");
+        panel.load(App::Rust(Root::new::<Tips>(|| ())));
+        // SAFETY: shows this test's own window without activating it.
+        let _was_visible = unsafe { ShowWindow(panel.hwnd(), SW_SHOWNOACTIVATE) };
+        let marker = panel_under(panel.hwnd());
+        let tips = |count: usize| {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let mut message = MSG::default();
+                // SAFETY: takes this thread's own messages into a local.
+                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    // SAFETY: the message just taken.
+                    unsafe { DispatchMessageW(&raw const message) };
+                }
+                let tips = showing(w!("NshPopup"));
+                if tips.len() == count {
+                    return tips;
+                }
+                assert!(Instant::now() < end, "{} of {count} tips show", tips.len());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let affinities = |tips: &[HWND]| -> Vec<u32> {
+            iter::once(panel.hwnd())
+                .chain(tips.iter().copied())
+                .map(affinity)
+                .collect()
+        };
+
+        assert_eq!(affinities(&tips(1)), [0; 2]);
+        let Reply::Read(Some(held)) = answer(Slot::Text, Op::Snapshot, None) else {
+            panic!("the panel's receipt");
+        };
+        assert_eq!(answer(Slot::Text, Op::Exclude, Some(held)), Reply::Done);
+        assert_eq!(affinities(&tips(1)), [WDA_EXCLUDEFROMCAPTURE.0; 2]);
+        ask.try_send(()).expect("the second tip is asked for");
+        let both = tips(2);
+        assert_eq!(affinities(&both), [WDA_EXCLUDEFROMCAPTURE.0; 3]);
+        assert_eq!(answer(Slot::Text, Op::Restore, Some(held)), Reply::Done);
+        assert_eq!(affinities(&both), [0; 3]);
+        drop(marker);
+        panel.stop();
+    }
+
+    /// Mutations: cover the panel's window alone; miss a menu opened under the capture.
+    #[test]
+    fn a_menu_open_before_a_capture_or_opened_under_it_stays_out_of_it() {
+        thread_local! {
+            static LEFT: Cell<u32> = const { Cell::new(0) };
+            static COVERED: Cell<Option<Held>> = const { Cell::new(None) };
+            static SEEN: Cell<Option<(u32, Reply, u32)>> = const { Cell::new(None) };
+        }
+
+        fn cover() -> Option<Held> {
+            let Reply::Read(held) = answer(Slot::Text, Op::Snapshot, None) else {
+                return None;
+            };
+            (answer(Slot::Text, Op::Exclude, held) == Reply::Done).then_some(held)?
+        }
+
+        /// Runs inside the menu's own message loop, as the shell's asks do.
+        extern "system" fn asked(owner: HWND, _: u32, timer: usize, _: u32) {
+            let menu = showing(w!("#32768")).first().copied();
+            LEFT.set(LEFT.get() - 1);
+            if menu.is_none() && LEFT.get() > 0 {
+                return;
+            }
+            if let Some(menu) = menu {
+                let held = COVERED.take().or_else(cover);
+                let under = affinity(menu);
+                let restored = answer(Slot::Text, Op::Restore, held);
+                SEEN.set(Some((under, restored, affinity(menu))));
+            }
+            // SAFETY: this test's own timer.
+            unsafe { KillTimer(Some(owner), timer) }.ok();
+            // SAFETY: ends the menu this thread shows.
+            unsafe { EndMenu() }.ok();
+        }
+
+        let panel = Window::pressable([0, 0, 1, 1]);
+        let _marker = panel_under(panel.0);
+        // SAFETY: an empty menu, destroyed below.
+        let menu = unsafe { CreatePopupMenu() }.expect("a menu");
+        // SAFETY: the live menu and a static label.
+        unsafe { AppendMenuW(menu, MF_STRING, 1, w!("Copy")) }.expect("an item");
+        for under in [false, true] {
+            LEFT.set(500);
+            if under {
+                COVERED.set(Some(cover().expect("the panel is covered")));
+            }
+            // SAFETY: a timer of this thread's own window; its callback lives for the program.
+            let timer = unsafe { SetTimer(Some(panel.0), 1, 10, Some(asked)) };
+            assert_ne!(timer, 0, "a timer");
+            // SAFETY: the live menu over this thread's own window, until the timer ends it.
+            let _picked = unsafe { TrackPopupMenuEx(menu, TPM_RETURNCMD.0, 0, 0, panel.0, None) };
+            assert_eq!(
+                SEEN.take(),
+                Some((WDA_EXCLUDEFROMCAPTURE.0, Reply::Done, 0)),
+                "opened under the capture: {under}"
+            );
+        }
+        // SAFETY: the menu made above, no longer shown.
+        unsafe { DestroyMenu(menu) }.expect("the test's own menu");
     }
 
     #[test]
@@ -217,7 +382,7 @@ mod tests {
         use super::super::binding::{hide_kumo, stand_kumo};
         use kumochi_shell_core::platform::host::HostId;
         use kumochi_shell_core::platform::presence::{shown, shown_topmost};
-        use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+        use windows::Win32::System::Threading::GetCurrentProcessId;
 
         // Windows can leave him where he was when he is raised; he then goes right behind the dock.
         let dock = Window::shown_topmost();
