@@ -2555,7 +2555,10 @@ fn meet_a_scroll_of_the_lists_own(m: &mut Mounted) -> (u32, ReaderScrollEvent, P
 /// there. The place the list then shows, which reopening must show again.
 fn stop_and_reopen(m: &mut Mounted, before: u32, late: ReaderScrollEvent) -> ListScrollPosition {
     let list = m.list();
-    assert!(m.core.reader_scrolled(list, before, late));
+    assert!(
+        m.core.reader_scrolled(list, before, late),
+        "the late sample reaches the mounted list"
+    );
     apply_reader_inputs(m);
     let at = point(Points(0.0), m.physical_sample().offset.y);
     let applied = m.applied.get(&list).copied().unwrap_or_default();
