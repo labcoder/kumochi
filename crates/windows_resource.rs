@@ -1,3 +1,5 @@
+//! Windows version resource writer included by both the shell's and the brain's build scripts.
+
 use std::path::PathBuf;
 use std::{env, fs};
 
