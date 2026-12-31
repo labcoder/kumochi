@@ -164,7 +164,9 @@ fn follow_owner(window: HWND) {
             "a window that can't be kept out of a capture won't open"
         );
         // SAFETY: a window this thread is creating.
-        unsafe { DestroyWindow(window) }.ok();
+        if let Err(error) = unsafe { DestroyWindow(window) } {
+            tracing::warn!(code = %os_code(&error), "it opens uncovered: it can't be destroyed");
+        }
     }
 }
 

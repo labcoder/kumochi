@@ -4140,7 +4140,8 @@ and goes on, so that one picture doesn't go; the words still do.
   at any depth: an exclude answers done only once Windows reads every one back as excluded, one
   that closed meanwhile is no failure, and a restore puts each back as it was. From the exclude to
   the restore a hook on the UI thread covers each window that opens over a covered one as it is
-  created, before it can show, and destroys one that Windows won't cover. A press in Kumochi's
+  created, before it can show, and destroys one that Windows won't cover. An owner whose setting
+  can't be read counts as covered. A press in Kumochi's
   own window doesn't end the screen watch, so a menu can open under the lease.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
