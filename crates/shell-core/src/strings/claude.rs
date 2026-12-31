@@ -1,9 +1,15 @@
 //! Closed Claude Code state and reason labels.
 
 use fluent_bundle::FluentArgs;
-use kumochi_protocol::message::{ClaudeCodeView, Unsupported};
+use kumochi_protocol::message::{ClaudeCodeView, ErrorKey, Unsupported};
 
-use super::Strings;
+use super::{Strings, error_id};
+
+/// Whether `key` is Claude Code's own state on this computer, which its catalog id says; what
+/// Anthropic answered through it has other ids, and its own saved cause.
+pub fn claude_code_state(key: ErrorKey) -> bool {
+    error_id(key).starts_with("error-claude-code-")
+}
 
 impl Strings {
     pub fn claude_status(&self, view: Option<ClaudeCodeView>) -> String {
@@ -14,12 +20,13 @@ impl Strings {
             Some(ClaudeCodeView::NotFound) => "claude-status-not-found",
             Some(ClaudeCodeView::TurnedOff) => "claude-status-off",
             Some(ClaudeCodeView::SigningIn) => "claude-status-signing",
-            Some(ClaudeCodeView::CleanupPending) => "claude-status-cleanup",
+            Some(ClaudeCodeView::CleanupPending) => "error-claude-code-cleanup-pending",
             Some(ClaudeCodeView::Disconnecting) => "claude-status-disconnecting",
             Some(ClaudeCodeView::InUse) => "claude-status-in-use",
             Some(ClaudeCodeView::Unavailable) => "claude-status-unavailable",
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
             Some(ClaudeCodeView::Failed) => "error-claude-code-failed",
+            Some(ClaudeCodeView::FolderUnavailable) => "error-claude-code-folder",
             Some(
                 view @ (ClaudeCodeView::SignedOut { version }
                 | ClaudeCodeView::Ready { version, .. }),
@@ -48,6 +55,31 @@ impl Strings {
 mod tests {
     use super::*;
     use kumochi_protocol::message::ClaudeVersion;
+
+    /// A new Claude Code key reaches Chat by its catalog id, unless history saves its cause.
+    #[test]
+    fn every_claude_code_key_is_its_state_or_has_a_saved_cause() {
+        use ErrorKey::{
+            ClaudeCodeAccess, ClaudeCodeAuth, ClaudeCodeBilling, ClaudeCodeInvalid,
+            ClaudeCodeOverloaded, ClaudeCodeRateLimited,
+        };
+        let saved = [
+            ClaudeCodeAccess,
+            ClaudeCodeAuth,
+            ClaudeCodeBilling,
+            ClaudeCodeInvalid,
+            ClaudeCodeOverloaded,
+            ClaudeCodeRateLimited,
+        ];
+        for key in ErrorKey::ALL {
+            let claude = format!("{key:?}").starts_with("ClaudeCode");
+            assert_eq!(
+                claude_code_state(key),
+                claude && !saved.contains(&key),
+                "{key:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_closed_state_and_reason_has_localized_copy() {
@@ -79,7 +111,7 @@ mod tests {
             (Some(ClaudeCodeView::SigningIn), "Signing in…"),
             (
                 Some(ClaudeCodeView::CleanupPending),
-                "Cleanup is pending. Choose Look again to retry removing Kumochi’s Claude Code folder.",
+                "Kumochi couldn't finish removing its Claude Code folder. Close anything using it, then choose Disconnect again in Settings → Connections.",
             ),
             (
                 Some(ClaudeCodeView::Disconnecting),

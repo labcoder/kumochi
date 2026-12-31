@@ -2,6 +2,10 @@
 
 Kumochi is a local-first desktop AI presence: a shell and a headless brain. `AGENTS.md` holds the short rules every change follows, including the rules that protect users. This page holds the detail: where things live, what CI runs, how to fix a bug, how to test, and how to change the wire. How Kumochi works inside is in `docs/development/`, starting with `architecture.md`.
 
+## Changes from outside
+
+Changes from outside the project can't be accepted yet. They need a contributor agreement, and it isn't ready. Until it is, please don't open a pull request. You can still [report a problem](docs/user/troubleshooting.md#report-a-problem).
+
 ## Our bar
 
 Every design, change and review answers these seven questions, briefly:
@@ -34,7 +38,9 @@ xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi
 locales/en/, es/   every user-facing string in English and Spanish (Fluent, and NSIS for Setup)
-THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
+LICENSING.md       what the license allows, in everyday words
+BRANDING.md        what a released fork may keep of Kumochi's name and look
+THIRD-PARTY-NOTICES.md  Kumochi's required notice, and notices for incorporated third-party source
 ```
 
 The one source in another language is `crates/shell-core/src/platform/macos/clipboard.m`, the macOS key-paste shim: it catches AppKit's Objective-C exceptions before they reach a Rust frame, which `panic = "abort"` can't unwind. Don't add another without a review that rules on it.
@@ -48,7 +54,6 @@ The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs f
 - For a labelled PR, changes confined to `crates/shell-nsh/{src,tests}/`, its `theme.json` and `docs/development/shell-nsh.md` run clippy and tests for that crate alone. Formatting and the workspace policy checks still run.
 - CI checks both the PR's diff from the merge base and what the tested merge changes on main. Both old and new paths count on a rename. Shared code, manifests, the lockfile, workflow edits and any other path select the full suite, as do batches, scheduled and manual runs. A failed comparison fails CI rather than skipping checks.
 - A pull request that changes a file listed in `.github/workflows/windows-11.yml` also runs one test on Windows 11: that a job from `Job::capped` keeps the clipboard from its child, even with a window in front. It doesn't show that a worker is started in such a job.
-- A pull request that changes a file listed in `.github/workflows/windows-11-video.yml` also plays crafted MP4s on Windows 11 and checks that none opens another file or address.
 - Start **Windows installer (manual)** (`.github/workflows/windows-installer-manual.yml`) by hand. It shares `windows-installer.yml` with Release. On a throwaway Windows Server it builds Setup, installs it, updates it in place (a full disk and an open Kumochi included), checks that the app connects to its brain and quits cleanly, and uninstalls it, with the profile kept and deleted. It also goes through Setup's own window to the opened app. Last, it removes a made-up key from the real Credential Manager with a Gate build. Run it when the installer, the uninstaller or the release start-up changes.
 - A change under `vendor/` also selects the pinned NativeShell core and engine library tests in the Windows variants lane. The tests and their separate build cache are skipped when no compared path is under `vendor/`.
 - The full suite checks NativeShell and first light in parallel with the workspace tests. Runs on `main` execute the same tests in one job to warm the shared test cache; other refs only restore it. Deny runs for dependency, toolchain, Cargo and CI configuration changes, and on every scheduled or manual run.

@@ -2327,8 +2327,13 @@ Not sent and Try again.
 Spending, billing and permission refusals point to the Claude Console rather than a key
 replacement. A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
-add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line says Not sent, or Not delivered when the provider refused it. Not sent and Not delivered go, with their cause, once
+add nothing: the delivery line says Not sent, or Not delivered when the provider refused it. When Claude
+Code failed the turn before any answer began, the row adds the live `RunState`'s reason in its error's
+own words, with Open Connections when that error carries `OpenSettings` (`Mine::reason`). The pump keeps
+it by run and conversation until the connection ends, or Claude Code's state becomes signed out (which
+keeps a signed-out reason) or ready, since old advice to disconnect would then remove a working sign-in.
+History never saves it, so after a restart only the delivery line is left. `claude_code_state` tells these errors by their catalog id, so a new one needs
+only its `error-claude-code-` line. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
@@ -2771,9 +2776,8 @@ flowchart LR
   ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
   Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
   Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
-- **One at a time.** A visit has room for one picture or one expanded video. Two fingers can press two
-  Expand buttons before either shows, so the press itself takes the room (`Pictures::open`,
-  `Pictures::video_opens`) and the second does nothing.
+- **One at a time.** Two fingers can press two Expand buttons before either picture shows.
+  The first press takes the room (`Pictures::open`) and the second does nothing.
 - **The focus goes back** to Expand, or to the message box after a press on the picture
   (`List::hand_back`). The system scrolls the chat to what takes the focus, so where the whole of
   Expand isn't in view, as when the chat moved on under the picture, the message box takes it and the
@@ -2841,12 +2845,13 @@ some of the live answer waits for the saved one, since the live answer can't be 
 An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
 finished one whose conversation is opened again is: the model tells the reopened history that the
 answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
-Each history member's `pump_requests` reads the
+Each history member's `Threads::requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
 current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
-app's one review route live in the chat model's `Issues`.
+app's one review route live in the chat model's `Issues`. A notice for an unknown draft marks
+the open pages for a reread through the same history pump; it does not fetch the draft by id.
 
 `Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
 title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
@@ -3795,7 +3800,8 @@ while Welcome stays visible. Loading a different Settings section doesn't list r
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control. While Claude
 Code can't be used, the row says why under its status (`Line::Claude`, in
-`Strings::claude_status`'s words); being only signed out is no reason of its own, and a request
+`Strings::claude_status`'s words). An unfinished Disconnect says to choose Disconnect again, in the
+same words Chat uses. Being only signed out is no reason of its own, and a request
 that couldn't be sent has its notice instead.
 
 A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
@@ -3812,54 +3818,65 @@ creation. One zero-height polite text stays mounted with the row and changes to 
 status or refusal, then **Verified** after a successful check or save, not on initial display. A recheck
 can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
 draft, pending replacement, uncertain save, removal or entry error hides the dots. The eye is a named
-toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
-completed press spends the original intent only if its observation is still current.
+toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus.
+
+The field is the system's password field (`secret_input`): `masked`, marked as a password for
+autofill, asking for no correction and no capitals, and limited to 2,048 characters. Hidden, a
+screen reader hears a password and no value. Shown, it's an ordinary text field that the system
+still treats as a password, and a screen reader can read it, as in other apps. Typing, Paste,
+undo and the edit menu are the system's. Each change replaces the row's `Draft`
+([accounts](accounts.md#anthropic-api-key)); nothing of it goes into a signal, a log or a prop sent
+back to the platform. The field hears changes and Submit only. It asks for no key events, which
+carry the characters they insert, a paste's among them, and for no composition events, which
+carry the text being composed.
+
+On the Mac, NativeShell applies the correction setting to multiline editors only. In the shown
+single-line field the system's text replacement and smart dashes may therefore still change what
+is typed, though not what is pasted. That is read from the source, not seen in a window.
+
+A field that held a key is never emptied in place: Submit, Escape and a lost loan mount a new
+native field, so the old one's text and undo history go with it. After a Submit the new field
+takes the keyboard only if the old one had it, so Enter keeps the focus and a pressed Submit keeps
+its own. After Escape it doesn't: Escape leaves the field, as it leaves any NativeShell field.
+
+Show ends when the keyboard is on neither the field nor its eye, when the window loses the
+keyboard, hides or is minimized, at Submit, and when the draft is emptied. The check waits a turn
+after the keyboard leaves, because Tab passes between the two and the Mac swaps its native field
+to show or hide the text. Leaving the page or opening removal consent unmounts the editor. The
+eye cannot show while the window lacks the keyboard.
 
 The field starts read-only. The pump must admit the exact host, visit and projected session
-grant. A refused native bind can retry only on a newer empty observation of that still-live
-mount, with one bind in flight. A successful bind is final; edits never retry.
-Welcome keeps its Connections visit when minimized, but its editor follows the visibility
-of that window. Before reporting a hidden or minimized Welcome window, the Mac adapter
-retires its bound editor. Restoring focus before the engine processes the report cannot
-reopen that editor for typing or Paste. Restore mounts an empty read-only field that needs
-its own admission. Focus loss alone masks the draft without retiring the editor. Settings
-hosts do not opt into permanent retirement on hide because they may keep the same editor.
-Losing the link revokes that grant; reconnecting creates a new, empty native node even
-if the user stayed on the same page. A late binding cannot use the new grant. The Mac adapter also
-requires the app to be active, except for the nonactivating panel: the actual key window must
-be both the window captured when the panel took the keyboard and the one its marker identifies
-now, on the same still-confirmed opening. Other backends refuse binding by default.
+grant (`Input::BindKey`). A refusal is silent, so the row asks again when the field takes the
+keyboard, with one request in flight. Welcome keeps its Connections visit when minimized, but its
+editor follows the visibility of that window: restore mounts an empty read-only field that needs
+its own admission. Settings hosts may keep the same editor. Losing the link revokes that grant;
+reconnecting creates a new, empty native node even if the user stayed on the same page.
 
-At the accepted native Paste command, a private single-use receipt pins the clipboard owner,
-selection epoch and 30-second deadline. Only the bounded worker reads text. Moving the
-selection or losing admission revokes its permit immediately, even before event delivery.
-A complete single line can replace the selection; it cannot submit. The raw byte limit
-applies before wiping and trimming trailing line endings. Empty, multiline or unreadable
-text and overlong pastes show a reason without changing the draft. While waiting, Submit
-and Show are disabled, Return is ignored and Hide cancels the read. The gesture callback
-blocks Show even before the queued Paste reaches the view. Submit and a focused plain Return
-share one guarded take without a forced blur. Accepting Submit revokes the binding's earlier
-Show permits before either queue runs again. Only a revoked Show can yield its pending slot;
-its late reply cannot release the replacement. Hide does not depend on a Show permit.
-A refusal or timeout can clear and report only
-on the original epoch. A returned take can also report on its own empty epoch, never on an
-unrelated empty observation such as Escape. A different editor visit revokes the request.
-If a native clear retires the editor instead of emptying it, the row mounts a fresh field
-and asks the person to try again if a draft was lost. A refusal stays until the person
-edits, submits again or leaves, or a later status supersedes it. Opening and cancelling
-Disconnect keep it; checking, removal or losing admission replace it. Removal and
-retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
-and block entry until settled. Welcome points to Settings for the retry.
-Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
-The native take checks both the editor epoch and the loan's lifetime. A private one-shot
-channel returns that same frame; the ordinary input queue carries only a wake. A dropped
-return or expired loan cannot start a check. The pump schedules the owner's deadline and
-routes Escape to the submitting host. Quitting or covering that visit also cancels it.
+Submit and a focused plain Return make the field read-only and request the
+[one frame loan](accounts.md#saved-keys-and-verification). The press freezes the draft: an edit
+still queued behind it is ignored. The wait belongs to the row, not to the field that heard
+Return, so replacing the field can't strand the loan. When the loan arrives, the draft's
+bytes move into its frame untrimmed and the draft is wiped; a draft longer than the frame goes
+back as too long and is refused as a wrong format. A loan whose visit or check ended on the way
+goes back unfilled. A private one-shot channel returns that same frame; the ordinary input queue
+carries only a wake. A dropped return or expired loan cannot start a check, and a loan that
+doesn't come within 30 seconds clears the draft and asks the person to try again.
+The pump schedules the owner's deadline and routes Escape to the submitting host. Escape in the
+field is a key binding of the window (`field_escape`), mounted only while the field has the
+keyboard and holds a draft or the row is busy, so an empty field leaves Escape to the window. It
+cancels a check in progress, and otherwise clears the draft. Pressed after Submit and before the
+loan arrives, it clears the draft at once and the loan goes back unfilled, which ends that check
+unsent. The window learns of the binding a turn after the field takes the keyboard or gets its
+first character; an Escape within that turn only leaves the field. Quitting or covering that
+visit also cancels it.
+A refusal stays until the person types a new draft, submits again or leaves, or a later status
+supersedes it. Opening and cancelling Disconnect keep it; checking, removal or losing admission
+replace it. Removal and retry come from the model's `Removal`, not the heading or notice. Both
+hide saved dots and block entry until settled. Welcome points to Settings for the retry.
 Only losing the panel to another app leaves a retry notice for the next visit, and only
 before Commit. The notice is spent once; Disconnect and Delete everything discard it.
-A focused Submit stays in the tab order, unavailable until another draft.
-On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
-only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
+A focused Submit stays in the tab order, unavailable until another draft. A later refusal never
+asks for focus. An accepted Commit makes the
 old image recipient unknown until the new authority is confirmed. No staging fallback exists.
 
 **ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
@@ -4546,7 +4563,7 @@ applies each call's steps at once.
   and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
   every read names the keys' own pair (the link's generation) and each field is filtered by its
   pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends `OverSpeech` at its
-  key-down in place of `Warm`: the root hears `ChordDown` from either, which pauses a playing video,
+  key-down in place of `Warm`: the root hears `ChordDown` from either,
   but only `Warm` warms the gate and the brain. Its
   `Recognized` carries the run and offer its key-down saw. The pump takes the input's freshness there,
   ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
@@ -5049,8 +5066,7 @@ Read at the pin, in `nsh-platform-windows/src/app.rs` and what it calls:
 NativeShell's update, network, web view, media and JS features are off, and `deny.toml` bans
 them: its `[[bans.features]]` entries fail `cargo deny check` if `nsh-platform-windows`'s
 `net`, `updater`, `websocket`, `webview`, `dev`, `js` or `media`, `nsh-core`'s `updater`,
-`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. The
-Windows backend's `video` is on ([Videos](#videos)). With
+`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. With
 them off, this root asks for no connection: the engine gets no network, the updater serves only
 JS apps, `nsh_engine::updates::launch` is called only by NativeShell's packaged runners, and only
 the `updater` feature's code can leave work to run at exit.
@@ -5068,144 +5084,43 @@ that test red.
 
 ## Videos
 
-A message the person wrote that names a local MP4 shows a card that plays it. `CHAT_VIDEO` in
-`crates/protocol/src/constants.rs` turns it on. With it false, no message is read for a path and no
-file is opened (OSC-961).
+`CHAT_VIDEO` enables a card for the first full local `.mp4` path in a message the person typed or
+spoke. `ClipPath::in_message` accepts quotes or a bare path, not a URL, network or device path,
+relative path or `..`. Its debug output omits the path. Only `PageEvent::written` qualifies: a
+stored user turn may instead quote the model’s words in an [ask about a part](runs.md#asking-about-a-part).
 
-The backends play one local MP4 inside this process, from a file the shell already opened:
-`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
-capabilities grant no file or host.
+**Both actions check the file.** On a worker, `ClipPath::open` checks folders from the root down,
+refuses links, junctions and online-only content, then checks that the open regular file is still
+where named and starts with an MP4 `ftyp` box that fits. Windows checks the drive letter before any
+lookup, holds each folder against renames, and shares the file only for reading. The Mac checks
+local volumes and dataless flags, opens with `O_NOFOLLOW_ANY` and compares device and inode.
+Neither the video nor its picture joins the message sent to the model.
 
-```mermaid
-flowchart LR
-    F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
-    V --> E["video_file(..)"]
-    E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
-    E --> M["Mac: the number of the open file"] --> AV["AVFoundation's player"]
-```
+**Preview.** A card measures itself against the active list after a short delay. Only a card in
+view asks. List changes while an answer streams share one pending measurement and don’t restart
+an in-flight preview. The card owns the wait and image; a late picture preserves the passage
+below it. A missing or late answer leaves just the name and button. Kumochi writes no thumbnail.
 
-- **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
-  On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
-  asset keeps the number taken for as long as it lives, so the number can't become another file's.
-  The number means this file only inside Kumochi's own process, so it rests on AVFoundation opening
-  it there, as macOS 26.5.1 does. `cargo test -p nsh-platform-macos --test video_file` plays a clip
-  through the system's player, which has nothing to play if another process opens the number.
-  `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
-  local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
-  file too, though its last frame may still show for a removal animation; on the Mac the asset holds
-  the file until AVFoundation lets go of it, and on Windows a system thread that is mid-read keeps
-  it until that read ends.
-- **Its first length, on Windows.** Each read names its own place in the file and stops at the length
-  the file had when it was opened. A file cut short while it plays ends early. On the Mac
-  AVFoundation does its own reading.
-- **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
-  `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
-  file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
-  those do with a file. So `video/open_file.rs` gives the engine an extension that asks for the reader
-  registered for MP4s and no other, and the stream gives its bytes only to that one. The engine still
-  loads its other readers for a file the MP4 reader refuses (`mfasfsrcsnk`, `mfds`, `mfmkvsrcsnk`,
-  `mfmpeg2srcsnk`, `mfnetsrc` and `mfsrcsnk` on Windows 11). Each is refused at its first read, and
-  can learn only the file's length.
-- **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
-  that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
-  crafted files and watches both the address and the file they name, after controls that show each
-  would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
-  asset forbids every such reference, and isn't used unless AVFoundation confirms it. That
-  confirmation isn't enough by itself: on macOS 26.5, bytes given through a resource loader followed
-  a reference movie to an address and a plain path to another file, with the restriction set and
-  read back. It holds for a `file:` address, which is why the Mac plays the open file's number.
-  `cargo test -p nsh-platform-macos --lib native::open_file` plays the same crafted files there,
-  without a window.
-- **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
-  videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
-  else. `media` stays banned.
-- **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
-  `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
+Before metadata, the Mac limits paths to visible top-level folders under the user’s home in
+`/Users`, excluding Library, Photos libraries and mounted volumes. It consults the cached mount
+table and disables cloud materialization on the preview thread. The checked open can wait for a
+Desktop, Documents or Downloads permission prompt. macOS remembers the decision, not Kumochi.
+Only after the open does the worker take one of four extraction slots and start the one-second
+thumbnail deadline. A busy card tries up to three times while in view. Leaving closes the
+receiver, so an open that returns after the card is gone starts no extraction.
 
-### The card in chat
+Both adapters reject empty images and dimensions over 512 pixels before copying at most 1 MiB
+of RGBA. Windows asks `IThumbnailCache` for `WTS_REQUIRESURROGATE`, `WTS_EXTRACTDONOTCACHE`
+and `WTS_SCALETOREQUESTEDSIZE`, never falling back to an in-process handler. A synchronous
+call can outlive the card’s wait and holds the file and folders against replacement until it
+returns. The Mac requests only a Quick Look thumbnail and cancels a slow request.
 
-```mermaid
-flowchart LR
-    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
-    C -->|press| O["ClipPath::open, off the UI thread"]
-    O -->|checked file| P["the one Player"]
-    O -->|why not| L["a line on the card"]
-    P --> V["video_file and our controls"]
-```
-
-- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
-  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
-  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
-  `ClipPath`'s `Debug` leaves the path out.
-- **A model's words in the person's turn.** An
-  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
-  part's label, its description and the drawing's text, all written by the model. So only a turn the
-  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
-  existed shows none.
-- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
-- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
-  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
-  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
-  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
-  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
-  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
-  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
-  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
-  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
-  between the look and the open could be looked into, but nothing in it is opened.
-- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
-  file or an event that comes late for an ended play is dropped. The view mounts the video only while
-  its play lasts, so ending the play closes the file. Until then
-  Windows won't let the file be deleted, renamed or saved over.
-- **In one host.** The panel and the window share the player, and the one that is left keeps its rows
-  and hides late. So a card mounts and ends only the play it started (`clip::Own`). Otherwise the sound
-  came twice, and a window's late hiding could stop the video just started in the other.
-- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
-  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
-  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
-  list out anew. Coming back shows the card, and playing takes a new press.
-- **Expand** stands after the time once the video has loaded, and Close takes its place while the video
-  is over the chat. A dialog is a view of its own, and a video can't move into one without a new
-  player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
-  chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
-  file. The message keeps the card's room, so the chat doesn't move. Its usual fill is see-through, so
-  over the chat it takes a question's, `popover`.
-- **Nothing behind it is reached.** The card is mounted beside the host's content while it is
-  expanded, and the host disables that content and hides it from screen readers
-  (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
-  card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
-  button up to 16 points clear of the list's edge. Where the button isn't wholly in view once the card
-  is back, the message box takes the focus instead, so the chat stays where it is.
-- **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
-  play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
-  on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
-- **Its message can go.** The list keeps the row that holds an open overlay, wherever it scrolls. The
-  history keeps the newest 200 messages, and once it drops the video's the card goes back whole: the
-  video stops, the chat is uncovered and the message box takes the focus.
-- **The chat's keys.** The system gives the list its keys from a card in its rows, wherever that is
-  drawn. While a picture or a video is over the chat, the list acts on neither them nor the wheel
-  (`List::hears`).
-- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
-- **Controls.** One button through every state, so a press never takes the focus from under the
-  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
-  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
-  the shell of no pause.
-- **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
-  taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
-  far enough to show what is under the picture, as it does for a diagram's pressed button
-  (`List::pressed`, `List::keep_in_view`). The picture's shape comes later, so the same press stands
-  for it only while nothing has moved the list since (`List::pressed_still`). Where the end of the
-  video takes the seek bar away, the focus in it goes to Play, unless another control took it first
-  (`ui::focus::hand_on_focus`).
-
-### The risk
-
-The system's decoders run in the shell's process with the user's rights, and they are
-large native code reading a file someone else may have made. A bug in one could crash Kumochi or
-run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
-decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
-user installed for these formats may be used as in any other player. Moving playback into a contained
-process would need its own window and sound path.
+**Play video** checks again even after a picture arrived. It ignores repeated presses during
+the handoff without disabling the focused button. A refusal stays on the card. As for
+packaged documents, `open_path` asks the system to open the name in its default app. The checked
+handle stays open through the request, but the system and the player resolve a name, not a handle.
+The Mac cannot pin a name against replacement. The player controls playback and any further
+resources it opens, and can keep playing after Chat closes.
 
 ## The NativeShell pin
 
@@ -5756,8 +5671,9 @@ fresh press. Run `cargo test -p nsh-platform-macos
 detached tests cover mounted transitions, focus intent, key routing and the paste selector,
 not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field. Windows and macOS install `sensitive::Editors`; until then,
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`).
+Kumochi mounts none: the Anthropic key field is the ordinary secure input, described under
+Connections. Windows and macOS install `sensitive::Editors`; until then,
 `sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
@@ -5795,8 +5711,7 @@ hand-rolled with volatile writes and a fence, as `zeroize` does it, because a ve
 can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
 to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
 its own bounded reader. The backends adopt it with their editors; until then they treat it as
-`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
-CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+`report`, whose text the seal drops. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
 with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming

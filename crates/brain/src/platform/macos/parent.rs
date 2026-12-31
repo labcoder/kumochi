@@ -247,10 +247,8 @@ fn queue() -> io::Result<OwnedFd> {
     new_queue()
 }
 
-#[cfg(test)]
 pub(super) struct RunWatch(OwnedFd);
 
-#[cfg(test)]
 impl RunWatch {
     pub(super) fn arm(
         pids: [rustix::process::Pid; 2],

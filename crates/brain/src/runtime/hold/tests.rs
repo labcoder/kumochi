@@ -17,6 +17,32 @@ pub(in crate::runtime) const KEY: HoldKey = HoldKey {
     gesture: GestureId(9),
 };
 
+struct HoldConnection {
+    out: mpsc::Sender<Vec<u8>>,
+    queue: RefCell<DataQueue>,
+    ready: Notify,
+    tap: Tap,
+}
+
+impl HoldConnection {
+    fn new(capacity: usize, credit: usize) -> (Self, mpsc::Receiver<Vec<u8>>) {
+        let (out, output) = mpsc::channel(capacity);
+        (
+            Self {
+                out,
+                queue: RefCell::new(DataQueue::new(credit)),
+                ready: Notify::new(),
+                tap: Tap::from_env(),
+            },
+            output,
+        )
+    }
+
+    fn link(&mut self) -> Link<'_, '_> {
+        Link::new(&self.out, &self.queue, &self.ready, &mut self.tap)
+    }
+}
+
 fn screen_deadline() -> CaptureDeadline {
     CaptureDeadline::after(Duration::from_secs(60))
 }
@@ -25,11 +51,8 @@ fn screen_deadline() -> CaptureDeadline {
 fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
     let captured = test_support::Captured::default();
     let _logging = captured.install();
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     for reason in [
         HoldFailure::NotLoaded,
         HoldFailure::Busy,
@@ -74,11 +97,8 @@ async fn stale_recognition_and_failed_preparation_log_fixed_refusals() {
     let mut brain = test_support::brain(&scratch, "");
     let captured = test_support::Captured::default();
     let _logging = captured.install();
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     brain.holds.high = KEY.gesture.0;
     brain
         .hold_control(
@@ -131,11 +151,8 @@ async fn hold_to_talk_off_refuses_before_admission() {
     )
     .unwrap();
     brain.config = scratch.config();
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     assert!(
         brain
             .hold_control(
@@ -184,11 +201,8 @@ async fn a_hold_with_no_ready_connection_is_refused_as_no_connection() {
         kumochi_protocol::message::ConnectionKind::ChatGpt,
         Availability::Finding,
     ));
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     brain
         .hold_control(
             &ControlToBrain::VoiceHoldRecognized {
@@ -219,11 +233,8 @@ async fn only_a_fresh_recognition_naming_the_working_task_can_arm_cross_task_inp
         text: "working task".into(),
     });
     let working = brain.coordinator.working_task().unwrap();
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     brain
         .hold_control(
             &ControlToBrain::VoiceHoldRecognized {
@@ -281,11 +292,8 @@ async fn queued_and_in_flight_hold_to_talk_off_block_before_the_save_commits() {
         });
         let finish = brain.hold_config_write();
         let mut release = Some(release);
-        let (out, mut output) = mpsc::channel(8);
-        let queue = RefCell::new(DataQueue::new(0));
-        let ready = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(8, 0);
+        let mut link = connection.link();
         for phase in 0..2 {
             assert!(!brain.hold_to_talk_enabled());
             let gesture = GestureId(phase + 1);
@@ -459,11 +467,8 @@ async fn prepared_hold_across_loading_is_admitted_before_first_serve_iteration()
     let (mut brain, release, _decoded, _fetch) =
         crate::runtime::tests::holds::loading_input(&scratch, Vec::new(), "unused");
     let resume = crate::voice::stt::hold_before_serving(brain.hold_voice().1.unwrap());
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(Recovery::new(&[], 1024));
     recording(&mut brain);
     let hold = brain.holds.pending.as_mut().unwrap();
@@ -505,11 +510,8 @@ async fn prepared_hold_across_loading_is_admitted_before_first_serve_iteration()
 async fn preparing_audio_does_not_restart_the_admitted_hold_clock() {
     let scratch = Scratch::new("hold-admission-clock");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     recording(&mut brain);
     let hold = brain.holds.pending.as_mut().unwrap();
     hold.ask = None;
@@ -547,11 +549,8 @@ async fn stop_before_admission_cancels_the_pending_hold_and_owes_no_debt() {
     let (mut brain, release, _decoded, _fetch) =
         crate::runtime::tests::holds::loading_input(&scratch, Vec::new(), "unused");
     let resume = crate::voice::stt::hold_before_serving(brain.hold_voice().1.unwrap());
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(Recovery::new(&[], 1024));
     recording(&mut brain);
     let hold = brain.holds.pending.as_mut().unwrap();
@@ -600,11 +599,8 @@ async fn admission_ties_device_debt_to_the_admitting_shell_process() {
     let resume = crate::voice::stt::hold_before_serving(brain.hold_voice().1.unwrap());
     let exited = Arc::new(AtomicU8::new(0));
     brain.connected_shell(ShellProcess::fixture(10, Arc::clone(&exited)));
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(Recovery::new(&[], 1024));
     recording(&mut brain);
     let hold = brain.holds.pending.as_mut().unwrap();
@@ -639,11 +635,8 @@ async fn expired_finalization(last: ControlToBrain) {
     let scratch = Scratch::new("hold-expired-finalization");
     let (mut brain, _release, mut decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, vec![121, -37], "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(Recovery::new(&[], 1024));
     recording(&mut brain);
     brain
@@ -790,11 +783,8 @@ async fn saved_sign_in_check_frames_leave_foreign_voice_holds_alone() {
             let checkable = matches!(admission, CheckAdmission::Allowed);
             let scratch = Scratch::new("hold-account-check");
             let mut brain = foreign_voice_brain(&scratch, admission);
-            let (out, mut output) = mpsc::channel(16);
-            let queue = RefCell::new(DataQueue::new(super::super::window()));
-            let ready = Notify::new();
-            let mut tap = Tap::from_env();
-            let mut link = Link::new(&out, &queue, &ready, &mut tap);
+            let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+            let mut link = connection.link();
             recording(&mut brain);
             let hold = brain.holds.pending.as_mut().unwrap();
             let cancel = Arc::clone(&hold.cancel);
@@ -1092,11 +1082,8 @@ async fn cancellation_discards_pcm_on_both_sides_of_the_control_frame() {
 async fn duplicate_stop_acceptance_never_poisons_or_restarts_the_pending_audio() {
     let scratch = Scratch::new("hold-duplicate-stop");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(4);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(4, 0);
+    let mut link = connection.link();
     recording(&mut brain);
     for _ in 0..2 {
         assert!(
@@ -1132,11 +1119,8 @@ async fn duplicate_stop_acceptance_never_poisons_or_restarts_the_pending_audio()
 async fn malformed_audio_is_terminal_and_old_gestures_cannot_poison_the_owner() {
     let scratch = Scratch::new("hold-terminal-framing");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     for fault in 0..6 {
         recording(&mut brain);
         brain
@@ -1200,11 +1184,8 @@ async fn malformed_audio_is_terminal_and_old_gestures_cannot_poison_the_owner() 
 async fn bounded_pcm_overflow_is_scoped_and_never_waits_for_turn_capacity() {
     let scratch = Scratch::new("hold-overflow");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     recording(&mut brain);
     let ingress = brain.holds.ingress();
     for seq in 0..9 {
@@ -1244,11 +1225,8 @@ async fn deadline_and_eof_never_fabricate_a_physical_stop_receipt() {
     )
     .unwrap();
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     recording(&mut brain);
     tokio::time::pause();
     let released = Instant::now();
@@ -1356,11 +1334,8 @@ async fn outer_debug_errors_and_tap_omit_text_and_byte_sentinels() {
 async fn preparing_release_or_cancel_is_final_and_refusals_consume_the_gesture() {
     let scratch = Scratch::new("hold-preparing");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     for cancel in [false, true] {
         recording(&mut brain);
         brain.holds.debt = None;
@@ -1414,11 +1389,8 @@ async fn quiet_count_and_stop_without_last_wait_for_the_deadline() {
     let scratch = Scratch::new("hold-quiet-missing-last");
     let (mut brain, _release, mut decoded, _) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "must not decode").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     recording(&mut brain);
     brain
         .hold_event(packet(KEY.gesture, 0, false, vec![103; 320]), &mut link)
@@ -1464,11 +1436,8 @@ async fn quiet_count_and_stop_without_last_wait_for_the_deadline() {
 async fn final_packet_and_key_up_without_source_receipt_cannot_schedule_decode() {
     let scratch = Scratch::new("hold-needs-stop");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     recording(&mut brain);
     brain
         .hold_event(packet(KEY.gesture, 0, true, vec![121, -37]), &mut link)
@@ -1605,11 +1574,8 @@ async fn accepted_connection_change_away_and_back_and_late_result_cannot_revive_
     use crate::coordinator::Ready;
     let scratch = Scratch::new("hold-choice-revision");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     recording(&mut brain);
     let flag = Arc::clone(&brain.holds.pending.as_ref().unwrap().cancel);
     let mut away = Ready::fixture();
@@ -1656,11 +1622,8 @@ async fn cancel_model_default_and_unload_changes_are_terminal_before_their_handl
     use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
     let scratch = Scratch::new("hold-control-fences");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let choice = ModelChoice {
         model: ModelSlug::new("fixture-model").unwrap(),
         effort: Effort::High,
@@ -1831,11 +1794,8 @@ enum Closer {
 async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
     let scratch = Scratch::new("hold-screen-closers");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let mut rig = crate::supervise::fixture::start::<crate::screen::Holds>();
     brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
@@ -2046,11 +2006,8 @@ async fn the_transcript_hands_a_ready_image_to_its_run() {
     let scratch = Scratch::new("hold-screen-run");
     let mut brain = test_support::brain(&scratch, "");
     let (_rig, _, _) = sees_on_sol(&mut brain);
-    let (out, _output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     screen_hold(&mut brain, KEY, ready());
     brain
@@ -2313,11 +2270,8 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
     use kumochi_protocol::message::LeaseGeneration;
     let scratch = Scratch::new("hold-screen-lapse");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, _output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let lapse = |lease| ControlToBrain::ExclusionLapsed { lease };
     let part = |generation| ScreenPart::Capturing {
         generation,
@@ -2362,11 +2316,8 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
 async fn a_screen_hold_shares_the_voice_admission_and_releases_its_lease_when_refused() {
     let scratch = Scratch::new("hold-screen-admission");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let message = ControlToBrain::HoldRecognized {
         gesture: KEY.gesture,
         thread: None,
@@ -2473,11 +2424,8 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     let scratch = Scratch::new("hold-screen-pinned");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, _output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
@@ -2559,11 +2507,8 @@ fn assert_screen_holds_unsupported(brain: &mut Brain) {
     use kumochi_protocol::frame;
     use kumochi_protocol::message::{ControlToShell, ScreenHolds, ScreenOff};
 
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).expect("room");
     let bytes = output.try_recv().expect("the gate");
     assert_eq!(
@@ -2602,11 +2547,8 @@ async fn a_screen_worker_seated_late_is_offered_at_once() {
     let scratch = Scratch::new("hold-screen-seated-late");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
     let client = brain.holds.screen.take().expect("the fixture's client");
     brain.holds.display_capture = true;
@@ -2641,11 +2583,8 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     let scratch = Scratch::new("hold-screen-cant-capture");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (rig, sol, _luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     brain.screen_holds_changed(&mut link).unwrap();
@@ -2895,11 +2834,8 @@ async fn an_expired_held_reply_releases_the_lease_as_failed_and_retires_its_work
     let mut rig = attach_capture_fixture(&mut brain);
     brain.holds.screen_time_left = |_| None;
     screen_hold(&mut brain, KEY, unanswered());
-    let (out, mut output) = mpsc::channel(4);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(4, super::super::window());
+    let mut link = connection.link();
     let event = ScreenEvent {
         key: CaptureKey::Hold(KEY),
         generation: Some(Generation(0)),
@@ -2931,11 +2867,8 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
     let scratch = Scratch::new("hold-picture-latch");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, _output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let slug = ModelSlug::new("m").unwrap();
     let key = |images: Vec<ModelSlug>| {
         crate::coordinator::Input::Engines(
@@ -2986,11 +2919,8 @@ async fn a_capture_fault_ends_the_hold_not_ready_and_leaves_screen_holds_on() {
     let scratch = Scratch::new("hold-screen-fault");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, sol, _luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     brain.screen_holds_changed(&mut link).unwrap();
@@ -3020,11 +2950,8 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     let scratch = Scratch::new("hold-screen-sent");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, _sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     let off = |why| ControlToShell::ScreenHolds(ScreenHolds::Off(why));
@@ -3077,11 +3004,8 @@ async fn a_new_sign_in_alone_revises_the_offer_once() {
     let scratch = Scratch::new("hold-screen-sign-in");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     let seen = ModelSlug::new("seen").unwrap();
@@ -3141,11 +3065,8 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
     let scratch = Scratch::new("hold-screen-revision");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, sol, _luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     let on = |name: &str, revision| {
@@ -3193,11 +3114,8 @@ async fn a_screen_hold_repeating_a_voice_holds_gesture_adds_no_part_to_it() {
     let scratch = Scratch::new("hold-screen-repeat");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
     let voice = ControlToBrain::VoiceHoldRecognized {
         gesture: KEY.gesture,
@@ -3244,11 +3162,8 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
     use kumochi_protocol::message::{CaptureFailure, CaptureFor};
     let scratch = Scratch::new("hold-screen-lease");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let capture_for = CaptureFor::Gesture(KEY.gesture);
     let old = HoldKey {
         epoch: KEY.epoch + 1,
@@ -3488,11 +3403,8 @@ async fn a_claude_code_generation_change_closes_only_a_pending_claude_code_pictu
             SignInStore::FileWithDacl,
             ClaudeCodeView::NotFound,
         ));
-        let (out, _output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(super::super::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, _output) = HoldConnection::new(16, super::super::window());
+        let mut link = connection.link();
         screen_hold(&mut brain, KEY, ready());
         brain.holds.pending.as_mut().unwrap().screen_recipient =
             Some((kind, ModelSlug::new("m").unwrap()));
@@ -3543,11 +3455,8 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
     let scratch = Scratch::new("hold-connection-notice");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(super::super::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, super::super::window());
+    let mut link = connection.link();
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     let seen = ModelSlug::new("seen").unwrap();
@@ -3611,11 +3520,8 @@ async fn a_run_that_finishes_during_a_hold_leaves_it_pending() {
     let scratch = Scratch::new("hold-owner-finish");
     let mut brain = test_support::brain(&scratch, "");
     recording(&mut brain);
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     let main = brain.config.view().main_thread;
     brain
         .coordinator
@@ -3685,11 +3591,8 @@ async fn a_repeat_that_admits_cancels_a_pending_hold_with_the_run_unchanged() {
         .unwrap();
     let run = brain.coordinator.current_run().expect("a live run");
     recording(&mut brain);
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(0));
-    let ready = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, 0);
+    let mut link = connection.link();
     let owner = brain.coordinator.owner_generation();
     let (handled, failed) = brain.handle_held(
         Input::Repeat {

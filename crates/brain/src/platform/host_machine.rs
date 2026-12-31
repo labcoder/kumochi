@@ -120,6 +120,10 @@ pub(crate) fn forget_anchor(root: &Path) -> Result<(), super::Untrusted> {
 
 /// Unsupported platforms keep no anchor.
 #[cfg(not(any(windows, target_os = "macos")))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "uninstall uses the same fallible anchor-removal interface on every target"
+)]
 pub(crate) const fn forget_anchor(_: &Path) -> Result<(), super::Untrusted> {
     Ok(())
 }

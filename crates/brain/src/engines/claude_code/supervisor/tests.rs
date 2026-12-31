@@ -456,7 +456,7 @@ async fn dropping_the_cancel_tears_the_launch_down() {
     let base = Base::new("launch-cancel");
     let mut brain_job = None;
     let lane = found_with(&base, "deaf", |host| {
-        brain_job = Some(Arc::clone(&host.brain_job));
+        brain_job = Some(Arc::clone(&host.parent));
     })
     .await;
     let brain_job = brain_job.expect("the brain job");
@@ -1124,7 +1124,7 @@ async fn a_failed_termination_keeps_everything() {
     let mut brain_job = None;
     let mut lane = found_with(&base, "out", |host| {
         host.terminate = failed_terminate;
-        brain_job = Some(Arc::clone(&host.brain_job));
+        brain_job = Some(Arc::clone(&host.parent));
     })
     .await;
     TERMINATION_FAILS.store(true, Ordering::SeqCst);

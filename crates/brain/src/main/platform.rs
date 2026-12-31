@@ -74,6 +74,36 @@ pub(crate) fn screen_leaf() -> u8 {
 #[cfg(not(target_os = "macos"))]
 pub(crate) use screen_leaf as speech_leaf;
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) use screen_leaf as claude_guard;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn the_guard_never_runs_outside_the_mac() {
+    assert_eq!(claude_guard(), super::UNAVAILABLE);
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "claims the guard's four inherited handles at entry"
+)]
+pub(crate) fn claude_guard() -> u8 {
+    use std::fs::File;
+    use std::os::fd::FromRawFd as _;
+    let inputs = [3, 4, 5, 6];
+    for fd in inputs {
+        // SAFETY: F_GETFD checks that the descriptor is open, without accessing memory.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+            return super::UNAVAILABLE;
+        }
+    }
+    // SAFETY: all four are open. Main takes them once, before any other owner exists.
+    let [lock, input, output, error] = inputs.map(|fd| unsafe { File::from_raw_fd(fd) });
+    kumochi_brain::platform::serve_claude_guard(&lock, [input, output, error])
+        .map_or(super::UNAVAILABLE, |()| 0)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn screen_leaf() -> u8 {
     leaf(kumochi_brain::platform::serve_screen_leaf)

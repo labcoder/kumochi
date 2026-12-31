@@ -181,9 +181,11 @@ and cannot be repaired by later valid frames. Card frames do not release the fou
 
 Duplicate reads coalesce. A newer watermark arriving during a read can request one successor
 after its terminal; failure alone never retries. Unknown notifications retain no draft entry
-and coalesce a reread of the open owner pages. Hiding, selection, eviction or deletion removes
-unowned cards and watermarks; outstanding tickets remain until their terminal. Late cards cannot
-recreate them. Reconnect clears the session cache and re-pages before registering ids again.
+and coalesce a reread of the open owner pages. The history pump keeps that read owed until a slot
+is free; an already needed first read or full refresh covers it. Hiding, selection, eviction or
+deletion removes unowned cards and watermarks; outstanding tickets remain until their terminal.
+Late cards cannot recreate them. Reconnect clears the session cache and re-pages before
+registering ids again.
 P8 consumes this same model; there is no second presentation cache or automatic File action.
 
 ## Saved-card presentation

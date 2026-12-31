@@ -33,7 +33,8 @@ exceptions = [
 ]
 
 [licenses.private]
-# Kumochi's own crates are AGPL-3.0-only, a license the list above keeps out of dependencies.
+# Kumochi's own crates are PolyForm-Noncommercial-1.0.0, a license the list above keeps out of
+# dependencies.
 ignore = true
 
 [bans]
@@ -46,7 +47,6 @@ allow-wildcard-paths = true
 # NativeShell's update and network paths stay off (docs/development/shell-nsh.md).
 [[bans.features]]
 crate = "nsh-platform-windows"
-# `video` is on, without the sounds `media` adds.
 deny = ["net", "updater", "websocket", "webview", "dev", "js", "media"]
 [[bans.features]]
 crate = "nsh-platform-macos"

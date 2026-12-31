@@ -4,31 +4,85 @@ use std::path::Path;
 
 use super::Untrusted;
 
+/// Why no usable install was found. It carries no path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FindError {
+    /// None of the paths holds a file.
+    NotFound,
+    /// A path isn't an admitted native install.
+    #[cfg_attr(
+        not(any(test, windows, target_os = "macos")),
+        expect(dead_code, reason = "no native Claude Code discovery")
+    )]
+    Shim,
+    /// The native image couldn't be verified against the vendor.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only Mac discovery verifies a vendor signature")
+    )]
+    Untrusted,
+}
+
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
 pub(crate) use super::Job as Membership;
-#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) struct Membership;
 
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) use super::macos::claude_group::{Run, bridge, bridge::Membership, tests::wait_for};
-#[cfg(not(all(test, target_os = "macos")))]
+pub(crate) use super::macos::claude_group::tests::{ROOT, wait_for};
+#[cfg(target_os = "macos")]
+pub(crate) use super::macos::claude_group::{Image as Executable, Run, bridge, bridge::Membership};
+#[cfg(not(target_os = "macos"))]
+pub(crate) type Executable = std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
 pub(crate) mod bridge;
 #[cfg(windows)]
 pub(crate) use job::Run;
 #[cfg(all(windows, test))]
 pub(crate) use job::end_call;
-#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
-#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::Run;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn discover() -> Result<Executable, FindError> {
+    let home = kumochi_storage::account_home().map_err(|_| FindError::NotFound)?;
+    Executable::installed(&home)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) type Parent = std::sync::Arc<super::Job>;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn intact(_: &Parent) -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) enum Parent {
+    Bound(std::sync::Arc<super::InstanceLock>),
+    #[cfg(test)]
+    Fixture(bool),
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn intact(parent: &Parent) -> bool {
+    match parent {
+        Parent::Bound(lock) => lock.intact(),
+        #[cfg(test)]
+        Parent::Fixture(intact) => *intact,
+    }
+}
 
 pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct StartFailed {
     pub(crate) needs_end: bool,
+    pub(crate) changed: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -70,11 +124,10 @@ pub(crate) fn lane_lock(path: &Path, live: &dyn Fn() -> bool) -> Option<Lock> {
 }
 
 pub(crate) fn hold_folders(
-    base: &Path,
+    mut held: Vec<File>,
     root: &Path,
     children: &[&Path],
 ) -> Result<Vec<File>, Untrusted> {
-    let mut held = hold_chain(base)?;
     #[cfg(not(target_os = "macos"))]
     let chain = held.len();
     held.push(super::owner_only_dir(root)?);

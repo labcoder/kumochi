@@ -97,7 +97,7 @@ pub(crate) enum EntryPoint<'a> {
 
 /// A launch's arguments and whole environment, owned, so the caller can borrow them into
 /// `platform::Launch` with the exe, `folders.work` and stdio. On Windows `Run` adds the jobs.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct LaunchData {
     pub(crate) args: Vec<OsString>,
     pub(crate) env: Vec<(OsString, OsString)>,

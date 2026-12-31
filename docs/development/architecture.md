@@ -375,13 +375,15 @@ On the Mac:
   the crate pins the alias to that rule.
 - `accounts` takes the admitted authority once, without reopening it. The vault sees the
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
-- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
-  leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
-  and speech stay unavailable.
+- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock")
+  for screen and speech. The separate Claude Code host remains off. Its Normal start takes
+  the profile already held by the brain, the account worker's live vault flag and the run's
+  budget. It uses its own lock and guard, never the helpers' job or the Kernel-only startup.
 - The engine sends within the budget the prerequisites are given. An approved Mac live check can
   pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
   the parent-bound brain in its arguments, not its environment, which stays empty. Responses
-  and Anthropic Messages share the allowance. The brain's start log records the cap, and the
+  and Anthropic Messages share the allowance. The dormant Claude Code host uses that same
+  counter at question send, not at discovery or launch. The brain's start log records the cap, and the
   shell does not relaunch or offer Retry for a capped brain:
   a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
   path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference
@@ -521,8 +523,9 @@ one already there stays.
 
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the
-OS account, not `HOME`. It opens and creates nothing. Callers append or admit the product
-folder separately; a candidate does not authorize a write.
+OS account, not `HOME`. The dormant Claude Code finder uses that same `account_home`
+lookup for the installer location. The lookup opens and creates nothing. Callers append
+or admit the product folder separately; a candidate does not authorize a write.
 
 `kumochi_storage::admit_support` holds and inspects that folder the way `open_shell_storage`
 does, creating nothing. On the held anchor, `Support::product_folder` looks up this edition's
@@ -533,8 +536,9 @@ folder there must pass the same private-folder checks. `open_shell_storage` star
 Linux is a build and test host for `shell-core`, not a supported runtime. Its native
 IPC, process launch, credential storage, file logging, and audio entry points return
 `Unsupported`. The shared tests use scripted audio and need ALSA development headers
-to compile CPAL, not an audio device. Real Windows pipe and device tests and tests that
-need the brain stay on Windows while the brain cannot build on Linux.
+to compile CPAL, not an audio device. The voice-stop tests can drive the real brain
+coordinator in-process without native IPC or a device. Real Windows pipe and device
+tests stay on Windows.
 
 The shell's tests build the core as a dependency, without `cfg(test)`. So a test double in
 the core is gated on `any(test, feature = "test-support")`, and only a dev-dependency may

@@ -11,6 +11,7 @@ const SPANISH: &str = include_str!("../../../locales/es/shell.ftl");
 mod catalog;
 pub use catalog::Catalog;
 mod claude;
+pub use claude::claude_code_state;
 #[cfg(test)]
 mod comparison;
 mod issues;
@@ -212,8 +213,6 @@ texts! {
     ChatExpand => "chat-expand",
     ChatCollapse => "chat-collapse",
     ChatVideoPlay => "chat-video-play",
-    ChatVideoPause => "chat-video-pause",
-    ChatVideoPosition => "chat-video-position",
     ChatVideoMissing => "chat-video-missing",
     ChatVideoNotAFile => "chat-video-not-a-file",
     ChatVideoCantPlay => "chat-video-cant-play",
@@ -1848,6 +1847,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeUnsupported => "error-claude-code-unsupported",
         ErrorKey::ClaudeCodeSignedOut => "error-claude-code-signed-out",
         ErrorKey::ClaudeCodeFailed => "error-claude-code-failed",
+        ErrorKey::ClaudeCodeFolder => "error-claude-code-folder",
         ErrorKey::ClaudeCodeBudget => "error-claude-code-budget",
         ErrorKey::ClaudeCodeCleanupPending => "error-claude-code-cleanup-pending",
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",

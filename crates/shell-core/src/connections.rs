@@ -23,7 +23,7 @@ use crate::sign_in_mark::SignInMark;
 use crate::strings::Text;
 use github::GitHubAdmission;
 pub use github::RepoChoices;
-pub use key_entry::{EntryView, Lent, Taken, Ticket};
+pub use key_entry::{Draft, EntryView, Lent, Taken, Ticket};
 
 /// The connections supported as engines or integrations in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,10 +460,7 @@ impl Connections {
         let reason = self.claude.view.filter(|view| {
             matches!(status, Status::Empty | Status::Failed)
                 && !self.claude.send_failed
-                && !matches!(
-                    view,
-                    ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::CleanupPending
-                )
+                && !matches!(view, ClaudeCodeView::SignedOut { .. })
         });
         reason.map(Line::Claude).into_iter().collect()
     }

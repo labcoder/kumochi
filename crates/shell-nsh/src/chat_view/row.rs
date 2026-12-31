@@ -490,7 +490,8 @@ fn bubble(row: Row, current: Memo<bool>) -> View {
 }
 
 /// What a message says of itself under its words: its status, then for the person's own message
-/// the cause its failure recorded and whether a later message repeated it.
+/// the cause its failure recorded, or else why Claude Code refused it, and whether a later message
+/// repeated it.
 fn status_lines(
     mut content: View,
     list: List,
@@ -510,7 +511,12 @@ fn status_lines(
     let Row::Mine(mine) = row else {
         return content;
     };
-    if let Some(said) = mine.cause.and_then(|failed| cause(strings, failed)) {
+    let refused = mine.reason.map(|reason| {
+        let fix = reason.connections.then_some(Text::ChatOpenConnections);
+        (strings.error(&reason.key.into()), fix)
+    });
+    let saved = mine.cause.and_then(|failed| cause(strings, failed));
+    if let Some(said) = saved.or(refused) {
         content = content.child(cause_line(list, strings, said));
     }
     if mine.asked_below {
@@ -592,8 +598,8 @@ fn delivery_line(
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
 /// Connections, where each sign-in and key is mended. What is wrong with the model on this computer is
-/// said in the error's own words, beside Try again. Any other refusal has none: its reason went out on
-/// the live run state, and "Not sent" says the rest, as it does for a stopped or replaced one.
+/// said in the error's own words, beside Try again. Any other refusal has none, and "Not sent" says the
+/// rest, as it does for a stopped or replaced one; [`Mine::reason`] adds Claude Code's.
 fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Option<Text>)> {
     let local = |key: ErrorKey| Some((strings.error(&key.into()), None));
     let says = match cause {

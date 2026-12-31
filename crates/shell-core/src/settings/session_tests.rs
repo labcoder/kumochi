@@ -1,37 +1,12 @@
-use kumochi_protocol::message::{ErrorKey, ThreadId, UserError};
+use kumochi_protocol::message::{ErrorKey, UserError};
 
-use super::{AssistantName, Error, Field, Settings, SettingsView, Update, UserName};
-
-fn view(assistant: &str, user: &str) -> SettingsView {
-    SettingsView {
-        assistant_name: AssistantName::new(assistant).expect("valid assistant name"),
-        user_name: Some(UserName::new(user).expect("valid user name")),
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
-        max_frame_rate: kumochi_protocol::message::MaxFrameRate::AUTOMATIC,
-        default_model: None,
-        dock_position: kumochi_protocol::message::DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: kumochi_protocol::message::SttUnload::Kept,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
-    }
-}
+use super::{AssistantName, Error, Field, Settings, Update, tests::view};
 
 #[test]
 fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
     let mut settings = Settings::default();
     assert!(
-        settings.receive(Some(1), 1, view("Kumo", "Oscar"), Update::Unsolicited),
+        settings.receive(Some(1), 1, view("Kumo", Some("Oscar")), Update::Unsolicited),
         "the first connection supplies settings"
     );
     settings.change(Field::User, "Alex");
@@ -47,7 +22,7 @@ fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
     assert_eq!(settings.error(error.clone()), Some(Field::User));
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(1), 1, view("Kumo", "Oscar"), Update::Answer),
+        settings.receive(Some(1), 1, view("Kumo", Some("Oscar")), Update::Answer),
         "the first save is refused"
     );
     assert_eq!(settings.value(Field::User), "Oscar");
@@ -65,10 +40,10 @@ fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
     );
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(1), 1, view("Cloud", "Oscar"), Update::Answer),
+        settings.receive(Some(1), 1, view("Cloud", Some("Oscar")), Update::Answer),
         "the unrelated assistant rename succeeds"
     );
-    assert_eq!(settings.view(), Some(&view("Cloud", "Oscar")));
+    assert_eq!(settings.view(), Some(&view("Cloud", Some("Oscar"))));
     assert_eq!(settings.value(Field::Assistant), "Cloud");
     assert!(
         !settings.field(Field::Assistant).saving,
@@ -79,7 +54,12 @@ fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
     assert_eq!(settings.view(), None);
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(2), 2, view("Cloud", "Oscar"), Update::Unsolicited),
+        settings.receive(
+            Some(2),
+            2,
+            view("Cloud", Some("Oscar")),
+            Update::Unsolicited
+        ),
         "the next connection restores settings"
     );
     assert_eq!(settings.notice(), Some(&error));
@@ -91,7 +71,12 @@ fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
         "the matching field retries"
     );
     assert!(
-        settings.receive(Some(2), 2, view("Cloud", "Oscar"), Update::Unsolicited),
+        settings.receive(
+            Some(2),
+            2,
+            view("Cloud", Some("Oscar")),
+            Update::Unsolicited
+        ),
         "an unsolicited view is not the retry's answer"
     );
     assert!(
@@ -101,10 +86,10 @@ fn dock_notice_survives_unrelated_success_and_reconnect_until_matching_retry() {
     assert_eq!(settings.value(Field::User), "Alex");
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(2), 2, view("Cloud", "Alex"), Update::Answer),
+        settings.receive(Some(2), 2, view("Cloud", Some("Alex")), Update::Answer),
         "the matching retry succeeds"
     );
-    assert_eq!(settings.view(), Some(&view("Cloud", "Alex")));
+    assert_eq!(settings.view(), Some(&view("Cloud", Some("Alex"))));
     assert_eq!(settings.value(Field::User), "Alex");
     assert!(!settings.field(Field::User).saving, "the retry settled");
     assert_eq!(settings.field(Field::User).error, None);
@@ -118,7 +103,7 @@ fn unattributed_notice_survives_success_until_explicitly_cleared() {
     assert_eq!(settings.error(error.clone()), None);
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(1), 1, view("Kumo", "Oscar"), Update::Unsolicited),
+        settings.receive(Some(1), 1, view("Kumo", Some("Oscar")), Update::Unsolicited),
         "the initial settings do not dismiss an unattributed error"
     );
     assert!(
@@ -126,13 +111,13 @@ fn unattributed_notice_survives_success_until_explicitly_cleared() {
         "the assistant rename is sent"
     );
     assert!(
-        settings.receive(Some(1), 1, view("Cloud", "Oscar"), Update::Answer),
+        settings.receive(Some(1), 1, view("Cloud", Some("Oscar")), Update::Answer),
         "the assistant rename succeeds"
     );
     assert_eq!(settings.notice(), Some(&error));
     settings.clear_notice();
     assert_eq!(settings.notice(), None);
-    assert_eq!(settings.view(), Some(&view("Cloud", "Oscar")));
+    assert_eq!(settings.view(), Some(&view("Cloud", Some("Oscar"))));
     assert_eq!(settings.value(Field::Assistant), "Cloud");
 }
 
@@ -140,7 +125,7 @@ fn unattributed_notice_survives_success_until_explicitly_cleared() {
 fn receive_fences_stale_and_missing_generations_before_any_state_mutation() {
     let mut settings = Settings::default();
     assert!(
-        settings.receive(Some(7), 7, view("Kumo", "Oscar"), Update::Unsolicited),
+        settings.receive(Some(7), 7, view("Kumo", Some("Oscar")), Update::Unsolicited),
         "the current generation supplies settings"
     );
     settings.change(Field::User, "Alex");
@@ -160,12 +145,12 @@ fn receive_fences_stale_and_missing_generations_before_any_state_mutation() {
             !settings.receive(
                 current,
                 generation,
-                view("Stale", "Mallory"),
+                view("Stale", Some("Mallory")),
                 Update::Answer
             ),
             "a stale or missing generation cannot apply a settings answer"
         );
-        assert_eq!(settings.view(), Some(&view("Kumo", "Oscar")));
+        assert_eq!(settings.view(), Some(&view("Kumo", Some("Oscar"))));
         assert_eq!(settings.value(Field::Assistant), "Later");
         assert_eq!(settings.value(Field::User), "Alex");
         assert!(
@@ -184,10 +169,15 @@ fn receive_fences_stale_and_missing_generations_before_any_state_mutation() {
         assert_eq!(settings.notice(), Some(&error));
     }
     assert!(
-        settings.receive(Some(7), 7, view("Remote", "Blake"), Update::Unsolicited),
+        settings.receive(
+            Some(7),
+            7,
+            view("Remote", Some("Blake")),
+            Update::Unsolicited
+        ),
         "the current generation's unsolicited view is applied"
     );
-    assert_eq!(settings.view(), Some(&view("Remote", "Blake")));
+    assert_eq!(settings.view(), Some(&view("Remote", Some("Blake"))));
     assert_eq!(settings.value(Field::Assistant), "Later");
     assert_eq!(settings.value(Field::User), "Alex");
     assert!(
@@ -200,10 +190,10 @@ fn receive_fences_stale_and_missing_generations_before_any_state_mutation() {
     );
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(7), 7, view("Remote", "Oscar"), Update::Answer),
+        settings.receive(Some(7), 7, view("Remote", Some("Oscar")), Update::Answer),
         "the current answer settles the oldest save"
     );
-    assert_eq!(settings.view(), Some(&view("Remote", "Oscar")));
+    assert_eq!(settings.view(), Some(&view("Remote", Some("Oscar"))));
     assert_eq!(settings.value(Field::User), "Oscar");
     assert_eq!(settings.value(Field::Assistant), "Later");
     assert!(
@@ -220,10 +210,10 @@ fn receive_fences_stale_and_missing_generations_before_any_state_mutation() {
     );
     assert_eq!(settings.notice(), Some(&error));
     assert!(
-        settings.receive(Some(7), 7, view("Cloud", "Oscar"), Update::Answer),
+        settings.receive(Some(7), 7, view("Cloud", Some("Oscar")), Update::Answer),
         "the next current answer settles the inline rename"
     );
-    assert_eq!(settings.view(), Some(&view("Cloud", "Oscar")));
+    assert_eq!(settings.view(), Some(&view("Cloud", Some("Oscar"))));
     assert_eq!(settings.value(Field::Assistant), "Later");
     assert_eq!(settings.value(Field::User), "Oscar");
     assert!(

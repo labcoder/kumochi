@@ -297,6 +297,8 @@ pub(crate) use macos::log::brain_log;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};
+#[cfg(target_os = "macos")]
+pub use macos::claude_group::serve_claude_guard;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::claude_install::locate as locate_claude;
 #[cfg(target_os = "macos")]
@@ -352,13 +354,6 @@ mod connected_shell;
 mod counter;
 mod erase_files;
 pub(crate) mod key_opener;
-#[cfg_attr(
-    not(any(windows, test, target_os = "macos")),
-    expect(
-        dead_code,
-        reason = "the Mac speech load policy is its first caller (G4)"
-    )
-)]
 mod library;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -609,7 +604,9 @@ pub(crate) use protected::{
     model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry,
     remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
 };
-pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
+pub use runtime_admission::{
+    Mode, SpeechMode, admits_parent_bound, claude_mode, speech_mode, supports,
+};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use unix::process::helpers_tests::{pids as worker_pids, speaking_workers};
 #[cfg(windows)]

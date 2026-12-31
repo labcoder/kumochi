@@ -217,9 +217,9 @@ pub fn group_parent_fixture(
 pub use kumochi_process::ChildPipes;
 
 /// What to start and how.
-pub struct Launch<'a> {
+pub struct Launch<'a, E: ?Sized = Path> {
     /// The absolute path of the executable; it's also `argv[0]`.
-    pub exe: &'a Path,
+    pub exe: &'a E,
     /// The arguments after `argv[0]`, quoted so `CommandLineToArgvW` gives them back exactly.
     pub args: &'a [OsString],
     /// The child's working folder.

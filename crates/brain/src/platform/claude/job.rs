@@ -48,7 +48,7 @@ impl Run {
         };
         // Asked under the spawn lock: a parent shut down refuses a start outside its job too.
         let remaining = || Job::admit(&[parent]).ok().and_then(|()| remaining());
-        let child = spawn_if(&launch, &remaining).map_err(|_| StartFailed { needs_end: false })?;
+        let child = spawn_if(&launch, &remaining).map_err(|_| StartFailed::default())?;
         self.child = Some(child.process);
         Ok((child.stdin, child.stdout, child.stderr))
     }

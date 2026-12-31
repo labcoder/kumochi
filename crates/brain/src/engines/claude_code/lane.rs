@@ -4,6 +4,7 @@
 //! Disconnect's marker stands, the folder is deleted before anything starts, or nothing does.
 //! Questions run here too, one at a time like every other call ([`supervisor`](super::supervisor)).
 
+use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -54,7 +55,7 @@ pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// fake has one.
 #[derive(Clone)]
 pub(crate) struct Program {
-    pub(crate) exe: PathBuf,
+    pub(crate) exe: claude::Executable,
     pub(crate) prefix: Vec<OsString>,
 }
 
@@ -75,15 +76,14 @@ impl Program {
 
 /// Everything the lane reads from outside it.
 pub(crate) struct Host {
-    /// Finds the install; the brain's looks only in `CLAUDE_CODE_PATHS`.
     pub(crate) find: Box<dyn Fn() -> Result<Program, FindError> + Send>,
     /// A trusted, existing folder: Kumochi's Claude Code folder and the lock go in it.
     pub(crate) base: PathBuf,
     /// Whether this brain holds the vault's session lock.
     pub(crate) vault_held: Arc<AtomicBool>,
-    /// Every call's job nests in this one, except a sign-in's.
-    pub(crate) brain_job: Arc<Job>,
-    /// How `auth login` starts: the brain's opens a console the user answers.
+    /// The enclosing Windows job or the Mac's held profile.
+    pub(crate) parent: claude::Parent,
+    /// How `auth login` starts: on Windows it opens a console the user answers.
     pub(crate) console: Stdio,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
     pub(crate) terminate: fn(&Job) -> io::Result<()>,
@@ -91,6 +91,26 @@ pub(crate) struct Host {
     pub(crate) brain_exe: PathBuf,
     /// Where a question's bridge pipe is served.
     pub(crate) runtime: tokio::runtime::Handle,
+}
+
+impl Host {
+    fn hold_profile(&self) -> Result<Vec<File>, Failure> {
+        let chain = platform::hold_chain(&self.base).map_err(|_| Failure::Spawn)?;
+        if !claude::intact(&self.parent) {
+            return Err(Failure::Spawn);
+        }
+        Ok(chain)
+    }
+
+    pub(super) fn check(&self) -> Result<(), Failure> {
+        if !claude::intact(&self.parent) {
+            return Err(Failure::Spawn);
+        }
+        if !self.vault_held.load(Ordering::Acquire) {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
 }
 
 /// A call the core asks for.
@@ -131,7 +151,9 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
-    /// Kumochi's folders couldn't be made or trusted.
+    /// The pinned executable changed or disappeared after discovery.
+    Changed,
+    /// The privacy check refused Kumochi's Claude Code folder.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
     Cleanup,
@@ -146,6 +168,19 @@ pub(crate) enum Failure {
     /// `--version` failed or printed no version.
     Version,
     Status(StatusFailure),
+}
+
+impl Failure {
+    pub(super) fn folder(base: &Path, error: platform::Untrusted) -> Self {
+        match error {
+            platform::Untrusted::Unsafe | platform::Untrusted::Reparse
+                if claude::hold_chain(base).is_ok() =>
+            {
+                Self::Folders
+            }
+            _ => Self::Spawn,
+        }
+    }
 }
 
 /// A call's result, for the generation it was admitted under.
@@ -351,7 +386,12 @@ pub(super) struct Folders {
 }
 
 impl LaunchData {
-    pub(super) fn launch<'a>(&'a self, exe: &'a Path, cwd: &'a Path, stdio: Stdio) -> Launch<'a> {
+    pub(crate) fn launch<'a, E: ?Sized>(
+        &'a self,
+        exe: &'a E,
+        cwd: &'a Path,
+        stdio: Stdio,
+    ) -> Launch<'a, E> {
         Launch {
             exe,
             args: &self.args,
@@ -441,12 +481,14 @@ impl Worker {
                 let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
                 let entry = EntryPoint::Login { user: &user };
                 match self.call(&program, &folders.paths, &entry, login) {
-                    Err(error @ (Failure::Refused | Failure::Deadline)) => Err(error),
+                    Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
+                        Err(error)
+                    }
                     _ => Ok(Outcome::LoginEnded),
                 }
             }
             Work::Disconnect => {
-                let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
+                let _base = self.host.hold_profile()?;
                 self.hold(current)?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
@@ -455,7 +497,14 @@ impl Worker {
                 Ok(Outcome::Removed)
             }
             Work::Cleanup => {
-                self.settle(current)?;
+                let _base = self.host.hold_profile()?;
+                if platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
+                    .map_err(|_| Failure::Cleanup)?
+                    .is_some()
+                {
+                    self.hold(current)?;
+                    self.remove_marked()?;
+                }
                 Ok(Outcome::Removed)
             }
         }
@@ -500,25 +549,33 @@ impl Worker {
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
     fn settle(&mut self, check: impl Fn(&Self) -> Result<(), Failure>) -> Result<(), Failure> {
-        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
+        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Spawn)?;
         self.hold(check)?;
+        if !self.remove_marked()? {
+            self.sweep()?;
+        }
+        Ok(())
+    }
+
+    fn remove_marked(&self) -> Result<bool, Failure> {
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
             .map_err(|_| Failure::Cleanup)?
         else {
-            self.sweep();
-            return Ok(());
+            return Ok(false);
         };
+        self.host.check()?;
         platform::remove_tree(&self.host.base.join(CLAUDE_CODE_DIR))
             .map_err(|_| Failure::Cleanup)?;
-        platform::unmark(marker).map_err(|_| Failure::Cleanup)
+        platform::unmark(marker).map_err(|_| Failure::Cleanup)?;
+        Ok(true)
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs
     /// Claude Code writes under its own config and cache. Only this lane runs launches, one at a
     /// time and never during a call, so each one here is left over. A missing or untrusted folder
     /// is left alone, and an entry that won't go yet stays for the next call.
-    fn sweep(&self) {
+    fn sweep(&self) -> Result<(), Failure> {
         let root = self.host.base.join(CLAUDE_CODE_DIR);
         for folder in [
             root.join(ENGINE_DIR),
@@ -532,11 +589,13 @@ impl Worker {
                 continue;
             };
             for entry in entries.flatten() {
+                self.host.check()?;
                 if platform::remove_tree(&entry.path()).is_err() {
                     tracing::debug!("a launch's leftover stays for the next sweep");
                 }
             }
         }
+        Ok(())
     }
 
     /// The lane open and not stuck, and this brain's lock, taken on first use only while this
@@ -545,14 +604,13 @@ impl Worker {
         if self.stuck || self.closing.load(Ordering::Acquire) {
             return Err(Failure::Refused);
         }
+        self.host.check()?;
         if self.guard.is_none() {
-            if !self.host.vault_held.load(Ordering::Acquire) {
-                return Err(Failure::Busy);
-            }
             let lock = claude::lane_lock(&self.host.base.join(CLAUDE_CODE_LOCK), &|| {
-                check(self).is_ok()
+                check(self).is_ok() && self.host.check().is_ok()
             });
             check(self)?;
+            self.host.check()?;
             self.guard = Some(Arc::new(lock.ok_or(Failure::Busy)?));
         }
         Ok(())
@@ -562,7 +620,9 @@ impl Worker {
     /// lock, and Kumochi's folders made and held.
     fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold(|_| Ok(()))?;
-        owned_folders(&self.host.base).map_err(|_| Failure::Folders)
+        let folders = owned_folders(&self.host.base);
+        self.host.check()?;
+        folders
     }
 
     /// Runs one call to its end: its exit within its deadline, or sooner once a newer generation
@@ -585,7 +645,7 @@ impl Worker {
 
     fn run_call(
         &mut self,
-        exe: &Path,
+        exe: &claude::Executable,
         work: &Path,
         data: &LaunchData,
         how: Call<'_>,
@@ -604,12 +664,16 @@ impl Worker {
                 .ok_or(Failure::Deadline)
         };
         remaining()?;
-        let launch = data.launch(exe, work, how.stdio);
+        let launch = data.launch(Borrow::borrow(exe), work, how.stdio);
         let (stdin, stdout, stderr) =
-            match run.start(&self.host.brain_job, &launch, &|| remaining().ok()) {
+            match run.start(&self.host.parent, &launch, &|| remaining().ok()) {
                 Ok(pipes) => pipes,
                 Err(error) => {
-                    let failure = remaining().err().unwrap_or(Failure::Spawn);
+                    let failure = remaining().err().unwrap_or(if error.changed {
+                        Failure::Changed
+                    } else {
+                        Failure::Spawn
+                    });
                     if error.needs_end && run.end(self.host.terminate, PIPE_GRACE).is_err() {
                         self.stuck = true;
                         return Err(Failure::Refused);
@@ -672,7 +736,8 @@ struct Call<'a> {
 
 /// Kumochi's Claude Code folder and the folders in it, each owner-only and private, made if
 /// missing and held, under `base` held from the volume root.
-fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
+fn owned_folders(base: &Path) -> Result<Folders, Failure> {
+    let profile = claude::hold_chain(base).map_err(|_| Failure::Spawn)?;
     let root = base.join(CLAUDE_CODE_DIR);
     let paths = OwnedFolders {
         config: root.join("config"),
@@ -683,7 +748,7 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
         work: root.join("work"),
     };
     let held = claude::hold_folders(
-        base,
+        profile,
         &root,
         &[
             &paths.config,
@@ -693,7 +758,8 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
             &paths.tmp,
             &paths.work,
         ],
-    )?;
+    )
+    .map_err(|error| Failure::folder(base, error))?;
     Ok(Folders { paths, held })
 }
 
@@ -770,7 +836,7 @@ pub(crate) const TEST_VERSION: ClaudeVersion = ClaudeVersion {
 mod drain_tests;
 
 #[cfg(all(test, target_os = "macos"))]
-mod macos_tests;
+pub(crate) mod macos_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;

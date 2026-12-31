@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
 
 use super::{
     BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call, kept,
+    typed_turn,
 };
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
 use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
@@ -52,11 +53,7 @@ fn typed_with(availability: Option<Input>) -> (Coordinator, Vec<Effect>) {
         assert_eq!(core.handle(availability), Ok(Vec::new()));
     }
     let mut effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
+        .handle(typed_turn(1, None, "hi"))
         .expect("a turn is never stale");
     let after = effects.split_off(3);
     assert!(matches!(
@@ -198,11 +195,7 @@ fn arrived_after(inputs: Vec<Input>) -> Vec<Effect> {
         assert_eq!(core.handle(input), Ok(Vec::new()));
     }
     let arrived = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
+        .handle(typed_turn(1, None, "hi"))
         .expect("a turn is never stale")
         .split_off(3);
     assert_eq!(arrived, Vec::new(), "nothing fails at arrival");
@@ -717,11 +710,7 @@ fn turn_after(before: Vec<Input>) -> Coordinator {
         assert_eq!(core.handle(input), Ok(Vec::new()));
     }
     let arrived = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
+        .handle(typed_turn(1, None, "hi"))
         .expect("a turn is never stale")
         .split_off(3);
     assert_eq!(arrived, Vec::new(), "nothing fails at arrival");
@@ -738,6 +727,26 @@ fn claude_turn(before: Vec<Input>, between: Vec<Input>) -> (Coordinator, Vec<Eff
     }
     let effects = core.handle(built_on(CLAUDE, "haiku")).expect("current");
     (core, effects)
+}
+
+impl Coordinator {
+    pub(crate) fn sent_claude_turn() -> (Self, BuildKey) {
+        let (mut core, effects) = claude_turn(vec![claude_ready(5)], Vec::new());
+        assert!(started(&effects));
+        let key = key(1);
+        let granted = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(key),
+                hold: None,
+            })
+            .expect("a send on the admitted build");
+        assert!(
+            granted
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+        (core, key)
+    }
 }
 
 /// A Claude Code turn typed after `before` while Claude Code was being found, waiting at its
@@ -775,12 +784,7 @@ async fn discovery_release_admits_a_real_store_read_after_the_original_run_deadl
         core.tuning.finding_wait = Duration::from_secs(60);
         core.handle(chatgpt_signed_out()).unwrap();
         core.handle(claude(Availability::Finding)).unwrap();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .unwrap();
+        core.handle(typed_turn(1, None, "hi")).unwrap();
         core.handle(Input::TurnStored { run: R }).unwrap();
         core.handle(built_on(CLAUDE, "haiku")).unwrap();
         advance(Duration::from_secs(delay)).await;
@@ -1135,11 +1139,7 @@ fn losing_the_shell_while_waiting_ends_the_turn_and_a_later_report_finds_nothing
 fn of_two_turns_typed_while_claude_code_is_found_only_the_newer_waits_and_is_released() {
     let mut core = waiting();
     let effects = core
-        .handle(Input::Turn {
-            turn: 2,
-            thread: Some(T),
-            text: "again".into(),
-        })
+        .handle(typed_turn(2, Some(T), "again"))
         .expect("a turn is never stale");
     assert_eq!(
         end_of(&effects, R),
@@ -1372,12 +1372,8 @@ fn a_message_sent_after_a_model_change_never_goes_to_the_old_model() {
         core.set_local_arrival(Some(local_server()));
         core.handle(chatgpt_signed_out()).expect("current");
         core.handle(claude(Availability::Finding)).expect("current");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "before".into(),
-        })
-        .expect("a turn");
+        core.handle(typed_turn(1, Some(T), "before"))
+            .expect("a turn");
         core.handle(Input::TurnStored { run: R }).expect("current");
         let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
             request: 1,
@@ -1428,12 +1424,7 @@ fn a_model_change_never_waits_for_a_local_model_to_load() {
         served: None,
         ..local_server()
     }));
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "hi".into(),
-    })
-    .expect("a turn");
+    core.handle(typed_turn(1, Some(T), "hi")).expect("a turn");
     core.handle(Input::TurnStored { run: R }).expect("current");
     let picked = core.handle(Input::ThreadOp(ThreadOp::SetModel {
         request: 1,
@@ -1548,12 +1539,8 @@ fn a_model_change_waits_for_a_repeat_sent_on_by_name_behind_a_run() {
         core.set_local_arrival(local.then(local_server));
         core.handle(chatgpt_signed_out()).expect("current");
         core.handle(claude_ready(5)).expect("current");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(ThreadId(1)),
-            text: "hi".into(),
-        })
-        .expect("a turn");
+        core.handle(typed_turn(1, Some(ThreadId(1)), "hi"))
+            .expect("a turn");
         core.handle(Input::TurnStored { run: R }).expect("current");
         let to = named.then(|| ScreenRecipient {
             connection: CLAUDE,
@@ -1740,12 +1727,8 @@ fn an_image_claim_for_an_unlisted_model_grants_no_picture_eligibility() {
 #[test]
 fn a_turn_while_chatgpt_is_fenced_arrives_blocked_until_the_account_lifts_it() {
     let arrival = |core: &mut Coordinator| {
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "hi"))
+            .expect("a turn is never stale");
         core.handle(Input::TurnStored { run: R })
             .expect("current")
             .iter()
@@ -2037,12 +2020,8 @@ async fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_contex
         ..core.local_arrival().expect("arrived").clone()
     };
     core.set_local_arrival(Some(unasked.clone()));
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     let Input::ContextBuilt(unsized_build) = built_on(local, "haiku") else {
         unreachable!("a build result");
@@ -2116,12 +2095,8 @@ fn a_turn_waiting_for_its_local_server_outlives_an_unrelated_connection() {
         note_local(&mut core, &kind_ready(LocalChat, 5));
         core.handle(kind_ready(AnthropicKey, 6))
             .expect("never stale");
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "hi"))
+            .expect("a turn is never stale");
         core.handle(Input::TurnStored { run: R }).expect("current");
         let Input::ContextBuilt(read) = built_on(LocalChat, "haiku") else {
             unreachable!("a build result");

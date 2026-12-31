@@ -111,7 +111,9 @@ Unproven delivery or a failure with no recorded delivery is asked again, and Not
 tried again under `Refused` and offers nothing under any other cause. A repeat carries no picture. Try
 again says so when its hold reads `Unsent` or `Image`, and Ask again when it reads `Image`; the page never gives a NotSent failure to a message whose picture went.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
-supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
+supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`) and why Claude Code
+refused the event's run (`MineFacts::reason`), which a row keeps only when it failed with no saved cause
+or `Refused`, and
 `ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or
 infer a run outcome from a saved assistant segment.
 

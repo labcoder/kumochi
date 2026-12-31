@@ -1212,6 +1212,12 @@ impl Run {
         self.build.as_ref().is_some_and(admission::Build::admitted)
     }
 
+    fn provider_failed(&self) -> bool {
+        self.build
+            .as_ref()
+            .is_some_and(|build| build.admitted() && build.provider_failed)
+    }
+
     /// The shell hears of it: it goes on, or ended with that shell there.
     fn told(&self) -> bool {
         (self.ending.as_ref()).is_none_or(|ending| ending.notify == Notify::Shell)
@@ -1821,11 +1827,7 @@ impl Coordinator {
                 if matches!(current.finding, Some(availability::Finding::Waiting { .. })) {
                     let reason = model_unavailable();
                     self.fail_with(run, Failure::Engine, reason, &mut effects)?;
-                } else if current
-                    .build
-                    .as_ref()
-                    .is_some_and(|build| build.admitted() && build.provider_failed)
-                {
+                } else if current.provider_failed() {
                     self.fail(run, Failure::Engine, &mut effects)?;
                 } else {
                     let current = self.take(run)?;

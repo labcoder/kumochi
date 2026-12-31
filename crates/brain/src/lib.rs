@@ -123,6 +123,8 @@ pub const VOICE_WORKER: &str = "--voice";
 
 /// The argument that starts `kumochid` as Claude Code's MCP bridge, before the launch value.
 pub const MCP_BRIDGE: &str = "--mcp-bridge";
+/// The argument that starts the one-shot Claude Code group guard.
+pub const CLAUDE_GUARD: &str = "--claude-guard";
 
 pub use kumochi_protocol::constants::PARENT_BOUND;
 

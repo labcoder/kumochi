@@ -44,7 +44,7 @@ fn marker(scene: SceneId) -> PageEvent {
 
 /// The preview requests the history's pump sends now.
 fn previews(threads: &mut Threads) -> Vec<(u32, ThreadId, SceneId)> {
-    let requests = threads.pump_requests().into_iter();
+    let requests = threads.requests().into_iter();
     let previews = requests.filter_map(|request| match request {
         DataToBrain::ScenePreviewRequest {
             request,
@@ -234,7 +234,7 @@ fn every_end_of_the_asks_right_revokes_it() {
 fn a_preview_slot_is_claimed_when_sent_and_ended_only_by_its_own_parts() {
     let mut threads = named();
     let page = threads
-        .pump_requests()
+        .requests()
         .into_iter()
         .find_map(|request| match request {
             DataToBrain::PageRequest { request, .. } => Some(request),

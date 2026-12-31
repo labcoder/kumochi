@@ -1,3 +1,11 @@
+# Notices
+
+Required Notice: Copyright 2026 Oscar Sanchez (https://oscarsanchez.com)
+
+Kumochi is under the PolyForm Noncommercial License 1.0.0
+(https://polyformproject.org/licenses/noncommercial/1.0.0). Copies of other people's code keep their
+own licenses, and so do Kumochi's changes inside them.
+
 # Third-party source notices
 
 ## Microsoft runtime (Windows)

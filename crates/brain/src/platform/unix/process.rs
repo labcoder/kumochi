@@ -24,7 +24,6 @@ pub(in crate::platform) const POLL: Duration = Duration::from_millis(10);
 /// How long [`Job::terminate`] and [`Job::shut_down`] wait for their children to be reaped.
 pub(in crate::platform) const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[cfg(test)]
 pub(in crate::platform) mod claude;
 
 /// A worker the Group tier may start: the brain's own image with the one argument naming its role.

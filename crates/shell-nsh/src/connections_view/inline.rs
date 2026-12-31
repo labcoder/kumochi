@@ -1,37 +1,34 @@
-//! The draft belongs to the native editor. A mount keeps just its latest observation and one permit.
+//! The key row is the system's own password field. What the person types waits in a wiped
+//! buffer until Submit moves it into the brain's loan, and a field that held a key is replaced
+//! by a fresh one, so nothing is left in it to undo.
 
-use std::cell::RefCell;
 use std::pin::pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use kumochi_protocol::message::{KeyCheckFailure, KeyCheckOutcome, KeyRejection, KeyView};
 use kumochi_shell_core::connections::{
-    Action, ActionKind, Provider, Row, Status, Taken, Ticket as CheckTicket,
+    Action, ActionKind, Draft, Provider, Row, Status, Ticket as CheckTicket,
 };
 use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
-use kumochi_shell_core::platform::clipboard::{
-    ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES, entry_line,
-};
+use kumochi_shell_core::platform::clipboard::MAX_KEY_CLIPBOARD_BYTES;
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement,
-    SharedString, Signal, Stored, Styled, blocking, cleanup, computed, dynamic, effect,
-    element_ref, px, run_on_main_thread, signal, spawn, stored, text, timer, timer_until,
-    untracked, view, when,
+    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Memo, Owner,
+    ParentElement, SharedString, Signal, Stored, Styled, cleanup, computed, dynamic, effect,
+    element_ref, on_key_with, px, signal, spawn, stored, text, timer, untracked, view, when,
 };
-use nsh_core::sensitive::{self, SensitiveState, SensitiveText, Ticket, Took};
-use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
+use nsh_core::keymap::When;
+use nsh_core::{LiveRegion, SubmitBehavior};
 
 use super::{Mode, actions};
 use crate::platform::shell::before;
 use crate::platform::shell::connections::{
     Admission, Inline, Input, KeyAccess, KeyBinding, Loan, Projection, Visit,
 };
-use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::setting::{field_height, large_text, large_text_label_min};
@@ -43,19 +40,24 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 struct Editor {
+    /// The row's owner. A Submit's wait runs under it, not under the field that heard Enter, so
+    /// replacing that field can't end the wait and strand the loan.
+    owner: Owner,
     send: Stored<Rc<dyn Fn(Input)>>,
     field: ElementRef,
     eye: ElementRef,
     button: ElementRef,
-    observed: Signal<Option<SensitiveState>>,
+    draft: Stored<Draft>,
+    filled: Signal<bool>,
+    shown: Signal<bool>,
+    /// Counts the native fields this row has mounted.
+    fresh: Signal<u64>,
+    focused: Signal<bool>,
+    refocus: Stored<bool>,
+    life: Stored<Option<std::sync::Weak<()>>>,
     binding: Stored<Option<KeyBinding>>,
-    presented: Stored<Arc<AtomicU64>>,
-    paste_request: Stored<Option<async_channel::Receiver<Paste<Stamp>>>>,
-    submissions: Stored<Option<async_channel::Receiver<Submission>>>,
-    intent: Stored<Option<async_channel::Receiver<Eye>>>,
-    pending: Stored<Option<Pending>>,
+    asked: Stored<bool>,
     ready: Signal<bool>,
-    reading: Signal<bool>,
     taking: Signal<bool>,
     checking: Stored<Option<CheckTicket>>,
     busy: Memo<bool>,
@@ -64,7 +66,6 @@ struct Editor {
 
 #[derive(Clone, Copy)]
 struct Feedback {
-    retry: Signal<u64>,
     error: Signal<Option<Text>>,
     attempt: Stored<(u64, bool)>,
 }
@@ -72,7 +73,6 @@ struct Feedback {
 impl Feedback {
     fn new() -> Self {
         Self {
-            retry: signal(0),
             error: signal(None),
             attempt: stored((0, true)),
         }
@@ -102,202 +102,24 @@ impl Feedback {
     }
 }
 
-type Stamp = Result<KeyClipboardRead, ClipboardRefusal>;
-
-struct Paste<T> {
-    epoch: u64,
-    deadline: Instant,
-    selection: Weak<()>,
-    pending: Arc<()>,
-    stamp: T,
-}
-
-impl<T> Paste<T> {
-    fn capture(
-        epoch: u64,
-        selection: Weak<()>,
-        now: Instant,
-        capture: impl FnOnce() -> Option<T>,
-    ) -> Option<Self> {
-        let deadline = now + TIMEOUT;
-        if selection.strong_count() == 0 || Instant::now() >= deadline {
-            return None;
-        }
-        let stamp = capture()?;
-        (selection.strong_count() != 0 && Instant::now() < deadline).then_some(Self {
-            epoch,
-            deadline,
-            selection,
-            pending: Arc::new(()),
-            stamp,
-        })
-    }
-
-    fn start(self, editor: Editor) -> Option<(Request, T)> {
-        if editor.observed.get_untracked()?.epoch != self.epoch
-            || self.selection.strong_count() == 0
-            || Instant::now() >= self.deadline
-        {
-            return None;
-        }
-        let mut request = editor.reserve(self.pending, self.epoch, None)?;
-        request.lease = Some(self.selection);
-        request.deadline = self.deadline;
-        editor.reading.set(true);
-        Some((request, self.stamp))
-    }
-}
-
-struct Submission {
-    ticket: Ticket,
-    pending: Arc<()>,
-}
-
-struct Eye {
-    state: SensitiveState,
-    show: Option<Weak<()>>,
-}
-
-struct Pending {
-    permit: Arc<()>,
-    show: Option<Weak<()>>,
-}
-
-impl Pending {
-    fn blocks(&self) -> bool {
-        self.show
-            .as_ref()
-            .is_none_or(|lease| lease.strong_count() != 0)
-    }
-}
-
-struct Gestures<T> {
-    authority: KeyBinding,
-    paste: async_channel::Sender<Paste<T>>,
-    intent: async_channel::Sender<Eye>,
-    shows: RefCell<Arc<()>>,
-    submit: async_channel::Sender<Submission>,
-    pending: RefCell<Weak<()>>,
-}
-
-impl<T> Gestures<T> {
-    fn available(&self) -> bool {
-        self.authority.live() && self.pending.borrow().strong_count() == 0
-    }
-
-    fn submit(&self, ticket: Ticket) -> bool {
-        if !self.available() {
-            return false;
-        }
-        let pending = Arc::new(());
-        self.pending.replace(Arc::downgrade(&pending));
-        if self
-            .submit
-            .try_send(Submission { ticket, pending })
-            .is_err()
-        {
-            return false;
-        }
-        self.shows.take();
-        true
-    }
-
-    fn capture(
-        &self,
-        epoch: u64,
-        lease: Weak<()>,
-        capture: impl FnOnce() -> Option<T>,
-    ) -> Option<Weak<()>> {
-        if !self.available() || self.paste.is_full() {
-            return None;
-        }
-        let capturing = Arc::new(());
-        self.pending.replace(Arc::downgrade(&capturing));
-        let receipt = Paste::capture(epoch, lease, Instant::now(), capture)?;
-        let permit = Arc::downgrade(&receipt.pending);
-        if !self.authority.live() || self.paste.try_send(receipt).is_err() {
-            return None;
-        }
-        self.pending.replace(Weak::clone(&permit));
-        Some(permit)
-    }
-
-    fn eye(&self, state: SensitiveState) -> bool {
-        if !state.shown && !self.available() {
-            return false;
-        }
-        let show = (!state.shown).then(|| Arc::downgrade(&self.shows.borrow()));
-        self.intent.try_send(Eye { state, show }).is_ok()
-    }
-}
-
-fn initialize(
-    observation: Signal<Option<SensitiveState>>,
-    start: impl Fn(Signal<Option<u64>>) + 'static,
-) {
-    let owner = Owner::current();
-    let after = signal(Some(0));
-    effect(move || {
-        if let Some(epoch) = after.get()
-            && observation
-                .get()
-                .is_some_and(|s| !s.filled && !s.shown && s.epoch > epoch)
-        {
-            after.set(None);
-            owner.run(|| start(after));
-        }
-    });
-}
-
-#[derive(Clone)]
-struct Request {
-    ticket: Ticket,
-    binding: KeyBinding,
-    current: Weak<()>,
-    lease: Option<Weak<()>>,
-    deadline: Instant,
-}
-
-impl Request {
-    fn live(&self) -> bool {
-        self.current.strong_count() != 0
-            && self.binding.live()
-            && self.lease.as_ref().is_none_or(|s| s.strong_count() != 0)
-            && Instant::now() < self.deadline
-    }
-
-    fn guarded(&self) -> sensitive::Guarded<impl Fn() -> bool + Send + 'static> {
-        let request = self.clone();
-        sensitive::guarded(self.ticket, move || request.live())
-    }
-
-    async fn reply<T>(
-        &self,
-        work: nsh_core::main_thread::OnMainThread<Result<T, sensitive::Refused>>,
-    ) -> Option<T> {
-        before(pin!(work), timer_until(self.deadline))
-            .await?
-            .ok()?
-            .ok()
-    }
-}
-
 impl Editor {
     fn new(busy: Memo<bool>, feedback: Feedback, send: impl Fn(Input) + 'static) -> Self {
         Self {
+            owner: Owner::current(),
             send: stored(Rc::new(send)),
             field: element_ref(),
             eye: element_ref(),
             button: element_ref(),
-            observed: signal(None),
+            draft: stored(Draft::default()),
+            filled: signal(false),
+            shown: signal(false),
+            fresh: signal(0),
+            focused: signal(false),
+            refocus: stored(false),
+            life: stored(None),
             binding: stored(None),
-            presented: stored(Arc::default()),
-            paste_request: stored(None),
-            submissions: stored(None),
-            intent: stored(None),
-            pending: stored(None),
+            asked: stored(false),
             ready: signal(false),
-            reading: signal(false),
             taking: signal(false),
             checking: stored(None),
             busy,
@@ -305,371 +127,130 @@ impl Editor {
         }
     }
 
-    fn bind(self, visit: Visit, generation: Admission, owner: Stored<Option<Arc<()>>>) {
-        let life = Arc::new(());
-        let mount = Arc::downgrade(&life);
-        owner.replace(Some(life));
-        let closing = Weak::clone(&mount);
-        cleanup(move || {
-            if closing.strong_count() != 0 {
-                owner.replace(None);
-            }
-            self.pending.replace(None);
-        });
-        initialize(self.observed, move |after| {
-            if !sensitive::supported()
-                || !visit.live()
-                || mount.strong_count() == 0
-                || generation.0.strong_count() == 0
-            {
-                return;
-            }
-            let (answer, receive) = async_channel::bounded(1);
-            self.send.get()(Input::BindKey(
-                visit.clone(),
-                generation.clone(),
-                Weak::clone(&mount),
-                answer,
-            ));
-            drop(spawn(async move {
-                let Ok((host, binding)) = receive.recv().await else {
-                    return;
-                };
-                if !binding.live() {
-                    return;
-                }
-                let (Some(node), Some(eye), Some(button), Some(state)) = (
-                    self.field.node(),
-                    self.eye.node(),
-                    self.button.node(),
-                    self.observed.get_untracked(),
-                ) else {
-                    return;
-                };
-                let ticket = Ticket {
-                    node,
-                    epoch: state.epoch,
-                };
-                let native = binding.clone();
-                let (paste, requests) = async_channel::bounded(1);
-                let (intent, presses) = async_channel::bounded(1);
-                let (submit, submissions) = async_channel::bounded(1);
-                let presented = self.presented.get();
-                let authority = binding.clone();
-                let bound = run_on_main_thread(move || {
-                    let gestures = Rc::new(Gestures {
-                        authority,
-                        paste,
-                        intent,
-                        shows: RefCell::default(),
-                        submit,
-                        pending: RefCell::default(),
-                    });
-                    let press = Rc::clone(&gestures);
-                    let check = Rc::clone(&gestures);
-                    let accept = Rc::clone(&gestures);
-                    Os::bind_key(
-                        host,
-                        native,
-                        ticket,
-                        (eye, presented),
-                        (
-                            button,
-                            move || check.available(),
-                            move |ticket| accept.submit(ticket),
-                        ),
-                        move |epoch, lease| {
-                            gestures.capture(epoch, lease, || {
-                                Some(KeyClipboardRead::capture_for_entry())
-                            })
-                        },
-                        move |state| press.eye(state),
-                    )
-                })
-                .await;
-                if !binding.live() {
-                    return;
-                }
-                if bound == Ok(true) {
-                    self.paste_request.replace(Some(requests));
-                    self.submissions.replace(Some(submissions));
-                    self.intent.replace(Some(presses));
-                    self.binding.replace(Some(binding));
-                    self.ready.set(true);
-                } else if bound == Ok(false) {
-                    after.set(Some(ticket.epoch));
-                }
-            }));
-        });
-    }
-
-    fn observe(self, state: SensitiveState) {
-        let old = self.observed.get_untracked();
-        if state.epoch == 0 || old.is_some_and(|s| s.epoch >= state.epoch) {
+    /// Asks the pump to admit this mount. A refusal is silent, so the field asks again when it
+    /// takes the keyboard.
+    fn bind(self, visit: Visit, generation: Admission) {
+        let Some(mount) = self.life.get() else { return };
+        if self.ready.get_untracked() || self.asked.replace(true) {
             return;
         }
-        let replaced = old.is_some_and(|s| s.visit != state.visit);
-        if self.reading.get_untracked() || state.filled || replaced {
-            self.reading.set(false);
-            self.pending.replace(None);
+        let (answer, receive) = async_channel::bounded(1);
+        self.send.get()(Input::BindKey(visit, generation, mount, answer));
+        drop(spawn(async move {
+            let bound = receive.recv().await;
+            self.asked.replace(false);
+            if let Ok(binding) = bound
+                && binding.live()
+            {
+                self.binding.replace(Some(binding));
+                self.ready.set(true);
+            }
+        }));
+    }
+
+    fn edited(self, text: &str) {
+        // A Submit press froze the draft: an edit still queued behind it changes nothing.
+        if self.taking.get_untracked() {
+            return;
         }
-        if state.filled || replaced {
+        self.draft.with(|draft| draft.set(text));
+        self.filled.set(!text.is_empty());
+        if text.is_empty() {
+            self.shown.set(false);
+        } else {
             self.feedback.attempt.with(|(_, retired)| *retired = true);
             self.feedback.error.set(None);
         }
-        if replaced && !state.filled {
-            self.ready.set(false);
-            if self.binding.get().is_none_or(|b| b.live()) {
-                if old.is_some_and(|s| s.filled) {
-                    self.feedback.error.set(Some(Text::AnthropicTryAgain));
-                }
-                self.feedback.retry.set(state.visit);
-            }
-            return;
-        }
-        self.observed.set(Some(state));
-        let presented = self.presented.get();
-        drop(run_on_main_thread(move || {
-            presented.store(state.epoch, Ordering::Release);
-        }));
     }
 
-    fn begin(self, show: Option<Weak<()>>) -> Option<Request> {
-        self.reserve(Arc::new(()), self.observed.get_untracked()?.epoch, show)
+    /// Wipes the draft and mounts a new field in place of the one that held it. The keyboard
+    /// leaves with the old field.
+    fn clear(self) {
+        self.draft.with(|draft| *draft = Draft::default());
+        self.filled.set(false);
+        self.shown.set(false);
+        self.focused.set(false);
+        self.fresh.update(|n| *n += 1);
     }
 
-    fn reserve(self, permit: Arc<()>, epoch: u64, show: Option<Weak<()>>) -> Option<Request> {
-        let binding = self.binding.get()?;
-        if self.observed.get_untracked()?.epoch != epoch
-            || !binding.live()
-            || self.busy.get_untracked()
-            || show.as_ref().is_some_and(|lease| lease.strong_count() == 0)
-            || self
-                .pending
-                .with(|p| p.as_ref().is_some_and(Pending::blocks))
-        {
-            return None;
-        }
-        let node = self.field.node()?;
-        let current = Arc::downgrade(&permit);
-        self.pending.replace(Some(Pending {
-            permit,
-            show: show.clone(),
-        }));
-        Some(Request {
-            ticket: Ticket { node, epoch },
-            binding,
-            current,
-            lease: show,
-            deadline: Instant::now() + TIMEOUT,
-        })
+    /// [`Self::clear`] after a Submit: the new field takes the keyboard if the old one had it.
+    fn clear_in_place(self) {
+        self.refocus.replace(self.focused.get_untracked());
+        self.clear();
     }
 
-    fn finish(self, request: &Request, result: Option<SensitiveState>) -> bool {
-        let released = self.pending.try_with(|pending| {
-            pending
-                .take_if(|p| request.current.ptr_eq(&Arc::downgrade(&p.permit)))
-                .is_some()
-        });
-        if released != Some(true) {
-            return false;
+    /// The eye: hides a shown draft, or shows one and puts the keyboard in the field.
+    fn toggle(self) {
+        if self.shown.get_untracked() {
+            self.shown.set(false);
+        } else if self.filled.get_untracked() && !self.unavailable() {
+            self.shown.set(true);
+            self.field.focus();
         }
-        self.reading.set(false);
-        if !request.binding.live() || self.field.node() != Some(request.ticket.node) {
-            return false;
-        }
-        if let Some(state) = result {
-            self.observe(state);
-        }
-        true
     }
 
-    fn reveal(self, intent: Eye) {
-        let original = intent.state;
-        if !original.filled || self.observed.get_untracked() != Some(original) {
-            return;
-        }
-        if original.shown && self.reading.get_untracked() {
-            self.pending.replace(None);
-            self.reading.set(false);
-        }
-        let Some(request) = self.begin(intent.show) else {
-            return;
-        };
-        drop(spawn(async move {
-            let reply = request.reply(request.guarded().show(!original.shown)).await;
-            self.finish(&request, reply);
-        }));
+    fn unavailable(self) -> bool {
+        !self.ready.get_untracked() || self.busy.get_untracked() || self.taking.get_untracked()
     }
 
-    fn paste(self) {
-        let Some(receipt) = self
-            .paste_request
-            .with(|slot| slot.as_ref()?.try_recv().ok())
-        else {
-            return;
-        };
-        let Some((request, stamp)) = receipt.start(self) else {
-            return;
-        };
-        let read = request.clone();
-        let work =
-            blocking(move || paste_line(stamp.and_then(|s| s.read(read.deadline, || read.live()))));
-        drop(spawn(async move {
-            let result = match before(pin!(work), timer_until(request.deadline)).await {
-                Some(Ok(Ok(text))) if request.live() => {
-                    let fill = request.guarded().fill(text, request.deadline);
-                    match before(pin!(fill), timer_until(request.deadline)).await {
-                        Some(Ok(Ok(state))) => Ok(state),
-                        Some(Ok(Err(sensitive::Refused::TooLong))) => {
-                            Err(Text::AnthropicClipboardTooLong)
-                        }
-                        _ => Err(Text::AnthropicClipboardInvalid),
-                    }
-                }
-                Some(Ok(Err(reason))) => Err(reason),
-                _ => Err(Text::AnthropicClipboardInvalid),
-            };
-            if self.finish(&request, result.ok())
-                && request
-                    .lease
-                    .as_ref()
-                    .is_none_or(|lease| lease.strong_count() != 0)
-                && let Err(reason) = result
-            {
-                self.feedback.error.set(Some(reason));
-            }
-        }));
-    }
-
-    fn refused(self, request: &Request, state: Option<SensitiveState>, reason: Text) -> bool {
-        let observed = self.observed.get_untracked();
-        let original = observed.is_some_and(|s| s.epoch == request.ticket.epoch);
-        let current = state.map_or(original, |empty| {
-            !empty.filled
-                && !empty.shown
-                && empty.epoch > request.ticket.epoch
-                && (original || observed == Some(empty))
-        });
-        if !self.finish(request, state.filter(|_| current)) || !current {
-            return false;
+    /// Cancels a check, and otherwise clears the draft and leaves the field, as Escape leaves any
+    /// field. A Submit whose loan is still on its way ends here too: `clear` retires that press.
+    fn escape(self) {
+        if let Some(ticket) = self.checking.get().filter(CheckTicket::live) {
+            self.send.get()(Input::CancelKey(ticket));
+        } else if self.filled.get_untracked() {
+            self.taking.set(false);
+            self.clear();
         }
-        if state.is_none() {
-            let clear = sensitive::clear(request.ticket);
-            drop(spawn(async move {
-                if let Some(Ok(Ok(empty))) = before(pin!(clear), timer(TIMEOUT)).await {
-                    self.observe(empty);
-                }
-            }));
-        }
-        if !self.checking.get().is_some_and(|t| t.live()) {
-            self.feedback.error.set(Some(reason));
-        }
-        true
-    }
-
-    fn accept_submit(self) -> Option<Request> {
-        let submission = self
-            .submissions
-            .with(|slot| slot.as_ref()?.try_recv().ok())?;
-        if self.field.node()? != submission.ticket.node || !self.observed.get_untracked()?.filled {
-            return None;
-        }
-        self.reserve(submission.pending, submission.ticket.epoch, None)
     }
 
     fn submit(self) {
-        let Some(request) = self.accept_submit() else {
+        let Some(binding) = self.binding.get().filter(KeyBinding::live) else {
             return;
         };
+        if self.unavailable() || !self.filled.get_untracked() {
+            return;
+        }
         self.feedback.error.set(None);
         self.checking.replace(None);
+        self.shown.set(false);
         self.taking.set(true);
+        let press = self.fresh.get_untracked();
         let (reply, receive) = async_channel::bounded(1);
         let send = self.send.get();
-        send(Input::LendKey(request.binding.clone(), reply));
-        drop(spawn(async move {
+        send(Input::LendKey(binding.clone(), reply));
+        let wait = async move {
+            let loan = before(pin!(receive.recv()), timer(TIMEOUT)).await;
+            // Escape cleared the draft this press froze and mounted a new field.
+            let cancelled = self.fresh.get_untracked() != press;
+            if !cancelled {
+                self.taking.set(false);
+            }
             let Some(Ok(Loan {
                 ticket,
                 frame,
                 answer,
-            })) = before(pin!(receive.recv()), timer_until(request.deadline)).await
+            })) = loan
             else {
-                self.taking.set(false);
-                self.refused(&request, None, Text::AnthropicTryAgain);
+                if !cancelled {
+                    self.clear_in_place();
+                    self.feedback.error.set(Some(Text::AnthropicTryAgain));
+                }
                 return;
             };
-            self.checking.replace(Some(ticket.clone()));
-            let guard = request.clone();
-            let take = sensitive::guarded(request.ticket, move || guard.live() && ticket.live())
-                .take_into(frame);
-            let result = before(pin!(take), timer_until(request.deadline)).await;
-            let (taken, state) = match result {
-                Some(Ok((frame, Ok((Took::Draft { len }, state))))) => {
-                    (Taken::Draft(frame, len), Some(state))
-                }
-                Some(Ok((frame, Ok((Took::TooLong, state))))) => {
-                    (Taken::TooLong(frame), Some(state))
-                }
-                Some(Ok((frame, Err(_)))) => (Taken::Refused(frame), None),
-                _ => (Taken::Lost, None),
-            };
-            let current = match state {
-                Some(_) => self.finish(&request, state),
-                None if self.checking.get().is_some_and(|t| !t.live()) => {
-                    self.finish(&request, None)
-                }
-                None => self.refused(&request, None, Text::AnthropicTryAgain),
-            };
-            if current {
-                self.taking.set(false);
+            // A loan that was cancelled, or whose visit or check ended while it travelled, goes
+            // back unfilled.
+            let taken = (!cancelled && binding.live() && ticket.live())
+                .then(|| self.draft.with(|draft| draft.take_into(frame)));
+            if !cancelled {
+                self.checking.replace(Some(ticket));
+                self.clear_in_place();
             }
-            if answer.try_send(current.then_some(taken)).is_ok() {
+            if answer.try_send(taken).is_ok() {
                 send(Input::KeyReturned);
             }
-        }));
-    }
-}
-
-fn paste_line(read: KeyClipboardResult) -> Result<SensitiveText, Text> {
-    let mut text = read.and_then(entry_line).map_err(|failure| match failure {
-        ClipboardRefusal::TooLong => Text::AnthropicClipboardTooLong,
-        _ => Text::AnthropicClipboardInvalid,
-    })?;
-    Ok(SensitiveText::new(std::mem::take(&mut *text)))
-}
-
-#[cfg(test)]
-#[test]
-fn paste_is_one_whole_bounded_line_before_the_native_splice() {
-    let paste = |s: &str| paste_line(Ok(s.to_owned().into()));
-    for ending in ["\r\n", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
-        assert_eq!(paste(&format!("key{ending}")).unwrap().as_str(), "key");
-    }
-    assert!(paste(&"é".repeat(1024)).is_ok());
-    assert_eq!(
-        paste(&format!("{}a", "é".repeat(1024))).err(),
-        Some(Text::AnthropicClipboardTooLong)
-    );
-    assert_eq!(
-        paste_line(Err(ClipboardRefusal::TooLong)).err(),
-        Some(Text::AnthropicClipboardTooLong)
-    );
-    assert_eq!(
-        paste_line(Err(ClipboardRefusal::Invalid)).err(),
-        Some(Text::AnthropicClipboardInvalid)
-    );
-    for invalid in [
-        "",
-        "\0",
-        "a\rb",
-        "a\nb",
-        "a\u{85}b",
-        "\r\n",
-        "\u{2028}a",
-        "a\u{2029}b",
-    ] {
-        assert_eq!(paste(invalid).err(), Some(Text::AnthropicClipboardInvalid));
+        };
+        self.owner.run(|| drop(spawn(wait)));
     }
 }
 
@@ -733,20 +314,14 @@ pub(super) fn row(
                 let visit = visit.clone();
                 let send = send.clone();
                 dynamic(move || {
-                    let session = admission.get();
-                    let visit = visit.clone();
-                    let send = send.clone();
-                    dynamic(move || {
-                        feedback.retry.get();
-                        entry(
-                            status,
-                            feedback,
-                            visit.clone(),
-                            session.clone(),
-                            owner,
-                            send.clone(),
-                        )
-                    })
+                    entry(
+                        status,
+                        feedback,
+                        visit.clone(),
+                        admission.get(),
+                        owner,
+                        send.clone(),
+                    )
                 })
             },
         ))
@@ -858,15 +433,25 @@ fn entry(
         send,
     );
     if let Some(admission) = admission {
-        editor.bind(visit, admission, owner);
+        let life = Arc::new(());
+        let mount = Arc::downgrade(&life);
+        editor.life.replace(Some(std::sync::Weak::clone(&mount)));
+        owner.replace(Some(life));
+        cleanup(move || {
+            if mount.strong_count() != 0 {
+                owner.replace(None);
+            }
+        });
+        let bind = move || editor.bind(visit.clone(), admission.clone());
+        bind();
+        editor.field.on_focus_in(bind);
     }
-    let filled = move || editor.observed.get().is_some_and(|s| s.filled);
+    let filled = move || editor.filled.get();
     let standing = move || !filled() && feedback.error.get().is_none();
     let dots = computed(move || standing() && status.get().is_some_and(|s| s.dots));
     let verified = computed(move || standing() && status.get().is_some_and(|s| s.verified));
-    let controls = controls(editor, dots, verified, filled);
+    let controls = controls(editor, dots, verified);
     view()
-        .key(sensitive::next_epoch().to_string())
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(controls)
         .child(dynamic(move || {
@@ -894,77 +479,103 @@ fn entry(
 #[path = "inline/tests.rs"]
 mod tests;
 
-fn controls(
-    editor: Editor,
-    dots: Memo<bool>,
-    verified: Memo<bool>,
-    filled: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    let strings = catalog();
-    let placeholder = computed(move || {
-        if dots.get() {
-            "••••••••".to_owned()
-        } else {
-            catalog().get(Text::AnthropicPlaceholder)
+/// Show lasts only while the person is at the field: it ends when the keyboard is on neither the
+/// field nor its eye, and when the window loses the keyboard, hides or is minimized. Leaving the
+/// page unmounts the row.
+fn hide_when_left(editor: Editor) {
+    let window = current_window();
+    effect(move || {
+        if editor.shown.get()
+            && !window
+                .state()
+                .is_some_and(|s| s.focused && s.visible && !s.minimized)
+        {
+            editor.shown.set(false);
         }
     });
-    let disabled = move || !editor.ready.get() || editor.busy.get();
-    let field = secret_input()
-        .label(strings.get(Text::AnthropicTitle))
-        .element_ref(&editor.field)
-        .readonly(move || {
-            disabled() && !(editor.taking.get() && editor.checking.get().is_none_or(|t| t.live()))
-        })
-        .max_length(u32::try_from(MAX_KEY_CLIPBOARD_BYTES).expect("key bound fits u32"))
-        .paste_behavior(PasteBehavior::Request)
-        .submit_behavior(SubmitBehavior::Submit)
-        .placeholder(move || placeholder.get())
-        .optional_hint(move || {
-            (!filled()).then(|| {
-                if dots.get() {
-                    catalog().get(Text::AnthropicSaved).into()
+    let on_eye = stored(false);
+    let left = move || {
+        // Tab passes between the field and its eye, and the Mac swaps its native field to show
+        // or hide the text, giving the keyboard up and taking it back: only a keyboard that
+        // stayed away ends Show.
+        drop(spawn(async move {
+            timer(Duration::ZERO).await;
+            if !editor.focused.get_untracked() && !on_eye.get() {
+                editor.shown.set(false);
+            }
+        }));
+    };
+    editor.field.on_focus_in(move || editor.focused.set(true));
+    editor.field.on_focus_out(move || {
+        editor.focused.set(false);
+        left();
+    });
+    editor.eye.on_focus_in(move || {
+        on_eye.replace(true);
+    });
+    editor.eye.on_focus_out(move || {
+        on_eye.replace(false);
+        left();
+    });
+}
+
+fn controls(editor: Editor, dots: Memo<bool>, verified: Memo<bool>) -> impl IntoElement {
+    let strings = catalog();
+    let filled = move || editor.filled.get();
+    let disabled = move || !editor.ready.get() || editor.busy.get() || editor.taking.get();
+    hide_when_left(editor);
+    let field = dynamic(move || {
+        // The key makes each one a new native field, not the old one given new props.
+        let mount = editor.fresh.get();
+        let placeholder = computed(move || {
+            if dots.get() {
+                "••••••••".to_owned()
+            } else {
+                catalog().get(Text::AnthropicPlaceholder)
+            }
+        });
+        secret_input(move || !editor.shown.get())
+            .key(mount.to_string())
+            .label(catalog().get(Text::AnthropicTitle))
+            .element_ref(&editor.field)
+            .auto_focus(editor.refocus.replace(false))
+            .readonly(disabled)
+            .max_length(u32::try_from(MAX_KEY_CLIPBOARD_BYTES).expect("key bound fits u32"))
+            .submit_behavior(SubmitBehavior::Submit)
+            .placeholder(move || placeholder.get())
+            .optional_hint(move || {
+                (!filled()).then(|| {
+                    if dots.get() {
+                        catalog().get(Text::AnthropicSaved).into()
+                    } else {
+                        placeholder.get().into()
+                    }
+                })
+            })
+            .on_change(move |text: &str| editor.edited(text))
+            .on_submit(move |_: &str| editor.submit())
+            .flex_1()
+            .basis(large_text_label_min)
+            .min_w(px(0.0))
+            .h(|| field_height() - px(2.0))
+            .px(px(10.0))
+            .rounded_md()
+            .border_1()
+            .border_color(move || {
+                if editor.feedback.error.get().is_some() {
+                    theme().destructive
                 } else {
-                    placeholder.get().into()
+                    theme().input
                 }
             })
-        })
-        .on_sensitive_change(move |state: &SensitiveState| editor.observe(*state))
-        .on_key_press(move |key: &str| {
-            if key == "Escape"
-                && let Some(ticket) = editor.checking.get().filter(CheckTicket::live)
-            {
-                editor.send.get()(Input::CancelKey(ticket));
-            }
-        })
-        .on_paste_request(move || editor.paste())
-        .on_submit(move |_: &str| editor.submit())
-        .flex_1()
-        .basis(large_text_label_min)
-        .min_w(px(0.0))
-        .h(|| field_height() - px(2.0))
-        .px(px(10.0))
-        .rounded_md()
-        .border_1()
-        .border_color(move || {
-            if editor.feedback.error.get().is_some() {
-                theme().destructive
-            } else {
-                theme().input
-            }
-        })
-        .focus_visible(focus_ring);
-    let shown = move || editor.observed.get().is_some_and(|s| s.shown);
-    let blocked = move || editor.reading.get() && !shown();
-    let eye = crate::ui::button::key_eye(strings.get(Text::AnthropicShowKey), shown, move || {
-        disabled() || !filled() || blocked()
-    })
-    .opacity(move || if blocked() { 0.5_f32 } else { 1.0 })
-    .element_ref(&editor.eye)
-    .on_change(move |_: &bool| {
-        if let Some(original) = editor.intent.with(|slot| slot.as_ref()?.try_recv().ok()) {
-            editor.reveal(original);
-        }
+            .focus_visible(focus_ring)
     });
+    let shown = move || editor.shown.get();
+    let eye = crate::ui::button::key_eye(strings.get(Text::AnthropicShowKey), shown, move || {
+        disabled() || !filled()
+    })
+    .element_ref(&editor.eye)
+    .on_change(move |_: &bool| editor.toggle());
     view()
         .flex_row()
         .style_when(large_text, Styled::flex_wrap)
@@ -982,8 +593,28 @@ fn controls(
             || muted(catalog().get(Text::AnthropicVerified)),
         ))
         .child(submit_button(editor, verified, move || {
-            disabled() || !filled() || editor.reading.get()
+            disabled() || !filled()
         }))
+        .child(when(
+            move || editor.focused.get() && (filled() || editor.busy.get()),
+            move || field_escape(editor),
+        ))
+}
+
+/// Esc in the field while it has something to end. The field hears no keys of its own: a key
+/// event carries what was typed or pasted, and the engine would take the focus at Esc and tell
+/// nobody. A window's bound key comes first. No composition is watched, because its events carry
+/// the text being composed.
+// shortcut: the window learns of the binding a turn of the UI after the field takes the keyboard or
+// gets its first character, and an Esc within that turn only leaves the field. The engine would
+// have to offer a field an Escape-only key event.
+fn field_escape(editor: Editor) -> impl IntoElement {
+    let options = KeyOptions {
+        when: When::Always,
+        ..KeyOptions::default()
+    };
+    on_key_with("escape", options, move |_| editor.escape());
+    view().absolute()
 }
 
 fn submit_button(

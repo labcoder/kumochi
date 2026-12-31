@@ -138,6 +138,14 @@ fn engine(key: BuildKey, event: TurnEvent) -> Input {
     Input::Engine { key, event }
 }
 
+fn typed_turn(turn: u32, thread: Option<ThreadId>, text: &str) -> Input {
+    Input::Turn {
+        turn,
+        thread,
+        text: text.into(),
+    }
+}
+
 /// The draw call every test run's steps stream in.
 fn call() -> CallId {
     CallId::new("call-1").expect("short ASCII")
@@ -367,12 +375,8 @@ fn failed_store() -> Effect {
 /// and its turn stored.
 fn started() -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     admit(&mut core, R);
     core
 }
@@ -390,12 +394,8 @@ fn spoken() -> Coordinator {
         language: Some(kumochi_protocol::message::SpokenLanguage::English),
     })
     .expect("never stale");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     admit(&mut core, R);
     core
 }
@@ -627,12 +627,8 @@ fn stop_tells_the_shell_at_once_and_refuses_everything_late() {
 #[test]
 fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_starts() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(ThreadId(2)),
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, Some(ThreadId(2)), "hi"))
+        .expect("turn");
     assert_eq!(
         core.handle(Input::Stop {
             run: R,
@@ -666,13 +662,7 @@ fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_
 #[test]
 fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
     let mut core = started();
-    let next = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "again".into(),
-        })
-        .expect("turn");
+    let next = core.handle(typed_turn(1, Some(T), "again")).expect("turn");
     assert_eq!(
         next[..6],
         [
@@ -816,12 +806,7 @@ fn a_repeated_step_ack_changes_nothing() {
     );
 
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     assert_eq!(
         core.handle(ack(0, "early")),
         Err(Stale),
@@ -893,12 +878,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
 
     let mut core = started();
     draw_step(&mut core, R, "a").expect("current");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(T),
-        text: "again".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, Some(T), "again")).expect("turn");
     assert_eq!(
         core.handle(Input::StoreFailed { run: R }).expect("ending"),
         vec![
@@ -1059,12 +1039,8 @@ fn a_stalled_view_or_a_refused_turn_ends_the_run() {
     );
 
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: Some(ThreadId(99)),
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, Some(ThreadId(99)), "hi"))
+        .expect("turn");
     assert_eq!(
         core.handle(Input::StoreFailed { run: R }).expect("current"),
         vec![
@@ -1188,12 +1164,7 @@ fn a_lost_shell_isnt_told_about_runs_still_ending() {
 fn the_engine_is_heard_only_once_its_turn_is_stored() {
     let key = engine_key(&started(), R);
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     assert_eq!(
         core.handle(engine(key, TurnEvent::Finished(Finish::Completed))),
         Err(Stale)
@@ -1237,13 +1208,7 @@ fn a_deadline_after_done_leaves_the_finished_run_alone() {
 #[test]
 fn a_refused_turn_fails_with_its_reason() {
     let mut core = fresh();
-    let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "b".into(),
-        })
-        .expect("turn");
+    let effects = core.handle(typed_turn(1, None, "b")).expect("turn");
     let run = effects
         .iter()
         .find_map(|effect| match effect {
@@ -1313,12 +1278,7 @@ fn a_turn_the_store_never_kept_is_told_so_before_its_failure() {
         };
         for stopped in [false, true] {
             let mut core = fresh();
-            core.handle(Input::Turn {
-                turn: 1,
-                thread: Some(T),
-                text: "hi".into(),
-            })
-            .expect("turn");
+            core.handle(typed_turn(1, Some(T), "hi")).expect("turn");
             if stopped {
                 core.handle(Input::Stop {
                     run: R,
@@ -1334,12 +1294,7 @@ fn a_turn_the_store_never_kept_is_told_so_before_its_failure() {
             );
         }
         let mut core = fresh();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "hi".into(),
-        })
-        .expect("turn");
+        core.handle(typed_turn(1, Some(T), "hi")).expect("turn");
         core.handle(Input::ShellLost).expect("never stale");
         let effects = core.handle(answer()).expect("the turn was pending");
         assert_eq!(told(effects), [], "{error:?}: nobody to tell");
@@ -1368,13 +1323,7 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
             })
             .expect("never stale");
         }
-        let effects = core
-            .handle(Input::Turn {
-                turn: 1,
-                thread: None,
-                text: "b".into(),
-            })
-            .expect("turn");
+        let effects = core.handle(typed_turn(1, None, "b")).expect("turn");
         let run = effects
             .iter()
             .find_map(|effect| match effect {

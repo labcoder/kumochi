@@ -432,6 +432,450 @@ fn release(brain: &mut Brain) {
     brain.claude_done(Wake::Lane(done), None).expect("no link");
 }
 
+#[tokio::test]
+async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
+    recheck_keeps_the_provider_error(Failure::Folders, ClaudeCodeView::FolderUnavailable).await;
+}
+
+#[tokio::test]
+async fn a_changed_install_on_recheck_does_not_claim_sign_out_or_hide_the_provider_error() {
+    recheck_keeps_the_provider_error(Failure::Changed, ClaudeCodeView::Failed).await;
+}
+
+async fn recheck_keeps_the_provider_error(refusal: Failure, expected: ClaudeCodeView) {
+    use crate::coordinator::Effect;
+    use crate::store::{Failure as RunFailure, RunEnd};
+    use kumochi_protocol::message::{HistoryFailure, HistoryFailureCause};
+
+    let scratch = Scratch::new("claude-recheck-folder");
+    let mut brain = test_support::brain(&scratch, "");
+    let (coordinator, key) = crate::coordinator::Coordinator::sent_claude_turn();
+    *brain.coordinator = coordinator;
+    brain.claude = status_out();
+    brain.claude.view = READY;
+    brain
+        .claude_done(Wake::Note(Note::ProviderObserved(key)), None)
+        .unwrap();
+    let (signed_out, mut answer) = oneshot::channel();
+    brain.claude.recheck = Some(StatusRecheck {
+        key: SendKey::Build(key),
+        guard: Recheck {
+            control: brain
+                .coordinator
+                .claude_recheck_control(SendKey::Build(key))
+                .unwrap(),
+            clock: Clock::default(),
+        },
+        signed_out,
+    });
+    brain
+        .claude_done(
+            Wake::Lane(Done {
+                generation: 1,
+                result: Err(refusal),
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(brain.claude.view(), expected);
+    assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert_eq!(brain.coordinator.current_run(), Some(key.run));
+    let effects = brain
+        .handle(Input::Engine {
+            key,
+            event: TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeProvider(
+                ErrorKey::ClaudeCodeBilling,
+            ))),
+        })
+        .unwrap();
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Store(StoreOp::EndRun {
+            run, end: RunEnd::Failed(RunFailure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::ClaudeCodeBilling, ..
+            })), ..
+        }) if *run == key.run
+    )));
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Control(ControlToShell::RunState { run, error: Some(error), .. })
+            if *run == key.run && error.key() == ErrorKey::ClaudeCodeBilling
+    )));
+    brain.handle(Input::RunStored { run: key.run }).unwrap();
+    brain.close().await;
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_updated_install_gets_one_new_discovery_not_a_replayed_question() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let scratch = Scratch::trusted("claude-update");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut host = host(&scratch, &runtime);
+    let finds = Arc::new(AtomicUsize::new(0));
+    let found = Arc::clone(&finds);
+    host.find = Box::new(move || {
+        found.fetch_add(1, Ordering::Relaxed);
+        Err(FindError::Untrusted)
+    });
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.view = READY;
+    claude.out = None;
+    let question = || supervisor::tests::question(MAX_LAUNCH);
+    let (start, launch) = supervisor::admit(question()).unwrap();
+    claude.launches.push(Held {
+        thread: ThreadId(1),
+        id: launch.id(),
+        control: start.control(),
+        generation: 1,
+        due: true,
+        replaced: false,
+        bound: false,
+    });
+    assert!(claude.ended(launch.id(), launch::Outcome::Changed));
+    assert_eq!(claude.view(), ClaudeCodeView::Finding);
+    assert_eq!(claude.out, Some(Work::Version));
+    assert!(matches!(
+        claude.launch(question()),
+        Err(LaunchRefused::NotReady)
+    ));
+    assert!(
+        matches!(claude.availability(), Availability::Unavailable(reason)
+        if reason.key() == ErrorKey::ClaudeCodeFailed && reason.actions() == [Action::Retry])
+    );
+    assert!(!claude.ended(launch.id(), launch::Outcome::Changed));
+    runtime.block_on(async {
+        let by = tokio::time::Instant::now() + Duration::from_secs(5);
+        let wake = tokio::time::timeout_at(by, claude.next()).await.unwrap();
+        assert!(claude.wake(wake));
+        assert_eq!(claude.view(), ClaudeCodeView::Failed);
+        assert_eq!(claude.out, None);
+        assert!(claude.close(by).await);
+    });
+    assert_eq!(finds.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_cancel_defers_cleanup_across_a_refused_check_until_status_can_decide() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    for refusal in [
+        Failure::Changed,
+        Failure::Find(FindError::Untrusted),
+        Failure::Busy,
+        Failure::Refused,
+    ] {
+        for signed_in in [false, true] {
+            let scratch = Scratch::trusted("claude-cancel-deferred");
+            crate::platform::owner_only_dir(scratch.dir()).unwrap();
+            let mut host = host(&scratch, &runtime);
+            host.find = Box::new(|| Err(FindError::Untrusted));
+            let mut claude = status_out();
+            claude.lane = Some(Lane::start(host).unwrap());
+            claude.view = ClaudeCodeView::SigningIn;
+            claude.out = Some(Work::Login);
+            claude.op(ConnectionOp::CancelClaudeSignIn);
+            let deliver = |claude: &mut Claude, result| {
+                claude.done(Done {
+                    generation: claude.generation,
+                    result,
+                });
+            };
+            for error in [Failure::Changed, refusal] {
+                assert_eq!(claude.out, Some(Work::Version));
+                runtime.block_on(async {
+                    assert!(matches!(
+                        timeout(Duration::from_secs(5), claude.next())
+                            .await
+                            .unwrap(),
+                        Wake::Lane(_)
+                    ));
+                });
+                deliver(&mut claude, Err(error));
+            }
+            assert_eq!(
+                claude.out, None,
+                "no deletion or further automatic check after {refusal:?}"
+            );
+            claude.op(ConnectionOp::FindClaudeCode);
+            deliver(&mut claude, Ok(Outcome::Version(V)));
+            assert_eq!(claude.out, Some(Work::Status));
+            deliver(
+                &mut claude,
+                Ok(Outcome::Status {
+                    version: V,
+                    signed_in,
+                }),
+            );
+            if signed_in {
+                assert_eq!(claude.view(), READY);
+                assert_eq!(claude.out, None);
+            } else {
+                assert_eq!(claude.out, Some(Work::Disconnect), "{refusal:?}");
+                assert_eq!(claude.view(), ClaudeCodeView::CleanupPending);
+            }
+            runtime.block_on(async {
+                assert!(
+                    claude
+                        .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                        .await
+                );
+            });
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_new_sign_in_cannot_inherit_an_old_cancels_cleanup_on_a_failed_status() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let scratch = Scratch::trusted("claude-cancel-new-login");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let mut host = host(&scratch, &runtime);
+    host.find = Box::new(|| Err(FindError::Untrusted));
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.view = ClaudeCodeView::SigningIn;
+    claude.out = Some(Work::Login);
+    claude.op(ConnectionOp::CancelClaudeSignIn);
+    runtime.block_on(async {
+        let wake = timeout(Duration::from_secs(5), claude.next())
+            .await
+            .unwrap();
+        claude.wake(wake);
+    });
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    assert!(claude.cancelled);
+    // Model a future path back to SignedOut without settling the refused check first.
+    claude.view = ClaudeCodeView::SignedOut { version: V };
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    assert_eq!(claude.out, Some(Work::Login));
+    let generation = claude.generation;
+    claude.done(Done {
+        generation,
+        result: Ok(Outcome::LoginEnded),
+    });
+    assert_eq!(claude.out, Some(Work::Status));
+    claude.done(Done {
+        generation,
+        result: Err(Failure::Deadline),
+    });
+    assert_eq!(claude.out, None, "the new sign-in must not be deleted");
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    runtime.block_on(async {
+        assert!(
+            claude
+                .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                .await
+        );
+    });
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_full_lane_defers_the_replacement_status_without_repeating_version_or_losing_retry() {
+    use crate::engines::claude_code::lane::{LANE_QUEUE, macos_tests::host};
+    use std::sync::mpsc;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let scratch = Scratch::trusted("claude-replacement-full");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let mut host = host(&scratch, &runtime);
+    let (entered, waiting) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let wait = Duration::from_secs(5);
+    host.find = Box::new(move || {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(wait).unwrap();
+        Err(FindError::NotFound)
+    });
+    let lane = Lane::start(host).unwrap();
+    assert!(lane.submit(0, Work::Version));
+    waiting.recv_timeout(wait).unwrap();
+    lane.fence(1);
+    for _ in 0..LANE_QUEUE {
+        assert!(lane.submit(0, Work::Version));
+    }
+    let mut claude = status_out();
+    claude.lane = Some(lane);
+    claude.out = Some(Work::Version);
+    claude.rediscovering = true;
+    claude.done(Done {
+        generation: 1,
+        result: Ok(Outcome::Version(V)),
+    });
+    assert_eq!(claude.view(), ClaudeCodeView::Busy);
+    release.send(()).unwrap();
+    runtime.block_on(async {
+        timeout(wait, async {
+            while claude.out.is_none() {
+                let wake = claude.next().await;
+                claude.wake(wake);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(claude.out, Some(Work::Status));
+        assert!(
+            matches!(claude.availability(), Availability::Unavailable(reason)
+            if reason.actions() == [Action::Retry])
+        );
+        assert!(claude.close(tokio::time::Instant::now() + wait).await);
+    });
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_pin_change_in_the_replacement_check_cannot_start_a_loop() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    for (first, result, expected) in [
+        (Work::Login, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (Work::Version, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (Work::Status, Err(Failure::Changed), ClaudeCodeView::Failed),
+        (
+            Work::Status,
+            Ok(Outcome::Status {
+                version: V,
+                signed_in: true,
+            }),
+            READY,
+        ),
+    ] {
+        let scratch = Scratch::trusted("claude-update-again");
+        crate::platform::owner_only_dir(scratch.dir()).unwrap();
+        let mut host = host(&scratch, &runtime);
+        host.find = Box::new(|| Err(FindError::NotFound));
+        let mut claude = status_out();
+        claude.lane = Some(Lane::start(host).unwrap());
+        claude.out = Some(first);
+        claude.done(Done {
+            generation: 1,
+            result: Err(Failure::Changed),
+        });
+        assert_eq!(claude.out, Some(Work::Version));
+        assert_eq!(claude.view(), ClaudeCodeView::Finding);
+        claude.done(Done {
+            generation: 2,
+            result: Ok(Outcome::Version(V)),
+        });
+        assert_eq!(claude.out, Some(Work::Status));
+        claude.done(Done {
+            generation: 2,
+            result,
+        });
+        assert_eq!(claude.out, None);
+        assert_eq!(claude.view(), expected);
+        runtime.block_on(async {
+            assert!(
+                claude
+                    .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                    .await
+            );
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_changed_pin_checks_the_replacement_once_and_recovers_without_a_click() {
+    let base = Base::new("claude-replacement");
+    let (host, _switches) = host(&base, "in");
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.done(Done {
+        generation: 1,
+        result: Err(Failure::Changed),
+    });
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    assert_eq!(base.calls(), ["--version", "auth status --json"]);
+    assert!(claude.close(soon()).await);
+}
+
+#[test]
+fn only_a_current_changed_install_withdraws_ready_and_offers_settings() {
+    for generation in [0, 1] {
+        let mut claude = status_out();
+        claude.done(Done {
+            generation: 1,
+            result: Ok(Outcome::Status {
+                version: V,
+                signed_in: true,
+            }),
+        });
+        let (start, launch) = supervisor::admit(supervisor::tests::question(MAX_LAUNCH)).unwrap();
+        claude.launches.push(Held {
+            thread: ThreadId(1),
+            id: launch.id(),
+            control: start.control(),
+            generation,
+            due: true,
+            replaced: false,
+            bound: false,
+        });
+        assert_eq!(
+            claude.wake(Wake::Note(Note::Ended {
+                id: launch.id(),
+                outcome: launch::Outcome::Changed,
+            })),
+            generation == 1
+        );
+        if generation == 1 {
+            assert_eq!(claude.view(), ClaudeCodeView::Failed);
+            assert_eq!(claude.reason(), open_settings(ErrorKey::ClaudeCodeFailed));
+        } else {
+            assert_eq!(claude.view(), READY);
+        }
+    }
+}
+
+#[test]
+fn a_superseded_launch_cannot_replace_a_new_finds_ready_view() {
+    let scratch = Scratch::new("claude-old-folder-report");
+    let mut brain = test_support::brain(&scratch, "");
+    brain.claude = status_out();
+    let (start, launch) = supervisor::admit(supervisor::tests::question(MAX_LAUNCH)).unwrap();
+    brain.claude.launches.push(Held {
+        thread: ThreadId(1),
+        id: launch.id(),
+        control: start.control(),
+        generation: 0,
+        due: true,
+        replaced: false,
+        bound: false,
+    });
+    release(&mut brain);
+    assert_eq!(brain.claude.view(), READY);
+    assert!(!brain.claude.wake(Wake::Note(Note::Ended {
+        id: launch.id(),
+        outcome: launch::Outcome::Folders,
+    })));
+    assert_eq!(brain.claude.view(), READY);
+}
+
 const BOTH_READY: ControlToShell = ControlToShell::Connections(ConnectionsView {
     anthropic: KeyView::Ready,
     anthropic_revision: Some(1),
@@ -1327,13 +1771,22 @@ async fn a_cancel_that_ends_signed_in_keeps_the_sign_in() {
     );
 }
 
-/// The cleanup belongs to the cancel's own Status: a later job starts clear of it.
+/// Once Status confirmed the save after Cancel, a later signed-out find must not delete it.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_job_after_a_cancel_starts_without_its_cleanup() {
     let base = Base::new("cancel-then-find");
     let mut claude = signed_out(&base, "out").await;
-    claude.cancelled = Some(claude.generation);
+    claude.cancelled = true;
+    claude.out = Some(Work::Status);
+    claude.done(Done {
+        generation: claude.generation,
+        result: Ok(Outcome::Status {
+            version: V,
+            signed_in: true,
+        }),
+    });
+    assert_eq!(claude.view(), READY);
     claude.op(ConnectionOp::FindClaudeCode);
     settle(&mut claude).await;
     assert!(claude.close(soon()).await);

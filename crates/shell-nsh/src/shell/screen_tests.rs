@@ -12,10 +12,11 @@ use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
-    DataToBrain, DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation,
-    ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, PageOf, PartState, Phase, RunId,
-    RunOrigin, SavedChoice, SceneHeader, SceneId, ScreenChoice, ScreenClass, ScreenHolds,
-    ScreenOff, SettingsOp, ThreadId, ThreadKind, ThreadOp, ThreadRow, TypedRelease, VoiceView,
+    DataToBrain, DataToShell, DockPosition, Effort, EventId, GestureId, HoldStatus, Incarnation,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, PageEvent, PageEventKind, PageOf,
+    PartState, Phase, RunId, RunOrigin, SavedChoice, SceneHeader, SceneId, ScreenChoice,
+    ScreenClass, ScreenHolds, ScreenOff, SettingsOp, ThreadId, ThreadKind, ThreadOp, ThreadRow,
+    TypedRelease, VoiceView,
 };
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
@@ -1795,11 +1796,23 @@ fn a_listed_own_model_is_asked_about_and_stays_voice_only_until_answered() {
     assert!(notice_is(&shell, ScreenNotice::NotReady));
 }
 
-/// Kumo's row in the thread list, read on this connection with `choice`.
+/// Kumo's row in the list a stopped task's note asks for, with `choice`.
 fn listed(shell: &mut Shell, choice: Option<ModelChoice>) {
     shell.chat.fixture_update(|threads, _| {
         threads.connected();
         threads.show();
+        threads.events.push(PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind: PageEventKind::TaskStopped {
+                thread: ThreadId(2),
+                run: RunId(1),
+            },
+            text: String::new(),
+            cut: false,
+            written: false,
+        });
         let request = (threads.requests().into_iter())
             .find_map(|request| match request {
                 DataToBrain::PageRequest {

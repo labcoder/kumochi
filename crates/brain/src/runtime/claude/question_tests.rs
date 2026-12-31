@@ -171,11 +171,21 @@ impl Rig {
 
     /// As [`new`](Self::new), on a host `edit` changed first.
     async fn with(name: &str, script: &Script, edit: impl FnOnce(&mut Host)) -> Self {
+        Self::with_budget(name, script, edit, Budget::default()).await
+    }
+
+    async fn with_budget(
+        name: &str,
+        script: &Script,
+        edit: impl FnOnce(&mut Host),
+        budget: Budget,
+    ) -> Self {
         let base = Base::new(name);
         script.write(&base, None);
         let (mut host, _switches) = host(&base, "replay");
         edit(&mut host);
-        let mut claude = Claude::start(Lane::start(host).expect("lane"), SIGN_IN);
+        let mut claude =
+            Claude::start_with_budget(Lane::start(host).expect("lane"), SIGN_IN, budget);
         let t0 = Instant::now();
         let now = Arc::new(Mutex::new(t0));
         let read = Arc::clone(&now);
@@ -660,7 +670,7 @@ async fn a_provider_failed_question_checks_status_once_and_only_confirmed_sign_o
         }
         let mut rig = Rig::new(&format!("question-provider-{case}"), &script).await;
         if matches!(view, ClaudeCodeView::SignedOut { .. }) {
-            rig.claude.cancelled = Some(rig.claude.generation);
+            rig.claude.cancelled = true;
         }
         if let Some(mut status) = status {
             status["configDirectory"] = json!(rig.base.owned().join("config"));
@@ -1787,17 +1797,25 @@ async fn with_no_question_left_the_lease_goes_back_unused_and_nothing_is_seeded(
 /// T6b.
 #[tokio::test]
 async fn a_rebuild_spends_no_question() {
-    let mut rig = Rig::new("question-rebuild", &synthetic_signed_in()).await;
-    rig.claude.budget = Arc::new(Budget::limited(Some(1)));
+    let budget = Budget::limited(Some(1));
+    let mut rig = Rig::with_budget(
+        "question-rebuild",
+        &synthetic_signed_in(),
+        |_| {},
+        budget.clone(),
+    )
+    .await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     rig.drive(played.asked(Answer::Rebuild)).await;
     assert_eq!(rig.drive(played.events()).await, []);
+    assert_eq!(budget.spent(), 0);
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     let lease = played.lease();
     rig.drive(played.asked(lease)).await;
     answered(&rig.drive(played.events()).await);
+    assert!(!budget.reserve());
     rig.close().await;
 }
 
@@ -2125,6 +2143,10 @@ fn each_view_reports_its_own_reason_with_open_settings() {
         ),
         (ClaudeCodeView::Failed, ErrorKey::ClaudeCodeFailed),
         (
+            ClaudeCodeView::FolderUnavailable,
+            ErrorKey::ClaudeCodeFolder,
+        ),
+        (
             ClaudeCodeView::CleanupPending,
             ErrorKey::ClaudeCodeCleanupPending,
         ),
@@ -2253,6 +2275,49 @@ fn end_unless_stuck(job: &Job) -> io::Result<()> {
         return Err(io::ErrorKind::Other.into());
     }
     Job::terminate(job)
+}
+
+fn expose_config(rig: &Rig) {
+    crate::platform::set_dacl(&rig.base.owned().join("config"), |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x1200a9;;;WD)")
+    });
+}
+
+#[tokio::test]
+async fn a_folder_refused_on_recheck_updates_connections_without_claiming_sign_out() {
+    let mut rig = Rig::new("question-recheck-folder", &provider_failure()).await;
+    let question = rig.claude.take(&rig.snapshot()).unwrap();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    let failure = provider_failed(&mut rig).await;
+    expose_config(&rig);
+    rig.wake(Wake::Note(failure));
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+    );
+    assert_eq!(rig.claude.view(), ClaudeCodeView::FolderUnavailable);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_folder_refused_after_status_ends_the_question_before_any_input_and_offers_recovery() {
+    let mut rig = Rig::new("question-private-folder", &synthetic_signed_in()).await;
+    expose_config(&rig);
+    let question = rig.claude.take(&rig.snapshot()).unwrap();
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Claude(
+            open(ErrorKey::ClaudeCodeFolder)
+        )))]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Folders]);
+    assert!(!rig.started(1));
+    assert_eq!(rig.claude.view(), ClaudeCodeView::FolderUnavailable);
+    rig.close().await;
 }
 
 /// A lane a teardown left stuck refuses the next launch: that question fails with Claude Code's

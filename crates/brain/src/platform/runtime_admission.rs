@@ -2,6 +2,8 @@ use std::io;
 
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 
+use super::native_workers::ClaudeSetting;
+
 /// The brain's launch and lifetime contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -26,6 +28,29 @@ pub const fn supports(mode: Mode) -> bool {
 #[must_use]
 pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
     supports(Mode::ParentBound) && AppleIds::admitted(identity).is_some()
+}
+
+const MAC_CLAUDE: ClaudeSetting = ClaudeSetting::Disabled;
+
+/// The Claude host and its one-shot bridge require the same build admission.
+#[must_use]
+pub fn claude_mode() -> Option<Mode> {
+    if supports(Mode::Detached) {
+        return Some(Mode::Detached);
+    }
+    parent_claude(MAC_CLAUDE, ProductIdentity::ACTIVE).then_some(Mode::ParentBound)
+}
+
+fn parent_claude(setting: ClaudeSetting, identity: ProductIdentity) -> bool {
+    matches!(setting, ClaudeSetting::Enabled)
+        && admits_parent_bound(identity)
+        && cfg!(not(any(
+            feature = "first-light",
+            feature = "speech-leaf-fixture",
+            feature = "gate-fixture"
+        )))
+        && super::native_workers::contained(Mode::ParentBound, super::ContainmentTier::Group)
+            .is_ok()
 }
 
 /// The ordinary parent-bound speech workers, independent of the signed fixture.
@@ -93,6 +118,32 @@ mod tests {
     use kumochi_protocol::constants::ProductIdentity;
 
     use super::{Mode, admits_parent_bound, supports};
+
+    #[test]
+    fn only_an_enabled_ordinary_parent_build_can_host_claude_and_its_bridge() {
+        use super::{ClaudeSetting, parent_claude};
+        let ordinary = supports(Mode::ParentBound)
+            && !cfg!(any(
+                feature = "first-light",
+                feature = "speech-leaf-fixture",
+                feature = "gate-fixture"
+            ));
+        for identity in [
+            ProductIdentity::DEV,
+            ProductIdentity::RELEASE,
+            ProductIdentity::GATE,
+        ] {
+            assert!(!parent_claude(ClaudeSetting::Disabled, identity));
+            assert_eq!(
+                parent_claude(ClaudeSetting::Enabled, identity),
+                ordinary && identity != ProductIdentity::GATE
+            );
+        }
+        assert_eq!(
+            super::claude_mode(),
+            supports(Mode::Detached).then_some(Mode::Detached)
+        );
+    }
 
     /// Dev and Release each start the ordinary workers only where the one build rule,
     /// `ProductIdentity::mac_speech`, admits that edition, on macOS 14 and without a fixture.
