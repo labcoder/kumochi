@@ -46,6 +46,12 @@ impl Renderer {
         false
     }
 
+    /// No device to lose.
+    #[cfg(windows)]
+    pub fn lost(&self) -> bool {
+        false
+    }
+
     /// No DX12 generation to lose.
     #[cfg(windows)]
     pub fn dx12_lost(&self) -> bool {

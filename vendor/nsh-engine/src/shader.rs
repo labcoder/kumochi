@@ -164,8 +164,9 @@ pub struct Renderer {
     instance: wgpu::Instance,
     #[cfg(any(target_os = "android", windows))]
     adapter: wgpu::Adapter,
-    /// Android: set once the device is lost ([`crate::frames::track_device_loss`]).
-    #[cfg(target_os = "android")]
+    /// Android and Windows: set once the device is lost
+    /// ([`crate::frames::track_device_loss`], or its Direct3D 12 watcher).
+    #[cfg(any(target_os = "android", windows))]
     lost: Arc<std::sync::atomic::AtomicBool>,
     /// Android Vulkan crash guard when the opened device uses Vulkan.
     vulkan_guard: Option<Arc<VulkanGuard>>,
@@ -549,6 +550,11 @@ impl Renderer {
         }));
         #[cfg(target_os = "android")]
         let lost = crate::frames::track_device_loss(&device);
+        #[cfg(windows)]
+        let lost = match &dx12 {
+            Some(watched) => Arc::clone(&watched.lost),
+            None => crate::frames::track_device_loss(&device),
+        };
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             // The vertex stage reads `nsh.size` and `nsh.overflow`.
@@ -626,7 +632,7 @@ impl Renderer {
             instance,
             #[cfg(any(target_os = "android", windows))]
             adapter,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", windows))]
             lost,
             vulkan_guard,
             #[cfg(target_os = "android")]

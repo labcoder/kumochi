@@ -5160,7 +5160,12 @@ runs the backend's four SVG image tests only with the `svg` feature, as the Wind
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
-An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+An ordinary build with `shader` alone does not opt into replacement.
+A device the Direct3D 12 watcher doesn't follow, such as one on Vulkan, isn't replaced either. Its
+loss sets NativeShell's generic flag (`track_device_loss`); at the next batch, frame or paint the
+surface lets go of it, drops it on a thread of its own and tells the app that shaders are
+unavailable, so Kumo shows his plain picture until the app restarts. This spends nothing of the
+Direct3D 12 replacement's one attempt.
 Direct3D 12 opened no new device on an adapter while the process's own removed device on it
 lived, and a driver reset removes that one. So a replacement opens only after every view has let
 go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it

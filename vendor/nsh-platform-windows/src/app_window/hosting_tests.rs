@@ -702,6 +702,75 @@ fn a_removed_drawn_device_is_released_and_replaced() {
     w.surface().stop();
 }
 
+/// Ticks and draws until `w`'s window drew its fill.
+#[cfg(feature = "test-support")]
+fn drawn_once(w: &Hosting) {
+    let drawn = bitmaps_for_test();
+    for _ in 0..400 {
+        if w.window.invalid.get() {
+            w.paint();
+        }
+        if bitmaps_for_test() > drawn {
+            break;
+        }
+        w.tick();
+    }
+    assert!(bitmaps_for_test() > drawn, "its window drew it");
+    assert_eq!(w.host(), "drawn");
+}
+
+/// What an app shows with shaders to be had, and without.
+#[cfg(feature = "test-support")]
+#[nsh_core::prelude::component]
+fn Pictured() -> impl nsh_core::prelude::IntoElement {
+    use nsh_core::prelude::*;
+    view().child(
+        when(shaders_available, || view().test_id("ink")).otherwise(|| view().test_id("plain")),
+    )
+}
+
+/// A device no Direct3D 12 watcher follows is lost while a view shows its
+/// frames: the view lets go of it, and the app shows its plain picture.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "requires a Vulkan driver; run cargo test -p nsh-platform-windows --lib a_lost_vulkan_device_leaves_the_app_its_plain_picture -- --ignored"]
+fn a_lost_vulkan_device_leaves_the_app_its_plain_picture() {
+    fn has(view: &NshView, name: &str) -> bool {
+        view.state().props.test_id.as_deref() == Some(name)
+            || view.with_children(|children| children.iter().any(|v| has(v, name)))
+    }
+    let app = crate::app::AppView::new(None, Default::default()).unwrap();
+    app.surface()
+        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<Pictured>(|| ()),
+        )));
+    let device =
+        nsh_engine::shader::Renderer::vulkan_for_test(nsh_engine::shader::PixelFormat::Bgra)
+            .expect("a Vulkan device");
+    app.surface().set_shader_renderer_for_test(device);
+    let w = Hosting::on(app, MOVING).expect("a shader device");
+    let shows = |name| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !has(&w.surface().root, name) {
+            assert!(std::time::Instant::now() < end, "{name} never showed");
+            w.tick();
+            w.surface().drain();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    shows("ink");
+    drawn_once(&w);
+    let device = w.surface().shader_renderer().expect("the device");
+    device.destroy_for_test();
+    let lost = Rc::downgrade(&device);
+    drop(device);
+    shows("plain");
+    assert!(!has(&w.surface().root, "ink"));
+    assert!(w.surface().shader_renderer().is_none());
+    assert!(lost.upgrade().is_none(), "nothing holds the lost device");
+    w.surface().stop();
+}
+
 /// Hosts `w`'s fill (or has its window draw it once, unhosted), removes its
 /// device, and checks the fill is drawn, then hosted again on a replacement
 /// that renders.
@@ -711,18 +780,7 @@ fn removed_and_replaced(w: &Hosting, hosted: bool) {
         let _ = w.run_until("hosted");
         assert_eq!(w.host(), "hosted");
     } else {
-        let drawn = bitmaps_for_test();
-        for _ in 0..400 {
-            if w.window.invalid.get() {
-                w.paint();
-            }
-            if bitmaps_for_test() > drawn {
-                break;
-            }
-            w.tick();
-        }
-        assert!(bitmaps_for_test() > drawn, "its window drew it");
-        assert_eq!(w.host(), "drawn");
+        drawn_once(w);
         assert!(
             crate::shader::opened_for_test(w.surface()),
             "from shared textures"

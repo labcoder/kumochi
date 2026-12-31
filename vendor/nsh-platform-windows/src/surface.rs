@@ -79,8 +79,15 @@ enum ShaderDevice {
     Open(Option<Rc<Renderer>>),
 }
 
-fn shader_lost(renderer: &Renderer) -> bool {
-    cfg!(feature = "dx12-shader-recovery") && renderer.dx12_lost()
+/// Drops `renderer` on a thread of its own: wgpu waits for the queue's last
+/// submission as it drops. A failed spawn drops it here instead.
+fn release(renderer: Renderer) {
+    let spawned = std::thread::Builder::new()
+        .name("nsh-shader-release".into())
+        .spawn(move || drop(renderer));
+    if let Err(e) = spawned {
+        log::warn!("shaders: no thread to release a device on ({e})");
+    }
 }
 
 /// How long the main thread waits for the layout at a new window size
@@ -873,7 +880,7 @@ impl Surface {
             ShaderDevice::Recovering { .. }
         );
         let renderer = renderer
-            .filter(|r| !shader_lost(r) && (recovering || r.initial_shader_allowed()))
+            .filter(|r| !r.lost() && (recovering || r.initial_shader_allowed()))
             .map(Rc::new);
         *self.shader_device.borrow_mut() = ShaderDevice::Open(renderer.clone());
         if let Some(renderer) = renderer {
@@ -922,7 +929,7 @@ impl Surface {
             self.shader_idle.set(None);
             return;
         };
-        if shader_lost(renderer) || !Renderer::can_open_initial() {
+        if renderer.lost() || !Renderer::can_open_initial() {
             self.shader_idle.set(None);
             return;
         }
@@ -939,14 +946,7 @@ impl Surface {
         if let ShaderDevice::Open(Some(renderer)) = released
             && let Ok(renderer) = Rc::try_unwrap(renderer)
         {
-            // wgpu waits for the queue's last submission as it drops. A failed
-            // spawn drops the device here instead, on the UI thread.
-            let spawned = std::thread::Builder::new()
-                .name("nsh-shader-release".into())
-                .spawn(move || drop(renderer));
-            if let Err(e) = spawned {
-                log::warn!("shaders: no thread to release a device on ({e})");
-            }
+            release(renderer);
         }
     }
 
@@ -958,11 +958,13 @@ impl Surface {
         }
     }
 
-    /// Starts the one replacement of a removed DX12 device.
+    /// Starts the one replacement of a removed DX12 device. A lost device
+    /// nothing replaces goes, and shaders read as unavailable from then on.
     pub(crate) fn refresh_shader(self: &Rc<Self>) {
-        if !matches!(&*self.shader_device.borrow(), ShaderDevice::Open(Some(r)) if shader_lost(r)) {
-            return;
-        }
+        let replaceable = match &*self.shader_device.borrow() {
+            ShaderDevice::Open(Some(r)) if r.lost() => r.dx12_lost(),
+            _ => return,
+        };
         // Resizing or navigation can pump messages with a view borrowed. Detach
         // the views once this frame/batch has finished.
         if self.is_painting()
@@ -972,7 +974,14 @@ impl Surface {
             self.wake();
             return;
         }
-        self.lose_shader(Renderer::replace_dx12);
+        if replaceable {
+            self.lose_shader(Renderer::replace_dx12);
+        } else {
+            self.lose_shader(|lost, _| {
+                release(lost);
+                false
+            });
+        }
     }
 
     /// Detaches every view from the lost device, then hands it to `replace`,

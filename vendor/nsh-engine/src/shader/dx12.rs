@@ -106,6 +106,11 @@ impl Renderer {
         initial_allowed()
     }
 
+    /// Whether the device was lost, on whichever backend it opened.
+    pub fn lost(&self) -> bool {
+        self.dx12_lost() || self.lost.load(Ordering::Acquire)
+    }
+
     /// Core loss can precede (or occur without) native removal, notably after a failed signal.
     pub fn dx12_lost(&self) -> bool {
         let Some(dx12) = &self.dx12 else { return false };
@@ -138,6 +143,28 @@ impl Renderer {
             self.format,
             || {},
         )
+    }
+
+    /// A device on Vulkan, which no Direct3D 12 watcher follows, for a test to lose.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn vulkan_for_test(format: PixelFormat) -> Option<Renderer> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        desc.flags = wgpu::InstanceFlags::empty();
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = Self::request_device(&adapter).ok()?;
+        Some(Self::from_device(
+            format, device, queue, None, instance, adapter,
+        ))
+    }
+
+    /// Loses this device as wgpu does, whichever backend it is on.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn destroy_for_test(&self) {
+        self.device.destroy();
     }
 
     /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
