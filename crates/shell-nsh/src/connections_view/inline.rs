@@ -17,10 +17,11 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
-    Signal, Stored, Styled, cleanup, computed, dynamic, effect, element_ref, px, signal, spawn,
-    stored, text, timer, untracked, view, when,
+    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Memo, Owner,
+    ParentElement, SharedString, Signal, Stored, Styled, cleanup, computed, dynamic, effect,
+    element_ref, on_key_with, px, signal, spawn, stored, text, timer, untracked, view, when,
 };
+use nsh_core::keymap::When;
 use nsh_core::{LiveRegion, SubmitBehavior};
 
 use super::{Mode, actions};
@@ -39,6 +40,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 struct Editor {
+    /// The row's owner. A Submit's wait runs under it, not under the field that heard Enter, so
+    /// replacing that field can't end the wait and strand the loan.
+    owner: Owner,
     send: Stored<Rc<dyn Fn(Input)>>,
     field: ElementRef,
     eye: ElementRef,
@@ -48,7 +52,7 @@ struct Editor {
     shown: Signal<bool>,
     /// Counts the native fields this row has mounted.
     fresh: Signal<u64>,
-    focused: Stored<bool>,
+    focused: Signal<bool>,
     refocus: Stored<bool>,
     life: Stored<Option<std::sync::Weak<()>>>,
     binding: Stored<Option<KeyBinding>>,
@@ -62,7 +66,6 @@ struct Editor {
 
 #[derive(Clone, Copy)]
 struct Feedback {
-    retry: Signal<u64>,
     error: Signal<Option<Text>>,
     attempt: Stored<(u64, bool)>,
 }
@@ -70,7 +73,6 @@ struct Feedback {
 impl Feedback {
     fn new() -> Self {
         Self {
-            retry: signal(0),
             error: signal(None),
             attempt: stored((0, true)),
         }
@@ -103,6 +105,7 @@ impl Feedback {
 impl Editor {
     fn new(busy: Memo<bool>, feedback: Feedback, send: impl Fn(Input) + 'static) -> Self {
         Self {
+            owner: Owner::current(),
             send: stored(Rc::new(send)),
             field: element_ref(),
             eye: element_ref(),
@@ -111,7 +114,7 @@ impl Editor {
             filled: signal(false),
             shown: signal(false),
             fresh: signal(0),
-            focused: stored(false),
+            focused: signal(false),
             refocus: stored(false),
             life: stored(None),
             binding: stored(None),
@@ -146,6 +149,10 @@ impl Editor {
     }
 
     fn edited(self, text: &str) {
+        // A Submit press froze the draft: an edit still queued behind it changes nothing.
+        if self.taking.get_untracked() {
+            return;
+        }
         self.draft.with(|draft| draft.set(text));
         self.filled.set(!text.is_empty());
         if text.is_empty() {
@@ -156,14 +163,20 @@ impl Editor {
         }
     }
 
-    /// Wipes the draft and mounts a new field in place of the one that held it. The new one
-    /// takes the keyboard if the old one had it.
+    /// Wipes the draft and mounts a new field in place of the one that held it. The keyboard
+    /// leaves with the old field.
     fn clear(self) {
         self.draft.with(|draft| *draft = Draft::default());
         self.filled.set(false);
         self.shown.set(false);
-        self.refocus.replace(self.focused.get());
+        self.focused.set(false);
         self.fresh.update(|n| *n += 1);
+    }
+
+    /// [`Self::clear`] after a Submit: the new field takes the keyboard if the old one had it.
+    fn clear_in_place(self) {
+        self.refocus.replace(self.focused.get_untracked());
+        self.clear();
     }
 
     /// The eye: hides a shown draft, or shows one and puts the keyboard in the field.
@@ -180,10 +193,13 @@ impl Editor {
         !self.ready.get_untracked() || self.busy.get_untracked() || self.taking.get_untracked()
     }
 
+    /// Cancels a check, and otherwise clears the draft and leaves the field, as Escape leaves any
+    /// field. A Submit whose loan is still on its way ends here too: `clear` retires that press.
     fn escape(self) {
         if let Some(ticket) = self.checking.get().filter(CheckTicket::live) {
             self.send.get()(Input::CancelKey(ticket));
-        } else if self.filled.get_untracked() && !self.taking.get_untracked() {
+        } else if self.filled.get_untracked() {
+            self.taking.set(false);
             self.clear();
         }
     }
@@ -199,31 +215,42 @@ impl Editor {
         self.checking.replace(None);
         self.shown.set(false);
         self.taking.set(true);
+        let press = self.fresh.get_untracked();
         let (reply, receive) = async_channel::bounded(1);
         let send = self.send.get();
         send(Input::LendKey(binding.clone(), reply));
-        drop(spawn(async move {
+        let wait = async move {
             let loan = before(pin!(receive.recv()), timer(TIMEOUT)).await;
-            self.taking.set(false);
+            // Escape cleared the draft this press froze and mounted a new field.
+            let cancelled = self.fresh.get_untracked() != press;
+            if !cancelled {
+                self.taking.set(false);
+            }
             let Some(Ok(Loan {
                 ticket,
                 frame,
                 answer,
             })) = loan
             else {
-                self.clear();
-                self.feedback.error.set(Some(Text::AnthropicTryAgain));
+                if !cancelled {
+                    self.clear_in_place();
+                    self.feedback.error.set(Some(Text::AnthropicTryAgain));
+                }
                 return;
             };
-            // A loan whose visit or check ended while it travelled goes back unfilled.
-            let taken = (binding.live() && ticket.live())
+            // A loan that was cancelled, or whose visit or check ended while it travelled, goes
+            // back unfilled.
+            let taken = (!cancelled && binding.live() && ticket.live())
                 .then(|| self.draft.with(|draft| draft.take_into(frame)));
-            self.checking.replace(Some(ticket));
-            self.clear();
+            if !cancelled {
+                self.checking.replace(Some(ticket));
+                self.clear_in_place();
+            }
             if answer.try_send(taken).is_ok() {
                 send(Input::KeyReturned);
             }
-        }));
+        };
+        self.owner.run(|| drop(spawn(wait)));
     }
 }
 
@@ -287,20 +314,14 @@ pub(super) fn row(
                 let visit = visit.clone();
                 let send = send.clone();
                 dynamic(move || {
-                    let session = admission.get();
-                    let visit = visit.clone();
-                    let send = send.clone();
-                    dynamic(move || {
-                        feedback.retry.get();
-                        entry(
-                            status,
-                            feedback,
-                            visit.clone(),
-                            session.clone(),
-                            owner,
-                            send.clone(),
-                        )
-                    })
+                    entry(
+                        status,
+                        feedback,
+                        visit.clone(),
+                        admission.get(),
+                        owner,
+                        send.clone(),
+                    )
                 })
             },
         ))
@@ -479,16 +500,14 @@ fn hide_when_left(editor: Editor) {
         // stayed away ends Show.
         drop(spawn(async move {
             timer(Duration::ZERO).await;
-            if !editor.focused.get() && !on_eye.get() {
+            if !editor.focused.get_untracked() && !on_eye.get() {
                 editor.shown.set(false);
             }
         }));
     };
-    editor.field.on_focus_in(move || {
-        editor.focused.replace(true);
-    });
+    editor.field.on_focus_in(move || editor.focused.set(true));
     editor.field.on_focus_out(move || {
-        editor.focused.replace(false);
+        editor.focused.set(false);
         left();
     });
     editor.eye.on_focus_in(move || {
@@ -534,11 +553,6 @@ fn controls(editor: Editor, dots: Memo<bool>, verified: Memo<bool>) -> impl Into
                 })
             })
             .on_change(move |text: &str| editor.edited(text))
-            .on_key_press(move |key: &str| {
-                if key == "Escape" {
-                    editor.escape();
-                }
-            })
             .on_submit(move |_: &str| editor.submit())
             .flex_1()
             .basis(large_text_label_min)
@@ -581,6 +595,26 @@ fn controls(editor: Editor, dots: Memo<bool>, verified: Memo<bool>) -> impl Into
         .child(submit_button(editor, verified, move || {
             disabled() || !filled()
         }))
+        .child(when(
+            move || editor.focused.get() && (filled() || editor.busy.get()),
+            move || field_escape(editor),
+        ))
+}
+
+/// Esc in the field while it has something to end. The field hears no keys of its own: a key
+/// event carries what was typed or pasted, and the engine would take the focus at Esc and tell
+/// nobody. A window's bound key comes first. No composition is watched, because its events carry
+/// the text being composed.
+// shortcut: the window learns of the binding a turn of the UI after the field takes the keyboard or
+// gets its first character, and an Esc within that turn only leaves the field. The engine would
+// have to offer a field an Escape-only key event.
+fn field_escape(editor: Editor) -> impl IntoElement {
+    let options = KeyOptions {
+        when: When::Always,
+        ..KeyOptions::default()
+    };
+    on_key_with("escape", options, move |_| editor.escape());
+    view().absolute()
 }
 
 fn submit_button(

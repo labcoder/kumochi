@@ -1,11 +1,14 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::SystemTime;
 
 use kumochi_shell_core::connections::Taken;
 use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, point};
+use nsh_core::keymap::{Keymap, Keystroke};
 use nsh_core::time::Clock;
-use nsh_core::{Bounds, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size};
+use nsh_core::{
+    Bounds, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue, Points, ROOT_ID, Size,
+};
 
 use super::*;
 use crate::platform::shell::connections::tests::bound_key;
@@ -130,6 +133,8 @@ thread_local! {
     static BEGINS: Cell<u32> = const { Cell::new(0) };
     static CANCELS: Cell<u32> = const { Cell::new(0) };
     static LEND: Cell<bool> = const { Cell::new(true) };
+    /// The loan request the pump hasn't answered, while `LEND` is off.
+    static HELD: RefCell<Option<Input>> = const { RefCell::new(None) };
 }
 
 struct BoundRow;
@@ -146,6 +151,7 @@ impl Component for BoundRow {
         let busy = computed(move || inline.get().is_some_and(|key| indication(key).disabled));
         let editor = Editor::new(busy, Feedback::new(), move |input| {
             if matches!(input, Input::LendKey(..)) && !LEND.get() {
+                HELD.set(Some(input));
                 return;
             }
             inline.set(send(input).inline);
@@ -191,6 +197,7 @@ struct Mounted {
     core: TestCore,
     clock: Clock,
     window: WindowState,
+    keys: Option<Arc<Keymap>>,
     _time: nsh_core::time::ClockGuard,
 }
 
@@ -216,7 +223,41 @@ impl Mounted {
             self.core.run_component_tasks();
             items.extend(self.core.commit().map_or_default(|batch| batch.items));
         }
+        for item in &items {
+            if let MountItem::Keymap(keys) = item {
+                self.keys = Some(Arc::clone(keys));
+            }
+        }
         items
+    }
+
+    /// Enter in the field, as the platform reports it. Nothing has run yet when it returns.
+    fn enter(&mut self, field: NodeId, text: &str) {
+        let text = EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp: 0,
+            splice: None,
+        };
+        assert!(
+            self.core
+                .component_event(field, EventKind::SubmitEditing, &text)
+        );
+    }
+
+    /// Esc while a field has the keyboard, as the engine routes it: only a binding of the window
+    /// hears it. Nothing has run yet when it returns.
+    fn esc(&mut self) -> bool {
+        let stroke = Keystroke::parse("escape", nsh_core::platform::Os::Windows).unwrap();
+        let bound = self
+            .keys
+            .as_ref()
+            .and_then(|keys| keys.find_at(ROOT_ID, stroke, true, false, false).fired());
+        bound.is_some_and(|id| {
+            let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+            self.core
+                .component_event(ROOT_ID, EventKind::KeyCommand, &id)
+        })
     }
 
     fn event(&mut self, node: NodeId, kind: EventKind, payload: &EventPayload) -> Vec<MountItem> {
@@ -303,6 +344,7 @@ fn mounted(f: fn(Editor)) -> Mounted {
     BEGINS.set(0);
     CANCELS.set(0);
     LEND.set(true);
+    HELD.set(None);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let time = clock.enter();
     let size = Size::new(Points(332.), Points(900.));
@@ -332,6 +374,7 @@ fn mounted(f: fn(Editor)) -> Mounted {
         core,
         clock,
         window,
+        keys: None,
         _time: time,
     };
     let [field, eye, submit] = row.press(f);
@@ -356,8 +399,8 @@ fn submit_moves_the_draft_into_one_check_and_leaves_a_fresh_empty_field() {
     );
     let [old, ..] = row.press(|editor| {
         assert_eq!(editor.draft.with(|d| format!("{d:?}")), "Draft(***)");
-        editor.submit();
     });
+    row.enter(old, PLANTED);
     let items = row.settle();
     assert_eq!(BEGINS.get(), 1);
     assert!(!format!("{items:?}").contains(PLANTED));
@@ -367,24 +410,51 @@ fn submit_moves_the_draft_into_one_check_and_leaves_a_fresh_empty_field() {
         assert!(editor.draft.with(|draft| draft.is_empty()));
         assert!(!editor.filled.get_untracked() && !editor.shown.get_untracked());
         assert!(editor.checking.get().unwrap().live());
-        // A second Submit has no draft to send.
-        editor.submit();
     });
     assert_ne!(field, old);
     assert!(items.iter().any(|item| matches!(item,
         MountItem::Input { id, config } if *id == field && config.secure && !config.editable)));
+    // A second Enter has no draft to send.
+    row.enter(field, "");
     row.settle();
     assert_eq!(BEGINS.get(), 1);
+}
+
+#[test]
+fn the_field_hears_no_key_and_what_it_hears_never_prints_the_draft() {
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [field, ..] = row.press(|_| {});
+    // A key event carries the characters it inserts, a paste's among them, and prints them.
+    for kind in [
+        EventKind::KeyPress,
+        EventKind::KeyDown,
+        EventKind::KeyUp,
+        EventKind::Paste,
+        EventKind::CompositionChange,
+        EventKind::SelectionChange,
+    ] {
+        assert!(!row.core.listens(field, kind), "{kind:?}");
+    }
+    let text = EventPayload::Text {
+        text: PLANTED.into(),
+        count: 1,
+        stamp: 0,
+        splice: None,
+    };
+    for kind in [EventKind::ChangeText, EventKind::SubmitEditing] {
+        assert!(row.core.listens(field, kind));
+    }
+    assert!(!format!("{text:?}").contains(PLANTED));
 }
 
 #[test]
 fn a_key_longer_than_the_loan_is_a_format_error_not_an_outage() {
     thread_local!(static LONG: Cell<bool> = const { Cell::new(false) });
     let mut row = mounted(|_| {});
-    row.press(|editor| {
-        editor.edited(&"é".repeat(MAX_KEY_CLIPBOARD_BYTES));
-        editor.submit();
-    });
+    row.typed(&"é".repeat(MAX_KEY_CLIPBOARD_BYTES));
+    let [field, ..] = row.press(|_| {});
+    row.enter(field, "");
     row.settle();
     assert_eq!(BEGINS.get(), 0);
     row.press(|editor| {
@@ -396,43 +466,120 @@ fn a_key_longer_than_the_loan_is_a_format_error_not_an_outage() {
 
 #[test]
 fn a_loan_that_never_comes_clears_the_draft_and_asks_to_try_again() {
+    let asked = |row: &mut Mounted, old| {
+        assert_eq!(BEGINS.get(), 0);
+        assert!(row.gone(old));
+        row.press(|editor| {
+            assert!(!editor.taking.get_untracked() && editor.draft.with(|draft| draft.is_empty()));
+            assert_eq!(
+                editor.feedback.error.get_untracked(),
+                Some(Text::AnthropicTryAgain)
+            );
+        });
+    };
+    // The pump holds the request and never answers: the deadline ends the wait.
     let mut row = mounted(|_| {});
     LEND.set(false);
-    let [old, ..] = row.press(|editor| {
-        editor.edited(PLANTED);
-        editor.submit();
-        assert!(editor.taking.get_untracked());
-    });
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.enter(old, PLANTED);
+    let start = row.clock.now();
+    let items = row.settle();
+    row.clock
+        .advance_to(start + TIMEOUT.saturating_sub(Duration::from_millis(1)));
     row.settle();
-    assert_eq!(BEGINS.get(), 0);
+    assert!(!row.gone(old) && HELD.with_borrow(Option::is_some));
+    assert!(
+        items.iter().any(|item| matches!(item,
+            MountItem::Input { id, config } if *id == old && config.secure && !config.editable)),
+        "the draft waits masked and read-only"
+    );
+    row.press(|editor| assert!(editor.taking.get_untracked()));
+    row.clock.advance_to(start + TIMEOUT);
+    row.settle();
+    asked(&mut row, old);
+
+    // The pump refuses the request by dropping it: no wait.
+    let mut row = mounted(|_| {});
+    LEND.set(false);
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.enter(old, PLANTED);
+    drop(HELD.take());
+    row.settle();
+    asked(&mut row, old);
+}
+
+#[test]
+fn escape_right_after_submit_stops_it_and_a_queued_edit_cannot_change_it() {
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.focus(old, EventKind::Focus);
+    // Enter, then Esc before anything ran: the loan is already on its way.
+    row.enter(old, PLANTED);
+    assert!(row.esc());
+    row.settle();
+    assert_eq!((BEGINS.get(), CANCELS.get()), (0, 0));
     assert!(row.gone(old));
     row.press(|editor| {
         assert!(!editor.taking.get_untracked() && editor.draft.with(|draft| draft.is_empty()));
-        assert_eq!(
-            editor.feedback.error.get_untracked(),
-            Some(Text::AnthropicTryAgain)
-        );
+        assert!(editor.checking.get().is_none());
+        assert_eq!(editor.feedback.error.get_untracked(), None);
     });
+    // The row takes a new draft at once.
+    row.typed(PLANTED);
+    let [field, ..] = row.press(|_| {});
+    row.enter(field, PLANTED);
+    row.settle();
+    assert_eq!(BEGINS.get(), 1);
+
+    // An edit queued behind Enter isn't the one submitted: this one would be refused unsent.
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.enter(old, PLANTED);
+    let later = EventPayload::Text {
+        text: "x".into(),
+        count: 2,
+        stamp: 0,
+        splice: None,
+    };
+    assert!(row.core.component_event(old, EventKind::ChangeText, &later));
+    row.settle();
+    assert_eq!(BEGINS.get(), 1);
+    row.press(|editor| assert_eq!(editor.feedback.error.get_untracked(), None));
 }
 
 #[test]
 fn escape_cancels_a_check_and_otherwise_clears_the_draft_for_good() {
-    let escape = EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str("Escape".into()))]);
     let mut row = mounted(|_| {});
-    row.typed(PLANTED);
     let [old, ..] = row.press(|_| {});
-    row.event(old, EventKind::KeyPress, &escape);
+    row.focus(old, EventKind::Focus);
+    assert!(!row.esc(), "an empty field leaves Esc to the window");
+    row.typed(PLANTED);
+    assert!(row.esc());
+    let items = row.settle();
     assert!(row.gone(old));
     let [field, ..] = row.press(|editor| {
         assert!(editor.draft.with(|draft| draft.is_empty()) && !editor.filled.get_untracked());
-        editor.edited(PLANTED);
-        editor.submit();
     });
     assert_ne!(field, old);
+    // Esc leaves the field, as it leaves any field: the new one doesn't take the keyboard.
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::Input { id, config } if *id == field && !config.auto_focus)));
+    assert!(!row.esc(), "and a cleared row binds nothing");
+
+    row.focus(field, EventKind::Focus);
+    row.typed(PLANTED);
+    row.enter(field, PLANTED);
     row.settle();
     assert_eq!((BEGINS.get(), CANCELS.get()), (1, 0));
+    // The new field took the keyboard, and Esc there cancels the check.
     let [field, ..] = row.press(|_| {});
-    row.event(field, EventKind::KeyPress, &escape);
+    row.focus(field, EventKind::Focus);
+    assert!(row.esc());
+    row.settle();
     row.press(|editor| assert!(!editor.checking.get().unwrap().live()));
     assert_eq!(CANCELS.get(), 1);
 }
@@ -485,15 +632,17 @@ fn show_ends_at_submit_and_when_the_draft_is_emptied() {
     row.show();
     row.typed("");
     assert!(!row.shown());
-    row.show();
-    row.press(Editor::submit);
-    row.settle();
-    assert!(!row.shown());
-    assert_eq!(BEGINS.get(), 1);
+    // At the press, while the loan is still on its way and the field still holds the draft.
+    let [field, ..] = row.show();
+    LEND.set(false);
+    row.enter(field, PLANTED);
+    let items = row.settle();
+    assert!(!row.gone(field) && !row.shown());
+    assert_eq!(masked(&items, field), Some(true));
 }
 
 #[test]
-fn a_hidden_or_checking_row_cannot_be_shown() {
+fn a_row_without_a_draft_or_the_windows_keyboard_cannot_be_shown() {
     let mut row = mounted(|editor| {
         editor.toggle();
         assert!(!editor.shown.get_untracked(), "nothing to show");
@@ -507,14 +656,18 @@ fn a_hidden_or_checking_row_cannot_be_shown() {
     assert!(!row.shown(), "a window without the keyboard shows no key");
 }
 
+fn press() -> EventPayload {
+    EventPayload::Press(nsh_core::PressEvent::default())
+}
+
 #[test]
 fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
     let mut row = mounted(|_| {});
     let [_, _, button] = row.press(|_| {});
     row.focus(button, EventKind::Focus);
     row.typed(PLANTED);
-    row.press(Editor::submit);
-    let items = row.settle();
+    let items = row.event(button, EventKind::Press, &press());
+    assert_eq!(BEGINS.get(), 1, "the button submits the draft");
     assert!(items.iter().any(
         |item| matches!(item, MountItem::AccessibilityLabel { id, label }
         if *id == button && label.as_deref() == Some("Submit, unavailable"))
@@ -525,16 +678,12 @@ fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
             .any(|item| matches!(item, MountItem::ViewProps { id, props }
         if *id == button && !props.focus_stop(true)))
     );
-    row.event(
-        button,
-        EventKind::Press,
-        &EventPayload::Press(nsh_core::PressEvent::default()),
-    );
+    row.event(button, EventKind::Press, &press());
     assert_eq!(BEGINS.get(), 1);
 }
 
 #[test]
-fn a_fresh_field_takes_the_keyboard_back_only_if_the_old_one_had_it() {
+fn a_fresh_field_takes_the_keyboard_only_after_a_submit_from_the_field() {
     let created = |items: &[MountItem], field: NodeId| {
         items.iter().find_map(|item| match item {
             MountItem::Input { id, config } if *id == field => Some(config.auto_focus),
@@ -545,25 +694,16 @@ fn a_fresh_field_takes_the_keyboard_back_only_if_the_old_one_had_it() {
     row.typed(PLANTED);
     let [old, ..] = row.press(|_| {});
     row.focus(old, EventKind::Focus);
-    row.press(Editor::submit);
+    row.enter(old, PLANTED);
     let items = row.settle();
     let [field, ..] = row.press(|_| {});
     assert_eq!(created(&items, field), Some(true));
 
+    // A pressed Submit keeps the keyboard itself.
     let mut row = mounted(|_| {});
     row.typed(PLANTED);
-    row.press(Editor::submit);
-    let items = row.settle();
+    let [_, _, button] = row.press(|_| {});
+    let items = row.event(button, EventKind::Press, &press());
     let [field, ..] = row.press(|_| {});
-    assert_eq!(created(&items, field), Some(false));
-
-    // Escape keeps the keyboard in the row as well.
-    let mut row = mounted(|_| {});
-    row.typed(PLANTED);
-    let [old, ..] = row.press(|_| {});
-    row.focus(old, EventKind::Focus);
-    let escape = EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str("Escape".into()))]);
-    let items = row.event(old, EventKind::KeyPress, &escape);
-    let [field, ..] = row.press(|_| {});
-    assert_eq!(created(&items, field), Some(true));
+    assert_eq!((BEGINS.get(), created(&items, field)), (1, Some(false)));
 }
