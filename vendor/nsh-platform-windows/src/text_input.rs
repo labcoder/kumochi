@@ -6353,10 +6353,13 @@ mod tests {
             &cf as *const _ as isize,
         );
         // The window changes scale and the field follows it: the real path.
+        let twips = 1440.0 / richedit::dpi(surface.hwnd());
         for (pixels, scale) in [((510, 150), 1.5), ((340, 100), 1.0)] {
             surface.resized(pixels, scale);
             input.follow(&view);
-            let height = editor(&input).props().char_format.Base.yHeight;
+            // From the size asked for, not from what the field holds: a
+            // height that never moved would agree with itself.
+            let height = (cfg.style.font_size.0 * scale * twips).round() as i32;
             let mut got_cf = CHARFORMAT2W::default();
             got_cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
             editor(&input).send(
@@ -6365,7 +6368,6 @@ mod tests {
                 &mut got_cf as *mut _ as isize,
             );
             assert_eq!(got_cf.Base.yHeight, height, "text height at {scale}x");
-            assert_ne!(height, 900, "the size of its own is gone at {scale}x");
         }
     }
 
