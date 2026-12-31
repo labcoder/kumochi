@@ -504,6 +504,33 @@ mod tests {
     }
 
     #[test]
+    #[expect(unsafe_code, reason = "reads the executable's application manifest")]
+    fn the_shell_requests_the_segment_heap() {
+        use windows::Win32::System::LibraryLoader::{
+            FindResourceW, LoadResource, LockResource, SizeofResource,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::RT_MANIFEST;
+        use windows::core::PCWSTR;
+
+        let name = PCWSTR(std::ptr::without_provenance(1));
+        // SAFETY: None names this executable and both identifiers are integer resources.
+        let manifest = unsafe { FindResourceW(None, name, RT_MANIFEST) };
+        assert!(!manifest.is_invalid(), "application manifest 1");
+        // SAFETY: the resource was found in this executable, which stays loaded.
+        let loaded = unsafe { LoadResource(None, manifest) }.expect("a readable manifest");
+        // SAFETY: the size is for that same resource in this executable.
+        let len = unsafe { SizeofResource(None, manifest) };
+        let len = usize::try_from(len).expect("the manifest fits in memory");
+        // SAFETY: the handle names the loaded manifest.
+        let data = unsafe { LockResource(loaded) };
+        assert!(!data.is_null());
+        // SAFETY: the loaded resource is readable for its reported length until process exit.
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
+        let xml = std::str::from_utf8(bytes).expect("the shell embeds a UTF-8 manifest");
+        assert!(xml.contains("SegmentHeap"));
+    }
+
+    #[test]
     fn the_executable_names_its_edition_for_the_taskbar() {
         let expected = edition();
         let info = version_info();
