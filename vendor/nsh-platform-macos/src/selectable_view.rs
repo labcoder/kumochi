@@ -869,11 +869,6 @@ pub(crate) fn end_batch(surface: &Surface, gone: impl Fn(&NshView) -> bool) {
             Some((u64::from(view.id()), text))
         }),
     );
-    if active.dragging.get() && active.model.focus().is_none() {
-        drop(slot);
-        surface.selection.area.clear(surface);
-        return;
-    }
     active.show(surface, &texts);
     if active.dragging.get() {
         active.cached_texts = Some(texts);
