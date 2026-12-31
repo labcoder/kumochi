@@ -2639,25 +2639,77 @@ mod tests {
             eprintln!("no GPU: skipped");
             return;
         };
-        let mut view = ShaderView::default();
-        view.set_size(size(px(2.0), px(2.0)), 1.0);
-        view.set_layer(Some(layer(
+        #[cfg(windows)]
+        let replacement =
+            Renderer::new(PixelFormat::Rgba).expect("open before DX12 admission closes");
+        let mut fill = layer(
             "fn shade(uv: vec2f) -> vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }",
             &[],
-        )));
-        assert_eq!(pixel(&frame(&mut view, &renderer), 0, 0), [255, 0, 0, 255]);
-        assert!(!view.wants_frame());
+        );
+        Arc::make_mut(&mut fill).source_revision = 7;
+        let still = || {
+            let mut view = ShaderView::default();
+            view.set_size(size(px(2.0), px(2.0)), 1.0);
+            view.set_layer(Some(fill.clone()));
+            view
+        };
+        let mut waiting = still();
+        prepare(&mut waiting, &renderer);
+        let mut shown = still();
+        assert_eq!(pixel(&frame(&mut shown, &renderer), 0, 0), [255, 0, 0, 255]);
+        assert_eq!(shown.take_first_frame(), Some(7));
+        assert!(!shown.wants_frame());
+        #[cfg(windows)]
+        let mut pending = crate::shader_surfaces::Stall::new(&renderer.device, &renderer.queue)
+            .map(|_stall| {
+                let mut view = still();
+                assert!(!view.render(&renderer, Instant::now()));
+                assert!(view.pending());
+                assert_eq!(view.take_first_frame(), Some(7));
+                view
+            });
 
         renderer.device.destroy();
-        view.set_size(size(px(1.0), px(1.0)), 2.0);
-        let mut draws = 0;
-        for _ in 0..200 {
-            if view.wants_frame() {
-                draws += 1;
-                view.render(&renderer, Instant::now());
+        renderer
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("device loss is reported once the queue drains");
+        assert!(renderer.lost.load(Ordering::Acquire));
+        shown.set_size(size(px(1.0), px(1.0)), 2.0);
+        for view in [&mut waiting, &mut shown] {
+            let mut draws = 0;
+            for _ in 0..200 {
+                if view.wants_frame() {
+                    draws += 1;
+                    view.render(&renderer, Instant::now());
+                }
             }
+            assert_eq!(draws, 1);
+            assert_eq!(view.take_first_frame(), None);
         }
-        assert_eq!(draws, 1);
+        #[cfg(windows)]
+        {
+            if let Some(view) = &mut pending {
+                assert!(!view.render(&renderer, Instant::now()));
+            } else {
+                eprintln!("no DX12 stall: pending readback skipped");
+            }
+            for view in [&mut waiting, &mut shown].into_iter().chain(&mut pending) {
+                view.reset_renderer();
+                assert!(view.wants_frame());
+                assert_eq!(pixel(&frame(view, &replacement), 0, 0), [255, 0, 0, 255]);
+                assert!(!view.wants_frame());
+            }
+            assert_eq!(waiting.take_first_frame(), Some(7));
+            assert_eq!(shown.take_first_frame(), None);
+            assert_eq!(
+                pending.as_mut().and_then(ShaderView::take_first_frame),
+                None
+            );
+        }
     }
 
     #[test]
