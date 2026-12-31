@@ -17,8 +17,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     Element, ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Spawned, Stored,
-    Styled, effect, element_ref, native, px, reduce_motion, run_on_main_thread, signal, size,
-    spawn, stored, timer_until, untracked, view,
+    Styled, effect, element_ref, native, provide_context, px, reduce_motion, run_on_main_thread,
+    signal, size, spawn, stored, timer_until, untracked, view,
 };
 use nsh_core::time;
 
@@ -30,11 +30,11 @@ use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{FieldLanding, Header, Mount, ViewPress, ViewState};
 use crate::platform::{ADOPTED, Dock as _, Host as _, Os, Panels as _, WINDOW_MARKER};
 use crate::ui::attention::watch_window;
-use crate::ui::kumo::view::HeaderKumo;
+use crate::ui::kumo::view::{HeaderKumo, Showing};
 
 #[path = "popout/visibility.rs"]
 pub(super) mod visibility;
-use visibility::{SAMPLE, Sight};
+use visibility::{SAMPLE, SHOWING, Sight};
 
 const RECHECK: Duration = Duration::from_millis(50);
 
@@ -715,6 +715,9 @@ impl Popout {
 
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
+        // Not told yet: Kumo moves until the Mac's marker says how much of the window shows.
+        let showing = signal(false);
+        provide_context(Showing(showing));
         let root = watch_window(view());
         let field = element_ref();
         let marker = element_ref();
@@ -781,6 +784,9 @@ impl Popout {
                 native(WINDOW_MARKER)
                     .element_ref(&marker)
                     .on_native_event(move |event: &nsh_core::element::NativeEvent| {
+                        if event.name.as_ref() == SHOWING {
+                            showing.set(event.data == JsonValue::Bool(true));
+                        }
                         probe.sampled(&identity, event);
                     })
                     .prop(ADOPTED, move || JsonValue::Bool(adopted.state().is_some()))

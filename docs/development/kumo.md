@@ -781,7 +781,14 @@ his window shows, and he moves on from that pose without a jump: a hop, glow or 
 way keeps its own time and he eases into it, and a voice is followed from quiet. Loading spinners
 rest by the same rule. The peek's Kumo doesn't rest by it.
 
-Neither system's window state says when other windows cover one, so there he still draws.
+NativeShell's window state doesn't say when other windows cover one whole. The Mac's pop-out
+learns it from AppKit: its marker view watches the window's occlusion notice (`ShowingWatch`) and
+reports whether any of the window shows, which the pop-out's content provides as `Showing`.
+`out_of_sight` counts the window as covered only once AppKit has said some of it shows since it
+was last hidden or minimized, because AppKit says so late after a window is ordered in, and of
+some windows never. Until then, and whenever that report is missing, he moves. Welcome's window
+has no such report, so its Kumo still moves under a window that covers it, and Windows reports
+no cover at all.
 
 ## About's Kumo
 

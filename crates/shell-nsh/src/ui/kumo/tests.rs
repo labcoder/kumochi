@@ -1778,22 +1778,33 @@ fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
 
 /// Another window of ours can keep frames coming while Chat's is out of sight. Kumo asks for none
 /// then, stops drifting, draws a change of state once, so he is right as soon as he shows, and moves again from
-/// there. Mutation: leave `visible` out of `out_of_sight`.
+/// there. A window other windows cover whole is out of sight too, where the system says so, and
+/// until it has said any of it shows he moves. Mutations: leave `visible` or the cover out of
+/// `out_of_sight`; count a window as covered before it was seen, or since it was last hidden.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one mounted Chat goes out of sight three ways and comes back"
+)]
 fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
     use std::time::SystemTime;
 
     use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
-    use nsh_core::element::{Environment, Root, computed, timer};
+    use nsh_core::element::{Environment, Root, computed, provide_context, timer};
     use nsh_core::platform::Os;
     use nsh_core::time::{Clock, FRAME};
     use nsh_core::{ApproxTextEngine, Bounds, Core, EventKind, MountItem, Point, Points, Size};
 
-    use super::view::{HeaderKumo, header_face};
+    use super::view::{HeaderKumo, Showing, header_face};
 
     type Change = fn(&mut WindowState);
 
     const WORKS_AFTER: Duration = Duration::from_secs(5);
+
+    thread_local! {
+        /// Whether the system says any of Chat's window shows, as the test tells it.
+        static SAID: RefCell<Option<async_channel::Receiver<bool>>> = const { RefCell::new(None) };
+    }
 
     struct Chat;
 
@@ -1807,6 +1818,14 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
                 timer(WORKS_AFTER).await;
                 let working = Preset::parse("working").expect("a state");
                 live.set(working.facts_at_mount(now()));
+            });
+            let said = signal(false);
+            provide_context(Showing(said));
+            let told = SAID.take().expect("the test's word");
+            spawn(async move {
+                while let Ok(showing) = told.recv().await {
+                    said.set(showing);
+                }
             });
             header_face(
                 HeaderKumo {
@@ -1864,7 +1883,8 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
         core
     };
 
-    let unseen: [(&str, Change); 2] = [
+    let unseen: [(&str, Change); 3] = [
+        ("covered", |_| {}),
         ("minimized", |state| {
             state.minimized = true;
             state.visible = false;
@@ -1874,9 +1894,15 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
     for (name, away) in unseen {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let _time = clock.enter();
+        let (say, told) = async_channel::unbounded();
+        SAID.replace(Some(told));
+        let say = |showing| say.try_send(showing).expect("heard");
         let mut chat = mount(Root::new::<Chat>(|| ()));
-        run(&mut chat, &clock, 30);
+        assert!(run(&mut chat, &clock, 29)[1] > 2, "{name}: not seen yet");
+        say(true);
+        run(&mut chat, &clock, 1);
         chat.set_environment(window(away));
+        say(false);
         let [_, drawn] = run(&mut chat, &clock, 330);
         assert_eq!(
             drawn, 2,
@@ -1884,11 +1910,33 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
         );
         assert_eq!(run(&mut chat, &clock, 30), [0, 0], "{name}: at rest");
         chat.set_environment(window(|_| {}));
+        // Back from hidden he moves before the system says that he shows.
+        if name == "covered" {
+            say(true);
+        }
         assert!(run(&mut chat, &clock, 30)[1] > 10, "{name}: seen again");
+        say(true);
+        run(&mut chat, &clock, 1);
         chat.set_environment(window(away));
+        say(false);
         run(&mut chat, &clock, 5);
         assert_eq!(run(&mut chat, &clock, 30), [0, 0], "{name}: at rest again");
     }
+}
+
+/// A window counts as covered only between the system saying some of it shows and saying so
+/// again, never before the first nor while hidden.
+#[test]
+fn a_window_is_covered_only_once_seen_since_it_was_ordered_in() {
+    use super::view::covered;
+
+    let seen = Cell::new(false);
+    assert!(!covered(&seen, Some(false)), "not told yet, or never");
+    assert!(!covered(&seen, Some(true)));
+    assert!(covered(&seen, Some(false)));
+    assert!(!covered(&seen, Some(true)));
+    assert!(!covered(&seen, None), "hidden, not covered");
+    assert!(!covered(&seen, Some(false)), "ordered in again");
 }
 
 /// The words that take a card's place come as it's asked to close, a moment before it moves. They

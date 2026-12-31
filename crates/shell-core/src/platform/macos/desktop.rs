@@ -1,7 +1,7 @@
 //! The Mac desktop as the presence reads it: Quartz's active displays, the primary display's
 //! visible frame and the pointer, mapped by [`Desktop`] onto physical pixels, each display at its
-//! own integer scale, and the watches on its changes, on which of this app's windows is key and
-//! on Reduce Transparency.
+//! own integer scale, and the watches on its changes, on which of this app's windows is key or
+//! shows and on Reduce Transparency.
 
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -13,7 +13,8 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
-    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
+    NSWindowDidResignKeyNotification, NSWindowOcclusionState, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_graphics::{
@@ -262,6 +263,33 @@ impl KeyWatch {
                     mtm,
                 ),
             ],
+        }
+    }
+}
+
+/// Runs `showing` on the main thread with the number of one of this app's windows and whether
+/// `AppKit` says any of it shows, each time `AppKit` says how much of one shows, until the watch
+/// drops.
+pub struct ShowingWatch {
+    _observer: Observer,
+}
+
+impl ShowingWatch {
+    #[must_use]
+    pub fn new(showing: impl Fn(isize, bool) + 'static, mtm: MainThreadMarker) -> Self {
+        // SAFETY: a constant AppKit exports.
+        let name = unsafe { NSWindowDidChangeOcclusionStateNotification };
+        let heard = move |note: &NSNotification| {
+            if let Some(window) = note.object().and_then(|w| w.downcast::<NSWindow>().ok()) {
+                let state = window.occlusionState();
+                showing(
+                    window.windowNumber(),
+                    state.contains(NSWindowOcclusionState::Visible),
+                );
+            }
+        };
+        Self {
+            _observer: Observer::new(&NSNotificationCenter::defaultCenter(), name, heard, mtm),
         }
     }
 }
