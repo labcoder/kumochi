@@ -213,6 +213,9 @@ impl Tile {
                 .applicationIconImage()
                 .as_deref(),
         );
+        // An image view takes dropped images unless told not to, and under a drag held still
+        // AppKit brings a window that takes drops forward, and Kumochi with it.
+        icon.unregisterDraggedTypes();
         let name = NSTextField::labelWithString(
             &NSString::from_str(ProductIdentity::ACTIVE.display_name),
             mtm,
