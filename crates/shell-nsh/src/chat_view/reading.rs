@@ -228,8 +228,7 @@ impl List {
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
         if !event.offset_installed {
             self.pause(current);
-            self.track_viewport(Viewport::OffsetNotInstalled);
-            return;
+            return self.after_uninstalled(event);
         }
         let same_layout =
             current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
@@ -310,6 +309,23 @@ impl List {
         self.near(event, mapping, reading);
         if anchor.is_none() {
             self.measure_unnamed(event);
+        }
+    }
+
+    /// A sample whose offset the engine didn't install says only which way the reader went: a
+    /// scroll of the list's own or a command still on its way decides where the list is. After
+    /// one of the mounted host the list is looked at a frame later, when the rows that came into
+    /// view are bound, since a swipe that stops there sends no later sample.
+    fn after_uninstalled(self, event: &ReaderScrollEvent) {
+        if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
+            let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get().0 == serial {
+                    self.remeasure();
+                }
+            });
+        } else {
+            self.track_viewport(Viewport::OffsetNotInstalled);
         }
     }
 
