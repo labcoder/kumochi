@@ -782,8 +782,11 @@ pub(crate) const PUFF_MARKER: &str = "shell/puff-marker";
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";
 
+/// Kumochi's row in the permission helper, which a drag lifts.
 pub(crate) const GRANT_TILE: &str = "shell/grant-tile";
 pub(crate) const GRANT_TILE_ENDED: &str = "ended";
+/// The tile's prop for the colour of its name: red, green, blue and alpha, each 0 to 1.
+pub(crate) const GRANT_TILE_INK: &str = "ink";
 
 /// The quit question's marker, which its window mounts.
 pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";

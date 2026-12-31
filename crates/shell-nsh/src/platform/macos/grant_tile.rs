@@ -1,3 +1,7 @@
+//! Kumochi's row in the permission helper: the app's icon and name, as a row of System Settings'
+//! list shows them. A drag lifts them out as its picture and carries a reference to the running
+//! bundle; they come back when the drag ends. How it fits: docs/development/permissions.md.
+
 #![expect(
     unsafe_code,
     reason = "the AppKit drag view, image and loaded executable identity"
@@ -9,6 +13,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
+use kumochi_shell_core::platform::macos::settings_window::reduce_motion;
 use nsh_core::JsonValue;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::runtime::{NSObject, ProtocolObject};
@@ -16,8 +21,9 @@ use nsh_platform_macos::objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use nsh_platform_macos::objc2_app_kit::{
-    NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEvent, NSResponder, NSView,
+    NSApplication, NSAutoresizingMaskOptions, NSColor, NSDragOperation, NSDraggingContext,
+    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSImage, NSImageView,
+    NSResponder, NSTextField, NSView,
 };
 use nsh_platform_macos::objc2_foundation::{
     NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string,
@@ -25,7 +31,7 @@ use nsh_platform_macos::objc2_foundation::{
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
 use rustix::fs::{Mode, fstat, open};
 
-use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED};
+use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_INK};
 
 mod identity;
 use identity::{DIRECTORY, FileId};
@@ -100,13 +106,7 @@ fn leaf_reference(text: &str, inode: u64) -> bool {
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(
         GRANT_TILE,
-        Rc::new(move |context| {
-            let view = Tile::alloc(mtm).set_ivars(context);
-            // SAFETY: initializes the allocated NSView subclass with its empty initial frame.
-            let view: Retained<Tile> =
-                unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
-            Box::new(TileView(view))
-        }),
+        Rc::new(move |context| Box::new(TileView(Tile::new(context, mtm)))),
     );
 }
 
@@ -117,14 +117,37 @@ impl NativeComponent for TileView {
         Retained::into_super(self.0.clone())
     }
 
-    fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {}
+    fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        let channel = |index| value?.get(index)?.as_f64();
+        if name == GRANT_TILE_INK
+            && let (Some(r), Some(g), Some(b), Some(a)) =
+                (channel(0), channel(1), channel(2), channel(3))
+        {
+            let ink = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+            self.0.ivars().name.setTextColor(Some(&ink));
+        }
+    }
 }
+
+struct Parts {
+    context: ComponentContext,
+    /// The icon and the name, which a drag hides until it ends.
+    lifts: Retained<NSView>,
+    name: Retained<NSTextField>,
+}
+
+/// The row before NSH lays it out, in points: as tall as a row of System Settings' list.
+const ROW: NSSize = NSSize::new(120.0, 40.0);
+/// The icon's side and where it and the name start, as that list draws its rows.
+const ICON: f64 = 22.0;
+const ICON_X: f64 = 10.0;
+const NAME_X: f64 = 40.0;
 
 define_class!(
     // SAFETY: matches the NSView ancestry and its AppKit event signatures.
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = ComponentContext]
+    #[ivars = Parts]
     #[name = "GrantTileView"]
     struct Tile;
 
@@ -148,7 +171,8 @@ define_class!(
                 }
             });
             if source.is_some() {
-                self.ivars().emit(GRANT_TILE_ENDED, JsonValue::Null);
+                self.ivars().lifts.setHidden(false);
+                self.ivars().context.emit(GRANT_TILE_ENDED, JsonValue::Null);
             }
         }
     }
@@ -157,6 +181,13 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             true
+        }
+
+        // The row is one drag surface: its icon and name take no press of their own.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            self.mouse_inRect(point, self.frame())
+                .then(|| Retained::into_super(self.retain()))
         }
 
         #[unsafe(method(mouseDown:))]
@@ -170,6 +201,59 @@ define_class!(
 );
 
 impl Tile {
+    fn new(context: ComponentContext, mtm: MainThreadMarker) -> Retained<Self> {
+        let centered =
+            NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin;
+        let icon = NSImageView::new(mtm);
+        icon.setImage(
+            NSApplication::sharedApplication(mtm)
+                .applicationIconImage()
+                .as_deref(),
+        );
+        icon.setFrame(NSRect::new(
+            NSPoint::new(ICON_X, (ROW.height - ICON) / 2.0),
+            NSSize::new(ICON, ICON),
+        ));
+        icon.setAutoresizingMask(centered);
+        let name = NSTextField::labelWithString(
+            &NSString::from_str(ProductIdentity::ACTIVE.display_name),
+            mtm,
+        );
+        let line = name.fittingSize().height;
+        name.setFrame(NSRect::new(
+            NSPoint::new(NAME_X, (ROW.height - line) / 2.0),
+            NSSize::new(ROW.width - NAME_X - ICON_X, line),
+        ));
+        name.setAutoresizingMask(centered | NSAutoresizingMaskOptions::ViewWidthSizable);
+        let frame = NSRect::new(NSPoint::ZERO, ROW);
+        let lifts = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        lifts.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        lifts.addSubview(&icon);
+        lifts.addSubview(&name);
+        let view = Self::alloc(mtm).set_ivars(Parts {
+            context,
+            lifts,
+            name,
+        });
+        // SAFETY: initializes the allocated NSView subclass with its first frame.
+        let view: Retained<Self> = unsafe { msg_send![super(view), initWithFrame: frame] };
+        view.addSubview(&view.ivars().lifts);
+        view
+    }
+
+    /// The row as it shows now, for the drag to carry.
+    fn picture(&self) -> Option<Retained<NSImage>> {
+        let bounds = self.bounds();
+        let pixels = self.bitmapImageRepForCachingDisplayInRect(bounds)?;
+        self.cacheDisplayInRect_toBitmapImageRep(bounds, &pixels);
+        let picture = NSImage::initWithSize(NSImage::alloc(), bounds.size);
+        picture.addRepresentation(&pixels);
+        Some(picture)
+    }
+
     fn drag(&self, event: &NSEvent) {
         if self.isHiddenOrHasHiddenAncestor()
             || !self.window().is_some_and(|window| window.isVisible())
@@ -180,31 +264,26 @@ impl Tile {
         let Some(url) = SOURCE.get() else {
             return;
         };
-        let Some(image) = NSApplication::sharedApplication(self.mtm()).applicationIconImage()
-        else {
+        let Some(picture) = self.picture() else {
             return;
         };
         let item = NSDraggingItem::initWithPasteboardWriter(
             NSDraggingItem::alloc(),
             ProtocolObject::from_ref(&**url),
         );
-        let at = self.convertPoint_fromView(event.locationInWindow(), None);
         // SAFETY: AppKit accepts an NSImage as the dragging item's frame contents.
         unsafe {
-            item.setDraggingFrame_contents(
-                NSRect::new(
-                    NSPoint::new(at.x - 16.0, at.y - 16.0),
-                    NSSize::new(32.0, 32.0),
-                ),
-                Some(&image),
-            );
+            item.setDraggingFrame_contents(self.bounds(), Some(&picture));
         }
         DRAGGING.with_borrow_mut(|dragging| *dragging = Some(self.retain()));
-        self.beginDraggingSessionWithItems_event_source(
+        let session = self.beginDraggingSessionWithItems_event_source(
             &NSArray::from_retained_slice(&[item]),
             event,
             ProtocolObject::from_ref(self),
         );
+        // A drag that isn't taken slides its picture home, unless Reduce Motion is on.
+        session.setAnimatesToStartingPositionsOnCancelOrFail(!reduce_motion());
+        self.ivars().lifts.setHidden(true);
     }
 }
 

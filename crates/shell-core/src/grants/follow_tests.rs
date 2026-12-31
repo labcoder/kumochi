@@ -354,7 +354,7 @@ fn show_and_the_workspace_agree_on_the_front_in_either_order() {
     }
 }
 
-/// The helper may be told where to go and still not show: no room beside the window, or its open
+/// The helper may be told where to go and still not show: no room over the window, or its open
 /// refused. Only its own word that it shows makes the grant due, and each new place waits for it
 /// again. Mutations: read on the anchor alone; keep the helper's word across a move.
 #[test]
@@ -379,7 +379,7 @@ fn the_grant_is_due_a_read_only_once_the_helper_says_it_shows() {
 }
 
 /// With Reduce Motion the helper doesn't move with the window: it hides at the first move and
-/// comes back beside the window once it's still. Mutation: follow the move as without it.
+/// comes back over the window once it's still. Mutation: follow the move as without it.
 #[test]
 fn with_reduce_motion_the_helper_hides_while_the_window_moves() {
     let start = Instant::now();

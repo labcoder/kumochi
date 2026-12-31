@@ -43,7 +43,7 @@ pub const REPLACE_EVERY: Duration = Duration::from_millis(500);
 pub const STILL_EVERY: Duration = Duration::from_millis(200);
 pub const MOVING_EVERY: Duration = Duration::from_millis(33);
 pub const MOVING_FOR: Duration = Duration::from_millis(300);
-/// How long a frame stays still before the helper first shows beside it.
+/// How long a frame stays still before the helper first shows over it.
 pub const SETTLE: Duration = Duration::from_millis(120);
 /// While the helper shows, the grant is read at most this often.
 pub const READ_EVERY: Duration = Duration::from_millis(500);

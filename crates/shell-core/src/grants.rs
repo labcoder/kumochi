@@ -175,7 +175,7 @@ pub enum Effect {
     Show(AttemptId),
     /// The attempt ended: let go of everything it holds, without waiting.
     Release(AttemptId, End),
-    /// The helper beside System Settings, or none.
+    /// The helper over System Settings, or none.
     Helper(Option<(AttemptId, Grant, Guide)>),
     /// Tell a screen reader the grant is allowed now.
     Say(Grant),
