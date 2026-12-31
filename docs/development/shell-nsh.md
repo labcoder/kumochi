@@ -640,9 +640,8 @@ Code names a token and never writes a raw colour, length or timing:
 - Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
   on `selection`: at least 4.5:1 in both looks. It is one step under opaque, because NativeShell
   draws a fully opaque selection as a 30% tint. Unset, RichEdit tints the system
-  highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
-  is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
-  instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
+  highlight for a light window, and Dusk's light ink fades on it. A Windows contrast
+  theme doesn't change it, as it doesn't the app's surfaces. The Mac keeps AppKit's selection
   (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
 - The window's spring is `ui::motion::window`, a response (how long one swing would take
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
@@ -6065,8 +6064,7 @@ good and never showed its failure line. Of the vendored tests, CI runs this back
 startup (`gfx::startup_tests` and `app_window::tests::startup_`, including software device
 handoff, first show and missed paints), reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
-(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
-(`a_closed_windows_`), its backdrop placement reuse
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
