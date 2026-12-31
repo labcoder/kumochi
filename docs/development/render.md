@@ -1402,11 +1402,11 @@ in.
   stay on the page until then too: a build's beginning wipes them.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
-  on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
-  hand-over allocates nothing. Neither count covers the wake and the wait (`Signal`, `wait`,
-  `Timer::arm`), system calls on stack arguments by inspection. wgpu allocates inside every
-  present, so the frame path isn't allocation-free: a known limit, marked `shortcut:` in
-  `present`.
+  on the software adapter with wgpu 29.0.4, not recounted on 30.0.2; recount on each wgpu
+  upgrade), and a host-less hand-over allocates nothing. Neither count covers the wake and the
+  wait (`Signal`, `wait`, `Timer::arm`), system calls on stack arguments by inspection. wgpu
+  allocates inside every present, so the frame path isn't allocation-free: a known limit, marked
+  `shortcut:` in `present`.
 - **A dropped frame.** A frame for a host that ended or isn't held, and every frame a barrier
   drains: each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
