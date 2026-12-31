@@ -12,10 +12,12 @@ use std::time::Duration;
 
 use kumochi_protocol::constants::{self, ProductIdentity};
 use kumochi_protocol::update::{
-    Answer, File, Install, MAX_BYTES, PublicKey, Refusal, Signature, Version, unhex,
+    Answer, Ed25519Signature, File, Install, MAX_BYTES, Refusal, SlhDsaSignature, Version, unhex,
 };
 use reqwest::header::ACCEPT_ENCODING;
 use ring::signature::{ED25519, UnparsedPublicKey};
+use slh_dsa::signature::Verifier as _;
+use slh_dsa::{Sha2_128f, VerifyingKey};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use url::Url;
@@ -51,11 +53,22 @@ pub(crate) fn running() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("this build's version")
 }
 
-/// Whether `key` signed `message`.
-fn signed_by(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
+/// Whether the Ed25519 `key` signed `message`.
+fn ed25519(key: &[u8; 32], message: &[u8], signature: &Ed25519Signature) -> bool {
     UnparsedPublicKey::new(&ED25519, key)
         .verify(message, signature)
         .is_ok()
+}
+
+/// Whether the SLH-DSA-SHA2-128f `key` signed `message`, as FIPS 205 checks a signature made
+/// with no context.
+fn slh_dsa(key: &[u8; 32], message: &[u8], signature: &SlhDsaSignature) -> bool {
+    let key = VerifyingKey::<Sha2_128f>::try_from(key.as_slice());
+    let signature = slh_dsa::Signature::try_from(signature.as_slice());
+    let (Ok(key), Ok(signature)) = (key, signature) else {
+        return false;
+    };
+    key.verify(message, &signature).is_ok()
 }
 
 /// Checks and holds `folder` as a download's own folder is, so what is listed, read or written
@@ -195,7 +208,7 @@ impl Source {
         let file = platform::connect_timeout_at(by, self.fetch())
             .await
             .map_err(|_| CheckError::Timeout)??;
-        let answer = Answer::open(&file, &ProductIdentity::ACTIVE, accepted, signed_by)?;
+        let answer = Answer::open(&file, &ProductIdentity::ACTIVE, accepted, ed25519, slh_dsa)?;
         Ok((answer, file))
     }
 
@@ -275,7 +288,14 @@ fn signed_answer(path: &Path, accepted: u64) -> Option<Answer> {
     let most = u64::try_from(MAX_BYTES).ok()? + 1;
     let offer = platform::model_file(path).ok()?;
     offer.take(most).read_to_end(&mut signed).ok()?;
-    Answer::open(&signed, &ProductIdentity::ACTIVE, accepted, signed_by).ok()
+    Answer::open(
+        &signed,
+        &ProductIdentity::ACTIVE,
+        accepted,
+        ed25519,
+        slh_dsa,
+    )
+    .ok()
 }
 
 /// Publishing a whole file may first unlink its predecessor. Alternate names so even a

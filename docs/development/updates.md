@@ -17,8 +17,10 @@ downloader in `crates/brain/src/voice/download.rs`, and the check at the moment 
 
 ## The answer
 
-One file, the same for every copy. Its first line is an Ed25519 signature in 128 lowercase hex
-digits. Everything after the first newline is the body, in JSON:
+One file, the same for every copy. Its first line is two signatures in 34,304 lowercase hex
+digits: an Ed25519 signature, 128 digits, then an SLH-DSA-SHA2-128f signature
+([FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)), 34,176. Everything after the first
+newline is the body, in JSON:
 
 | Field | What it holds |
 |---|---|
@@ -32,23 +34,33 @@ digits. Everything after the first newline is the body, in JSON:
 A later release may add a field and never changes one. Every installed copy keeps reading the same
 address, so a reader ignores a field it doesn't know.
 
-The key signs the bytes `kumochi-update-1`, a zero byte, then the body exactly as served. The
-prefix keeps a signature over an answer from being valid as anything else.
+Both signatures are over the bytes `kumochi-update-2`, a zero byte, then the body exactly as
+served. The prefix keeps a signature over an answer from being valid as anything else, and its
+number names this format. The first format had the Ed25519 signature alone, and no answer went
+out in it.
+
+There are two because they fail for different reasons. Ed25519 rests on a curve that a large
+quantum computer would break. SLH-DSA is a post-quantum signature that rests on SHA-256 alone,
+which an answer already needs for the files it names. A copy takes an answer only with both, so
+an update stays genuine while either holds. SLH-DSA signs as the standard does with no context
+and no fresh randomness: the same answer signed again is the same file, and any FIPS 205
+implementation can check one. Both share the one first line, so whatever reads a body skips
+exactly one line.
 
 ## Reading one
 
 A copy acts only on an answer that `Answer::open` returned: that one is signed for this edition
 and isn't a replay. `Answer` is also the plain document the task writes, so one made any other
 way proves nothing. `open` makes no system call and holds no cryptography: the caller brings the
-bytes and the Ed25519 check.
+bytes and the two signature checks, and `open` owns the rule that both must pass for one key.
 
 ```mermaid
 flowchart TD
   F[the file] --> S{at most 64 KiB?}
   S -- no --> R1[TooLarge]
-  S -- yes --> L{a first line of 128 hex digits?}
+  S -- yes --> L{a first line of 34,304 hex digits?}
   L -- no --> R2[Unsigned]
-  L -- yes --> K{did one of the edition's keys sign the prefix and the body?}
+  L -- yes --> K{did one of the edition's keys make both signatures over the prefix and the body?}
   K -- no --> R3[Signature]
   K -- yes --> J{is the body an answer, each system once, each hash 64 hex digits?}
   J -- no --> R4[Malformed]
@@ -59,13 +71,16 @@ flowchart TD
   N -- yes --> A[Answer]
 ```
 
-- **Nothing in the body is read before the signature passes.** A body that isn't JSON at all is
+- **Nothing in the body is read before both signatures pass.** A body that isn't JSON at all is
   refused as `Signature` when no key signed it.
 - **The keys are the edition's**, in `ProductIdentity::update_keys`: two, so a lost key strands no
-  copy, and either one signs. Kumochi's are in `constants.rs`, the main key first. Dev and
-  Gate builds trust two stand-in keys, the public keys of RFC 8032's first two Ed25519 test
-  vectors. Their secret halves are printed in that RFC, so they prove nothing outside a
-  rehearsal.
+  copy, and either one signs. A key is two public halves of 32 bytes, an Ed25519 one and an
+  SLH-DSA one, and both signatures must be the same key's: the main key's Ed25519 signature
+  beside the spare's SLH-DSA one is refused, like either signature alone. Kumochi's are in
+  `constants.rs`, the main key first. Dev and Gate builds trust two stand-in keys whose secret
+  halves are published, so they prove nothing outside a rehearsal: RFC 8032's first two
+  Ed25519 test vectors, and the first two keys of NIST's SLH-DSA-SHA2-128f signature generation
+  tests (ACVP `SLH-DSA-sigGen-FIPS205`, group 1).
 - **A system is listed once.** A body that lists one twice is `Malformed`, so no two readers can
   differ on which file it names.
 - **A lower serial is a replay.** That is what keeps an old file from bringing back a model that
@@ -81,7 +96,8 @@ flowchart TD
 - A version that was taken back can still be offered to a copy that hasn't read the withdrawal:
   the old answer stays signed, so whoever controls the address or one of its hosts can serve it
   to a fresh profile, or to one that last read that answer or an earlier one.
-- 64 KiB is the format's own bound, which the task keeps too, so it isn't a tuning key.
+- 64 KiB is the format's own bound, which the task keeps too, so it isn't a tuning key. The
+  signature line takes 34,305 bytes of it.
 
 ## The check
 
@@ -487,6 +503,7 @@ cargo xtask update-answer make --rehearsal <new-file> <version> <serial> <notes-
                                [<system>=<file>=<url>]...
 cargo xtask update-answer check [--rehearsal] <answer> <running-version> [<system>=<file>]...
 cargo xtask update-answer public
+cargo xtask update-answer new-half
 ```
 
 `make` measures each file's size and SHA-256, takes the model IDs from a file with one ID a line,
@@ -514,7 +531,8 @@ next serial, the published answer's model list and no file. A copy that reads
 the withdrawal removes its cached download. Until then it can still install the
 download on restart. Copies already on that version stay there until a higher version is out.
 
-**The secret key** is the Ed25519 seed as 64 lowercase hex digits, in `KUMOCHI_UPDATE_KEY` or,
+**The secret key** is 192 lowercase hex digits: the Ed25519 seed, 64 digits, then the SLH-DSA
+secret key as FIPS 205 writes one, 128. It is given in `KUMOCHI_UPDATE_KEY` or,
 when that isn't set, on the first line of piped input. It is never an argument, which other
 programs on the computer can read, and the task never prints it or repeats it in an error.
 Without the variable the task reads no terminal, which would show a typed key and keep it
@@ -526,16 +544,50 @@ and macro. So a real key is never given to `cargo`: the task is built first, wit
 and only the built program gets it.
 
 ```console
+set +x +a; unset KEY KUMOCHI_UPDATE_KEY
 cargo build --locked -p xtask
 read -rs KEY; printf '%s\n' "$KEY" | target/debug/xtask update-answer public; unset KEY
 ```
 
+The first line matters in a shell that was used before: tracing would print the key, a variable
+that was exported once stays exported when it is read into again, and a `KUMOCHI_UPDATE_KEY` left
+set would reach the build.
+
+The task hides the key from everything it prints. It doesn't erase it from its own memory, which
+lasts only until the task ends, right after it has signed or printed.
+
 A workflow does the same in two steps, with the variable set only in the second, which runs
 `target/debug/xtask update-answer make …` and compiles nothing.
 
-`public` prints the public half of that key, as `constants.rs` lists an update key. Either of
-Kumochi's keys signs, and the task doesn't know which is in use. An answer signed with any
-other key is refused before it is written, since no copy would take it.
+`public` prints the two public halves of that key, the Ed25519 one and then the SLH-DSA one, as
+`constants.rs` lists an update key. Either of Kumochi's keys signs, and the task doesn't know
+which is in use. An answer signed with any other key, or with halves of both, is refused before
+it is written, since no copy would take it.
+
+`new-half` writes a new SLH-DSA secret key from the system's random numbers, as 128 digits: the
+second part of a secret key, after an Ed25519 seed of 32 random bytes. It writes the key nowhere
+else, and it stops when its output is a terminal, which would show the key: a pipe or a shell
+variable catches it. It can't tell a file or a log from a pipe, so where the output goes is the
+caller's care.
+
+**A key is tried when it is loaded.** An SLH-DSA secret key carries its public half in its last
+64 digits, and reading it recomputes nothing. One whose first 32 digits changed since it was made
+would still name the right half and sign what no copy takes. So the task signs once with the key
+it is given and checks the result against that half, and `public` and `make` stop on a key
+that fails. The trial shows that the key signs for the half it names, not that every digit is as
+it was made: the next 32 digits only vary a signature, and a change there passes. Whether a
+saved copy is whole is shown by comparing it with the original, digit for digit.
+
+**Changing from one key to the other.** Losing either half of a key's secret retires that key.
+
+- The key that signed the published answer stays in `constants.rs` until an answer signed by the
+  other key is out. `make --after` reads the published answer with the checkout's own keys and
+  refuses one whose signer it doesn't list, and the workflow never falls back to `--first`.
+- Only a release after that may replace the lost key with a new one. The older key keeps
+  signing: a copy from before the change knows only the keys it was built with, and copies skip
+  releases.
+- With no key left that copies already trust, no copy updates by itself. People install the next
+  version by hand from the release page.
 
 **What the task doesn't check** is the release workflow's. It makes no network call and
 doesn't look into a file. The workflow reads the published answer from the `updates` branch

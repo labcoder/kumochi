@@ -12,8 +12,13 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::ProductIdentity;
-use kumochi_protocol::update::{self, Answer, MAX_BYTES, Refusal, Version};
+use kumochi_protocol::update::{
+    self, Answer, Ed25519Signature, MAX_BYTES, Refusal, SlhDsaSignature, Version,
+};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
+use slh_dsa::signature::rand_core::UnwrapErr;
+use slh_dsa::signature::{Keypair as _, Signer as _, Verifier as _};
+use slh_dsa::{Sha2_128f, SigningKey, VerifyingKey};
 
 use crate::file_digest::measure;
 
@@ -26,7 +31,7 @@ pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <seria
                     give --after, the published version and no files; the serial is one above
                     the published answer's, or 1 for the first; the secret key is
                     KUMOCHI_UPDATE_KEY or, without it, the first line of piped input, as
-                    64 lowercase hex digits. Build first, without the key (cargo build
+                    192 lowercase hex digits. Build first, without the key (cargo build
                     --locked -p xtask), and give it only to the built xtask program:
                     cargo xtask with the key set would hand it to every build script
   update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
@@ -38,18 +43,31 @@ pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <seria
                     it; fail unless a key of Kumochi (or of Kumochi Gate) signed it and each
                     file given is the one it names
   update-answer public
-                    print the public half of that secret key, given the same way";
+                    print the two public halves of that secret key, given the same way:
+                    the Ed25519 one, then the SLH-DSA one
+  update-answer new-half
+                    write a new SLH-DSA secret key, 128 lowercase hex digits, for a pipe or
+                    a shell variable to catch: the second part of a secret key";
 
-/// Names the release's secret key in the environment: the Ed25519 seed as 64 lowercase hex
-/// digits. It is never an argument, which other programs can read, and nothing prints it.
+/// Names the release's secret key in the environment: 192 lowercase hex digits, the Ed25519
+/// seed and then the SLH-DSA-SHA2-128f secret key as FIPS 205 writes one. It is never an
+/// argument, which other programs can read, and nothing prints it.
 const KEY: &str = "KUMOCHI_UPDATE_KEY";
+
+/// What [`pair`] signs to try a key it loaded.
+const TRIAL: &[u8] = b"kumochi-update-key-trial";
 
 /// The systems a release answer may name.
 const SYSTEMS: [&str; 2] = ["windows-x86_64", "macos-aarch64"];
 
-/// The secret key of RFC 8032's first Ed25519 test vector, which anyone can read there. Its
-/// public half is the first of the stand-in keys that only Dev and Gate builds trust.
-const REHEARSAL_SEED: &[u8] = b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+/// A secret key anyone can read: the secret key of RFC 8032's first Ed25519 test vector, then
+/// the first key of NIST's SLH-DSA-SHA2-128f signature generation tests. Its public halves are
+/// the first of the stand-in keys that only Dev and Gate builds trust.
+const REHEARSAL_SECRET: &str = concat!(
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "bf03fc60a08610f78a54f5ca9e05823df3c498d3e5191a45df574a14e72b5624",
+    "61e2cfb46230e632892fe6c715a4d041d71a383d9f0a1ed7fcbd28bd0934f4b0",
+);
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let task = args.next();
@@ -61,7 +79,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             println!("{}", public(&given()?)?);
             Ok(())
         }
-        _ => bail!("expected update-answer make, check or public\n\n{USAGE}"),
+        Some("new-half") if args.is_empty() => {
+            let output = std::io::stdout();
+            new_half((!output.is_terminal()).then(|| output.lock()))
+        }
+        _ => bail!("expected update-answer make, check, public or new-half\n\n{USAGE}"),
     }
 }
 
@@ -194,27 +216,27 @@ fn make_for(
             "expected version {expected} for this answer"
         );
     }
-    let seed = if rehearsal {
-        Secret::new(String::from_utf8(REHEARSAL_SEED.to_vec())?)
+    let secret = if rehearsal {
+        Secret::new(REHEARSAL_SECRET.to_owned())
     } else {
         key()?
     };
-    write(out, &answer, identity, &seed)?;
+    write(out, &answer, identity, &secret)?;
     Ok(answer)
 }
 
-/// Signs `answer` with `seed` and writes it as the new file `out`, once it reads back as a
+/// Signs `answer` with `secret` and writes it as the new file `out`, once it reads back as a
 /// copy of `identity` would read it.
 fn write(
     out: &str,
     answer: &Answer,
     identity: &ProductIdentity,
-    seed: &Secret<String>,
+    secret: &Secret<String>,
 ) -> Result<()> {
     let mut body = serde_json::to_vec_pretty(answer)?;
     body.push(b'\n');
-    let signature = pair(seed)?.sign(&update::signed(&body));
-    let sealed = update::seal(&signature.as_ref().try_into()?, &body);
+    let (ed25519, slh_dsa) = signatures(secret, &update::signed(&body))?;
+    let sealed = update::seal(&ed25519, &slh_dsa, &body);
     ensure!(
         sealed.len() <= MAX_BYTES,
         "the answer is {} bytes; a copy reads at most {MAX_BYTES}",
@@ -283,30 +305,88 @@ fn read(path: &str, identity: &ProductIdentity) -> Result<Answer> {
     open(&file, identity).with_context(|| format!("{path} for {}", identity.display_name))
 }
 
-/// Reads an answer as a new profile of `identity` would, with ring checking the signature.
+/// Reads an answer as a new profile of `identity` would, with ring checking the Ed25519
+/// signature and `slh-dsa` the other.
 fn open(file: &[u8], identity: &ProductIdentity) -> Result<Answer, Refusal> {
-    Answer::open(file, identity, 0, |key, message, signature| {
-        UnparsedPublicKey::new(&ED25519, key)
-            .verify(message, signature)
-            .is_ok()
+    Answer::open(
+        file,
+        identity,
+        0,
+        |key, message, signature| {
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(message, signature)
+                .is_ok()
+        },
+        |key, message, signature| {
+            let key = VerifyingKey::<Sha2_128f>::try_from(key.as_slice());
+            let signature = slh_dsa::Signature::try_from(signature.as_slice());
+            let (Ok(key), Ok(signature)) = (key, signature) else {
+                return false;
+            };
+            key.verify(message, &signature).is_ok()
+        },
+    )
+}
+
+/// The two key pairs of a secret key. No failure says anything of the secret.
+fn pair(secret: &Secret<String>) -> Result<(Ed25519KeyPair, SigningKey<Sha2_128f>)> {
+    const PARTS: &str = "a signing key is 192 lowercase hex digits: the Ed25519 seed's 64, then \
+                         the SLH-DSA secret key's 128";
+    let (seed, rest) = secret.expose().split_at_checked(64).context(PARTS)?;
+    let seed = update::unhex::<32>(seed.as_bytes()).context(PARTS)?;
+    let rest = update::unhex::<64>(rest.as_bytes()).context(PARTS)?;
+    let ed25519 = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|rejected| anyhow::anyhow!("the signing key was refused: {rejected}"))?;
+    let slh_dsa = SigningKey::<Sha2_128f>::try_from(rest.as_slice())
+        .ok()
+        .context("the signing key's SLH-DSA part was refused")?;
+    // An SLH-DSA secret key carries its public half, and loading it recomputes nothing. One
+    // whose seed changed since it was made would name the right half and sign what no copy
+    // takes. A change in its second 16 bytes passes: they only vary a signature.
+    let tried = slh_dsa.verifying_key().verify(TRIAL, &slh_dsa.sign(TRIAL));
+    ensure!(
+        tried.is_ok(),
+        "the signing key is damaged: its SLH-DSA part doesn't sign for its own public half"
+    );
+    Ok((ed25519, slh_dsa))
+}
+
+/// Both signatures of a secret key over `message`. SLH-DSA signs as FIPS 205 does with no
+/// context and no fresh randomness, so the same answer signed again is the same file.
+fn signatures(
+    secret: &Secret<String>,
+    message: &[u8],
+) -> Result<(Ed25519Signature, SlhDsaSignature)> {
+    let (ed25519, slh_dsa) = pair(secret)?;
+    Ok((
+        ed25519.sign(message).as_ref().try_into()?,
+        slh_dsa.sign(message).to_bytes().as_slice().try_into()?,
+    ))
+}
+
+/// The public halves of a secret key, a line each, as `constants.rs` writes an update key.
+fn public(secret: &Secret<String>) -> Result<String> {
+    let (ed25519, slh_dsa) = pair(secret)?;
+    let (ed25519, slh_dsa) = (ed25519.public_key(), slh_dsa.verifying_key().to_bytes());
+    Ok(format!("{}\n{}", hex(ed25519.as_ref()), hex(&slh_dsa)))
+}
+
+/// Writes a new SLH-DSA-SHA2-128f secret key from the system's random numbers, what a secret
+/// key holds after its Ed25519 seed, as a line to `caught`: the output when it isn't a terminal,
+/// which would show it. The key is written nowhere else.
+fn new_half(caught: Option<impl std::io::Write>) -> Result<()> {
+    let mut caught = caught.context(
+        "a new half is a secret: catch it in a pipe or a shell variable; printed here it would show",
+    )?;
+    let made = SigningKey::<Sha2_128f>::new(&mut UnwrapErr(getrandom::SysRng));
+    writeln!(caught, "{}", hex(&made.to_bytes())).context("writing the new half")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").expect("writing to a string");
+        hex
     })
-}
-
-/// The key pair of a secret key. No failure says anything of the secret.
-fn pair(seed: &Secret<String>) -> Result<Ed25519KeyPair> {
-    let seed = update::unhex::<32>(seed.expose().as_bytes())
-        .context("a signing key is 64 lowercase hex digits")?;
-    Ed25519KeyPair::from_seed_unchecked(&seed)
-        .map_err(|rejected| anyhow::anyhow!("the signing key was refused: {rejected}"))
-}
-
-/// The public half of a secret key, as `constants.rs` writes an update key.
-fn public(seed: &Secret<String>) -> Result<String> {
-    let mut hex = String::new();
-    for byte in pair(seed)?.public_key().as_ref() {
-        write!(hex, "{byte:02x}")?;
-    }
-    Ok(hex)
 }
 
 /// An `https://` address that names a host. Which hosts a copy accepts is the fetch's to check.
@@ -326,21 +406,61 @@ mod tests {
     use super::*;
     use crate::scratch;
 
-    /// RFC 8032's second test vector, whose public half is the spare stand-in key.
-    const SPARE_SEED: &[u8] = b"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+    /// RFC 8032's second test vector, then the second key of NIST's tests: the spare stand-in
+    /// key's secret.
+    const SPARE_SECRET: &str = concat!(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+        "78a3b9a30a64b22481be7ce83356751ac6228eac665bff7cf19a0b43e29869b8",
+        "e60c9307fe28b2658c02691ed88c4eacbc5f78469e7dc99bef209373ea480a8f",
+    );
     const BODY: &[u8] = br#"{"product":"Kumochi Gate","serial":1,"version":"1.0.0","notes":"https://example.test/n","files":{},"claude_models":[]}"#;
 
-    /// Two made-up secret keys, whose public halves stand in for Kumochi's until those exist.
-    const MADE_UP: [&[u8]; 2] = [&[b'5'; 64], &[b'6'; 64]];
+    /// Two secret keys whose public halves stand in for Kumochi's, since the secret halves of
+    /// its own are never here: a made-up Ed25519 seed, then the third and the fourth key of
+    /// NIST's tests, since an SLH-DSA secret key can't be made up.
+    const MADE_UP: [&str; 2] = [
+        concat!(
+            "5555555555555555555555555555555555555555555555555555555555555555",
+            "b5631a295c5501ea08ba10124dd110cf1b3b2825580d30622f25850fd62fe21c",
+            "03c01c9cafd042ff3c1c1aea71c5ea6ae4775f8c591b277ab9fab18c2b887bba",
+        ),
+        concat!(
+            "6666666666666666666666666666666666666666666666666666666666666666",
+            "752364b11c55174659b4f7fb2ddc81df0365d75a7cc3291a18481e1acf6435c6",
+            "cd5fe6e49fc41d8235a6afec23aa4ef68ff25fd2b175c845d1c119e4a114927d",
+        ),
+    ];
     const NOTES: &str = "https://example.test/notes";
 
-    fn key(seed: &[u8]) -> Secret<String> {
-        Secret::new(String::from_utf8(seed.to_vec()).expect("text"))
+    fn key(secret: &str) -> Secret<String> {
+        Secret::new(secret.to_owned())
     }
 
-    fn sealed(seed: &[u8], message: &[u8]) -> Vec<u8> {
-        let signature = pair(&key(seed)).expect("pair").sign(message);
-        update::seal(&signature.as_ref().try_into().expect("signature"), BODY)
+    /// The Ed25519 seed of `first` with the SLH-DSA secret key of `second`.
+    fn mixed(first: &str, second: &str) -> String {
+        format!("{}{}", &first[..64], &second[64..])
+    }
+
+    fn sealed(secret: &str, message: &[u8]) -> Vec<u8> {
+        let (ed25519, slh_dsa) = signatures(&key(secret), message).expect("signatures");
+        update::seal(&ed25519, &slh_dsa, BODY)
+    }
+
+    /// The key `constants.rs` lists for `secret`: what `public` prints, read back.
+    fn listed(secret: &str) -> update::PublicKey {
+        let public = public(&key(secret)).expect("public");
+        let (ed25519, slh_dsa) = public.split_once('\n').expect("a line for each half");
+        update::PublicKey {
+            ed25519: update::unhex(ed25519.as_bytes()).expect("the Ed25519 half"),
+            slh_dsa: update::unhex(slh_dsa.as_bytes()).expect("the SLH-DSA half"),
+        }
+    }
+
+    /// Whether `error` says any of `secret`'s parts.
+    fn repeats(error: &anyhow::Error, secret: &str) -> bool {
+        let said = format!("{error:#} {error:?}");
+        let mut parts = secret.as_bytes().chunks(64).map(String::from_utf8_lossy);
+        parts.any(|part| said.contains(&*part))
     }
 
     fn and<'a>(full: &[&'a str], more: &[&'a str]) -> Vec<&'a str> {
@@ -349,12 +469,8 @@ mod tests {
 
     /// Kumochi with made-up keys, since the secret halves of its own are never here.
     fn kumochi() -> ProductIdentity {
-        let keys = MADE_UP.map(|seed| {
-            let public = public(&key(seed)).expect("public");
-            update::unhex(public.as_bytes()).expect("key")
-        });
         ProductIdentity {
-            update_keys: Vec::leak(keys.to_vec()),
+            update_keys: Vec::leak(MADE_UP.map(listed).to_vec()),
             ..ProductIdentity::RELEASE
         }
     }
@@ -365,14 +481,43 @@ mod tests {
 
     #[test]
     fn the_rehearsal_seeds_are_the_stand_in_keys_secret_halves() {
-        for (seed, trusted) in [REHEARSAL_SEED, SPARE_SEED]
+        for (secret, trusted) in [REHEARSAL_SECRET, SPARE_SECRET]
             .into_iter()
             .zip(ProductIdentity::GATE.update_keys)
         {
-            let public = public(&key(seed)).expect("public");
-            assert_eq!(update::unhex(public.as_bytes()), Some(*trusted));
+            assert_eq!(listed(secret), *trusted);
         }
         assert_eq!(ProductIdentity::GATE.update_keys.len(), 2);
+    }
+
+    /// A new half completes a secret key, and `public` prints the public half that key names.
+    /// A key with one digit of its SLH-DSA seed changed still names that half, so only signing
+    /// with it shows the damage: `public` says so instead of printing a half the key can't
+    /// sign for. Neither a terminal nor a failure shows anything of a secret.
+    #[test]
+    fn a_new_half_completes_a_key_and_a_damaged_key_is_not_one() {
+        let shown = new_half(None::<Vec<u8>>).expect_err("a terminal would show it");
+        assert!(shown.to_string().contains("pipe"), "{shown}");
+        let mut caught = Vec::new();
+        new_half(Some(&mut caught)).expect("caught");
+        let half = std::str::from_utf8(&caught).expect("text");
+        let half = half.strip_suffix('\n').expect("a line");
+        assert_eq!(half.len(), 128);
+        let secret = format!("{}{half}", &MADE_UP[0][..64]);
+        assert_eq!(
+            listed(&secret).slh_dsa,
+            update::unhex(&half.as_bytes()[64..]).expect("its public half")
+        );
+
+        let other = if secret.as_bytes()[64] == b'0' {
+            "1"
+        } else {
+            "0"
+        };
+        let damaged = format!("{}{other}{}", &secret[..64], &secret[65..]);
+        let refused = public(&key(&damaged)).expect_err("a damaged key");
+        assert!(refused.to_string().contains("damaged"), "{refused}");
+        assert!(!repeats(&refused, &damaged), "the failure repeats the key");
     }
 
     /// The key comes from the environment when it is named there, also when that is empty, as
@@ -415,9 +560,9 @@ mod tests {
         fs::write(&none, "").expect("no models");
         fs::write(&many, "claude-some-model\n".repeat(4096)).expect("many models");
         let kumochi = kumochi();
-        let make = |seed: &'static [u8], identity: &ProductIdentity, args: &[&str]| {
+        let make = |secret: &str, identity: &ProductIdentity, args: &[&str]| {
             let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
-            make_for(&args, identity, || Ok(key(seed)))
+            make_for(&args, identity, || Ok(key(secret)))
         };
         let version = env!("CARGO_PKG_VERSION");
         let windows = format!("windows-x86_64={setup}=https://example.test/Setup.exe");
@@ -441,12 +586,10 @@ mod tests {
         make(MADE_UP[0], &kumochi, &rehearsed).expect("a rehearsal needs none of it");
 
         let third = path("third");
-        let refused = |why: &str, seed, identity, head: [&str; 3], tail: &[&str]| {
+        let refused = |why: &str, secret: &str, identity, head: [&str; 3], tail: &[&str]| {
             let args = [head.as_slice(), &[NOTES], tail].concat();
-            let error = make(seed, identity, &args).expect_err(why);
-            let said = format!("{error:#} {error:?}");
-            let key = String::from_utf8_lossy(seed);
-            assert!(!said.contains(&*key), "{why} repeats the key");
+            let error = make(secret, identity, &args).expect_err(why);
+            assert!(!repeats(&error, secret), "{why} repeats the key");
             assert!(!dir.join("third").exists(), "{why} wrote an answer");
         };
         let new = [third.as_str(), version, "3"];
@@ -480,8 +623,6 @@ mod tests {
         ] {
             refused(why, MADE_UP[0], &kumochi, head, &tail);
         }
-        refused("an unknown key", &[b'7'; 64], &kumochi, new, &full);
-        refused("a key that isn't one", &[b'Z'; 64], &kumochi, new, &full);
         let (release, one) = (&ProductIdentity::RELEASE, [&third, version, "1"]);
         refused(
             "a key that isn't Kumochi's",
@@ -495,6 +636,40 @@ mod tests {
         let good = [new.as_slice(), &[NOTES], &full].concat();
         make(MADE_UP[0], &kumochi, &good).expect("the third, which takes a version back");
         assert!(read(&third, &kumochi).expect("opens").files.is_empty());
+    }
+
+    /// Only a whole key of Kumochi signs its answer: not a seed no key has, not one key's
+    /// Ed25519 seed with the other's SLH-DSA key, not a damaged key, and not the Ed25519 seed
+    /// alone that the first format took, which is told what a key holds now.
+    #[test]
+    fn only_a_whole_key_of_kumochi_signs_its_answer() {
+        let dir = scratch::dir("update-answer-keys");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (out, models) = (path("answer"), path("models"));
+        fs::write(&models, "").expect("no models");
+        let kumochi = kumochi();
+        let version = env!("CARGO_PKG_VERSION");
+        let args = [&out, version, "1", NOTES, "--first", "--models", &models].map(str::to_owned);
+        let make = |secret: &str| make_for(&args, &kumochi, || Ok(key(secret)));
+        let unknown = mixed(&"7".repeat(64), MADE_UP[0]);
+        let halves = mixed(MADE_UP[0], MADE_UP[1]);
+        let damaged = MADE_UP[0].replacen("b563", "b564", 1);
+        // With each, whether the refusal says what a key holds.
+        for (why, secret, told) in [
+            ("an unknown Ed25519 seed", unknown.as_str(), false),
+            ("the halves of two keys", &halves, false),
+            ("a damaged key", &damaged, false),
+            ("a key that isn't one", &"Z".repeat(192), true),
+            ("an Ed25519 seed alone", &MADE_UP[0][..64], true),
+        ] {
+            let error = make(secret).expect_err(why);
+            assert!(!repeats(&error, secret), "{why} repeats the key");
+            assert!(!dir.join("answer").exists(), "{why} wrote an answer");
+            let said = error.to_string();
+            let parts = said.contains("Ed25519") && said.contains("SLH-DSA");
+            assert_eq!(parts, told, "{why}: {said}");
+        }
+        make(MADE_UP[1]).expect("either key alone signs");
     }
 
     #[test]
@@ -559,24 +734,34 @@ mod tests {
     fn only_a_stand_in_keys_signature_over_the_prefixed_body_opens_a_gate_answer() {
         let gate = ProductIdentity::GATE;
         let message = update::signed(BODY);
-        let good = sealed(REHEARSAL_SEED, &message);
+        let good = sealed(REHEARSAL_SECRET, &message);
         assert_eq!(open(&good, &gate).map(|answer| answer.serial), Ok(1));
         assert_eq!(
-            open(&sealed(SPARE_SEED, &message), &gate).map(|answer| answer.serial),
+            open(&sealed(SPARE_SECRET, &message), &gate).map(|answer| answer.serial),
             Ok(1),
             "the spare key signs too"
         );
 
         let mut body_changed = good.clone();
         *body_changed.last_mut().expect("body") = b' ';
-        let mut signature_changed = good.clone();
-        signature_changed[0] = if good[0] == b'0' { b'1' } else { b'0' };
-        let unknown_key = sealed(&[b'7'; 64], &message);
-        let no_prefix = sealed(REHEARSAL_SEED, BODY);
+        // The first digit of each signature: the line is the Ed25519 one's 128, then the other.
+        let changed = |at: usize| {
+            let mut changed = good.clone();
+            changed[at] = if good[at] == b'0' { b'1' } else { b'0' };
+            changed
+        };
+        let halves = mixed(REHEARSAL_SECRET, SPARE_SECRET);
+        let unknown_key = sealed(&mixed(&"7".repeat(64), REHEARSAL_SECRET), &message);
+        let no_prefix = sealed(REHEARSAL_SECRET, BODY);
         for (what, file) in [
             ("a changed body", body_changed),
-            ("a changed signature", signature_changed),
-            ("an unknown key", unknown_key),
+            ("a changed Ed25519 signature", changed(0)),
+            ("a changed SLH-DSA signature", changed(128)),
+            ("an unknown Ed25519 key", unknown_key),
+            (
+                "the halves of both stand-in keys",
+                sealed(&halves, &message),
+            ),
             ("a signature over the body alone", no_prefix),
         ] {
             assert_eq!(open(&file, &gate), Err(Refusal::Signature), "{what}");

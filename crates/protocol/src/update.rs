@@ -1,6 +1,6 @@
 //! The update answer: the one signed file a copy fetches to learn of a newer version and of the
 //! reviewed Claude models (`docs/development/updates.md`). Data and rules only: the caller
-//! brings the bytes and the Ed25519 check.
+//! brings the bytes and the two signature checks.
 
 use std::collections::BTreeMap;
 
@@ -15,13 +15,24 @@ use crate::constants::ProductIdentity;
 pub const MAX_BYTES: usize = 64 * 1024;
 
 /// Goes before the body in what is signed, so a signature over an answer is valid as nothing else.
-const CONTEXT: &[u8] = b"kumochi-update-1\0";
+/// The number names the format: 2 is the one with two signatures.
+const CONTEXT: &[u8] = b"kumochi-update-2\0";
 
-/// An Ed25519 public key, as `ProductIdentity::update_keys` lists them.
-pub type PublicKey = [u8; 32];
+/// An update key's two public halves, as `ProductIdentity::update_keys` lists them. They fail for
+/// different reasons: Ed25519 rests on a curve, SLH-DSA on SHA-256 alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicKey {
+    /// The Ed25519 public key.
+    pub ed25519: [u8; 32],
+    /// The SLH-DSA-SHA2-128f public key (FIPS 205).
+    pub slh_dsa: [u8; 32],
+}
 
 /// An Ed25519 signature.
-pub type Signature = [u8; 64];
+pub type Ed25519Signature = [u8; 64];
+
+/// An SLH-DSA-SHA2-128f signature.
+pub type SlhDsaSignature = [u8; 17_088];
 
 /// What a signed answer says. A later release may add fields and never changes one, since every
 /// installed copy keeps reading the same address: an unknown field is ignored.
@@ -84,10 +95,10 @@ pub enum Refusal {
     /// More than [`MAX_BYTES`].
     #[error("the update answer is too large")]
     TooLarge,
-    /// No first line holding a signature.
+    /// No first line holding both signatures.
     #[error("the update answer has no signature line")]
     Unsigned,
-    /// None of this edition's keys made the signature.
+    /// None of this edition's keys made both signatures.
     #[error("no update key of this edition signed the answer")]
     Signature,
     /// Signed, but not an answer.
@@ -103,8 +114,9 @@ pub enum Refusal {
 
 impl Answer {
     /// Reads the answer in `file` for `identity`, whose profile has accepted answers up to serial
-    /// `accepted`. Nothing of the body is read before `verify` has said that one of the edition's
-    /// keys signed it, so what this returns is genuine, for this edition and not a replay. An
+    /// `accepted`. Nothing of the body is read before `ed25519` and `slh_dsa` have both said
+    /// that one of the edition's keys signed it, each for its own half of that key and its own
+    /// signature, so what this returns is genuine, for this edition and not a replay. An
     /// `Answer` made any other way proves nothing: a copy acts only on one this returned.
     ///
     /// # Errors
@@ -113,7 +125,8 @@ impl Answer {
         file: &[u8],
         identity: &ProductIdentity,
         accepted: u64,
-        verify: impl Fn(&PublicKey, &[u8], &Signature) -> bool,
+        ed25519: impl Fn(&[u8; 32], &[u8], &Ed25519Signature) -> bool,
+        slh_dsa: impl Fn(&[u8; 32], &[u8], &SlhDsaSignature) -> bool,
     ) -> Result<Self, Refusal> {
         if file.len() > MAX_BYTES {
             return Err(Refusal::TooLarge);
@@ -122,12 +135,16 @@ impl Answer {
         let (line, body) = newline
             .map(|at| (&file[..at], &file[at + 1..]))
             .ok_or(Refusal::Unsigned)?;
-        let signature: Signature = unhex(line).ok_or(Refusal::Unsigned)?;
+        let (first, second) = line
+            .split_at_checked(2 * size_of::<Ed25519Signature>())
+            .ok_or(Refusal::Unsigned)?;
+        let first: Ed25519Signature = unhex(first).ok_or(Refusal::Unsigned)?;
+        let second: SlhDsaSignature = unhex(second).ok_or(Refusal::Unsigned)?;
         let message = signed(body);
-        let genuine = identity
-            .update_keys
-            .iter()
-            .any(|key| verify(key, &message, &signature));
+        // One key made both: a signature by one key's half beside one by another's is no answer.
+        let genuine = identity.update_keys.iter().any(|key| {
+            ed25519(&key.ed25519, &message, &first) && slh_dsa(&key.slh_dsa, &message, &second)
+        });
         if !genuine {
             return Err(Refusal::Signature);
         }
@@ -186,11 +203,13 @@ pub fn signed(body: &[u8]) -> Vec<u8> {
     [CONTEXT, body].concat()
 }
 
-/// The file a copy fetches: the signature in lowercase hex, a newline, then `body`.
+/// The file a copy fetches: both signatures as one line of lowercase hex, the Ed25519 one
+/// first, a newline, then `body`. One line, so whatever reads a body skips exactly one.
 #[must_use]
-pub fn seal(signature: &Signature, body: &[u8]) -> Vec<u8> {
-    let line: Vec<u8> = signature
+pub fn seal(ed25519: &Ed25519Signature, slh_dsa: &SlhDsaSignature, body: &[u8]) -> Vec<u8> {
+    let line: Vec<u8> = ed25519
         .iter()
+        .chain(slh_dsa)
         .flat_map(|byte| [byte >> 4, byte & 15])
         .map(|nibble| b"0123456789abcdef"[usize::from(nibble)])
         .collect();

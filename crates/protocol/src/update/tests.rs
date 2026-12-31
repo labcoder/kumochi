@@ -1,6 +1,17 @@
 use super::*;
 
-const KEYS: [PublicKey; 2] = [[1; 32], [2; 32]];
+const KEYS: [PublicKey; 2] = [
+    PublicKey {
+        ed25519: [1; 32],
+        slh_dsa: [2; 32],
+    },
+    PublicKey {
+        ed25519: [3; 32],
+        slh_dsa: [4; 32],
+    },
+];
+/// The bytes of both signatures: a line is twice as many hex digits.
+const SIGNATURES: usize = 64 + 17_088;
 const EDITION: ProductIdentity = ProductIdentity {
     update_keys: &KEYS,
     ..ProductIdentity::GATE
@@ -24,15 +35,16 @@ fn gate(serial: u64, version: &str) -> String {
 }
 
 fn file(body: &str) -> Vec<u8> {
-    format!("{}\n{body}", "ab".repeat(64)).into_bytes()
+    format!("{}\n{body}", "ab".repeat(SIGNATURES)).into_bytes()
 }
 
-fn any_key(_: &PublicKey, _: &[u8], _: &Signature) -> bool {
-    true
+/// Reads `file` with both checks passing for every key.
+fn admit(file: &[u8], identity: &ProductIdentity, accepted: u64) -> Result<Answer, Refusal> {
+    Answer::open(file, identity, accepted, |_, _, _| true, |_, _, _| true)
 }
 
 fn open(body: &str) -> Result<Answer, Refusal> {
-    Answer::open(&file(body), &EDITION, 0, any_key)
+    admit(&file(body), &EDITION, 0)
 }
 
 #[test]
@@ -61,27 +73,57 @@ fn a_signed_answer_reads_as_written_and_ignores_a_later_field() {
 
 #[test]
 fn nothing_is_read_until_one_of_the_editions_keys_has_signed() {
-    let good = gate(1, "1.0.0");
-    let second_only = |key: &PublicKey, message: &[u8], signature: &Signature| {
-        assert_eq!(
-            message,
-            [b"kumochi-update-1\0".as_slice(), good.as_bytes()].concat(),
-            "the key signs the prefix and the body, without the signature line"
-        );
-        assert_eq!(signature, &[0xab; 64]);
-        *key == KEYS[1]
+    // An answer whose Ed25519 signature the half `ed25519` made, and whose SLH-DSA one `slh_dsa`.
+    let made_by = |body: &str, ed25519: [u8; 32], slh_dsa: [u8; 32]| {
+        let signed = [b"kumochi-update-2\0".as_slice(), body.as_bytes()].concat();
+        Answer::open(
+            &file(body),
+            &EDITION,
+            0,
+            |key, message, signature| {
+                assert_eq!(message, signed, "the prefix and the body, without the line");
+                assert_eq!(signature, &[0xab; 64]);
+                *key == ed25519
+            },
+            |key, message, signature| {
+                assert_eq!(message, signed, "both halves sign the same bytes");
+                assert!(signature.iter().all(|&byte| byte == 0xab));
+                *key == slh_dsa
+            },
+        )
     };
+    let good = gate(1, "1.0.0");
+    let [main, spare] = KEYS;
+    assert!(made_by(&good, main.ed25519, main.slh_dsa).is_ok());
     assert!(
-        Answer::open(&file(&good), &EDITION, 0, second_only).is_ok(),
+        made_by(&good, spare.ed25519, spare.slh_dsa).is_ok(),
         "the spare key signs as well as the first"
     );
-    // A body that is no answer at all is still refused for its signature, not for its content.
+    // A body that is no answer at all is still refused for its signatures, not for its content.
+    let other = [9; 32];
+    for (what, ed25519, slh_dsa) in [
+        (
+            "main's Ed25519, the spare's SLH-DSA",
+            main.ed25519,
+            spare.slh_dsa,
+        ),
+        (
+            "the spare's Ed25519, main's SLH-DSA",
+            spare.ed25519,
+            main.slh_dsa,
+        ),
+        ("the Ed25519 signature alone", main.ed25519, other),
+        ("the SLH-DSA signature alone", other, main.slh_dsa),
+        ("neither", other, other),
+    ] {
+        assert_eq!(
+            made_by("not json", ed25519, slh_dsa),
+            Err(Refusal::Signature),
+            "{what}"
+        );
+    }
     assert_eq!(
-        Answer::open(&file("not json"), &EDITION, 0, |_, _, _| false),
-        Err(Refusal::Signature)
-    );
-    assert_eq!(
-        Answer::open(&file(&good), &UNKEYED, 0, any_key),
+        admit(&file(&good), &UNKEYED, 0),
         Err(Refusal::Signature),
         "an edition without keys has no answer"
     );
@@ -94,23 +136,24 @@ fn each_refusal_has_its_own_cause() {
         file.resize(MAX_BYTES, b' ');
         file
     };
-    assert!(Answer::open(&largest, &EDITION, 0, any_key).is_ok());
+    assert!(admit(&largest, &EDITION, 0).is_ok());
     let one_over = [largest.as_slice(), b" "].concat();
-    assert_eq!(
-        Answer::open(&one_over, &EDITION, 0, any_key),
-        Err(Refusal::TooLarge)
-    );
+    assert_eq!(admit(&one_over, &EDITION, 0), Err(Refusal::TooLarge));
 
-    let unsigned: [&[u8]; 5] = [
+    let line = "ab".repeat(SIGNATURES);
+    let unsigned: [&[u8]; 7] = [
         b"",
         b"abab",
-        &"ab".repeat(64).into_bytes(),
-        &format!("{}\n{{}}", "AB".repeat(64)).into_bytes(),
-        &format!("{}\n{{}}", "ab".repeat(63)).into_bytes(),
+        line.as_bytes(),
+        // The Ed25519 signature alone, as the first format had it.
+        &format!("{}\n{{}}", "ab".repeat(64)).into_bytes(),
+        &format!("A{}\n{{}}", &line[1..]).into_bytes(),
+        &format!("{}B\n{{}}", &line[1..]).into_bytes(),
+        &format!("{}\n{{}}", &line[1..]).into_bytes(),
     ];
     for file in unsigned {
         assert_eq!(
-            Answer::open(file, &EDITION, 0, any_key),
+            admit(file, &EDITION, 0),
             Err(Refusal::Unsigned),
             "{} bytes",
             file.len()
@@ -151,7 +194,7 @@ fn each_refusal_has_its_own_cause() {
 
 #[test]
 fn a_lower_serial_is_a_replay_and_the_same_one_is_not() {
-    let at = |serial| Answer::open(&file(&gate(serial, "1.0.0")), &EDITION, 7, any_key);
+    let at = |serial| admit(&file(&gate(serial, "1.0.0")), &EDITION, 7);
     assert_eq!(at(6), Err(Refusal::Replayed));
     assert_eq!(at(7).map(|answer| answer.serial), Ok(7));
     assert_eq!(at(8).map(|answer| answer.serial), Ok(8));
@@ -202,13 +245,18 @@ fn only_a_higher_version_on_a_listed_system_is_offered() {
 }
 
 #[test]
-fn a_sealed_file_is_the_hex_signature_a_newline_and_the_body() {
-    assert_eq!(signed(b"body"), b"kumochi-update-1\0body");
-    let mut signature = [0xab; 64];
-    signature[0] = 0x0f;
-    let sealed = seal(&signature, b"body");
-    assert_eq!(sealed, format!("0f{}\nbody", "ab".repeat(63)).into_bytes());
-    assert_eq!(unhex::<64>(&sealed[..128]), Some(signature));
+fn a_sealed_file_is_both_signatures_on_one_hex_line_a_newline_and_the_body() {
+    assert_eq!(signed(b"body"), b"kumochi-update-2\0body");
+    let mut ed25519 = [0xab; 64];
+    ed25519[0] = 0x0f;
+    let second = "cd".repeat(17_088);
+    let slh_dsa: SlhDsaSignature = unhex(second.as_bytes()).expect("hex");
+    let sealed = seal(&ed25519, &slh_dsa, b"body");
+    assert_eq!(
+        sealed,
+        format!("0f{}{second}\nbody", "ab".repeat(63)).into_bytes()
+    );
+    assert_eq!(unhex::<64>(&sealed[..128]), Some(ed25519));
 }
 
 #[test]

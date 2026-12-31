@@ -6,9 +6,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kumochi_protocol::constants::ProductIdentity;
-use kumochi_protocol::update::{self, File, MAX_BYTES, Refusal, Signature};
+use kumochi_protocol::update::{self, Ed25519Signature, File, MAX_BYTES, Refusal, SlhDsaSignature};
 use ring::signature::Ed25519KeyPair;
 use sha2::{Digest as _, Sha256};
+use slh_dsa::signature::Signer as _;
+use slh_dsa::{Sha2_128f, SigningKey};
 use tokio::sync::watch;
 use url::Url;
 
@@ -22,9 +24,11 @@ use crate::test_support::Scratch;
 pub(crate) use crate::voice::download::tests::{Reply, Server};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 
-/// The secret key of RFC 8032's first Ed25519 test vector, printed there. Its public half is the
-/// first stand-in key that Dev and Gate builds trust.
-const SEED: &[u8] = b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+/// The secret halves of the first stand-in key that Dev and Gate builds trust, each printed by
+/// its publisher: the secret key of RFC 8032's first Ed25519 test vector, and the first key of
+/// NIST's SLH-DSA-SHA2-128f signature generation tests.
+const ED25519_SEED: &[u8] = b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+const SLH_DSA_SECRET: &[u8] = b"bf03fc60a08610f78a54f5ca9e05823df3c498d3e5191a45df574a14e72b562461e2cfb46230e632892fe6c715a4d041d71a383d9f0a1ed7fcbd28bd0934f4b0";
 /// Long enough for a loopback answer, short enough to watch a deadline pass.
 const WITHIN: Duration = Duration::from_secs(5);
 
@@ -84,15 +88,55 @@ pub(crate) fn reviews_for(serial: u64, version: &str, ids: &[&str]) -> String {
     signed(&body.to_string())
 }
 
+/// Both signatures of the first stand-in key over `body`.
+fn sign(body: &str) -> (Ed25519Signature, SlhDsaSignature) {
+    let message = update::signed(body.as_bytes());
+    let seed = update::unhex::<32>(ED25519_SEED).expect("seed");
+    let ed25519 = Ed25519KeyPair::from_seed_unchecked(&seed).expect("key");
+    let secret = update::unhex::<64>(SLH_DSA_SECRET).expect("secret");
+    let slh_dsa = SigningKey::<Sha2_128f>::try_from(secret.as_slice()).expect("key");
+    (
+        ed25519
+            .sign(&message)
+            .as_ref()
+            .try_into()
+            .expect("64 bytes"),
+        slh_dsa
+            .sign(&message)
+            .to_bytes()
+            .as_slice()
+            .try_into()
+            .expect("17,088 bytes"),
+    )
+}
+
+fn sealed(ed25519: &Ed25519Signature, slh_dsa: &SlhDsaSignature, body: &str) -> String {
+    String::from_utf8(update::seal(ed25519, slh_dsa, body.as_bytes())).expect("text")
+}
+
 fn signed(body: &str) -> String {
-    let seed = update::unhex::<32>(SEED).expect("seed");
-    let key = Ed25519KeyPair::from_seed_unchecked(&seed).expect("key");
-    let signature: Signature = key
-        .sign(&update::signed(body.as_bytes()))
-        .as_ref()
-        .try_into()
-        .expect("signature");
-    String::from_utf8(update::seal(&signature, body.as_bytes())).expect("text")
+    let (ed25519, slh_dsa) = sign(body);
+    sealed(&ed25519, &slh_dsa, body)
+}
+
+/// The check is FIPS 205's, whatever library made the signature: it takes one NIST published,
+/// the second case of its SLH-DSA-SHA2-128f signature generation tests (ACVP
+/// `SLH-DSA-sigGen-FIPS205`, group 1: deterministic, no context), kept as that case's public
+/// key, message and signature, a line each. That key is the spare stand-in key's second half.
+#[test]
+fn the_slh_dsa_check_takes_a_signature_nist_published() {
+    let mut lines = include_str!("../../fixtures/update/slh-dsa-sha2-128f-siggen-2.txt").lines();
+    let mut line = || lines.next().expect("a line").as_bytes();
+    let key = update::unhex::<32>(line()).expect("public key");
+    let message = update::unhex::<5220>(line()).expect("message");
+    let mut signature: SlhDsaSignature = update::unhex(line()).expect("signature");
+    assert_eq!(key, ProductIdentity::GATE.update_keys[1].slh_dsa);
+    assert!(super::slh_dsa(&key, &message, &signature));
+    signature[9000] ^= 1;
+    assert!(
+        !super::slh_dsa(&key, &message, &signature),
+        "one bit changed"
+    );
 }
 
 #[test]
@@ -194,7 +238,8 @@ async fn the_request_is_the_same_from_every_copy_and_its_answer_is_read() {
 
 /// Every way a check ends without an answer, each with its own cause: a closed port, a refusal,
 /// a reply cut short, a reply that stalls past the deadline, a file over the limit, a file no
-/// key signed, and an answer older than one the profile accepted. The file over the limit never
+/// key signed, a file with only one of a key's two signatures over it, and an answer older than
+/// one the profile accepted. The file over the limit never
 /// ends, so only a check that stops reading at the limit says so before its time runs out.
 #[tokio::test]
 async fn a_check_without_an_answer_says_why_and_always_ends() {
@@ -206,6 +251,14 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
 
     let good = answer(3, "9.0.0");
     let unsigned = good.replacen("\"serial\":3", "\"serial\":4", 1);
+    // The key's signatures over this body and over another, a real one of each kind beside a
+    // wrong one of the other.
+    let (_, body) = good.split_once('\n').expect("a signature line");
+    let (ed25519, slh_dsa) = sign(body);
+    let (other_ed25519, other_slh_dsa) = sign("another body");
+    assert_eq!(sealed(&ed25519, &slh_dsa, body), good);
+    let ed25519_alone = sealed(&ed25519, &other_slh_dsa, body);
+    let slh_dsa_alone = sealed(&other_ed25519, &slh_dsa, body);
     let endless = Reply {
         wire: format!(
             "HTTP/1.1 200 OK\r\nContent-Length: 9000000\r\n\r\n{good}{}",
@@ -224,6 +277,8 @@ async fn a_check_without_an_answer_says_why_and_always_ends() {
         (Reply::raw(cut), 0, CheckError::Transport),
         (endless, 0, Refusal::TooLarge.into()),
         (served(&unsigned), 0, Refusal::Signature.into()),
+        (served(&ed25519_alone), 0, Refusal::Signature.into()),
+        (served(&slh_dsa_alone), 0, Refusal::Signature.into()),
         (served(&good), 4, Refusal::Replayed.into()),
     ];
     for (reply, accepted, error) in cases {
