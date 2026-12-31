@@ -314,7 +314,6 @@ pub(crate) fn apply_network(network: nsh_core::platform::Network) {
 /// A system setting changed (`WM_SETTINGCHANGE`, `WM_THEMECHANGED`,
 /// `WM_SYSCOLORCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`).
 pub(crate) fn settings_changed(surface: &Rc<Surface>) {
-    // Fields record their text again for these params, and so their selection.
     crate::text::invalidate_rendering_params();
     HIGH_CONTRAST.set(None);
     refresh_accent();

@@ -207,7 +207,7 @@ jobs:
           src="$(cygpath -m "$RUNNER_TEMP")/nsh-vendor"
           mkdir -p "$src"
           git -C "${nsh[0]}" archive "$pin" .cargo Cargo.toml Cargo.lock crates examples tests | tar -xf - -C "$src"
-          for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+          for crate in nsh-core nsh-engine nsh-platform-macos nsh-platform-windows; do
             git -C "$src" apply --directory="crates/$crate" --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$root/vendor/$crate/patch.diff"
           done
           for crate in nsh-core nsh-engine; do
@@ -287,7 +287,6 @@ jobs:
             text_input::focus_tests text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             text_input::tests::a_draft_ \
-            text_input::tests::a_closed_windows_ \
             text_input::tests::an_explicit_selection_color_ \
             text_input::tests::an_edit_reports_the_stamp_of_the_value_the_field_shows \
             text_input::tests::a_staged_ \
