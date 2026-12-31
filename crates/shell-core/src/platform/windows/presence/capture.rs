@@ -155,7 +155,8 @@ fn follow_owner(window: HWND) {
     let covered = WDA_EXCLUDEFROMCAPTURE.0;
     // SAFETY: a read of the owner of a window being created; none when it has none.
     let owner = unsafe { GetWindow(window, GW_OWNER) };
-    if owner.is_ok_and(|owner| read(owner).is_ok_and(|value| value == covered))
+    // An owner that can't be read may be excluded.
+    if owner.is_ok_and(|owner| read(owner).map_or(true, |value| value == covered))
         && let Err(error) = set(window, covered)
     {
         tracing::warn!(
@@ -201,7 +202,7 @@ fn set(window: HWND, value: u32) -> Result<(), WindowError> {
         return Ok(());
     }
     #[cfg(test)]
-    if tests::refuses() {
+    if tests::fails(&tests::REFUSED) {
         return Err(WindowError::AffinityNotApplied);
     }
     // SAFETY: a window of the calling UI thread, live or refused.
@@ -214,6 +215,10 @@ fn set(window: HWND, value: u32) -> Result<(), WindowError> {
 }
 
 fn read(hwnd: HWND) -> Result<u32, WindowError> {
+    #[cfg(test)]
+    if tests::fails(&tests::UNREAD) {
+        return Err(WindowError::NotWin32);
+    }
     let mut value = 0;
     // SAFETY: the current owner supplies its live window and writable DWORD.
     unsafe { GetWindowDisplayAffinity(hwnd, &raw mut value) }?;
@@ -224,6 +229,7 @@ fn read(hwnd: HWND) -> Result<u32, WindowError> {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::thread::LocalKey;
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -236,12 +242,14 @@ mod tests {
 
     thread_local! {
         /// Which change of an affinity from now on Windows refuses here: 1 is the next, 0 none.
-        static REFUSED: Cell<u32> = const { Cell::new(0) };
+        pub(super) static REFUSED: Cell<u32> = const { Cell::new(0) };
+        /// Which read of one fails, counted the same way.
+        pub(super) static UNREAD: Cell<u32> = const { Cell::new(0) };
     }
 
-    pub(super) fn refuses() -> bool {
-        let left = REFUSED.get();
-        REFUSED.set(left.saturating_sub(1));
+    pub(super) fn fails(count: &'static LocalKey<Cell<u32>>) -> bool {
+        let left = count.get();
+        count.set(left.saturating_sub(1));
         left == 1
     }
 
@@ -383,17 +391,23 @@ mod tests {
         }
     }
 
-    /// Mutation: let it open uncovered.
+    /// Mutations: let it open uncovered; take an owner that can't be read for one not excluded.
     #[test]
     fn a_window_that_cannot_be_covered_does_not_open_under_an_exclusion() {
         let window = TestWindow::new();
         let life = Rc::new(Cell::new(false));
         let prior = Affinity::snapshot(window.0, Rc::clone(&life)).expect("the affinity reads");
         prior.exclude(window.0, &life).expect("it is excluded");
-        REFUSED.set(1);
-        assert!(TestWindow::open(Some(&window)).is_err(), "it never opens");
-        let next = TestWindow::owned_by(Some(&window));
-        assert_eq!(next.affinity(), WDA_EXCLUDEFROMCAPTURE.0, "the next does");
+        for (unread, refused, opens) in [(0, 1, false), (1, 1, false), (1, 0, true), (0, 0, true)] {
+            UNREAD.set(unread);
+            REFUSED.set(refused);
+            let next = TestWindow::open(Some(&window)).ok();
+            assert_eq!(
+                next.map(|next| next.affinity()),
+                opens.then_some(WDA_EXCLUDEFROMCAPTURE.0),
+                "read of its owner failed: {unread}, its cover refused: {refused}"
+            );
+        }
         prior.restore(window.0, &life).expect("all are restored");
     }
 
