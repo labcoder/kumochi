@@ -20,7 +20,7 @@ use nsh_engine::{Engine, EngineConfig, LocalEngine};
 use crate::ChannelSink;
 
 thread_local! {
-    static READER_FLAGS: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
+    static READER_FLAGS: std::cell::Cell<Option<(bool, bool, Option<(u32, nsh_core::geometry::Points)>)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Snapping cards, a zooming view and a list with a sticky first row,
@@ -64,7 +64,7 @@ fn Scrolling() -> impl IntoElement {
             .element_ref(&list_ref)
             .native_id("pages")
             .on_reader_scroll(Some(37), move |e: &ReaderScrollEvent| {
-                READER_FLAGS.set(Some((e.offset_installed, e.geometry_available)));
+                READER_FLAGS.set(Some((e.offset_installed, e.geometry_available, e.row)));
                 let installed = e.offset_installed;
                 let measured = list_ref.measure_scroll_position();
                 spawn(async move {
@@ -255,6 +255,7 @@ fn receipt(scope: u64, host: &str, y: f32) -> ReaderScrollEvent {
         offset_installed: false,
         geometry_available: true,
         host: host.into(),
+        row: None,
         size: Default::default(),
         content_size: Default::default(),
         offset: point(px(0.0), px(y)),
@@ -296,10 +297,10 @@ fn reused_reader_node_rejects_an_old_scope_and_never_installs_an_old_mappings_of
     assert_eq!(READER_FLAGS.take(), None);
     assert_eq!(core.list_scroll_position(list), Some(start));
     assert!(core.reader_scrolled(list, 0, receipt(38, "pages", 123.0)));
-    assert_eq!(READER_FLAGS.take(), Some((false, false)));
+    assert_eq!(READER_FLAGS.take(), Some((false, false, None)));
     assert_eq!(core.list_scroll_position(list), Some(start));
     assert!(core.reader_scrolled(list, 0, receipt(38, "other-pages", 84.0)));
-    assert_eq!(READER_FLAGS.take(), Some((true, true)));
+    assert_eq!(READER_FLAGS.take(), Some((true, true, Some((2, px(4.0))))));
     let at = core.list_scroll_position(list).unwrap();
     assert_eq!((at.index, at.offset), (2, px(4.0)));
     core.apply(Op::Command {
@@ -313,7 +314,7 @@ fn reused_reader_node_rejects_an_old_scope_and_never_installs_an_old_mappings_of
     .unwrap();
     core.commit();
     assert!(core.reader_scrolled(list, 0, receipt(38, "other-pages", 100.0)));
-    assert_eq!(READER_FLAGS.take(), Some((false, false)));
+    assert_eq!(READER_FLAGS.take(), Some((false, false, None)));
     let at = core.list_scroll_position(list).unwrap();
     assert_eq!((at.index, at.offset), (6, px(0.0)));
 }

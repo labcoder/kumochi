@@ -2520,8 +2520,8 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping, and no row: after
-each one Chat asks the list which row its top is in (`measure_scroll_position`). Chat opts into
+A native reader movement names the committed visit, viewport and row mapping. The engine adds the
+row its own list starts in, so Chat marks no rows. Chat opts into
 `reader_focus`: when revealing a focused control moves the list, the same reader samples as a
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
@@ -5813,8 +5813,10 @@ checks that hosting ends and resumes on the replacement.
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows and the
 Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
-id, viewport, offset and displacement, and no row: it never consults a newer engine layout, and
-the app asks the list for its first row. The engine rejects an obsolete visit before
+id, viewport, offset and displacement. The backends name no row. When the engine installs the
+offset into a list with no scroll of its own still on the way, it adds the row that list starts
+in and how far into it (`ListScrollPosition`); a receipt whose offset isn't installed carries
+none. The engine rejects an obsolete visit before
 changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but its geometry
 was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the

@@ -938,6 +938,7 @@ fn reader_sample(
         offset_installed: true,
         geometry_available: true,
         host: host.to_owned(),
+        row: None,
         size: Extent::new(Points(0.0), Points(size)),
         content_size: Extent::new(Points(0.0), Points(content)),
         offset: point(Points(0.0), Points(offset)),

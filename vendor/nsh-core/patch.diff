@@ -744,7 +744,7 @@ index 3466467..e914601 100644
                  // platforms keep a drag or a glide through it and never see
                  // the command. A list ignores it: it anchors its own rows.
 diff --git a/src/core/components.rs b/src/core/components.rs
-index e54f66a..986c4e7 100644
+index e54f66a..cd5c5a6 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -855,7 +855,7 @@ index e54f66a..986c4e7 100644
                  value,
              );
          }
-@@ -8615,6 +8641,45 @@ impl<M: TextEngine> Core<M> {
+@@ -8615,6 +8641,50 @@ impl<M: TextEngine> Core<M> {
          (id, payload)
      }
  
@@ -895,13 +895,18 @@ index e54f66a..986c4e7 100644
 +            sample.content_size = Default::default();
 +            sample.offset = Default::default();
 +        }
++        sample.row = sample
++            .offset_installed
++            .then(|| self.list_scroll_position(id))
++            .flatten()
++            .map(|at| (at.index, at.offset));
 +        self.component_event(id, EventKind::NativeEvent, &sample.into_payload())
 +    }
 +
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -10311,16 +10376,57 @@ impl<M: TextEngine> Core<M> {
+@@ -10311,16 +10381,57 @@ impl<M: TextEngine> Core<M> {
                      answer.deliver(Vec::new(), Some(refused));
                      return;
                  }
@@ -967,7 +972,7 @@ index e54f66a..986c4e7 100644
              }
          }
      }
-@@ -11030,7 +11136,17 @@ impl<M: TextEngine> Core<M> {
+@@ -11030,7 +11141,17 @@ impl<M: TextEngine> Core<M> {
                          }),
                          _ => None,
                      };
@@ -986,7 +991,7 @@ index e54f66a..986c4e7 100644
                      self.apply_actions();
                      if let Err(message) = result {
                          log::error!(target: "js", "the tray's click failed: {message}");
-@@ -11317,7 +11433,17 @@ impl<M: TextEngine> Core<M> {
+@@ -11317,7 +11438,17 @@ impl<M: TextEngine> Core<M> {
                  else {
                      return false;
                  };
@@ -5846,7 +5851,7 @@ index ba37154..d07d3da 100644
      /// `options` (TS: `ref.reveal(options)`), with the layout of
      /// the commit this call goes out with. Lists keep their rows' offsets
 diff --git a/src/element/events.rs b/src/element/events.rs
-index 810b6f5..cef7d44 100644
+index 810b6f5..11a0617 100644
 --- a/src/element/events.rs
 +++ b/src/element/events.rs
 @@ -1,3 +1,4 @@
@@ -5854,7 +5859,7 @@ index 810b6f5..cef7d44 100644
  //! Typed native events: what the `on_*` methods of elements hand their
  //! listeners, decoded from the platform's [`EventPayload`].
  
-@@ -101,6 +102,49 @@ impl Default for ScrollEvent {
+@@ -101,6 +102,52 @@ impl Default for ScrollEvent {
      }
  }
  
@@ -5871,6 +5876,9 @@ index 810b6f5..cef7d44 100644
 +    pub geometry_available: bool,
 +    /// The mounted scroll view's native id.
 +    pub host: String,
++    /// Set by the core with the offset: the row its list starts in and how far into it
++    /// ([`crate::ListScrollPosition`]). `None` from a backend, off a list, and for movement only.
++    pub row: Option<(u32, Points)>,
 +    /// The native viewport size (zero while geometry is unavailable).
 +    pub size: Size<Points>,
 +    /// The native content size (zero while geometry is unavailable).
@@ -5904,7 +5912,7 @@ index 810b6f5..cef7d44 100644
  /// A drag (`on_pan_start` / `on_pan_end`): where it started, translation
  /// since then and velocity, in points (per second).
  #[derive(Debug, Clone, Copy, Default, PartialEq)]
-@@ -620,6 +664,22 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
+@@ -620,6 +667,22 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
      }
  }
  
@@ -5927,7 +5935,7 @@ index 810b6f5..cef7d44 100644
  pub(crate) fn text(p: &EventPayload) -> Option<Cow<'_, str>> {
      match p {
          EventPayload::Text { text, .. } => Some(Cow::Borrowed(text)),
-@@ -730,6 +790,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
+@@ -730,6 +793,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
      }))
  }
  

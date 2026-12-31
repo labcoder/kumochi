@@ -8677,6 +8677,11 @@ impl<M: TextEngine> Core<M> {
             sample.content_size = Default::default();
             sample.offset = Default::default();
         }
+        sample.row = sample
+            .offset_installed
+            .then(|| self.list_scroll_position(id))
+            .flatten()
+            .map(|at| (at.index, at.offset));
         self.component_event(id, EventKind::NativeEvent, &sample.into_payload())
     }
 

@@ -1808,6 +1808,7 @@ fn reader_sample(
         offset_installed: false,
         geometry_available,
         host: host.to_string(),
+        row: None,
         size: if geometry_available {
             state.frame.size
         } else {
@@ -6044,6 +6045,7 @@ mod tests {
             offset_installed: false,
             geometry_available: geometry,
             host: "pages".into(),
+            row: None,
             size: if geometry {
                 size(Points(300.0), Points(100.0))
             } else {

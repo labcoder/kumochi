@@ -5101,7 +5101,7 @@ index c12b27f..d92e1cb 100644
              _ => return,
          }
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 9172ae9..282aa74 100644
+index 9172ae9..a704743 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -5131,7 +5131,7 @@ index 9172ae9..282aa74 100644
      fn moved(&self, offset: Point<Points>) {
          self.view.moved();
          pin_sticky(self.surface, self.view);
-@@ -115,6 +122,39 @@ impl ScrollHost for Host<'_> {
+@@ -115,6 +122,40 @@ impl ScrollHost for Host<'_> {
          }
      }
  
@@ -5151,6 +5151,7 @@ index 9172ae9..282aa74 100644
 +            offset_installed: false,
 +            geometry_available,
 +            host: host.to_string(),
++            row: None,
 +            size: if geometry_available {
 +                state.frame.size
 +            } else {
@@ -5171,7 +5172,7 @@ index 9172ae9..282aa74 100644
      fn pulled(&self, distance: Points) {
          let pulled = self
              .surface
-@@ -856,14 +896,19 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
+@@ -856,14 +897,19 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
  /// Scrolls the scroll views around `target` (animated) so that `local_rect`
  /// (in `target`'s local coordinates) shows.
  pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, local_rect: Bounds<Points>) {
@@ -5199,7 +5200,7 @@ index 9172ae9..282aa74 100644
          return;
      };
      // Content moved by the scroll views inside, which bounds measured now
-@@ -886,8 +931,14 @@ pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, local_rect: B
+@@ -886,8 +932,14 @@ pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, local_rect: B
          } else {
              (bounds.1 - oy - moved_y, bounds.3)
          };
@@ -5215,7 +5216,7 @@ index 9172ae9..282aa74 100644
          });
          if horizontal {
              moved_x += moved;
-@@ -901,12 +952,7 @@ pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, local_rect: B
+@@ -901,12 +953,7 @@ pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, local_rect: B
  /// as iOS and Android do for the focused field: text inputs call it when
  /// they get the focus.
  pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
@@ -5229,7 +5230,7 @@ index 9172ae9..282aa74 100644
  }
  
  /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
-@@ -979,7 +1025,7 @@ fn key_scroll_view(view: &NshView, horizontal: bool, sign: f32) -> Option<NshVie
+@@ -979,7 +1026,7 @@ fn key_scroll_view(view: &NshView, horizontal: bool, sign: f32) -> Option<NshVie
  
  #[cfg(test)]
  mod tests {
@@ -5238,7 +5239,7 @@ index 9172ae9..282aa74 100644
      use windows::Win32::UI::Input::KeyboardAndMouse::{
          VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_SPACE, VK_UP,
      };
-@@ -1008,6 +1054,67 @@ mod tests {
+@@ -1008,6 +1055,68 @@ mod tests {
          view
      }
  
@@ -5277,6 +5278,7 @@ index 9172ae9..282aa74 100644
 +                    offset_installed: false,
 +                    geometry_available,
 +                    host: "pages".into(),
++                    row: None,
 +                    size: if geometry_available {
 +                        size(Points(300.0), Points(100.0))
 +                    } else {
@@ -5306,7 +5308,7 @@ index 9172ae9..282aa74 100644
      #[test]
      fn fade_stops_run_from_each_edge_opacity_to_full_over_its_length() {
          let edge = |length: f32, strength: f32| EdgeFade {
-@@ -1329,6 +1436,154 @@ mod tests {
+@@ -1329,6 +1438,154 @@ mod tests {
          assert_eq!(key_move(&up), None);
      }
  

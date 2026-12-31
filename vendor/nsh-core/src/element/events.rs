@@ -115,6 +115,9 @@ pub struct ReaderScrollEvent {
     pub geometry_available: bool,
     /// The mounted scroll view's native id.
     pub host: String,
+    /// Set by the core with the offset: the row its list starts in and how far into it
+    /// ([`crate::ListScrollPosition`]). `None` from a backend, off a list, and for movement only.
+    pub row: Option<(u32, Points)>,
     /// The native viewport size (zero while geometry is unavailable).
     pub size: Size<Points>,
     /// The native content size (zero while geometry is unavailable).

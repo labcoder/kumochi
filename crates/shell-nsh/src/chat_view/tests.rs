@@ -669,6 +669,7 @@ impl Mounted {
             offset_installed: false,
             geometry_available: true,
             host: host.to_owned(),
+            row: None,
             size: viewport.frame.size,
             content_size: self.content_sizes[&list],
             offset: point(Points(0.0), y),

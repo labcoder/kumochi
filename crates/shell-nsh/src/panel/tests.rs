@@ -3911,6 +3911,7 @@ fn three_opaque_lines_stay_clear_of_latest_in_a_short_dock() {
                 offset_installed: true,
                 geometry_available: true,
                 host: host.to_string(),
+                row: None,
                 size: view,
                 content_size: size(view.width, view.height + end),
                 offset: point(px(0.0), end - px(back)),
