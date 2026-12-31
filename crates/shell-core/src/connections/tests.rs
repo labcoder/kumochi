@@ -411,6 +411,7 @@ fn an_unusable_claude_code_says_why_and_a_missing_one_offers_another_look() {
         (ClaudeCodeView::TurnedOff, true, false),
         (ClaudeCodeView::InUse, true, true),
         (ClaudeCodeView::Unavailable, true, false),
+        (ClaudeCodeView::CleanupPending, true, false),
         (CLAUDE_OUT, false, true),
         (ClaudeCodeView::Finding, false, false),
     ] {

@@ -460,10 +460,7 @@ impl Connections {
         let reason = self.claude.view.filter(|view| {
             matches!(status, Status::Empty | Status::Failed)
                 && !self.claude.send_failed
-                && !matches!(
-                    view,
-                    ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::CleanupPending
-                )
+                && !matches!(view, ClaudeCodeView::SignedOut { .. })
         });
         reason.map(Line::Claude).into_iter().collect()
     }
