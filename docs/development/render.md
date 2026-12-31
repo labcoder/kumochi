@@ -186,7 +186,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
 - **Compiler.** Every instance comes from `instance_descriptor`, which pins Direct3D 12's shader
   compiler to Windows' FXC. wgpu's default takes DXC whenever a `dxcompiler.dll` is on the DLL
-  search path, so the machine would choose; NativeShell's shader renderer pins FXC too
+  search path, so the machine would choose, as it does for NativeShell's shader renderer
   ([shell-nsh.md](shell-nsh.md)). Metal ignores the setting.
 - **Memory blocks.** The device asks wgpu for its small memory blocks
   (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
