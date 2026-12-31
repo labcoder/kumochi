@@ -5300,18 +5300,12 @@ with the peek open and 170 MB with Chat open, over the shell, the brain and both
 (OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
 nothing by them.
 
-On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
-alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
-one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
-12 adapter is WARP (Haswell's integrated GPUs, many virtual machines) can still draw on its GPU
-when its OpenGL driver works. Nothing retries another adapter after that pick, and a device it
-refuses leaves shaders unavailable. Vulkan is left out to keep the download small (OSC-1695).
-The trade-off: a machine where Vulkan used to be chosen and work, with no hardware Direct3D 12
-adapter, now gets OpenGL if its device opens, else Kumo's plain pose; WARP draws only when it
-is the adapter picked. The
-engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
-published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
-turn Vulkan back on. Other systems keep it.
+On Windows the shader renderer asks Direct3D 12 alone first (`backend_order`), so a computer whose
+first adapter runs it never loads Vulkan. When that adapter is software (WARP: Haswell's integrated
+GPUs, many virtual machines) or opens no device, NativeShell asks once more for Direct3D 12, Vulkan
+and OpenGL together. That second request picks one adapter, a hardware one ahead of WARP. Nothing
+retries another adapter after it, and a device it refuses leaves shaders unavailable, with Kumo's
+plain pose.
 
 On the Direct3D 12 path the pipeline worker can [reuse FXC output](render.md#the-carried-wgpu-hal)
 from an earlier device or run. It opens a cache job only on that worker, never on the inline
@@ -5413,9 +5407,9 @@ backends refuse to focus a view that isn't a Tab stop yet: the question on a tas
 of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
 out first.
 
-`nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
+`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
-five packages are
+four packages are
 identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
@@ -5568,7 +5562,7 @@ against the published packages, not the source tree. With `nsh_src` set to the a
 of the clean pinned tree, run from Kumochi's root:
 
 ```sh
-for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+for crate in nsh-core nsh-engine nsh-platform-macos nsh-platform-windows; do
     git -C "$nsh_src" apply --directory="crates/$crate" \
         --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$PWD/vendor/$crate/patch.diff" || exit 1
 done

@@ -207,7 +207,7 @@ jobs:
           src="$(cygpath -m "$RUNNER_TEMP")/nsh-vendor"
           mkdir -p "$src"
           git -C "${nsh[0]}" archive "$pin" .cargo Cargo.toml Cargo.lock crates examples tests | tar -xf - -C "$src"
-          for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+          for crate in nsh-core nsh-engine nsh-platform-macos nsh-platform-windows; do
             git -C "$src" apply --directory="crates/$crate" --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$root/vendor/$crate/patch.diff"
           done
           for crate in nsh-core nsh-engine; do
