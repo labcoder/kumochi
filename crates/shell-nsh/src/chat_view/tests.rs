@@ -118,6 +118,7 @@ enum Change {
     Active(bool),
     Open(bool),
     UseSecond,
+    UseFirst,
     /// Whether the box's chip takes a press.
     Picks(bool),
 }
@@ -213,6 +214,7 @@ impl Component for App {
                     Change::Active(value) => active.set(value),
                     Change::Open(value) => open.set(value),
                     Change::UseSecond => second.set(true),
+                    Change::UseFirst => second.set(false),
                     Change::Picks(value) => picks.set(value),
                 }
             }
@@ -1039,23 +1041,23 @@ impl Mounted {
 
     /// The height of the mounted row whose label starts with `said`.
     fn row_height(&self, said: &str) -> f32 {
-        let text = self
+        let list = self.list();
+        let named = |p: &ViewProps| {
+            p.accessibility
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with(said))
+        };
+        let cell = self
             .props
             .iter()
-            .find_map(|(&id, p)| {
-                p.accessibility
-                    .label
-                    .as_deref()?
-                    .starts_with(said)
-                    .then_some(id)
+            .filter(|(_, p)| named(p))
+            .find_map(|(&text, _)| {
+                let mut path = Vec::new();
+                self.core.key_path(text, &mut path);
+                Some(path.windows(2).find(|pair| pair[1] == list)?[0])
             })
-            .expect("the message is mounted");
-        let mut path = Vec::new();
-        self.core.key_path(text, &mut path);
-        let cell = path
-            .windows(2)
-            .find(|pair| pair[1] == self.list())
-            .expect("message is in a list cell")[0];
+            .expect("the message is mounted in the list that shows");
         self.core
             .measure(cell)
             .expect("cell frame")
@@ -2314,6 +2316,26 @@ fn a_thumb_jump_into_rows_never_shown_saves_the_place_the_list_settles_at() {
     );
 }
 
+/// The same jump when its sample came without the list's geometry, as input pumped while a batch
+/// is applied does. Mutation: measure that sample's place at once.
+#[test]
+fn a_thumb_jump_without_geometry_saves_the_place_the_list_settles_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    let from = m.physical_sample().offset.y.0;
+    m.unmarked_gesture(
+        unseen_tall_message_offset(30.0) - from,
+        Geometry::Unavailable,
+    );
+    apply_reader_inputs(&mut m);
+    let shown = m.position();
+    reopen_at(&mut m, 480.0);
+    let reopened = m.position();
+    assert!(
+        shown.index == 25 && shown.offset.0 > 240.0 && reopened == shown,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
 /// Mutation: save the estimated row of a sample whose cells were never bound.
 #[test]
 fn closing_before_a_thumb_jump_is_drawn_keeps_the_last_place_the_reader_saw() {
@@ -2474,6 +2496,148 @@ fn reopening_deep_inside_a_tall_message_shows_the_place_it_was_closed_at() {
     assert!(
         reopened.index == 25 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
         "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
+/// Closes Chat at a place and opens it at `width`, as a new list of another host shows it. Gives
+/// the place each commit on the way left the list at.
+fn reopen_at(m: &mut Mounted, width: f32) -> Vec<ListScrollPosition> {
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.core.set_viewport(Size::new(Points(width), Points(240.0)));
+    for change in [Change::Open(true), Change::Active(true)] {
+        m.changes.try_send(change).expect("mounted change receiver");
+    }
+    let mut committed = Vec::new();
+    for _ in 0..12 {
+        m.flush(Frames::Hold);
+        committed.push(m.position());
+        if !m.core.wants_frame() {
+            break;
+        }
+        m.core.run_frame(nsh_core::time::now());
+    }
+    m.settle();
+    committed
+}
+
+/// A place in a tall message shows the same share of it in a list of another width, as Open as
+/// window makes one: the depth in points counts from a height the message doesn't have there. A
+/// wider list has a shorter message, which that depth runs past; a cell that showed another row
+/// reports that row's frame before its own, and no commit shows the message's top meanwhile.
+/// Mutations: restore the depth in points; set the share from the first size the row's cell
+/// reports; set it a frame after the cell's own size.
+#[test]
+fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
+    for (ratio, newest, share, width) in [
+        (1.0, 1025, 0.75, 900.0),
+        (1.0, 1025, 0.03, 216.0),
+        (1.0, 1000, 0.4, 900.0),
+        (1.0, 1025, 0.75, 216.0),
+        (1.0, 1025, 0.75, 480.0),
+        (1.25, 1025, 0.75, 642.0 / 1.25),
+        (1.5, 1025, 0.75, 770.0 / 1.5),
+    ] {
+        let mut m = Mounted::ending_at(1, newest);
+        show_at(&mut m, ratio, 480.0 * ratio);
+        m.settle();
+        let shown = if newest == 1025 {
+            read_into_the_tall_message(&mut m, share)
+        } else {
+            let up = (1.0 - share) * m.tall_row_height();
+            m.scroll(m.physical_sample().offset.y.0 - up);
+            apply_reader_inputs(&mut m);
+            m.position()
+        };
+        let before = shown.offset.0 / m.tall_row_height();
+        assert!(before > 0.02, "fixture at {before}");
+        let committed = reopen_at(&mut m, width);
+        let now = m.position();
+        let after = now.offset.0 / m.tall_row_height();
+        assert!(
+            now.index == shown.index && (after - before).abs() <= 0.02,
+            "{share} of it, ending at {newest}, {width} wide at {ratio}: {now:?}, {after} of it, not {before}"
+        );
+        let top = committed
+            .iter()
+            .find(|at| at.index == shown.index && at.offset.0 < 1.0);
+        assert_eq!(top, None, "{share} of it, {width} wide: the message's top");
+    }
+}
+
+/// Chat stays open as its list takes one width after another, as someone drags the window's edge
+/// inside a tall message, at four screen scales, then a new text size: each commit shows the
+/// same share of it, before any further frame. At 114 DPI a row is half a pixel wider than the
+/// list less its sides at every width. Mutations: set the share a frame after every new size;
+/// tell a row's first layout by whether the list holds a size for it, which a new text size
+/// clears; take a row's width for the list's column only when the two are equal to the last bit,
+/// or under half a pixel apart.
+#[test]
+fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once() {
+    let share = |m: &Mounted| m.position().offset.0 / m.tall_row_height();
+    let no_texts: &[f32] = &[];
+    for (ratio, pixels, texts) in [
+        (1.0, [520.0, 640.0, 900.0, 700.0, 480.0], &[1.5, 2.0][..]),
+        (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], no_texts),
+        (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], no_texts),
+        (1.1875, [684.0, 800.0, 1070.0, 830.0, 684.0], &[1.5][..]),
+    ] {
+        let mut m = Mounted::ending_at(1, 1025);
+        show_at(&mut m, ratio, 480.0 * ratio);
+        m.settle();
+        let shown = read_into_the_tall_message(&mut m, 0.75);
+        let before = share(&m);
+        for pixels in pixels {
+            show_at(&mut m, ratio, pixels);
+            m.flush(Frames::Hold);
+            let (now, after) = (m.position(), share(&m));
+            assert!(
+                now.index == shown.index && (after - before).abs() <= 0.02,
+                "{pixels} pixels wide at {ratio}: {now:?}, {after} of it, not {before}"
+            );
+        }
+        for &text in texts {
+            let extent = Size::new(Points(pixels[4] / ratio), Points(240.0));
+            set_text_size(&mut m, text, ratio, extent);
+            m.flush(Frames::Hold);
+            let (now, after) = (m.position(), share(&m));
+            assert!(
+                now.index == shown.index && (after - before).abs() <= 0.02,
+                "text at {text}: {now:?}, {after} of it, not {before}"
+            );
+        }
+    }
+}
+
+/// A reader moves the list in the frame after its row's first layout, with a sample Chat can't
+/// read at once: the list stays where they put it. Mutation: restore on that frame whatever moved
+/// the list since.
+#[test]
+fn a_reader_who_scrolls_before_the_share_is_set_keeps_their_place() {
+    let mut m = Mounted::ending_at(1, 1025);
+    read_into_the_tall_message(&mut m, 0.75);
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.core.set_viewport(Size::new(Points(900.0), Points(240.0)));
+    for change in [Change::Open(true), Change::Active(true)] {
+        m.changes.try_send(change).expect("mounted change receiver");
+    }
+    let laid_out = (0..12).any(|_| {
+        m.flush(Frames::Hold);
+        let there = m.position().index == 25 && m.core.wants_frame();
+        if !there {
+            m.core.run_frame(nsh_core::time::now());
+        }
+        there
+    });
+    assert!(laid_out, "the row's first layout asks for a frame");
+    let before = m.position();
+    m.unmarked_gesture(40.0, Geometry::Unavailable);
+    apply_reader_inputs(&mut m);
+    let now = m.position();
+    assert!(
+        now.index == 25 && (now.offset.0 - before.offset.0 - 40.0).abs() <= 1.0,
+        "the reader went 40 points on from {before:?}, and the list shows {now:?}"
     );
 }
 
@@ -3231,6 +3395,67 @@ fn a_new_panel_width_keeps_the_answer_being_read_in_view() {
     }
 }
 
+/// A window measures an answer and is left far from it. In the narrower panel a link's card lands
+/// under that answer and the reader goes into it. Back in the window, whose list has no cell on
+/// the answer by then, the place is counted from the height the answer has there now, not the
+/// one that list kept. Mutation: count a place from a size the list holds from an earlier visit.
+#[test]
+fn a_height_a_parked_list_kept_for_a_message_places_nothing_in_it() {
+    use kumochi_protocol::preview::PreviewText;
+    use kumochi_shell_core::threads::chat::RowKey;
+
+    use crate::platform::shell::chat::PreviewShown;
+
+    const LINK: &str = "https://start.example/guide";
+    let answer = format!(
+        "Read [the guide]({LINK}) today. {}",
+        "An answer read passage by passage. ".repeat(60)
+    );
+    let mut messages = vec![(PageEventKind::AssistantText, answer.as_str())];
+    messages.extend((0..40).map(|_| (PageEventKind::User, "A short one.")));
+    let extent = |width| Size::new(Points(width), Points(240.0));
+    let mut m = chat_with(HostKind::Window, &messages, extent(900.0));
+    let go = |m: &mut Mounted, y: f32| {
+        m.scroll(y);
+        apply_reader_inputs(m);
+        apply_reader_inputs(m);
+    };
+    go(&mut m, 0.0);
+    let kept = m.row_height("Kumo: Read");
+    let end = m.end();
+    go(&mut m, end);
+    let switch = |m: &mut Mounted, to: Change, width: f32| {
+        m.changes.try_send(to).expect("mounted change receiver");
+        m.core.set_viewport(extent(width));
+        m.settle();
+    };
+    switch(&mut m, Change::UseFirst, 480.0);
+    let preview = PreviewShown::Loaded(PreviewText {
+        title: Some("The guide".into()),
+        description: None,
+        host: Some("final.example".into()),
+    });
+    m.chat
+        .fixture_preview(RowKey::Event(EventId(1)), LINK, preview);
+    m.change(Change::Publish);
+    go(&mut m, 0.0);
+    let deep = 0.4 * m.row_height("Kumo: Read");
+    go(&mut m, deep);
+    let deeper = m.physical_sample().offset.y.0 + deep - m.position().offset.0;
+    go(&mut m, deeper);
+    let share = |m: &Mounted| m.position().offset.0 / m.row_height("Kumo: Read");
+    let (shown, before) = (m.position(), share(&m));
+    assert!((before - 0.4).abs() < 0.01, "fixture: {shown:?}");
+    switch(&mut m, Change::UseSecond, 900.0);
+    let (now, after) = (m.position(), share(&m));
+    let grown = m.row_height("Kumo: Read") - kept;
+    assert!(grown > 30.0, "fixture: the card added {grown}");
+    assert!(
+        now.index == shown.index && (after - before).abs() <= 0.02,
+        "{now:?}, {after} of it, not {before}"
+    );
+}
+
 /// A message shorter than the list, read partway while a panel takes a new text size and the width
 /// that goes with it in two layouts, whichever is first: the same share of it is over the list's
 /// top after both. Large text wraps it in the narrow panel.
@@ -3301,15 +3526,35 @@ fn short_message_past(m: &Mounted) -> (u32, f32) {
 }
 
 fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
+    set_text_size(m, font_scale, 1.0, extent);
+    m.settle();
+}
+
+fn set_text_size(m: &mut Mounted, font_scale: f32, ratio: f32, extent: Size<Points>) {
     m.core.set_viewport(extent);
     m.core.set_font_scale(font_scale);
     m.core.set_environment(Environment {
         os: Os::Windows,
         window: extent,
         font_scale,
+        pixel_ratio: ratio,
         ..Environment::default()
     });
-    m.settle();
+}
+
+/// Shows the fixture `pixels` wide on a screen of `ratio` device pixels to a point. A list
+/// between 512 and 552 points wide is where its width less its sides and a row's own width,
+/// which is whole pixels, come out a rounding apart: 642 pixels at 125%, 770 at 150%. At 114 DPI
+/// (1.1875) they are half a pixel apart at every width.
+fn show_at(m: &mut Mounted, ratio: f32, pixels: f32) {
+    let extent = Size::new(Points(pixels / ratio), Points(240.0));
+    m.core.set_viewport(extent);
+    m.core.set_environment(Environment {
+        os: Os::Windows,
+        window: extent,
+        pixel_ratio: ratio,
+        ..Environment::default()
+    });
 }
 
 #[test]
@@ -4342,17 +4587,23 @@ fn an_older_page_keeps_a_message_taller_than_the_view_in_place() {
     }
 }
 
+/// Also on a scaled screen, in a list of a width whose rows don't report the list's width less
+/// its sides to the last bit. Mutation: hold a row only where the two are equal.
 #[test]
 fn a_page_the_older_button_asks_for_keeps_the_reader() {
-    let mut m = Mounted::new(1);
-    m.scroll(0.75);
-    apply_reader_inputs(&mut m);
-    let before = seen_at(&m, FIRST_ROW);
-    m.press("Older messages");
-    apply_reader_inputs(&mut m);
-    m.change(Change::Publish);
-    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
-    assert_kept(&m, FIRST_ROW, before);
+    for (ratio, pixels) in [(1.0, 480.0), (1.25, 642.0), (1.5, 770.0)] {
+        let mut m = Mounted::new(1);
+        show_at(&mut m, ratio, pixels);
+        m.settle();
+        m.scroll(0.75);
+        apply_reader_inputs(&mut m);
+        let before = seen_at(&m, FIRST_ROW);
+        m.press("Older messages");
+        apply_reader_inputs(&mut m);
+        m.change(Change::Publish);
+        older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+        assert_kept(&m, FIRST_ROW, before);
+    }
 }
 
 /// Runs a frame and returns what it mounts on the list, for the wheel's host to apply.

@@ -13,7 +13,9 @@ use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 use crate::ui::control::RING_REACH;
 
 use super::pictures::Place;
-use super::{Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport};
+use super::{
+    Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport, same_width,
+};
 
 /// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
 const CLAMP: f32 = 0.5;
@@ -91,11 +93,68 @@ impl List {
                 if let Some(index) = index.and_then(|i| u32::try_from(i).ok()) {
                     self.delta_basis.replace(None);
                     self.track_viewport(Viewport::Measured);
-                    self.element
-                        .scroll_to_index(index, percentage(0.0), px(-anchor.offset), false);
+                    self.element.scroll_to_index(
+                        index,
+                        percentage(0.0),
+                        px(-self.depth_here(anchor).0),
+                        false,
+                    );
                 }
             }
         }
+    }
+
+    /// How far into its message `anchor` is in this list, and the passage as it is once counted
+    /// from the row's size here. A depth taken at another width or text size counts from a height
+    /// the message doesn't have here: a message taller than the list, one whose text changed size
+    /// or one that now ends above that depth is placed by its share of the height its row has
+    /// here. Until this list has laid that row out it goes to the row's top.
+    fn depth_here(self, anchor: HistoryAnchor) -> (f32, Option<Passage>) {
+        let (width, text) = (self.column_width(), untracked(font_scale));
+        let resized = |p: &Passage| text.to_bits() != p.text.to_bits();
+        let taken = self.conversation.passage.get();
+        let taken = taken.filter(|p| p.event == anchor.event);
+        let Some(mut passage) = taken.filter(|p| !same_width(p.width, width) || resized(p)) else {
+            return (anchor.offset, None);
+        };
+        let row = RowKey::Event(anchor.event);
+        let size = self.sizes.with(|sizes| sizes.get(&row).copied());
+        let Some(size) = size.filter(|size| same_width(size.width, width)) else {
+            return (if size.is_some() { anchor.offset } else { 0.0 }, None);
+        };
+        passage.by_fraction |= resized(&passage) || anchor.offset >= size.height.0;
+        (passage.width, passage.text) = (width, text);
+        let by_share = passage
+            .by_fraction
+            .then_some(size.height.0 * passage.fraction);
+        (by_share.unwrap_or(anchor.offset), Some(passage))
+    }
+
+    /// Makes the place being read the one its row's size here gives, and shows it. Only a size
+    /// the row's cell has just reported does that: one this list kept from an earlier visit shows
+    /// the place meanwhile ([`Self::restore`]), as the message may be another height by now.
+    fn count_here(self) {
+        let c = self.conversation;
+        if let Reading::At(mut anchor) = c.reading.get_untracked()
+            && let (depth, Some(passage)) = self.depth_here(anchor)
+        {
+            anchor.offset = depth;
+            c.passage.replace(Some(passage));
+            c.reading.set(Reading::At(anchor));
+        }
+        self.restore();
+    }
+
+    /// Runs `act` on the next frame, if nothing has moved the reader or the list by then. The rows
+    /// a scroll brought into view are bound and laid out by that frame, and a reused cell has
+    /// reported its own row's size after the one it showed before.
+    fn a_frame_later(self, act: impl FnOnce(Self) + 'static) {
+        let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
+        request_animation_frame(move |_| {
+            if self.accepts(visit) && self.serial.get().0 == serial {
+                act(self);
+            }
+        });
     }
 
     fn has_room(self) -> bool {
@@ -154,7 +213,7 @@ impl List {
                 let Bottom { line, blank, .. } = self.bottom.get();
                 let mut left = (from_end - blank.get_untracked() - line.get_untracked()).0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
-                    let size = *sizes.get(&key).filter(|s| s.width == width)?;
+                    let size = *sizes.get(&key).filter(|s| same_width(s.width, width))?;
                     left -= size.height.0;
                     if left <= 0.0 || i == 0 {
                         return Some(RowPlace {
@@ -171,8 +230,9 @@ impl List {
         })
     }
 
-    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>) {
-        let c = self.conversation;
+    /// `first` is the cell's own: whether its listener hasn't reported yet.
+    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>, first: &std::cell::Cell<bool>) {
+        let (c, first) = (self.conversation, first.replace(false));
         if !self.active.get_untracked() || size.width.0 <= 0.0 || size.height.0 <= 0.0 {
             return;
         }
@@ -188,23 +248,18 @@ impl List {
             self.confirm_depth(self.height.get_untracked());
         }
         let RowKey::Event(event) = key else { return };
-        if let (Reading::At(mut anchor), Some(mut passage)) =
-            (c.reading.get_untracked(), c.passage.get())
+        // The panel can take a new text size and its new width in two layouts.
+        if let (Reading::At(anchor), Some(passage)) = (c.reading.get_untracked(), c.passage.get())
             && event == anchor.event
             && event == passage.event
+            && (!same_width(size.width, passage.width)
+                || untracked(font_scale).to_bits() != passage.text.to_bits())
         {
-            let text = untracked(font_scale);
-            let resized = text.to_bits() != passage.text.to_bits();
-            // The panel can take a new text size and its new width in two layouts, and a message
-            // that unwraps can end above the depth it was read at.
-            passage.by_fraction |= resized || anchor.offset >= size.height.0;
-            if passage.by_fraction && (resized || size.width != passage.width) {
-                anchor.offset = size.height.0 * passage.fraction;
-                passage.width = size.width;
-                passage.text = text;
-                c.passage.replace(Some(passage));
-                c.reading.set(Reading::At(anchor));
-                self.restore();
+            // A cell's first report can be the frame of the row it showed before; its own follows.
+            if first {
+                self.a_frame_later(Self::count_here);
+            } else {
+                self.count_here();
             }
         }
     }
@@ -244,7 +299,7 @@ impl List {
                 ScrollIntent::Read(HistoryEdge::Inside)
             };
             self.pause(current);
-            self.read_after(intent);
+            self.a_frame_later(move |list| list.read_after(intent));
             return;
         }
         // The sample is a settled look of its own: its offset and extent come from one snapshot.
@@ -292,7 +347,7 @@ impl List {
             self.keep_place();
         }
         if let Some(key) = key
-            && row_size.width == self.column_width()
+            && same_width(row_size.width, self.column_width())
             && row_size.height.0 > 0.0
         {
             let place = RowPlace {
@@ -318,12 +373,7 @@ impl List {
     /// view are bound, since a swipe that stops there sends no later sample.
     fn after_uninstalled(self, event: &ReaderScrollEvent) {
         if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
-            let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
-            request_animation_frame(move |_| {
-                if self.accepts(visit) && self.serial.get().0 == serial {
-                    self.remeasure();
-                }
-            });
+            self.a_frame_later(Self::remeasure);
         } else {
             self.track_viewport(Viewport::OffsetNotInstalled);
         }
@@ -455,7 +505,7 @@ impl List {
                             joined: false,
                         });
                     }
-                    let size = sizes.get(&key).filter(|s| s.width == width)?;
+                    let size = sizes.get(&key).filter(|s| same_width(s.width, width))?;
                     place.inset -= size.height;
                 }
                 None
@@ -466,7 +516,7 @@ impl List {
     fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
         if let Some((layout, mut place)) = basis
             && Some(layout) == self.row_layout_stamp()
-            && place.size.width == self.column_width()
+            && same_width(place.size.width, self.column_width())
             && self
                 .sizes
                 .with(|sizes| sizes.get(&place.key) == Some(&place.size))
@@ -540,7 +590,7 @@ impl List {
         let page = self.conversation.page;
         let key = page.with_untracked(|p| p.rows.get(index).map(|r| r.0))?;
         let size = self.sizes.with(|sizes| sizes.get(&key).copied())?;
-        (size.width == self.column_width()).then_some(RowPlace {
+        same_width(size.width, self.column_width()).then_some(RowPlace {
             key,
             inset: at.offset,
             size,
