@@ -8,7 +8,7 @@ exclude = ["vendor"]
 version = "0.1.2"
 edition = "2024"
 rust-version = "1.98"
-license = "AGPL-3.0-only"
+license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
 [workspace.dependencies]
@@ -26,7 +26,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.12.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["dx12-shader-recovery", "video"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["dx12-shader-recovery"] }
 # The macOS backend's remote-loading code has no features to turn off, so nothing may grant the UI
 # a network host (shell-nsh.md).
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["shader"] }

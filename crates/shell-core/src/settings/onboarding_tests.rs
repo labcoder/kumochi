@@ -1,7 +1,4 @@
-use kumochi_protocol::message::{
-    AssistantName, DockPosition, ErrorKey, MaxFrameRate, OnboardingStep, SettingsOp, SettingsView,
-    SttUnload, ThreadId, UserError,
-};
+use kumochi_protocol::message::{ErrorKey, OnboardingStep, SettingsOp, SettingsView, UserError};
 
 use super::{Completion, Field, Settings, Update};
 
@@ -11,26 +8,9 @@ use super::{Completion, Field, Settings, Update};
 )]
 fn view(assistant: &str, onboarded: bool) -> SettingsView {
     SettingsView {
-        assistant_name: AssistantName::new(assistant).expect("valid assistant name"),
-        user_name: None,
         onboarded,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(1),
-        max_frame_rate: MaxFrameRate::AUTOMATIC,
-        default_model: None,
-        dock_position: DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: SttUnload::Kept,
         hold_to_talk: true,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-        shortcut: kumochi_protocol::message::ShortcutView::Default,
-        appearance: kumochi_protocol::message::AppearanceSettings::default(),
-        microphone: None,
-        warn_on_working_quit: true,
-        help_instructions: None,
-        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
+        ..super::tests::view(assistant, None)
     }
 }
 

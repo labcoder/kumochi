@@ -25,7 +25,7 @@ impl ClaudeAccounts {
             (
                 Some(ConnectionOp::DisconnectClaudeCode),
                 _,
-                ClaudeCodeView::Ready { .. }
+                ClaudeCodeView::Ready { .. } | ClaudeCodeView::FolderUnavailable
             ) | (
                 Some(ConnectionOp::FindClaudeCode),
                 Some(ClaudeCodeView::CleanupPending),
@@ -66,7 +66,10 @@ impl ClaudeAccounts {
                 self.connect_screen
             }
             (Some(ClaudeCodeView::SigningIn), ConnectionOp::CancelClaudeSignIn)
-            | (Some(ClaudeCodeView::Ready { .. }), ConnectionOp::DisconnectClaudeCode)
+            | (
+                Some(ClaudeCodeView::Ready { .. } | ClaudeCodeView::FolderUnavailable),
+                ConnectionOp::DisconnectClaudeCode,
+            )
             | (
                 Some(
                     ClaudeCodeView::CleanupPending
@@ -74,6 +77,7 @@ impl ClaudeAccounts {
                     | ClaudeCodeView::SignedOut { .. }
                     | ClaudeCodeView::Unsupported(_)
                     | ClaudeCodeView::Failed
+                    | ClaudeCodeView::FolderUnavailable
                     | ClaudeCodeView::InUse
                     | ClaudeCodeView::Busy,
                 ),

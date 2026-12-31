@@ -90,6 +90,7 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         | ErrorKey::ClaudeCodeNotFound
         | ErrorKey::ClaudeCodeUnsupported
         | ErrorKey::ClaudeCodeFailed
+        | ErrorKey::ClaudeCodeFolder
         | ErrorKey::ClaudeCodeAuth
         | ErrorKey::ClaudeCodeAccess
         | ErrorKey::ClaudeCodeBilling

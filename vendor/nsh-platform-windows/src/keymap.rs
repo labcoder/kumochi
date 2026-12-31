@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: a web view's keys only with that feature (docs/development/shell-nsh.md).
 //! The app's keyboard shortcuts (`nsh/keymap`): the table the engine
 //! mounts ([`MountItem::Keymap`](nsh_core::MountItem::Keymap)), matched on
 //! every key down the window gets ([`crate::input::key`]): after the dialogs
@@ -139,11 +139,7 @@ fn take(surface: &Rc<Surface>, event: &KeyEvent, in_component: bool) -> bool {
         );
     }
     let found = match found {
-        KeyMatch::None if table.takes_typed() => {
-            typed(surface, &table, event, window, focus, || {
-                queued_text(surface, window)
-            })
-        }
+        KeyMatch::None if table.takes_typed() => typed(surface, &table, event, window, focus),
         found => found,
     };
     if found.consumed() && event.translated {
@@ -162,7 +158,6 @@ fn key_focus(surface: &Surface, window: NodeId) -> KeyFocus {
     let link_focused = crate::keyboard::focused_link_in(surface, window).is_some();
     let editing = crate::text_input::focused_in(surface, window).is_some()
         || (!link_focused && crate::text_input::ime_focused_in(surface, window).is_some())
-        || crate::text_input::receiving(surface).is_some()
         || crate::keyboard::focused_is_hosted(surface, window);
     // Return and Space press a focused control or inline link: a binding of
     // the focus takes them first, any other leaves them to
@@ -266,18 +261,28 @@ fn is_text_command(event: &KeyEvent) -> bool {
 /// queues no `WM_CHAR` for it) type none. AltGr is Ctrl+Alt here: with
 /// both held, a key that types a character typed it on the layout's AltGr
 /// level. Reports the binding it fires.
-pub(crate) fn typed(
+fn typed(
     surface: &Surface,
     table: &Keymap,
     event: &KeyEvent,
     window: NodeId,
     focus: KeyFocus,
-    queued: impl FnOnce() -> Option<String>,
 ) -> KeyMatch {
-    if focus.editing || !event.translated || event.sys || event.vk == VK_PROCESSKEY {
+    if !event.translated || event.sys || event.vk == VK_PROCESSKEY {
         return KeyMatch::None;
     }
-    let Some(text) = queued() else {
+    let Some(hwnd) = keyboard_window(surface, window) else {
+        return KeyMatch::None;
+    };
+    let mut msg = MSG::default();
+    // SAFETY: a look at this thread's queue (no removal), with a local out
+    // value.
+    let queued = unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE) };
+    let Some(text) = queued
+        .as_bool()
+        .then(|| typed_text(msg.wParam.0 as u16))
+        .flatten()
+    else {
         return KeyMatch::None;
     };
     let found = table.find_typed(
@@ -296,17 +301,6 @@ pub(crate) fn typed(
         );
     }
     found
-}
-
-fn queued_text(surface: &Surface, window: NodeId) -> Option<String> {
-    let hwnd = keyboard_window(surface, window)?;
-    let mut msg = MSG::default();
-    // SAFETY: a look at this thread's queue (no removal), with a local out value.
-    let queued = unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE) };
-    queued
-        .as_bool()
-        .then(|| typed_text(msg.wParam.0 as u16))
-        .flatten()
 }
 
 /// `VK_PROCESSKEY`: a key the input method took.

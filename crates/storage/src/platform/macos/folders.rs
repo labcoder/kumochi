@@ -61,7 +61,11 @@ pub fn application_support_dir() -> Result<PathBuf, ApplicationSupportError> {
     resolve_path(&path, account_home)
 }
 
-fn account_home() -> Result<PathBuf, ApplicationSupportError> {
+/// The effective user's account home, independent of the process environment.
+///
+/// # Errors
+/// Refuses if the account record or its home path is unavailable.
+pub fn account_home() -> Result<PathBuf, ApplicationSupportError> {
     // SAFETY: geteuid has no arguments or caller preconditions.
     let uid = unsafe { libc::geteuid() };
     let mut record = MaybeUninit::<libc::passwd>::uninit();

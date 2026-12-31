@@ -6,9 +6,9 @@ use kumochi_shell_core::onboarding::Welcome;
 use nsh_core::access::Access;
 use nsh_core::animation::Animator;
 use nsh_core::element::{
-    Component, NoEvent, ParentElement, Root, Scope, image, video, video_file, view, web_view,
+    Component, NoEvent, ParentElement, Root, Scope, image, video, view, web_view,
 };
-use nsh_core::{Core, MountItem, NativeProps, Points, Size, VideoFile, WebSource};
+use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
@@ -542,57 +542,6 @@ fn a_root_that_declares_nothing_would_load_every_remote_source() {
     );
 }
 
-thread_local! {
-    static OPENED: RefCell<Option<VideoFile>> = const { RefCell::new(None) };
-}
-
-struct OpenVideo;
-
-impl Component for OpenVideo {
-    type Props = ();
-    type Event = NoEvent;
-
-    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        view()
-            .child(video_file(OPENED.take().expect("an open file")))
-            .child(video("/clips/other.mp4".to_owned()))
-            .child(video("file:///clips/other.mp4".to_owned()))
-    }
-}
-
-#[test]
-fn a_video_plays_the_open_file_it_is_given_and_no_path() {
-    let path = std::env::temp_dir().join(format!("kumochi-open-video-{}", std::process::id()));
-    std::fs::write(&path, b"\0\0\0\x08ftyp").expect("a scratch file");
-    let file = std::fs::File::open(&path).expect("the scratch file");
-    let file = VideoFile::mp4(file).expect("readable").expect("an MP4");
-    std::fs::remove_file(&path).ok();
-
-    let mut core = Core::new(
-        crate::platform::TextEngine::default(),
-        Size::new(Points(440.0), Points(500.0)),
-    );
-    core.set_access(Arc::new(Access {
-        declared: app_capabilities(),
-        granted: None,
-    }));
-    OPENED.set(Some(file.clone()));
-    core.mount_root(&Root::new::<OpenVideo>(|| ()));
-    let batch = core.commit().expect("mounted");
-    let videos: Vec<_> = batch
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::NativeProps {
-                props: NativeProps::Video(props),
-                ..
-            } => Some((props.source.as_deref(), props.file.as_ref())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(videos, [(None, Some(&file)), (None, None), (None, None)]);
-}
-
 struct WelcomeConnect;
 
 impl Component for WelcomeConnect {
@@ -636,7 +585,7 @@ fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
     let node = items
         .iter()
         .find_map(|item| match item {
-            MountItem::Input { id, config } if config.sensitive => {
+            MountItem::Input { id, config } if config.secure => {
                 assert!(config.secure && !config.editable);
                 assert_eq!(config.placeholder, "••••••••");
                 Some(*id)
@@ -662,7 +611,6 @@ fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
 #[test]
 fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     use nsh_core::desktop::{DesktopCommand, WindowEvent};
-    use nsh_core::sensitive::SensitiveState;
     use nsh_core::{Command, EventKind, EventPayload};
 
     let mut core = Core::new(
@@ -694,7 +642,7 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     assert!(
         !items
             .iter()
-            .any(|item| matches!(item, MountItem::Input { config, .. } if config.sensitive))
+            .any(|item| matches!(item, MountItem::Input { config, .. } if config.secure))
     );
     let report = |core: &mut Core<crate::platform::TextEngine>, state| {
         assert!(core.component_event(
@@ -716,25 +664,23 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     let mut minimized = WindowState::default();
     minimized.minimized = true;
     for hidden in [minimized, WindowState::default(), minimized] {
-        let state = SensitiveState {
-            visit: nsh_core::sensitive::next_epoch(),
-            filled: true,
-            shown: true,
-            epoch: nsh_core::sensitive::next_epoch(),
-        }
-        .to_payload();
-        assert!(core.component_event(old, EventKind::SensitiveChange, &state));
+        let state = EventPayload::Text {
+            text: "k".into(),
+            count: 1,
+            stamp: 0,
+            splice: None,
+        };
+        assert!(core.component_event(old, EventKind::ChangeText, &state));
         let _ = core.commit();
         report(&mut core, hidden);
         let _ = core.commit();
         assert!(!core.listens(old, EventKind::SubmitEditing));
-        assert!(!core.listens(old, EventKind::PasteRequest));
-        assert!(!core.component_event(old, EventKind::SensitiveChange, &state));
+        assert!(!core.component_event(old, EventKind::ChangeText, &state));
         report(&mut core, shown);
         let next = core.commit().unwrap().items;
         let new = fresh_welcome_editor(&next);
         assert_ne!(old, new);
-        assert!(core.listens(new, EventKind::SensitiveChange));
+        assert!(core.listens(new, EventKind::ChangeText));
         assert!(!core.listens(old, EventKind::SubmitEditing));
         assert!(core.listens(window, EventKind::Window));
         old = new;
@@ -2313,7 +2259,7 @@ fn the_welcome_guide_closes_his_eyes_while_the_key_field_has_focus() {
         let field = items
             .iter()
             .find_map(|item| match item {
-                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                MountItem::Input { id, config } if config.secure => Some(*id),
                 _ => None,
             })
             .expect("the key field");

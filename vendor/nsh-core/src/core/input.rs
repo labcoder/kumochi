@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! Native input text changes and composition.
 
 use super::*;
@@ -29,10 +29,6 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
-        // A sensitive input's text stays in its native editor, whatever a backend reports.
-        if input.config.sensitive {
-            return;
-        }
         input.count = count;
         if input.value != text {
             input.value.clear();
@@ -61,7 +57,7 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
-        if input.config.sensitive || input.composing.as_deref() == shown {
+        if input.composing.as_deref() == shown {
             return;
         }
         // The size a composition ends with is reported again, even when
@@ -72,44 +68,6 @@ impl<M: TextEngine> Core<M> {
         if settle && self.nodes[key as usize].created {
             self.queue_input_content_size(key);
         }
-    }
-
-    /// What an event may carry on its way to any listener ([`crate::sensitive::seal`]): a sensitive
-    /// input's never carries its text, and a metadata-only event carries exactly its fields. The
-    /// engine and [`Self::component_event`] both ask, so no native event reaches a listener unsealed.
-    pub fn seal_sensitive<'a>(
-        &self,
-        id: NodeId,
-        kind: EventKind,
-        payload: &'a EventPayload,
-    ) -> Option<std::borrow::Cow<'a, EventPayload>> {
-        let metadata = matches!(kind, EventKind::SensitiveChange | EventKind::PasteRequest);
-        if !metadata && !self.key(id).is_ok_and(|key| self.sensitive_input(key)) {
-            return Some(std::borrow::Cow::Borrowed(payload));
-        }
-        crate::sensitive::seal(kind, payload).map(std::borrow::Cow::Owned)
-    }
-
-    /// Keeps no text value in `attrs` for node `id` when it is a sensitive input, mounted so or
-    /// made so by `attrs`: a builder reusing the node, or a binding, gives one to no attribute
-    /// store ([`crate::sensitive`]). Returns whether it is one.
-    pub(super) fn seal_attrs(&self, id: NodeId, attrs: &mut crate::element::Attrs) -> bool {
-        let sensitive = attrs.props.contains(&Prop::Sensitive(true))
-            || self.key(id).is_ok_and(|key| self.sensitive_input(key));
-        if sensitive {
-            attrs
-                .props
-                .retain(|p| !crate::element::host::is_text_value(p));
-        }
-        sensitive
-    }
-
-    /// Whether node `key` is a sensitive input ([`crate::sensitive`]).
-    pub(super) fn sensitive_input(&self, key: Key) -> bool {
-        self.nodes[key as usize]
-            .input
-            .as_ref()
-            .is_some_and(|input| input.config.sensitive)
     }
 }
 

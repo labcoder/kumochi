@@ -1894,24 +1894,47 @@ fn the_shell_asks_for_the_microphone_in_each_language_it_has() {
     stage(&brain, &helper, &built, BUILD).expect("the brain staged");
     let read =
         |path: PathBuf| to_json(&std::fs::read(path).expect("staged")).expect("plutil reads it");
-    for (language, usage) in [
+    for (language, usage, files) in [
         (
             "en",
             "Kumo uses your microphone when you check it or hold to talk.",
+            "Kumochi Dev reads files here only when you name or choose one.",
         ),
         (
             "es",
             "Kumo usa tu micrófono cuando lo pruebas o cuando mantienes el atajo para hablar.",
+            "Kumochi Dev lee archivos de aquí solo cuando nombras o eliges uno.",
         ),
     ] {
         let file = format!("Contents/Resources/{language}.lproj/InfoPlist.strings");
         assert_eq!(
             read(app.join(file)),
-            json!({"NSMicrophoneUsageDescription": usage})
+            json!({
+                "NSMicrophoneUsageDescription": usage,
+                "NSDesktopFolderUsageDescription": files,
+                "NSDocumentsFolderUsageDescription": files,
+                "NSDownloadsFolderUsageDescription": files,
+            })
         );
     }
     let info = read(app.join("Contents/Info.plist"));
     assert_eq!(info["CFBundleDevelopmentRegion"], json!("en"));
+    let [release, _] = roles(&AppleIds::RELEASE, wildcard(), wildcard());
+    let beta = super::info(&release, BUILD).unwrap();
+    for key in [
+        "NSDesktopFolderUsageDescription",
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+    ] {
+        assert_eq!(
+            info[key],
+            "Kumochi Dev reads files here only when you name or choose one."
+        );
+        assert_eq!(
+            beta[key],
+            "Kumochi reads files here only when you name or choose one."
+        );
+    }
     assert!(!helper.join("Contents/Resources").exists());
 }
 

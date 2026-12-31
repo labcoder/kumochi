@@ -1,15 +1,16 @@
 //! The panel borrows history and live text on the engine thread; only the pump talks to the pair.
 
 use std::cell::{Ref, RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView,
-    TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    Action, ClaudeCodeView, ConnectionKind, DataToShell, DraftId, ErrorKey, EventId, GestureId,
+    HistoryFailureCause, ModelInfo, ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId,
+    ScreenRecipient, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -17,11 +18,11 @@ use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenNotice, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::{Strings, Text, claude_code_state};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, Edges, LiveAnswer, Mapping,
-    MineFacts, Reading, RowKey, RunPreview, Tail, Wants,
+    MineFacts, Reading, Reason, RowKey, RunPreview, Tail, Wants,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -278,6 +279,10 @@ struct Model {
     phase: Option<LiveAnswer>,
     /// The run the brain last said still waits for the model on this computer.
     slow: Option<RunId>,
+    /// Why Claude Code refused each run it never answered on this connection, and whose it was.
+    refused: BTreeMap<RunId, (ThreadId, Reason)>,
+    /// Claude Code's state as the brain last sent it, so a repeated one ends no reason.
+    claude: Option<ClaudeCodeView>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
     /// Browse's rows, while the conversation shows a task.
@@ -494,9 +499,12 @@ impl Model {
         } else {
             (&self.threads, &mut self.rows)
         };
-        let runs = &self.runs;
+        let (runs, refused) = (&self.runs, &self.refused);
         let handoff = rows.update(threads, preview, self.day_at, |event| MineFacts {
-            asking: runs.asking(event),
+            asking: runs.asking(event.id),
+            reason: (event.run.and_then(|run| refused.get(&run)))
+                .filter(|(thread, _)| threads.open == Some(*thread))
+                .map(|(_, reason)| *reason),
         });
         self.handoff = handoff.or_else(|| {
             self.handoff.take().filter(|old| {
@@ -525,6 +533,8 @@ impl Model {
         self.threads.settings = None;
         self.phase = None;
         self.slow = None;
+        self.refused.clear();
+        self.claude = None;
         self.handoff = None;
         self.retry_at = None;
         self.previews.disconnected();
@@ -571,6 +581,8 @@ impl Chat {
             runs: Runs::for_chat_history(),
             phase: None,
             slow: None,
+            refused: BTreeMap::new(),
+            claude: None,
             day_at,
             rows: ChatRows::default(),
             task_rows: ChatRows::default(),
@@ -1529,6 +1541,24 @@ impl Shell {
                 self.issue_heard(event);
                 return None;
             }
+            LinkEvent::Connections { generation, view } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == *generation)?;
+                let now = view.claude_code;
+                if m.claude.replace(now) == Some(now) {
+                    return None;
+                }
+                // What the old state asked for is wrong now: Disconnect would remove a working sign-in.
+                match now {
+                    ClaudeCodeView::Ready { .. } => m.refused.clear(),
+                    ClaudeCodeView::SignedOut { .. } => {
+                        let out = ErrorKey::ClaudeCodeSignedOut;
+                        m.refused.retain(|_, (_, reason)| reason.key == out);
+                    }
+                    _ => return None,
+                }
+            }
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
@@ -1560,9 +1590,17 @@ impl Shell {
                     .session
                     .as_ref()
                     .filter(|s| s.generation() == generation)?;
-                let (mut applied, _) =
+                let (mut applied, notice) =
                     m.runs
                         .apply_run_state(run, thread, phase, error.clone(), origin);
+                let began = (m.runs.shown()).is_some_and(|s| s.run == run && !s.is_empty());
+                if let Some(error) = notice.filter(|e| !began && claude_code_state(e.key())) {
+                    let reason = Reason {
+                        key: error.key(),
+                        connections: error.actions().contains(&Action::OpenSettings),
+                    };
+                    m.refused.insert(run, (thread, reason));
+                }
                 if applied.credit != 0 {
                     session.grant(applied.credit);
                 }

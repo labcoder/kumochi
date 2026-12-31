@@ -5,7 +5,9 @@
 use kumochi_protocol::message::AppearanceSettings;
 pub(crate) use kumochi_protocol::message::{Backdrop, Look};
 use nsh_base::{Input, Theme, ThemeError, input, theme};
-use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed, set_color_scheme, signal};
+use nsh_core::element::{
+    IntoReactive, Memo, Signal, Styled, Tokens, color, computed, set_color_scheme, signal,
+};
 use nsh_core::platform::Appearance;
 
 use crate::platform::{Os, Scheme as _};
@@ -59,9 +61,16 @@ pub(crate) fn text_input() -> Input {
     field.selection_color(|| color(theme().selection()).opacity(254.0 / 255.0))
 }
 
-/// The sealed key field tells Kumo only whether it holds focus.
-pub(crate) fn secret_input() -> Input {
-    super::attention::private_field(text_input().sensitive())
+/// The system's password field, which tells Kumo only whether it holds focus. Shown or `hidden`,
+/// it's a password to the system: never spell-checked, corrected, capitalized or suggested.
+pub(crate) fn secret_input(hidden: impl IntoReactive<bool>) -> Input {
+    super::attention::private_field(
+        text_input()
+            .masked(hidden)
+            .auto_fill(nsh_core::AutoFill::Password)
+            .auto_correct(false)
+            .auto_capitalize(nsh_core::AutoCapitalize::None),
+    )
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.

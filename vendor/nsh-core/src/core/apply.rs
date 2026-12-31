@@ -1,4 +1,3 @@
-// Modified for Kumochi: a sensitive input takes no inserted text (docs/development/shell-nsh.md).
 //! Applying batches of operations from JS and Rust.
 
 use super::*;
@@ -606,10 +605,6 @@ impl<M: TextEngine> Core<M> {
             }
             Op::Command { id, command } => {
                 let key = self.key(id)?;
-                // A sensitive input takes text only through `sensitive::fill`.
-                if self.sensitive_input(key) && matches!(command, Command::InsertText(_)) {
-                    return Ok(());
-                }
                 if matches!(
                     command,
                     Command::ScrollTo { .. }

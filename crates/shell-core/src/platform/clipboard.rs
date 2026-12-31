@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::constants::ProductIdentity;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 #[cfg_attr(
     not(any(test, windows, target_os = "macos")),
@@ -31,22 +31,7 @@ pub enum ClipboardRefusal {
 
 pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
 
-pub fn entry_line(mut text: Zeroizing<String>) -> KeyClipboardResult {
-    if text.len() > MAX_KEY_CLIPBOARD_BYTES {
-        return Err(ClipboardRefusal::TooLong);
-    }
-    let endings = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
-    let line = text.trim_end_matches(endings);
-    if line.is_empty() || line.contains('\0') || line.contains(endings) {
-        return Err(ClipboardRefusal::Invalid);
-    }
-    let end = line.len();
-    text[end..].zeroize();
-    text.truncate(end);
-    Ok(text)
-}
-
-/// Admission for the old staged paste, not a paste into the sensitive field.
+/// Admission for the old staged paste, not a paste into the key field.
 pub fn key_paste_admitted() -> bool {
     Build::this().admits()
 }
@@ -108,22 +93,6 @@ pub struct KeyClipboardRead {
 }
 
 impl KeyClipboardRead {
-    /// Capture a native paste into an admitted field, without admitting a staged write.
-    pub fn capture_for_entry() -> Result<Self, ClipboardRefusal> {
-        if !super::key_sealer::KeySealer::ENABLED {
-            return Err(ClipboardRefusal::Unsupported);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if kumochi_protocol::constants::AppleIds::admitted(ProductIdentity::ACTIVE).is_none() {
-                return Err(ClipboardRefusal::Unsupported);
-            }
-            Self::stamp()
-        }
-        #[cfg(not(target_os = "macos"))]
-        Self::capture()
-    }
-
     #[cfg(windows)]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
         let sequence = super::windows::clipboard::sequence();

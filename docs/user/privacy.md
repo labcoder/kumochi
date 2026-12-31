@@ -13,6 +13,11 @@ says what stays, what leaves and when it goes online.
   Credential Manager.
 - Screenshots, attached images and recorded audio aren't saved with your chat. Claude Code may
   [keep its own copy](accounts.md#pictures-with-claude-code) of a picture for a while.
+- When a [video card](chat.md) comes into view, Kumochi can ask your computer for a preview.
+  For a video you name in Desktop, Documents or Downloads, macOS may ask for access the first
+  time, before you press Play. If you decline, the card has no picture.
+  Kumochi doesn't save the picture or send it or the video to the model. The path is part of
+  your message. **Play video** opens the file in your default player.
 - On Windows, Kumochi saves a small file in `ShaderCache` to draw Kumo faster next time. It
   contains no personal data and is removed when you delete everything or uninstall Kumochi.
 
@@ -24,7 +29,11 @@ says what stays, what leaves and when it goes online.
   turned into text on this computer first.
 - **To your providers:** sign-ins, checks of saved accounts and of API keys you enter or saved, and
   requests for their model lists. A ChatGPT sign-in includes a random ID for this profile.
-- **To GitHub**, when you connect it and file an issue.
+- **To GitHub:** Kumochi signs in to the account you connect, checks it and refreshes its sign-in.
+  It lists where Kumochi App is installed and which repositories you can access through it.
+  To look for a match, it reads recently updated issues you opened in the selected repository
+  and compares their titles and bodies with the draft on your computer. It sends the draft's
+  title and body to GitHub only when you confirm filing.
 
 Kumochi uses only the connections you set up in it. It never reads the sign-ins or settings of
 other apps.
@@ -59,7 +68,7 @@ other apps.
   certificate. They can see your internet address and may learn which certificate your system
   needs, never your sign-ins, messages or files.
 
-Links, sign-in pages, your mail app and the file window belong to you and your system, and can go
+Links, sign-in pages, your mail app, your video player and the file window belong to you and your system, and can go
 online on their own when you use them.
 
 ## Logs and crash records

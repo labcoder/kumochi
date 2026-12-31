@@ -10,20 +10,19 @@ use kumochi_storage::with_sync_root;
 use super::{
     Call, Failure, Host, LaunchData, Outcome, Run, Work, Worker, owned_folders, supervisor,
 };
-use crate::platform::{Job, Stdio, Untrusted, claude, owner_only_dir};
+use crate::platform::{Stdio, Untrusted, claude, native_workers, owner_only_dir};
 use crate::test_support::Scratch;
 
-fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
-    Host {
-        find: Box::new(|| panic!("no discovery")),
-        base: base.dir().to_owned(),
-        vault_held: Arc::new(AtomicBool::new(true)),
-        brain_job: Arc::new(Job::new().expect("fixture brain job")),
-        console: Stdio::Null,
-        terminate: Job::terminate,
-        brain_exe: std::env::current_exe().expect("fixture image"),
-        runtime: runtime.handle().clone(),
-    }
+pub(crate) fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
+    let _entered = runtime.enter();
+    let mut host = native_workers::mac_host(
+        base.dir(),
+        claude::Parent::Fixture(true),
+        Arc::new(AtomicBool::new(true)),
+    )
+    .expect("stand-in host");
+    host.find = Box::new(|| panic!("no discovery"));
+    host
 }
 
 fn worker(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
@@ -37,6 +36,13 @@ fn worker(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
     }
 }
 
+fn fixture() -> LaunchData {
+    LaunchData {
+        args: claude::ROOT.map(Into::into).into(),
+        env: vec![("FIXTURE".into(), "one=two".into())],
+    }
+}
+
 #[test]
 fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
     let base = Scratch::trusted("claude-start-budget");
@@ -46,10 +52,7 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
         .unwrap();
     let mut worker = worker(&base, &runtime);
     worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let call = Call {
         generation: 0,
         run: Run::new,
@@ -59,7 +62,7 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
         recheck: None,
     };
     let busy = crate::platform::spawn_lock();
-    let exe = std::env::current_exe().unwrap();
+    let exe = claude::Executable::fixture();
     assert_eq!(
         worker.run_call(&exe, base.dir(), &data, call),
         Err(Failure::Deadline)
@@ -84,10 +87,7 @@ fn a_missing_program_leaves_the_lane_open_for_retry() {
         .unwrap();
     let mut worker = worker(&base, &runtime);
     worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let call = Call {
         generation: 0,
         run: Run::new,
@@ -96,21 +96,51 @@ fn a_missing_program_leaves_the_lane_open_for_retry() {
         deadline: super::DEADLINE,
         recheck: None,
     };
-    let exe = std::env::current_exe().unwrap();
     let missing = base.dir().join("missing-cli");
     fs::write(&missing, []).unwrap();
+    let exe = claude::Executable::fixture_at(&missing);
     assert_eq!(
         worker.run_call(&exe, base.dir(), &data, call),
         Err(Failure::Spawn)
     );
     assert!(!worker.stuck);
     fs::remove_file(missing).unwrap();
+    let exe = claude::Executable::fixture();
     fs::write(base.dir().join("stay"), []).unwrap();
     fs::write(base.dir().join("release"), []).unwrap();
     assert!(matches!(
         worker.run_call(&exe, base.dir(), &data, call),
         Ok(Some((0, _)))
     ));
+}
+
+#[test]
+fn a_replaced_cli_refuses_the_call_until_a_fresh_look() {
+    let base = Scratch::trusted("claude-swapped");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
+    let file = base.dir().join("candidate");
+    fs::copy(&worker.host.brain_exe, &file).unwrap();
+    let exe = claude::Executable::fixture_at(&file);
+    fs::rename(&file, base.dir().join("old")).unwrap();
+    fs::copy(&worker.host.brain_exe, &file).unwrap();
+    let call = Call {
+        generation: 0,
+        run: Run::new,
+        stdio: Stdio::Piped,
+        cap: super::VERSION_CAP,
+        deadline: super::DEADLINE,
+        recheck: None,
+    };
+    assert_eq!(
+        worker.run_call(&exe, base.dir(), &fixture(), call),
+        Err(Failure::Changed)
+    );
+    assert!(!worker.stuck);
+    assert!(!base.dir().join("entered").exists());
 }
 
 #[test]
@@ -186,16 +216,13 @@ fn stop_ends_the_stand_in_and_the_run_holds_the_lock_through_retirement() {
     let lock = base.dir().join("lock");
     fs::write(base.dir().join("stay"), []).unwrap();
     let mut run = Run::new(Arc::new(claude::lock(&lock).unwrap())).unwrap();
-    let data = LaunchData {
-        args: Vec::new(),
-        env: Vec::new(),
-    };
+    let data = fixture();
     let by = Instant::now() + Duration::from_secs(10);
     let left = || by.checked_duration_since(Instant::now());
     let _pipes = run
         .start(
-            &host.brain_job,
-            &data.launch(&host.brain_exe, base.dir(), Stdio::Piped),
+            &host.parent,
+            &data.launch(&claude::Executable::fixture(), base.dir(), Stdio::Piped),
             &left,
         )
         .unwrap();
@@ -232,13 +259,256 @@ fn a_sync_root_blocks_starts_but_not_disconnect_or_its_retry() {
     let root = base.dir().join(CLAUDE_CODE_DIR);
     let marker = base.dir().join(CLAUDE_CODE_DELETING);
     with_sync_root(&parent, || {
-        assert_eq!(worker.preflight().err(), Some(Failure::Folders));
+        assert_eq!(worker.preflight().err(), Some(Failure::Spawn));
         assert_eq!(worker.run(0, Work::Disconnect, None), Ok(Outcome::Removed));
         assert!(!root.exists() && !marker.exists());
         owner_only_dir(&root).unwrap();
         crate::platform::mark(&marker).unwrap();
         assert_eq!(worker.run(0, Work::Cleanup, None), Ok(Outcome::Removed));
         assert!(!root.exists() && !marker.exists());
+    });
+}
+
+#[test]
+fn a_missing_profile_is_not_a_refusal_of_its_claude_folder() {
+    let base = Scratch::trusted("claude-no-profile");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = worker(&base, &runtime);
+    worker.host.base.push("missing");
+    assert_eq!(worker.run(0, Work::Version, None), Err(Failure::Spawn));
+}
+
+#[test]
+fn a_profile_lost_after_settle_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-moved-profile");
+    owner_only_dir(base.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = worker(&base, &runtime);
+    worker.host.base.push("profile");
+    owner_only_dir(&worker.host.base).unwrap();
+    worker.settle(|_| Ok(())).unwrap();
+    fs::rename(&worker.host.base, base.dir().join("moved")).unwrap();
+    assert_eq!(worker.preflight().err(), Some(Failure::Spawn));
+    for work in [Work::Cleanup, Work::Disconnect] {
+        assert_eq!(worker.run(0, work, None), Err(Failure::Spawn), "{work:?}");
+    }
+    assert!(!worker.host.base.exists());
+}
+
+fn found(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
+    owner_only_dir(base.dir()).expect("a trusted profile");
+    let mut worker = worker(base, runtime);
+    worker.found = Some((
+        super::Program {
+            exe: claude::Executable::fixture(),
+            prefix: Vec::new(),
+        },
+        super::TEST_VERSION,
+    ));
+    worker
+}
+
+#[test]
+fn disabled_leaves_unmarked_launches_alone_and_only_finishes_an_owed_deletion() {
+    let base = Scratch::trusted("claude-disabled");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    let engine = root.join(super::ENGINE_DIR);
+    let left = engine.join("left");
+    for path in [&root, &engine, &left] {
+        owner_only_dir(path).unwrap();
+    }
+    let marker = base.dir().join(CLAUDE_CODE_DELETING);
+    let lock = base.dir().join(CLAUDE_CODE_LOCK);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Ok(Outcome::Removed));
+    assert!(left.exists());
+    assert!(!lock.exists());
+    crate::platform::mark(&marker).unwrap();
+    worker.host.vault_held.store(false, Ordering::Release);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Busy));
+    assert!(left.exists() && marker.exists() && !lock.exists());
+    worker.host.vault_held.store(true, Ordering::Release);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Ok(Outcome::Removed));
+    assert!(!root.exists() && !marker.exists() && lock.exists());
+}
+
+#[test]
+fn ordinary_discovery_sweeps_but_a_lost_vault_cannot_mark_or_remove_under_a_prior_lock() {
+    let base = Scratch::trusted("claude-vault-lost");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    let engine = root.join(super::ENGINE_DIR);
+    let left = engine.join("left");
+    for path in [&root, &engine, &left] {
+        owner_only_dir(path).unwrap();
+    }
+    worker.host.find = Box::new(|| Err(super::FindError::NotFound));
+    assert_eq!(
+        worker.run(0, Work::Version, None),
+        Err(Failure::Find(super::FindError::NotFound))
+    );
+    assert!(!left.exists());
+    worker.host.vault_held.store(false, Ordering::Release);
+    assert_eq!(worker.run(0, Work::Disconnect, None), Err(Failure::Busy));
+    assert!(root.exists() && !base.dir().join(CLAUDE_CODE_DELETING).exists());
+}
+
+#[test]
+fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
+    let base = Scratch::trusted("claude-replaced-root");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let (start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let ready = worker.ready(&start).unwrap();
+    worker.host.parent = claude::Parent::Fixture(false);
+    let marker = base.dir().join(CLAUDE_CODE_DELETING);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));
+    crate::platform::mark(&marker).unwrap();
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));
+    supervisor::run(start, Ok(ready), &worker.host, &worker.closing);
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Lane(Failure::Spawn))
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+    assert!(root.exists() && marker.exists() && !root.join(super::ENGINE_DIR).exists());
+}
+
+#[test]
+fn a_profile_ancestor_replaced_after_admission_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-replaced-parent");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let parent = base.dir().join("parent");
+    owner_only_dir(&parent).unwrap();
+    worker.host.base = parent.join("profile");
+    owner_only_dir(&worker.host.base).unwrap();
+    let (start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let ready = worker.ready(&start).unwrap();
+    let moved = base.dir().join("moved");
+    fs::rename(&parent, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &parent).unwrap();
+    supervisor::run(start, Ok(ready), &worker.host, &worker.closing);
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Lane(Failure::Spawn))
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+}
+
+#[test]
+fn a_failed_launch_mkdir_is_not_a_claude_folder_refusal() {
+    let base = Scratch::trusted("claude-launch-mkdir");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let (start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let ready = worker.ready(&start).unwrap();
+    fs::rename(base.dir().join(CLAUDE_CODE_DIR), base.dir().join("moved")).unwrap();
+    supervisor::run(start, Ok(ready), &worker.host, &worker.closing);
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Lane(Failure::Spawn))
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+}
+
+#[test]
+fn a_failed_launch_write_is_not_a_claude_folder_refusal() {
+    use kumochi_protocol::constants::ENGINE_DIR;
+
+    let base = Scratch::trusted("claude-launch-write");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let (mut start, mut launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+    let (pause, barrier) = supervisor::tests::barrier();
+    start.hooks.folder = Some(pause);
+    let dir = base
+        .dir()
+        .join(CLAUDE_CODE_DIR)
+        .join(ENGINE_DIR)
+        .join(launch.id().hex());
+    std::thread::scope(|scope| {
+        scope.spawn(|| worker.launch(start));
+        let reached = barrier.reached_within(super::DEADLINE);
+        let blocked = fs::create_dir(dir.join("work/mcp.json"));
+        barrier.release();
+        assert!(reached);
+        blocked.unwrap();
+    });
+    assert_eq!(
+        runtime.block_on(launch.started()).unwrap().err(),
+        Some(supervisor::LaunchFailed::Spawn)
+    );
+    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_finder_file_refuses_discovery_but_disconnect_removes_only_the_claude_folder() {
+    use crate::runtime::claude::{Claude, SIGN_IN};
+    use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
+
+    let base = Scratch::trusted("claude-finder");
+    owner_only_dir(base.dir()).unwrap();
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    owner_only_dir(&root).unwrap();
+    let finder = root.join(".DS_Store");
+    fs::write(&finder, []).unwrap();
+    fs::set_permissions(&finder, fs::Permissions::from_mode(0o644)).unwrap();
+    let other = base.dir().join("other");
+    fs::write(&other, []).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut host = host(&base, &runtime);
+    host.find = Box::new(|| {
+        Ok(super::Program {
+            exe: claude::Executable::fixture(),
+            prefix: Vec::new(),
+        })
+    });
+    let mut connection = Claude::start(super::Lane::start(host).unwrap(), SIGN_IN);
+    runtime.block_on(async {
+        let by = tokio::time::Instant::now() + super::DEADLINE;
+        let first = tokio::time::timeout_at(by, connection.next())
+            .await
+            .unwrap();
+        connection.wake(first);
+        assert_eq!(connection.view(), ClaudeCodeView::FolderUnavailable);
+        assert!(finder.exists());
+        connection.op(ConnectionOp::DisconnectClaudeCode);
+        let removal = tokio::time::timeout_at(by, connection.next())
+            .await
+            .unwrap();
+        assert!(!finder.exists());
+        assert!(other.exists());
+        connection.wake(removal);
+        assert!(connection.close(by).await);
     });
 }
 
@@ -250,7 +520,11 @@ fn a_nested_sign_in_file_must_be_private_before_another_call() {
     let file = config.join("saved");
     fs::write(&file, b"fixture").unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(owned_folders(base.dir()).err(), Some(Untrusted::Unsafe));
+    assert_eq!(
+        kumochi_storage::private_tree(&config),
+        Err(Untrusted::Unsafe)
+    );
+    assert_eq!(owned_folders(base.dir()).err(), Some(Failure::Folders));
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(owned_folders(base.dir()).is_ok());

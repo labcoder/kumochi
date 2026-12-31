@@ -1,6 +1,7 @@
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use core_foundation::url::CFURL;
 use kumochi_process::SigningInfo;
@@ -11,16 +12,18 @@ use security_framework::os::macos::code_signing::{
 };
 
 use super::super::leaf::parent_code::{AuditToken, guest};
+use crate::engines::claude_code::install::FindError;
 
 pub(super) const VENDOR: &str = r#"anchor apple generic and identifier "com.anthropic.claude-code"
     and certificate 1[field.1.2.840.113635.100.6.2.6] exists
     and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
     and certificate leaf[subject.OU] = "Q6L2SF6YDW""#;
 
-pub(super) struct Image {
-    path: PathBuf,
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Image {
+    path: OsString,
     file: (libc::dev_t, libc::ino_t, i64, i64),
-    pin: SecRequirement,
+    hash: Vec<u8>,
 }
 
 fn stamp(path: &Path) -> io::Result<(libc::dev_t, libc::ino_t, i64, i64)> {
@@ -30,6 +33,33 @@ fn stamp(path: &Path) -> io::Result<(libc::dev_t, libc::ino_t, i64, i64)> {
 }
 
 impl Image {
+    pub(crate) fn installed(home: &Path) -> Result<Self, FindError> {
+        let path = super::super::claude_install::locate(home)?;
+        Self::discover(&path).ok_or(FindError::Untrusted)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        Path::new(&self.path)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        stamp(self.path()).ok() == Some(self.file)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::verify(&std::env::current_exe().unwrap(), "always").unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_at(path: &Path) -> Self {
+        Self {
+            file: stamp(path).unwrap(),
+            path: path.into(),
+            ..Self::fixture()
+        }
+    }
+
     pub(super) fn discover(path: &Path) -> Option<Self> {
         Self::verify(path, VENDOR)
     }
@@ -40,11 +70,11 @@ impl Image {
         let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
         code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement.parse().ok()?)
             .ok()?;
-        let pin = Self::pin(&SigningInfo::sealed(&code)?)?;
+        let hash = SigningInfo::sealed(&code)?.unique()?.bytes().to_vec();
         (stamp(path).ok()? == file).then_some(Self {
-            path: path.to_owned(),
+            path: path.as_os_str().to_owned(),
             file,
-            pin,
+            hash,
         })
     }
 
@@ -52,7 +82,9 @@ impl Image {
         let Ok(own) = SecCode::for_self(Flags::NONE) else {
             return false;
         };
-        let Some(pin) = SigningInfo::running(&own).as_ref().and_then(Self::pin) else {
+        let Some(pin) =
+            SigningInfo::running(&own).and_then(|info| Self::pin(info.unique()?.bytes()))
+        else {
             return false;
         };
         own.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok()
@@ -60,10 +92,9 @@ impl Image {
                 .is_some_and(|peer| peer.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok())
     }
 
-    fn pin(info: &SigningInfo) -> Option<SecRequirement> {
-        let digest = info.unique()?;
+    fn pin(digest: &[u8]) -> Option<SecRequirement> {
         let mut clause = String::from("cdhash H\"");
-        for byte in digest.bytes() {
+        for byte in digest {
             write!(clause, "{byte:02x}").ok()?;
         }
         clause.push('"');
@@ -71,11 +102,14 @@ impl Image {
     }
 
     pub(super) fn matches(&self, child: Pid) -> bool {
+        let Some(pin) = Self::pin(&self.hash) else {
+            return false;
+        };
         let mut attrs = GuestAttributes::new();
         attrs.set_pid(child.as_raw_pid());
         SecCode::copy_guest_with_attribues(None, &attrs, Flags::NONE)
-            .and_then(|guest| guest.check_validity(Flags::NO_NETWORK_ACCESS, &self.pin))
+            .and_then(|guest| guest.check_validity(Flags::NO_NETWORK_ACCESS, &pin))
             .is_ok()
-            && stamp(&self.path).ok() == Some(self.file)
+            && self.current()
     }
 }

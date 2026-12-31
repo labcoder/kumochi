@@ -22,6 +22,14 @@ unsafe extern "C" {
 pub(in crate::platform::macos) struct AuditToken(pub(super) [u8; 32]);
 
 impl AuditToken {
+    pub(in crate::platform::macos) fn our_user(&self) -> bool {
+        u32::from_ne_bytes(
+            self.0[4..8]
+                .try_into()
+                .expect("the audit token's effective uid word"),
+        ) == rustix::process::geteuid().as_raw()
+    }
+
     pub(in crate::platform::macos) fn pid(&self) -> u32 {
         u32::from_ne_bytes(
             self.0[20..24]

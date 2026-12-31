@@ -1,7 +1,7 @@
 use kumochi_protocol::message::{AssistantName, ConnectionKind, DataToShell, ThreadId};
 use serde_json::{Value, json};
 
-use super::{R, T, fresh};
+use super::{R, T, fresh, typed_turn};
 use crate::context::{Built, ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{BuildKey, ContextBuilt, Coordinator, Effect, Input, StoreOp};
 use crate::dispatch::{Caller, Committed, Dispatch, ToolError, ToolOutput};
@@ -23,12 +23,7 @@ fn id(name: &str) -> CallId {
 
 fn offered(sources: Vec<ThreadId>) -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     let effects = core
         .handle(Input::TurnStored { run: R })
         .expect("turn stored");
@@ -191,12 +186,7 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
     let scratch = Scratch::new("engine-build-admission");
     let mut store = store(&scratch);
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     let building = core.handle(Input::TurnStored { run: R }).expect("stored");
     let source = ThreadId(8);
     let (first, first_request) = admitted_request(&mut core, &building, vec![T, source]);

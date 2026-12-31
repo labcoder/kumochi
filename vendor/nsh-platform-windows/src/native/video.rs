@@ -1,4 +1,3 @@
-// Modified for Kumochi: one open file as a source; Media Foundation loaded by name (docs/development/shell-nsh.md).
 //! Videos: Media Foundation's media engine in frame server mode.
 //!
 //! The engine decodes on the thread's Direct3D device (shared through a
@@ -27,11 +26,10 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    sync::OnceLock,
 };
 
-use nsh_core::{
-    Color, EventKind, EventPayload, NodeId, PayloadValue, ResizeMode, VideoFile, VideoProps,
-};
+use nsh_core::{Color, EventKind, EventPayload, NodeId, PayloadValue, ResizeMode, VideoProps};
 use windows::{
     Win32::{
         Foundation::{RECT, S_OK},
@@ -65,25 +63,22 @@ use windows::{
             },
         },
         Media::MediaFoundation::{
-            CLSID_MFMediaEngineClassFactory, IMFDXGIDeviceManager, IMFMediaEngine,
-            IMFMediaEngineClassFactory, IMFMediaEngineExtension, IMFMediaEngineNotify,
-            IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER,
-            MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED,
-            MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED, MF_MEDIA_ENGINE_EVENT_CANPLAY,
-            MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
-            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
-            MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING,
-            MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_EVENT_SEEKING,
-            MF_MEDIA_ENGINE_EVENT_WAITING, MF_MEDIA_ENGINE_EXTENSION,
-            MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MFARGB,
+            CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
+            IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+            MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
+            MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED, MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED,
+            MF_MEDIA_ENGINE_EVENT_CANPLAY, MF_MEDIA_ENGINE_EVENT_ENDED,
+            MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+            MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_PAUSE,
+            MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_SEEKED,
+            MF_MEDIA_ENGINE_EVENT_SEEKING, MF_MEDIA_ENGINE_EVENT_WAITING,
+            MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB, MFCreateAttributes,
+            MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFStartup,
         },
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
     core::{BSTR, HSTRING, Interface, Result, implement},
 };
-
-mod mf;
-mod open_file;
 
 use super::{Emitter, Location, error, locate};
 use crate::{
@@ -221,11 +216,9 @@ impl VideoItem {
         load_poster: impl FnOnce(&Rc<Surface>, &str, f32, PosterDone),
     ) {
         let old = self.props.borrow_mut().take();
-        let reopened = old
-            .as_ref()
-            .is_none_or(|o| o.source != p.source || o.file != p.file);
+        let reopened = old.as_ref().is_none_or(|o| o.source != p.source);
         if reopened {
-            self.open(surface, p.source.as_deref(), p.file.as_ref(), base);
+            self.open(surface, p.source.as_deref(), base);
         }
         // `paused` is acted on when it changes (or for a new source): `Play`
         // on a video that ended starts it over, and one the control bar
@@ -360,12 +353,11 @@ impl VideoItem {
         );
     }
 
-    /// Opens `source`, or `file` in its place (or nothing).
+    /// Opens `source` (or nothing).
     fn open(
         self: &Rc<Self>,
         surface: &Rc<Surface>,
         source: Option<&str>,
-        file: Option<&VideoFile>,
         base: Option<&AssetBase>,
     ) {
         self.close();
@@ -374,31 +366,20 @@ impl VideoItem {
         // animations.
         self.frame.borrow_mut().take();
         self.clear_poster(Some(surface));
-        let location = match (file, source) {
-            (Some(_), _) => None,
-            (None, None) => return,
-            (None, Some(source)) => match locate(source, base) {
-                Some(location) => Some(location),
-                None => {
-                    self.status.failed.set(true);
-                    let message = format!("{source}: no asset directory to resolve it from");
-                    self.emitter.emit(EventKind::Error, || error(message));
-                    return;
-                }
-            },
+        let Some(source) = source else { return };
+        let location = match locate(source, base) {
+            Some(location) => location,
+            None => {
+                self.status.failed.set(true);
+                let message = format!("{source}: no asset directory to resolve it from");
+                self.emitter.emit(EventKind::Error, || error(message));
+                return;
+            }
         };
-        let url = location.as_ref().map(Location::url);
-        let source = source.unwrap_or("an open file");
+        let url = location.url();
         let serial = self.serial.get();
-        let made = mf::get().and_then(|mf| {
-            let opened = file.map(|file| open_file::Source::new(mf, file));
-            let opened = opened.transpose()?;
-            let reader = opened.as_ref().map(|opened| &opened.reader);
-            let engine = make_engine(mf, self.key, surface.ui_thread(), self.id, serial, reader)?;
-            Ok((opened, engine))
-        });
-        let (opened, engine) = match made {
-            Ok(made) => made,
+        let engine = match make_engine(self.key, surface.ui_thread(), self.id, serial) {
+            Ok(engine) => engine,
             Err(err) => {
                 self.status.failed.set(true);
                 log::warn!(target: "js", "video {source}: cannot create a media engine: {err}");
@@ -409,13 +390,8 @@ impl VideoItem {
         };
         self.emitter
             .emit(EventKind::LoadStart, || EventPayload::None);
-        let loading = match (opened, &url) {
-            (Some(opened), _) => opened.load(&engine),
-            // SAFETY: a call on the engine just made.
-            (None, Some(url)) => unsafe { engine.SetSource(&BSTR::from(url.as_str())) },
-            (None, None) => Ok(()),
-        };
-        if let Err(err) = loading {
+        // SAFETY: a call on the engine just made.
+        if let Err(err) = unsafe { engine.SetSource(&BSTR::from(url.as_str())) } {
             self.status.failed.set(true);
             // SAFETY: shuts down the engine that will not be stored.
             unsafe {
@@ -425,15 +401,15 @@ impl VideoItem {
             self.emitter.emit(EventKind::Error, || error(message));
             return;
         }
-        if matches!(location, Some(Location::Path(ref p)) if !p.exists()) {
+        if matches!(location, Location::Path(ref p) if !p.exists()) {
             log::warn!(target: "js", "video {source}: no such file");
         }
         *self.engine.borrow_mut() = Some(engine);
         self.want_frame.set(Some(surface.clock() + FRAME_WAIT));
     }
 
-    /// Stops the engine and lets go of the source and its open file (the last
-    /// frame stays, for a removal animation).
+    /// Stops the engine and forgets the source (the last frame stays, for
+    /// a removal animation).
     pub(crate) fn close(&self) {
         self.serial.set(self.serial.get().wrapping_add(1));
         self.bump_poster_serial();
@@ -456,9 +432,6 @@ impl VideoItem {
             &self.status.ended,
         ] {
             flag.set(false);
-        }
-        if let Some(props) = self.props.borrow_mut().as_mut() {
-            props.file = None;
         }
         self.natural.set((0, 0));
         self.want_frame.set(None);
@@ -1456,6 +1429,22 @@ fn video_stream_tick(engine: &IMFMediaEngine) -> bool {
     unsafe { (Interface::vtable(engine).OnVideoStreamTick)(engine.as_raw(), &mut pts) == S_OK }
 }
 
+/// Media Foundation, started once for the process.
+fn mf_started() -> bool {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        // SAFETY: process-wide startup; never shut down (the process may
+        // play videos until it exits).
+        match unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
+            Ok(()) => true,
+            Err(err) => {
+                log::error!("cannot start Media Foundation: {err}");
+                false
+            }
+        }
+    })
+}
+
 thread_local! {
     /// The device manager media engines decode with: the thread's Direct3D
     /// device, its reset token, and the device generation it holds.
@@ -1474,7 +1463,7 @@ pub(super) fn clear_thread_cache() {
 }
 
 /// The thread's DXGI device manager, holding the current device.
-fn device_manager(mf: mf::Mf) -> Result<IMFDXGIDeviceManager> {
+fn device_manager() -> Result<IMFDXGIDeviceManager> {
     let gfx = gfx::get()?;
     let generation = gfx::generation();
     MANAGER.with(|slot| {
@@ -1489,7 +1478,13 @@ fn device_manager(mf: mf::Mf) -> Result<IMFDXGIDeviceManager> {
             return Ok(manager.clone());
         }
         protect(&gfx);
-        let (manager, token) = mf.device_manager()?;
+        let mut token = 0u32;
+        let mut manager = None;
+        // SAFETY: out pointers to locals.
+        unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
+        let manager = manager.ok_or_else(|| {
+            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
+        })?;
         // SAFETY: a call on the manager just made.
         unsafe { manager.ResetDevice(&gfx.d3d, token)? };
         *slot = Some((manager.clone(), token, generation));
@@ -1512,51 +1507,38 @@ fn protect(gfx: &gfx::Gfx) {
 
 /// A media engine reporting to a [`Notify`] for video `id` of surface
 /// `key` (which lives on `ui`), source `serial`.
-fn make_engine(
-    mf: mf::Mf,
-    key: u64,
-    ui: UiThread,
-    id: NodeId,
-    serial: u64,
-    reader: Option<&IMFMediaEngineExtension>,
-) -> Result<IMFMediaEngine> {
-    let manager = device_manager(mf)?;
-    let notify = Notify {
+fn make_engine(key: u64, ui: UiThread, id: NodeId, serial: u64) -> Result<IMFMediaEngine> {
+    if !mf_started() {
+        return Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::E_FAIL,
+        ));
+    }
+    let manager = device_manager()?;
+    let notify: IMFMediaEngineNotify = Notify {
         key,
         ui,
         id,
         serial,
-    };
-    engine(mf, Some(&manager), &notify.into(), reader)
-}
-
-/// A media engine reporting to `notify`, decoding on `manager`'s device or without one, that asks
-/// `reader` first for what it loads.
-fn engine(
-    mf: mf::Mf,
-    manager: Option<&IMFDXGIDeviceManager>,
-    notify: &IMFMediaEngineNotify,
-    reader: Option<&IMFMediaEngineExtension>,
-) -> Result<IMFMediaEngine> {
-    let attributes = mf.attributes(4)?;
-    if let Some(manager) = manager {
-        // SAFETY: a call on the attributes just made with a live interface.
-        unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager) }?;
     }
-    if let Some(reader) = reader {
-        // SAFETY: as above.
-        unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_EXTENSION, reader) }?;
+    .into();
+    // SAFETY: COM calls with valid attributes; the factory needs Media
+    // Foundation started (above).
+    unsafe {
+        let mut attributes: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attributes, 3)?;
+        let attributes = attributes.ok_or_else(|| {
+            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
+        })?;
+        attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
+        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+        attributes.SetUINT32(
+            &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+            DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+        )?;
+        let factory: IMFMediaEngineClassFactory =
+            CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+        factory.CreateInstance(0, &attributes)
     }
-    // SAFETY: as above.
-    unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify) }?;
-    let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
-    // SAFETY: a call on the attributes just made.
-    unsafe { attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format) }?;
-    // SAFETY: COM runs on this thread, and Media Foundation is started (`mf` shows it is).
-    let factory: IMFMediaEngineClassFactory =
-        unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }?;
-    // SAFETY: a call on the factory just made with the attributes it needs.
-    unsafe { factory.CreateInstance(0, &attributes) }
 }
 
 /// A BGRA texture of `size` pixels and the Direct2D bitmap on it.
@@ -1669,31 +1651,6 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_removed_video_lets_go_of_its_file_while_its_last_frame_shows() {
-        use std::{fs::File, os::windows::fs::OpenOptionsExt};
-
-        let name = format!("nsh-removed-video-{}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
-        // Refused while any other handle is open.
-        let alone = || File::options().read(true).share_mode(0).open(&path);
-        let file = VideoFile::mp4(File::open(&path).unwrap()).unwrap();
-        let surface = Surface::new(Default::default());
-        let item = VideoItem::new(&surface, 2);
-        *item.props.borrow_mut() = Some(VideoProps {
-            file,
-            controls: true,
-            ..Default::default()
-        });
-        assert!(alone().is_err(), "the video holds the file");
-        // The view keeps the item for its removal animation.
-        drop(crate::native::Host::Video(item.clone()));
-        assert!(alone().is_ok(), "nothing holds the file");
-        assert!(item.controls(), "the rest still draws the last frame");
-        std::fs::remove_file(&path).unwrap();
-    }
 
     #[test]
     fn formats_times() {
@@ -2076,7 +2033,7 @@ mod tests {
             assert!(!item.status.ended.get());
 
             item.status.ended.set(true);
-            item.open(surface, None, None, None);
+            item.open(surface, None, None);
             assert!(item.frame.borrow().is_none());
             assert!(!item.status.ended.get());
         });
@@ -2090,7 +2047,7 @@ mod tests {
             frame.filled = true;
             *item.frame.borrow_mut() = Some(frame);
 
-            item.open(surface, Some("asset:/missing.mp4"), None, None);
+            item.open(surface, Some("asset:/missing.mp4"), None);
             assert!(item.status.failed.get());
             assert!(item.engine.borrow().is_none());
             assert!(item.want_frame.get().is_none());
@@ -3215,7 +3172,7 @@ mod tests {
             item.poster.borrow().as_ref().map(|p| p.frame.size()),
             Some((50, 100))
         );
-        item.open(surface, Some("asset:/v3.mp4"), None, None);
+        item.open(surface, Some("asset:/v3.mp4"), None);
         assert!(item.poster.borrow().is_none());
 
         // An in-flight poster load invalidated by close() is ignored.
@@ -3269,7 +3226,7 @@ mod tests {
 
         // 2. A slow in-flight poster load completing after FIRSTFRAMEREADY is
         //    ignored, and requesting another poster afterwards starts no load.
-        item.open(surface, None, None, None);
+        item.open(surface, None, None);
         let _ = install_fake_engine(&item, 10.0);
         let mut captured = None;
         item.show_poster_with(surface, Some("slow-before-first.png"), |_, _, _, done| {
@@ -3295,7 +3252,7 @@ mod tests {
 
         // 3. A transferred video frame clears any active poster and rejects a
         //    late in-flight poster load even without FIRSTFRAMEREADY.
-        item.open(surface, None, None, None);
+        item.open(surface, None, None);
         let state = install_fake_engine(&item, 10.0);
         let mut captured = None;
         item.show_poster_with(
@@ -3323,7 +3280,7 @@ mod tests {
         // 4. LOADEDMETADATA alone (no first frame yet, e.g. audio-only media or
         //    slow network decode) keeps accepting in-flight posters and poster
         //    updates until FIRSTFRAMEREADY arrives.
-        item.open(surface, None, None, None);
+        item.open(surface, None, None);
         let _ = install_fake_engine(&item, 10.0);
         let mut captured = None;
         item.show_poster_with(surface, Some("slow-before-loaded.png"), |_, _, _, done| {

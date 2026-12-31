@@ -110,7 +110,7 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
         items
             .iter()
             .find_map(|item| match item {
-                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                MountItem::Input { id, config } if config.secure => Some(*id),
                 _ => None,
             })
             .expect("fresh editor")
@@ -134,7 +134,12 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
         assert!(!core.listens(old, EventKind::SubmitEditing));
         let new = field(&items);
         assert_ne!(old, new);
-        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0, .. } if *id == new && text.is_empty())));
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Create { id, .. } if *id == new))
+        );
+        assert!(!items.iter().any(|item| matches!(item, MountItem::InputValue { id, text, .. } if *id == new && !text.is_empty())));
         old = new;
     }
 }
@@ -183,15 +188,16 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             let fields = items
                 .iter()
                 .filter_map(|item| match item {
-                    MountItem::Input { id, config } if config.sensitive => Some((*id, config)),
+                    MountItem::Input { id, config } if config.secure => Some((*id, config)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
             let [(node, config)] = fields.as_slice() else {
-                panic!("one sensitive field")
+                panic!("one password field: {}", fields.len())
             };
             assert_eq!(config.submit(), nsh_core::SubmitBehavior::Submit);
-            assert_eq!(config.paste_behavior, nsh_core::PasteBehavior::Request);
+            assert_eq!(config.auto_fill, nsh_core::AutoFill::Password);
+            assert!(!config.auto_correct);
             assert_eq!(config.max_length, Some(2048));
             assert!(config.secure);
             assert_eq!(
@@ -211,14 +217,11 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(values, [("", 0)]);
-            for event in [
-                EventKind::SensitiveChange,
-                EventKind::PasteRequest,
-                EventKind::SubmitEditing,
-            ] {
+            assert!(values.iter().all(|(text, _)| text.is_empty()));
+            for event in [EventKind::ChangeText, EventKind::SubmitEditing] {
                 assert!(core.listens(*node, event));
             }
+            assert!(!core.listens(*node, EventKind::KeyPress));
             let labels = items
                 .iter()
                 .filter_map(|item| match item {
@@ -251,9 +254,8 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
 }
 
 #[test]
-fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_back() {
+fn a_draft_brings_the_eye_and_submit_without_replacing_the_field() {
     use crate::platform::shell::connections::Inline;
-    use nsh_core::sensitive::SensitiveState;
     let mut core = Core::new(TextEngine::default(), Size::new(Points(304.), Points(900.)));
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
@@ -270,7 +272,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     let node = items
         .iter()
         .find_map(|item| match item {
-            MountItem::Input { id, config } if config.sensitive => Some(*id),
+            MountItem::Input { id, config } if config.secure => Some(*id),
             _ => None,
         })
         .expect("one editor");
@@ -317,37 +319,27 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
             MountItem::ViewStyle { id, style } if *id == wrapper && style.hidden
         )));
     }
-    for (epoch, shown) in [(2, true), (1, false), (3, false)] {
-        let state = SensitiveState {
-            visit: 1,
-            epoch,
-            shown,
-            filled: true,
+    for (draft, hidden) in [("k", false), ("", true), ("sk-ant-planted", false)] {
+        let typed = nsh_core::EventPayload::Text {
+            text: draft.into(),
+            count: 1,
+            stamp: 0,
+            splice: None,
         };
-        core.component_event(node, EventKind::SensitiveChange, &state.to_payload());
+        core.component_event(node, EventKind::ChangeText, &typed);
         let items = core.commit().map_or_default(|batch| batch.items);
         for button in [eye, submit] {
             assert!(!items.iter().any(|i| matches!(i, MountItem::Delete { id } | MountItem::Remove { id } if *id == button)));
-            if epoch == 2 {
-                assert!(items.iter().any(|i| matches!(i, MountItem::ViewStyle { id, style } if *id == parent(button) && !style.hidden)));
-            }
+            assert!(items.iter().any(|i| matches!(i, MountItem::ViewStyle { id, style } if *id == parent(button) && style.hidden == hidden)));
         }
         assert!(
             !items
                 .iter()
-                .any(|item| matches!(item, MountItem::Remove { id } if *id == node))
+                .any(|item| matches!(item, MountItem::Remove { id } | MountItem::Delete { id } if *id == node))
         );
-        let pressed = items.iter().find_map(|item| match item {
-            MountItem::ViewProps { id, props } if *id == eye => props.accessibility.state.pressed,
-            _ => None,
-        });
-        assert_eq!(
-            pressed,
-            match epoch {
-                2 => Some(nsh_core::Checked::True),
-                1 => None,
-                _ => Some(nsh_core::Checked::False),
-            }
+        assert!(
+            !format!("{items:?}").contains("sk-ant"),
+            "a draft never returns to the platform"
         );
     }
 }
@@ -383,7 +375,7 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     let field = items
         .iter()
         .find_map(|item| match item {
-            MountItem::Input { id, config } if config.sensitive => Some(*id),
+            MountItem::Input { id, config } if config.secure => Some(*id),
             _ => None,
         })
         .expect("one editor");
@@ -405,7 +397,7 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
     ));
     let dialog = core.commit().expect("dialog coverage").items;
-    assert!(!core.listens(field, EventKind::PasteRequest));
+    assert!(!core.listens(field, EventKind::ChangeText));
     assert!(core.listens(remove, EventKind::Press));
     let cancel = dialog
         .iter()
@@ -818,7 +810,7 @@ fn a_failed_replacement_keeps_the_reason_instead_of_restoring_the_saved_placehol
     let dots = |items: &[MountItem]| {
         items.iter().any(|item| {
             matches!(item, MountItem::Input { config, .. }
-        if config.sensitive && config.placeholder == "••••••••")
+        if config.secure && config.placeholder == "••••••••")
         })
     };
     let says = |items: &[MountItem], expected: &str| {
@@ -889,47 +881,6 @@ fn a_failed_replacement_keeps_the_reason_instead_of_restoring_the_saved_placehol
         "Kumochi can't accept a key right now."
     ));
     assert!(says(&publish(&mut core, None), "Verified"));
-}
-
-#[test]
-fn a_failed_native_clear_replaces_the_dead_input_and_explains_the_loss() {
-    use crate::platform::shell::connections::Inline;
-    use nsh_core::sensitive::SensitiveState;
-    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
-    core.set_tokens(crate::ui::theme::tokens().unwrap());
-    GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
-    INLINE.set(Some(Inline {
-        access: crate::platform::shell::connections::KeyAccess::Editable,
-        removal: Removal::None,
-        failure: None,
-        view: KeyView::Ready,
-        revision: Some(4),
-        attempt: None,
-    }));
-    core.mount_root(&Root::new::<ProviderRows>(|| ()));
-    let id = core
-        .commit()
-        .unwrap()
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            MountItem::Input { id, config } if config.sensitive => Some(id),
-            _ => None,
-        })
-        .unwrap();
-    for (epoch, visit, filled) in [(11, 1, true), (12, 2, false)] {
-        let state = SensitiveState {
-            epoch,
-            visit,
-            filled,
-            shown: false,
-        };
-        assert!(core.component_event(id, EventKind::SensitiveChange, &state.to_payload()));
-    }
-    let items = core.commit().unwrap().items;
-    assert!(!core.listens(id, EventKind::SubmitEditing));
-    assert!(items.iter().any(|item| matches!(item, MountItem::Input { id: new, config } if *new != id && config.sensitive && config.placeholder == "Type or paste a key")));
-    assert!(items.iter().any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "Couldn’t verify this key. Try again.")));
 }
 
 #[test]
@@ -1014,7 +965,7 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
                 .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == notice)),
             "{notice}"
         );
-        assert!(!items.iter().any(|item| matches!(item, MountItem::Input { config, .. } if config.sensitive && (config.editable || config.placeholder == "••••••••"))));
+        assert!(!items.iter().any(|item| matches!(item, MountItem::Input { config, .. } if config.secure && (config.editable || config.placeholder == "••••••••"))));
         model.receive(
             &LinkEvent::KeyStage {
                 generation: 1,

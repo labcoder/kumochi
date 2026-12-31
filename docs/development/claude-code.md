@@ -7,14 +7,14 @@ server is a mode of the brain's own executable, the bridge.
 The lane and supervisor own queueing, deadlines, admission and teardown order. They use
 `platform::process` for the contained child, stdio and explicit environment, and the platform's
 protected-folder and peer-checked pipe adapters for each launch. Startup selects the native host
-before it can run any of that work. Non-Windows builds still refuse native startup without
-creating a worker or transport.
+before it can run any of that work.
 
-The test-only macOS adapter can find an install candidate in a supplied fixture profile. Tests run a
-stand-in with the [one-shot group guard](processes.md#containment-tiers), not an installed CLI.
-A real host still needs to bind discovery to the actual home, signed executable and policy
-sources, keep sign-in separate and verify how the CLI starts its helpers. Unlike a Windows job,
-the guard cannot reach children that leave the group.
+The macOS adapter can verify an install and start a pinned image through a
+[one-shot group guard](processes.md#containment-tiers). `MAC_CLAUDE` in
+`platform/runtime_admission.rs` keeps **both** parent-bound attachment and bridge entry off,
+even with Claude Code enabled in config. Only tests start a stand-in. The real host still needs
+an isolated environment, direct sign-in and a check of how the CLI starts its helpers.
+Unlike a Windows job, the guard cannot reach children that leave the group.
 
 ## The bridge
 
@@ -143,6 +143,10 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 
 ### macOS bridge (stand-ins only)
 
+Bridge entry needs the host's build admission. It doesn't start a detached brain or open a
+profile or file log. It installs the location-only panic hook so a panic payload can't reach
+Claude Code's stderr. Admission to the bridge session still requires the live peer checks below.
+
 The same listener and relay use a Unix stream socket. Before writing `mcp.json` or starting
 the program, the brain checks the system's per-user temporary directory (owner, 0700, no ACL,
 trusted local chain), checks that `<launch>.sock` fits the socket address and binds exclusively.
@@ -225,7 +229,7 @@ run: there's no list of versions.
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
   run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle
   private. The listener shares only
-  the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
+  the job for its peer check. The Mac adapter owns a guard instead of a job. A guard
   that couldn't start the program reports that nothing ran, so the lane can retry.
   The Mac host stays off. Only stand-ins use the Mac bridge in tests.
 
@@ -238,6 +242,12 @@ its own thread; `runtime/claude.rs` asks it for work and turns the results into
 Linux has no protected-path adapter. On macOS the brain uses kumochi-storage's markers,
 plain-file checks and tree deletion. The Mac lane is still dormant:
 
+- Only Normal on a parent-bound Dev or Release build with Group containment can attach it,
+  never a replay or fixture. It borrows the instance lock behind the opened profile, not a
+  second lookup of Application Support. The lane checks that custody and the account worker's
+  vault flag even if it already holds the Claude lock. A missing or moved profile is a plain
+  failure, not a Claude folder refusal or a pending deletion. The guard grant requires
+  another check of the held profile.
 - `hold_local_chain` holds the base from `/` and refuses a dataless folder or a marked iCloud
   sync root. This is a check of the OS flags, not proof that no other software copies files.
   A descriptor holds the object, not its name. The checks assume cooperating writers.
@@ -253,13 +263,13 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   lane out until the last holder closes. A new lane waits up to five seconds before returning
   `Busy`. Shutdown, a superseded call or a withdrawn or expired question ends the wait early.
   Erase uses its own handle and never lends it.
-- The bridge config is created exclusively at 0600. The child still needs its own umask 077.
+- The bridge config is created exclusively at 0600. The guard sets umask 077 before spawn.
   No Mac host starts the CLI or signs in. A real-account check of isolated sign-in and removal
   is required before enabling one.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile
-everywhere, but only Windows has a Claude Code host, a launch and the named-pipe listener. The
+everywhere, but only Windows enables a host. The
 offline tests still exercise the shared connection policy, bounded stdio and in-memory bridge
 session.
 
@@ -285,13 +295,21 @@ sequenceDiagram
   looked at. The version is `--version`'s first word; any version that parses is run, and the
   view shows it. Kumochi pins the model alias it requests, not the backend the CLI resolves on an
   internal retry.
-- **Finding on macOS (dormant).** Only `.local/bin/claude` under the supplied absolute profile.
+- **Finding on macOS (dormant).** Only `.local/bin/claude` under the OS account home, never
+  `HOME` or `PATH`.
   The last name may be a single link to `.local/share/claude/versions/<major.minor.patch>`,
   absolute or relative to `bin`. The adapter checks that spelling, then opens the expected
   directories without following links. It checks a single-link owner-executable file and a
   bounded thin 64-bit Mach-O executable header for the current architecture. Universal images
-  are not supported yet. This identifies a candidate, not a signature or a guarantee that the
-  path still names the same image. No Mac startup path searches for or launches it.
+  are not supported yet. Discovery checks that candidate offline against the Apple Developer ID
+  chain, team `Q6L2SF6YDW` and identifier `com.anthropic.claude-code`. It pins the resolved
+  file identity, change time and signed code hash. If that pin changes or disappears before
+  launch, the connection withdraws `Ready` and asks once for a new Version and Status. This
+  also applies to a sign-in or status check; it never repeats a login or question. The failed
+  question offers **Retry** and sends no input to the replacement. A failed signature or
+  another pin change during rediscovery leaves `Failed` with **Look again**, not a loop.
+  A full queue after Version defers just Status, preserving the failed question's Retry reason.
+  No Mac startup path searches for the CLI.
 - **Before every Windows start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
@@ -310,6 +328,13 @@ sequenceDiagram
   lock refusal also makes no folder, but the check runs after missing standard folders
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
+- **Folder refusal.** If the privacy check refuses Kumochi's Claude Code folder,
+  Connections shows `FolderUnavailable`. A question that couldn't start gives
+  `ClaudeCodeFolder` with Open Settings. A late report from a superseded launch cannot
+  replace a newer discovery. A refusal during a provider recheck changes Connections, not
+  the question's provider error. A refused or missing profile, or an ordinary create
+  or write error, never suggests Disconnect. The Mac check includes every file, even a 0644 `.DS_Store`;
+  it neither skips the file nor changes its permissions.
 - **Signed in.** `auth status --json` must exit 0 or 1 and print a JSON object with a boolean
   `loggedIn` field, not a positional array. `configDirectory` must name exactly Kumochi's `config`
   folder, byte for byte: any other folder is `OtherFolder`, and a `null` or mistyped one is
@@ -369,8 +394,16 @@ stateDiagram-v2
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
     Finding --> Failed: discovery failed
+    Ready --> Failed: Look again fails verification
+    Ready --> Finding: pinned install changed
+    SigningIn --> Finding: pinned install changed
+    Finding --> FolderUnavailable: folder refused
+    Ready --> FolderUnavailable: question's folder refused
+    FolderUnavailable --> Finding: Look again
+    FolderUnavailable --> Disconnecting: confirmed Disconnect
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect
+    SigningIn --> FolderUnavailable: folder refused
     SigningIn --> Disconnecting: Cancel, then a Status not signed in or failing
     SigningIn --> Ready: login ends, or Cancel after it saved a sign-in, then Status
     Ready --> Disconnecting: Disconnect
@@ -409,7 +442,8 @@ stateDiagram-v2
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
   before the command is admitted. Discovery publishes `Finding` only after a Version round is
-  admitted and never replaces `Ready`; a missing lane stays `NotFound`. The shell disables Connect
+  admitted. An ordinary **Look again** preserves `Ready`; a changed pin does not. A missing
+  lane stays `NotFound`. The shell disables Connect
   during Finding, and the brain independently refuses it while work is outstanding.
   A second Connect while one runs is ignored. **Cancel** and **Disconnect** start a
   new generation; the running call sees it at its next 20 ms poll, its job is terminated within the
@@ -418,9 +452,12 @@ stateDiagram-v2
   Status isn't signed in, or it or the Version before it fails, the brain removes Kumochi's
   Claude Code folder without a logout (Disconnect's deletion) and finds again, because a job
   ended part way through Claude Code's save may have left a sign-in file no view would offer to
-  remove. Only two failures of either call delete nothing: Busy (another brain holds the lock)
-  and Refused (the lane is stuck). A second
-  Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
+  remove. Busy and Refused defer the decision. On Mac a changed pin passes it to the
+  replacement check. Another change or a failed signature deletes nothing. The running
+  brain remembers the Cancel across these refusals: on **Look again**, a saved sign-in
+  still wins and a signed-out Status still cleans up the partial save. A new sign-in
+  never inherits a previous Cancel. A second Cancel while the first's Status is out
+  is ignored. If no browser opens, the user opens the link
   the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
   never reads or relays that link or code.
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the
@@ -439,7 +476,8 @@ stateDiagram-v2
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything
   else at its name asks for no deletion and starts nothing either. So a brain that stopped part
   way finishes the deletion before its first discovery. A Find while it's pending retries the
-  deletion alone. With the off switch, only that deletion runs.
+  deletion alone. With the config switch off, an unmarked folder is left alone: no lock
+  creation, sweep or discovery. A marker is checked again under the lock before deletion.
 - **The deletion** holds the chain from the volume root, then opens each entry in Kumochi's folder
   without following it, checks through that handle that it's the object its path names, and
   deletes it through that handle. Who else may change an entry isn't checked: deleting it reaches

@@ -1214,7 +1214,7 @@ fn a_list_s_numbers_are_whole_at_every_text_size() {
 
 /// Mutations: leave the host's own controls to Tab; leave them to a screen reader.
 #[test]
-fn nothing_behind_an_expanded_video_is_reached_by_tab_or_a_screen_reader() {
+fn nothing_behind_an_expanded_picture_is_reached_by_tab_or_a_screen_reader() {
     for covered in [false, true] {
         let page = scene(size(px(520.0), px(600.0)), 1.0, false, move || {
             let state = chat(PageEventKind::User);

@@ -11,13 +11,20 @@ use std::path::Path;
 use crate::attach::Unread;
 use crate::platform::clip::{check_folders, why};
 
+mod preview;
+pub(crate) use preview::{may_preview, thumbnail};
+
 /// The SDK's `SF_DATALESS`, which libc doesn't declare: a cloud file or folder whose content isn't
 /// here, and which reading or looking into would fetch.
 const DATALESS: u32 = 0x4000_0000;
 
 /// Opens `path` for reading.
-pub(crate) fn open(path: &Path) -> Result<File, Unread> {
-    open_checked(path, Unread::NotAFile).map(|(file, _)| file)
+pub(crate) fn open(path: &Path) -> Result<(std::path::PathBuf, File, ()), Unread> {
+    let (file, metadata) = open_checked(path, Unread::NotAFile)?;
+    if !super::picked::same_name(path, &metadata) {
+        return Err(Unread::Changed);
+    }
+    Ok((path.to_owned(), file, ()))
 }
 
 /// shortcut: the folders are looked at by path, so one swapped for a link meanwhile could be looked

@@ -38,11 +38,8 @@ pub(in crate::runtime) fn seeing(
     brain.holds.display_capture = true;
     brain.holds.stamp_age = AGE;
     set(brain, SettingsOp::SetShowScreen(true));
-    let (out, _output) = mpsc::channel(4);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(4, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     rig
 }
@@ -244,11 +241,8 @@ async fn only_marks_replay_offers_an_offline_screen_hold() {
         let rig = crate::supervise::fixture::start::<crate::screen::Holds>();
         brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
         brain.holds.display_capture = true;
-        let (out, mut output) = mpsc::channel(4);
-        let queue = RefCell::new(DataQueue::new(0));
-        let ready = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(4, 0);
+        let mut link = connection.link();
         brain.screen_holds_changed(&mut link).unwrap();
         assert_eq!(
             controls(&mut output),
@@ -270,11 +264,8 @@ async fn only_marks_replay_offers_an_offline_screen_hold() {
 async fn a_hold_released_under_delete_everything_asks_the_worker_nothing() {
     let scratch = Scratch::new("screen-hold-erase");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, _output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let recognized = recognized(KEY.gesture);
     assert!(brain.hold_control(&recognized, &mut link).unwrap());
     prepared(&mut brain);
@@ -299,11 +290,8 @@ async fn a_hold_released_under_delete_everything_asks_the_worker_nothing() {
 async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release() {
     let scratch = Scratch::new("screen-hold-release");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     assert!(
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
@@ -350,11 +338,8 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
 
     let scratch = Scratch::new("screen-hold-visible-release");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let point = PhysicalPoint([5, 5]);
     let trail = VisibleTrail {
         display: DisplayRef(PhysicalRect {
@@ -422,11 +407,8 @@ async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
     for points in [0, 2] {
         let scratch = Scratch::new("screen-hold-visible-completion");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+        let mut link = connection.link();
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
             .unwrap();
@@ -465,11 +447,8 @@ async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
 async fn a_visible_hold_completes_on_its_own_seal_not_its_raw_frame() {
     let scratch = Scratch::new("visible-hold-seal");
     let mut brain = test_support::brain(&scratch, "");
-    let (out, mut output) = mpsc::channel(8);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(8, crate::runtime::window());
+    let mut link = connection.link();
     let deadline = screen_deadline();
     held(
         &mut brain,
@@ -530,11 +509,8 @@ async fn a_stalled_display_keeps_the_publication_after_lapse_until_its_raw_answe
     ] {
         let scratch = Scratch::new("screen-hold-stalled-lapse");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+        let mut link = connection.link();
         link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
@@ -604,11 +580,8 @@ async fn an_unanswered_lapsed_display_needs_retirement_proof_or_lease_expiry() {
     for confirmed in [true, false] {
         let scratch = Scratch::new("screen-hold-lapse-fallback");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+        let mut link = connection.link();
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
             .unwrap();
@@ -671,11 +644,8 @@ async fn abort_or_empty_speech_after_held_settles_the_frozen_publication_once() 
     for status in [HoldStatus::Cancelled, HoldStatus::Empty] {
         let scratch = Scratch::new("screen-hold-cancelled-seal");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+        let mut link = connection.link();
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
             .unwrap();
@@ -751,11 +721,8 @@ async fn a_capture_the_system_didnt_permit_says_so_though_the_hold_caught_nothin
     ] {
         let scratch = Scratch::new("screen-hold-not-permitted");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(16);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+        let mut link = connection.link();
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
             .unwrap();
@@ -808,11 +775,8 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
         off(ScreenOff::Unsupported)
     );
     brain.holds.screen = client;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     assert!(
         brain
             .hold_control(&recognized(KEY.gesture), &mut link)
@@ -842,11 +806,8 @@ async fn a_release_runs_the_gate_the_stamps_and_the_path_before_any_capture() {
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
     // The switch off then leaves an offer for typed messages only, which no hold may use.
     brain.holds.typed.on = Some(true);
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let luna = brain.config.view().default_model.clone().map(|mut sol| {
         sol.model = kumochi_protocol::message::ModelSlug::new("gpt-6-luna").unwrap();
         sol
@@ -939,11 +900,8 @@ async fn a_release_runs_the_gate_the_stamps_and_the_path_before_any_capture() {
 async fn a_release_that_isnt_an_armed_holds_is_answered_unless_a_capture_may_still_run() {
     let scratch = Scratch::new("screen-hold-release-routing");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let ours = release(KEY.gesture, 100, 200, 2);
     // No hold at all: the release's own lease is answered.
     assert!(brain.hold_control(&ours, &mut link).unwrap());
@@ -996,11 +954,8 @@ async fn words_go_on_at_once_with_an_armed_part_and_wait_for_a_capturing_one() {
     let scratch = Scratch::new("screen-hold-words");
     let mut brain = test_support::brain(&scratch, "");
     let mut rig = seeing(&mut brain);
-    let (out, _output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let words = || Event::Decoded(KEY, SttResult::Text("words".into()));
     let far = Instant::now() + Duration::from_secs(60);
@@ -1088,11 +1043,8 @@ async fn a_hung_display_capture_lets_the_words_go_at_the_release_budget() {
 
     let scratch = Scratch::new("screen-hold-hung-display");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    let (out, _output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     assert!(
         brain
@@ -1163,11 +1115,8 @@ async fn a_cancel_or_a_lost_shell_during_the_wait_ends_the_hold_and_retires_the_
     let mut brain = test_support::brain(&scratch, "");
     let mut rig = crate::supervise::fixture::start::<crate::screen::Holds>();
     brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let far = Instant::now() + Duration::from_secs(60);
     let words = || Event::Decoded(KEY, SttResult::Text("words".into()));
     let generation = Some(Generation(0));
@@ -1224,11 +1173,8 @@ async fn a_lapse_before_the_frame_closes_a_capturing_part_and_one_after_is_ignor
     let mut brain = test_support::brain(&scratch, "");
     let mut rig = crate::supervise::fixture::start::<crate::screen::Holds>();
     brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
-    let (out, _output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let far = Instant::now() + Duration::from_secs(60);
     let lapsed = ControlToBrain::ExclusionLapsed { lease: LEASE };
 
@@ -1285,11 +1231,8 @@ async fn each_setting_closes_only_its_own_holds_pending_part() {
 async fn a_release_for_a_hold_whose_choice_changed_captures_nothing() {
     let scratch = Scratch::new("screen-hold-release-cancelled");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let g = KEY.gesture;
     assert!(brain.hold_control(&recognized(g), &mut link).unwrap());
     assert!(matches!(part(&brain), ScreenPart::Armed));
@@ -1321,11 +1264,8 @@ async fn a_display_release_requires_the_armed_recipient_once_prepared() {
         brain.display_gate(Some((other.connection, &other.model))),
         ScreenHolds::On { .. }
     ));
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let refused_release = eligible(release(KEY.gesture, 100, 200, 2), brain.holds.notice);
@@ -1370,11 +1310,8 @@ async fn a_picture_sealed_before_preparation_is_not_paired_to_a_different_recipi
     let scratch = Scratch::new("screen-hold-recipient-sealed");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (_, other) = image_recipients(&mut brain);
-    let (out, mut output) = mpsc::channel(16);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let generation = Some(Generation(0));
     held(
@@ -1418,11 +1355,8 @@ async fn a_screen_hold_reads_only_show_screen_at_recognition_release_and_the_run
     let scratch = Scratch::new("screen-hold-key-rule");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
     let sol = brain.config.view().default_model.clone().unwrap();
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     // (show_screen, screen_holds, gesture): only the first decides each step.
     for (show, window, gesture) in [(false, true, 40), (true, false, 41)] {
@@ -1528,11 +1462,8 @@ async fn a_screen_hold_without_its_current_eligibility_captures_nothing() {
     {
         let scratch = Scratch::new(&format!("screen-hold-ineligible-{n}"));
         let (mut brain, _rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(64);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+        let mut link = connection.link();
         brain.screen_holds_changed(&mut link).unwrap();
         controls(&mut output);
         let g = KEY.gesture;
@@ -1555,11 +1486,8 @@ async fn a_screen_hold_without_its_current_eligibility_captures_nothing() {
 async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     let scratch = Scratch::new("screen-hold-new-sign-in");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
@@ -1590,11 +1518,8 @@ async fn a_screen_hold_under_its_current_eligibility_captures() {
     use kumochi_protocol::message::NoticeRevision;
     let scratch = Scratch::new("screen-hold-eligible");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1631,11 +1556,8 @@ async fn a_retired_window_hold_captures_nothing_and_ends_its_lease() {
     {
         let scratch = Scratch::new(&format!("window-hold-ineligible-{n}"));
         let (mut brain, _rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(64);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+        let mut link = connection.link();
         brain.screen_holds_changed(&mut link).unwrap();
         controls(&mut output);
         let g = KEY.gesture;
@@ -1662,11 +1584,8 @@ async fn a_retired_window_hold_captures_nothing_and_ends_its_lease() {
 async fn a_release_before_its_recipient_is_read_captures_nothing() {
     let scratch = Scratch::new("screen-hold-unprepared");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     let g = KEY.gesture;
     assert!(brain.hold_control(&recognized(g), &mut link).unwrap());
     assert!(matches!(part(&brain), ScreenPart::Armed));
@@ -1692,11 +1611,8 @@ async fn a_pin_moved_while_the_recipient_is_read_ends_the_hold_without_a_capture
     let scratch = Scratch::new("screen-hold-pin-moved");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (sol, other) = image_recipients(&mut brain);
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let (g, main) = (KEY.gesture, brain.config.view().main_thread);
@@ -1748,11 +1664,8 @@ async fn a_pin_moved_while_the_recipient_is_read_ends_the_hold_without_a_capture
 async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() {
     let scratch = Scratch::new("screen-hold-restamped");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
@@ -1848,11 +1761,8 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
         let case = format!("ahead={ahead} refused={refused}");
         let scratch = Scratch::new(&format!("screen-hold-off-pending-{ahead}-{refused}"));
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
-        let (out, mut output) = mpsc::channel(64);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+        let mut link = connection.link();
         brain.screen_holds_changed(&mut link).unwrap();
         let old = brain.holds.notice;
         controls(&mut output);
@@ -2029,11 +1939,8 @@ async fn chatgpt_default_and_task_offers_use_the_ready_routes_picture_facts() {
         .unwrap();
     brain.holds.opened();
 
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     let standing = gates(&mut output);
     let inherited = ask(&mut brain, &mut link, &mut output, None);
@@ -2067,11 +1974,8 @@ async fn an_ask_for_another_model_than_the_threads_captures_nothing() {
     let scratch = Scratch::new("screen-offer-other-model");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (_, other) = image_recipients(&mut brain);
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let ScreenHolds::On { revision, .. } = ask(&mut brain, &mut link, &mut output, Some(&other))
@@ -2135,11 +2039,8 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
         ))
         .unwrap();
     brain.holds.opened();
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     let first = NoticeRevision::FIRST;
     assert_eq!(gates(&mut output), [offered(&sol, name, first)]);
@@ -2176,11 +2077,8 @@ async fn every_ask_is_answered_once_even_when_nothing_changed() {
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let luna = chatgpt("gpt-6-luna");
     set(&mut brain, SettingsOp::SetDefaultModel(luna.clone()));
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(
         gates(&mut output),
@@ -2206,11 +2104,8 @@ async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (_, other) = image_recipients(&mut brain);
     let blind = chatgpt("gpt-6-luna");
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     for (g, replacement) in [
         (KEY.gesture, &other),
@@ -2289,11 +2184,8 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
         )
     };
     brain.coordinator.handle(claude(5)).unwrap();
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), [ScreenHolds::Off(ScreenOff::NotReady)]);
     let first = NoticeRevision::FIRST.next();
@@ -2316,11 +2208,8 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
 async fn a_new_connections_first_offer_is_the_defaults() {
     let scratch = Scratch::new("screen-offer-reconnect");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
-    let (out, mut output) = mpsc::channel(64);
-    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-    let ready_notify = Notify::new();
-    let mut tap = Tap::from_env();
-    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (mut connection, mut output) = HoldConnection::new(64, crate::runtime::window());
+    let mut link = connection.link();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     assert_eq!(
@@ -2384,11 +2273,8 @@ async fn a_hold_whose_model_cant_see_is_stored_with_why_while_the_setting_is_on(
         let (mut brain, _rig, _keep) = desk(&scratch).await;
         brain.set_local_server(Some(local.clone())).unwrap();
         set(&mut brain, SettingsOp::SetShowScreen(starts));
-        let (out, _output) = mpsc::channel(64);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+        let mut link = connection.link();
         link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
         recording(&mut brain);
         brain.holds.debt = None;
@@ -2425,11 +2311,8 @@ async fn a_screen_hold_under_a_replaced_offer_is_stored_with_why_unless_the_sett
     for (off, kind) in [(false, not_ready), (true, PageEventKind::User)] {
         let scratch = Scratch::new("screen-hold-replaced-offer");
         let (mut brain, _rig, _keep) = desk(&scratch).await;
-        let (out, _output) = mpsc::channel(64);
-        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
-        let ready_notify = Notify::new();
-        let mut tap = Tap::from_env();
-        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        let (mut connection, _output) = HoldConnection::new(64, crate::runtime::window());
+        let mut link = connection.link();
         link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
         brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
         brain.screen_holds_changed(&mut link).unwrap();

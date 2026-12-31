@@ -38,7 +38,7 @@ impl Component for Window {
             }
         });
         root.size_full()
-            .child(when(move || shown.get(), secret_input))
+            .child(when(move || shown.get(), || secret_input(true)))
     }
 }
 
@@ -244,7 +244,7 @@ fn the_mounted_dock_discards_pointer_moves_during_private_focus() {
             watch_dock();
             let attention = Attention::current().expect("the dock provides attention");
             effect(move || OBSERVED.set((attention.get(), attention.pointer.get())));
-            view().child(secret_input())
+            view().child(secret_input(true))
         }
     }
 

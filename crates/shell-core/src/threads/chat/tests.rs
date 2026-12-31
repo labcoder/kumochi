@@ -16,6 +16,10 @@ const DAY_MS: i64 = 86_400_000;
 fn open() -> Threads {
     let (_, mut chat) = Threads::bounded_pair();
     chat.connected();
+    chat.set_settings(kumochi_protocol::message::SettingsView {
+        main_thread: MAIN,
+        ..crate::threads::tests::settings("Kumo")
+    });
     chat.show_for(Some(MAIN));
     chat
 }
@@ -360,21 +364,7 @@ fn loading_failure_retry_empty_and_unavailable_are_distinct() {
     assert_eq!(chat.rows(), [failed]);
 
     threads.refresh();
-    let requests = threads.requests();
-    let [
-        DataToBrain::PageRequest {
-            request: list_request,
-            page: PageOf::Threads { .. },
-        },
-    ] = requests.as_slice()
-    else {
-        panic!("one task-list refresh");
-    };
-    threads.apply(DataToShell::ThreadList {
-        request: *list_request,
-        threads: vec![],
-        next: None,
-    });
+    assert_eq!(threads.requests(), [], "list refresh does not retry Chat");
     update(&mut chat, &threads);
     assert_eq!(chat.rows(), [failed]);
     threads.retry_chat_history();
@@ -580,7 +570,7 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
         created_ms: DAY_MS,
         answer: Answer::Writing,
     };
-    let facts = |_| MineFacts::default();
+    let facts = |_: &PageEvent| MineFacts::default();
     let preview = |answer| RunPreview {
         answer,
         clearing: None,
@@ -710,7 +700,7 @@ fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
         clearing: None,
         shown: None,
     };
-    let facts = |_| MineFacts::default();
+    let facts = |_: &PageEvent| MineFacts::default();
     assert_eq!(chat.update(&threads, preview, day, facts), None);
     assert_eq!(keys(&chat).last(), Some(&RowKey::Answer(run)));
 
@@ -747,6 +737,7 @@ fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per delivery")]
 fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() {
     let mut threads = open();
     let mut chat = ChatRows::default();
@@ -781,14 +772,18 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
         .collect();
     page(&mut threads, id, events, None);
     assert_eq!(
-        chat.update(&threads, RunPreview::default(), day, |id| match id.0 {
-            2 => MineFacts {
-                asking: Asking::Sending
-            },
-            5 => MineFacts {
-                asking: Asking::Refused(crate::runs::RepeatRefusal::Superseded)
-            },
-            _ => MineFacts::default(),
+        chat.update(&threads, RunPreview::default(), day, |event| {
+            match event.id.0 {
+                2 => MineFacts {
+                    asking: Asking::Sending,
+                    ..MineFacts::default()
+                },
+                5 => MineFacts {
+                    asking: Asking::Refused(crate::runs::RepeatRefusal::Superseded),
+                    ..MineFacts::default()
+                },
+                _ => MineFacts::default(),
+            }
         }),
         None
     );
@@ -801,6 +796,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 screen,
                 repeat: None,
                 asking,
+                reason: None,
                 for_local: false,
                 asked_below: false,
                 written: false,
@@ -1528,7 +1524,7 @@ fn handed_off(answer: Answer, closing: Option<&str>) -> AnswerHandoff {
         clearing: None,
         shown: Some(&shown),
     };
-    let facts = |_| MineFacts::default();
+    let facts = |_: &PageEvent| MineFacts::default();
     threads.run_state(MAIN);
     let (early, _) = request(&mut threads);
     assert_eq!(
@@ -1630,7 +1626,7 @@ fn prove_drawing_turn(
         clearing: None,
         shown: Some(shown),
     };
-    let facts = |_| MineFacts::default();
+    let facts = |_: &PageEvent| MineFacts::default();
     assert_eq!(
         chat.update(&threads, preview(Answer::Writing), day, facts),
         None
@@ -2286,7 +2282,7 @@ fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
         clearing: None,
         shown: Some(shown),
     };
-    let facts = |_| MineFacts::default();
+    let facts = |_: &PageEvent| MineFacts::default();
     let of = |id| RowKey::Event(EventId(id));
     let call = |id, tool| {
         let done = PageEventKind::ToolCall {

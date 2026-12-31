@@ -15,7 +15,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::{UnixListener, UnixSocket, UnixStream};
 use tokio::sync::watch;
 
-use super::{Image, RunWatch, code_matches, peer};
+use super::RunWatch;
 use crate::platform::{BridgeConnectError, ClientRefused, owner_only_dir};
 
 pub(crate) type PipeClient = UnixStream;
@@ -194,20 +194,7 @@ pub(super) fn authenticate(
         return Err(ClientRefused::NotOurImage);
     }
     let socket = StdStream::from(stream.as_fd().try_clone_to_owned().map_err(query)?);
-    let token = peer(&socket).map_err(query)?;
-    let pid = i32::try_from(token.pid())
-        .ok()
-        .and_then(Pid::from_raw)
-        .ok_or(ClientRefused::Query)?;
-    if !code_matches(&token) || !Image::same_build(&token) {
-        return Err(ClientRefused::NotOurImage);
-    }
-    member(pid)?;
-    let current = peer(&socket).map_err(query)?;
-    if !token.same_execution(&current) || !code_matches(&current) {
-        return Err(ClientRefused::Exited);
-    }
-    Ok(())
+    super::authenticate(&socket, member).map(drop)
 }
 
 pub(crate) fn bridge_peer(

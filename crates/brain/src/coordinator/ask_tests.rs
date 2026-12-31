@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::Handle;
 
-use super::{R, T, WALL_CLOCK, admit, built, start_engine, state};
+use super::{R, T, WALL_CLOCK, admit, built, start_engine, state, typed_turn};
 use crate::coordinator::availability::sign_in_needed;
 use crate::coordinator::{
     Availability, BuildKey, Coordinator, Effect, Input, SendKey, Stale, StoreOp,
@@ -429,12 +429,8 @@ fn a_cut_at_each_stage_before_the_grant_leaves_the_ask_nothing_to_send() {
 fn an_ask_is_refused_while_a_repeat_admits_and_leaves_it() {
     let scratch = Scratch::new("ask-while-repeat");
     let (mut core, scene) = drawn(&scratch);
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "other".into(),
-    })
-    .expect("a turn starts");
+    core.handle(typed_turn(1, None, "other"))
+        .expect("a turn starts");
     let other = core.current_run().expect("the live run");
     core.handle(Input::TurnStored { run: other })
         .expect("its turn is stored");

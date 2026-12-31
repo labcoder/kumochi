@@ -953,19 +953,37 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
     if role.microphone == Microphone::Reads {
         let [(english, catalog), _] = CATALOGS;
         info["CFBundleDevelopmentRegion"] = Value::String(english.to_owned());
-        info[MICROPHONE_KEY] = Value::String(catalog_line(catalog, MICROPHONE_USAGE)?);
+        purposes(&mut info, role, catalog)?;
     }
     Ok(info)
 }
 
+fn purposes(texts: &mut Value, role: &Role<'_>, catalog: &str) -> Result<()> {
+    let product = [ProductIdentity::DEV, ProductIdentity::RELEASE]
+        .into_iter()
+        .find(|edition| edition.shell_app_id == role.id)
+        .context("only a shell has permission prompts")?;
+    texts[MICROPHONE_KEY] = Value::String(catalog_line(catalog, MICROPHONE_USAGE)?);
+    let localized = catalog.replace("{ $app }", product.display_name);
+    let files = catalog_line(&localized, "mac-folder-usage")?;
+    for key in [
+        "NSDesktopFolderUsageDescription",
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+    ] {
+        texts[key] = Value::String(files.clone());
+    }
+    Ok(())
+}
+
 /// The texts macOS shows for the app, in every language Kumochi has; the `Info.plist`'s own stay
 /// for any other.
-fn localize(resources: &Path) -> Result<()> {
+fn localize(resources: &Path, role: &Role<'_>) -> Result<()> {
     for (language, catalog) in CATALOGS {
         let folder = resources.join(format!("{language}.lproj"));
         std::fs::create_dir(&folder)?;
         let mut texts = json!({});
-        texts[MICROPHONE_KEY] = Value::String(catalog_line(catalog, MICROPHONE_USAGE)?);
+        purposes(&mut texts, role, catalog)?;
         std::fs::write(folder.join("InfoPlist.strings"), plist(&texts)?)?;
     }
     Ok(())
@@ -1163,7 +1181,7 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64)
             icon::app_icon()?,
         )?;
         if role.microphone == Microphone::Reads {
-            localize(&resources)?;
+            localize(&resources, role)?;
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

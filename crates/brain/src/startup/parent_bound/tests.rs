@@ -926,6 +926,35 @@ async fn run_to(name: &str, ends: Ended, lose: Option<LoseAt>) -> Ran {
 const STAGES: [&str; 5] = ["clear", "log", "open", "accounts", "containment"];
 
 #[tokio::test]
+#[cfg(target_os = "macos")]
+async fn the_mac_switch_stops_attachment_before_a_scripted_start_hands_claude_its_budget() {
+    assert_eq!(platform::claude_mode(), None);
+    let scratch = Scratch::new("pb-claude-disabled");
+    let (mut pre, holding) = Scripted::new(&scratch, Start::Held);
+    drop(holding);
+    pre.helpers = Some(HelpersGate::open(Box::new(|| None), Duration::from_millis(5)).unwrap());
+    pre.claude_budget.set(Some(Budget::limited(Some(1))));
+    let pair = FakePair::ending(Ended::Quit { deadline: later() });
+    assert_eq!(staged(&pair, &live(), later(), &mut pre).await, Ok(()));
+    assert_eq!(pair.reached(), 3);
+    assert_eq!(pre.calls, STAGES);
+    assert!(pre.helpers.is_none());
+    assert!(pre.claude_budget.take().is_some());
+}
+
+#[tokio::test]
+async fn the_started_root_passes_on_the_account_workers_live_vault_flag() {
+    let scratch = Scratch::new("pb-claude-vault");
+    let (mut root, _) = root();
+    let (mut pre, holding) = Scripted::new(&scratch, Start::Held);
+    drop(holding);
+    let held = root.start(&mut pre, fail_at(None)).unwrap();
+    assert!(Arc::ptr_eq(&held, &pre.vault_held));
+    let settled = Box::pin(root.settle(None, ())).await;
+    assert_eq!(settled.runtime.account, Stage::Confirmed);
+}
+
+#[tokio::test]
 async fn a_served_quit_settles_every_stage_and_exits_cleanly() {
     let ran = run_to("pb-quit", Ended::Quit { deadline: later() }, None).await;
     assert_eq!(ran.result, Ok(()));
@@ -2551,6 +2580,30 @@ mod ordinary {
             "the third request is past the cap"
         );
         assert_eq!(injected.spent(), 2);
+    }
+
+    #[test]
+    fn only_normal_shares_its_one_cap_with_claude_code() {
+        let draw = Ordinary::production(StartMode::Draw.into());
+        assert!(draw.claude_budget().is_none());
+        for claude_first in [false, true] {
+            let scratch = Scratch::new("claude-parent-budget");
+            let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+            let start = Ordinary::production(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget: Some(1),
+            });
+            let opened = start.open_lent(profile, &mut false).unwrap();
+            let claude = start.claude_budget().unwrap();
+            if claude_first {
+                assert!(claude.reserve());
+                assert!(!opened.budgets.responses.reserve());
+            } else {
+                assert!(opened.budgets.responses.reserve());
+                assert!(!claude.reserve());
+            }
+            assert!(!opened.budgets.messages.reserve());
+        }
     }
 
     #[test]

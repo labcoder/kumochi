@@ -199,15 +199,15 @@ fn an_app_values_fate_follows_its_text_then_its_count() {
 }
 
 /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
-/// no text, and a sensitive input keeps none.
+/// no text.
 #[test]
-fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
+fn a_stamped_value_hides_its_text() {
     let value = crate::StampedValue {
         text: "SENTINEL-7".into(),
         stamp: 3,
         stage: None,
     };
-    let shown = format!("{:?}", Prop::StampedValue(value.clone()));
+    let shown = format!("{:?}", Prop::StampedValue(value));
     assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
     assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-7"));
     let edit = crate::StampedEdit {
@@ -248,28 +248,6 @@ fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
          splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
     );
     assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
-    let mut c = input_core();
-    apply(
-        &mut c,
-        vec![Op::SetProp {
-            id: 2,
-            prop: Prop::Sensitive(true),
-        }],
-    );
-    c.commit();
-    apply(
-        &mut c,
-        vec![Op::SetProp {
-            id: 2,
-            prop: Prop::StampedValue(value),
-        }],
-    );
-    assert!(
-        !(c.commit().into_iter())
-            .flat_map(|batch| batch.items)
-            .any(|i| matches!(i, MountItem::InputValue { .. })),
-        "no value"
-    );
 }
 
 #[test]

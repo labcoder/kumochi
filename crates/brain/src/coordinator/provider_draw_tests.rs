@@ -2048,12 +2048,7 @@ fn offered_from(
         }),
     ))
     .expect("never stale");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("turn");
+    core.handle(typed_turn(1, None, "hi")).expect("turn");
     let effects = core
         .handle(Input::TurnStored { run: R })
         .expect("turn stored");
@@ -2841,12 +2836,8 @@ fn begin_typed_key_turn(
     store: &mut Store,
     next: kumochi_protocol::message::RunId,
 ) -> BuildKey {
-    core.handle(Input::Turn {
-        turn: 2,
-        thread: Some(T),
-        text: "typed follow-up".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(2, Some(T), "typed follow-up"))
+        .unwrap();
     store.begin_turn(T, None, next, "typed follow-up").unwrap();
     core.handle(Input::TurnStored { run: next })
         .unwrap()
@@ -3495,12 +3486,8 @@ fn show_screen_off_revokes_private_overlays_without_retiring_them() {
             })
             .unwrap();
             core.handle(Input::RunStored { run: next }).unwrap();
-            core.handle(Input::Turn {
-                turn: 9,
-                thread: Some(T),
-                text: "fresh next turn".into(),
-            })
-            .unwrap();
+            core.handle(typed_turn(9, Some(T), "fresh next turn"))
+                .unwrap();
             let fresh_effects = core.handle(Input::TurnStored { run: third }).unwrap();
             let fresh_build = fresh_effects
                 .iter()
@@ -4112,12 +4099,8 @@ fn the_page_reader_gives_a_claude_code_private_line_only_to_its_author() {
         let (mut core, mut store, defaults, recipient, _) =
             seed_private_overlay_only(&scratch, ClaudeCode);
         let next = RunId(R.0 + 1);
-        core.handle(Input::Turn {
-            turn: 2,
-            thread: Some(T),
-            text: "typed follow-up".into(),
-        })
-        .unwrap();
+        core.handle(typed_turn(2, Some(T), "typed follow-up"))
+            .unwrap();
         store.begin_turn(T, None, next, "typed follow-up").unwrap();
         let mut job = core
             .handle(Input::TurnStored { run: next })

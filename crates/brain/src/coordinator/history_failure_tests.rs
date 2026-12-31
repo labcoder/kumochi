@@ -5,7 +5,7 @@ use kumochi_protocol::message::{
 use super::super::history_failure::{delivery, from_finish};
 use super::{
     BuildKey, Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, StoreOp, T,
-    TurnEvent, end_run, engine_key, fresh, started,
+    TurnEvent, end_run, engine_key, fresh, started, typed_turn,
 };
 use crate::connections::local::Failure as LocalFailure;
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
@@ -646,13 +646,7 @@ fn a_replaced_message_is_not_sent_only_before_any_grant() {
         if granted {
             grant(&mut core);
         }
-        let effects = core
-            .handle(Input::Turn {
-                turn: 2,
-                thread: Some(T),
-                text: "ok".into(),
-            })
-            .unwrap();
+        let effects = core.handle(typed_turn(2, Some(T), "ok")).unwrap();
         assert!(
             effects.contains(&end_run(None, None, RunEnd::Interrupted(why))),
             "{granted}"
@@ -677,12 +671,7 @@ fn a_stopped_message_is_not_sent_only_before_any_grant() {
     ];
     let unstored = || {
         let mut core = fresh();
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "hi".into(),
-        })
-        .expect("turn");
+        core.handle(typed_turn(1, Some(T), "hi")).expect("turn");
         core
     };
     let granted = || {

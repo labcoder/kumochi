@@ -154,6 +154,10 @@ pub(crate) enum Outcome {
     Launch,
     /// The lane refused it: stuck after a teardown it couldn't confirm, or closing.
     Refused,
+    /// The lane couldn't prepare the private folder.
+    Folders,
+    /// The executable no longer matches the discovered install.
+    Changed,
     /// stdout broke its rules.
     Stream(ClaudeStreamFailure),
 }
@@ -384,6 +388,8 @@ async fn connected(
     let mut pipes = match started.await {
         Some(Ok(pipes)) => pipes,
         Some(Err(LaunchFailed::Lane(Failure::Refused))) => return Err(Outcome::Refused),
+        Some(Err(LaunchFailed::Lane(Failure::Folders))) => return Err(Outcome::Folders),
+        Some(Err(LaunchFailed::Lane(Failure::Changed))) => return Err(Outcome::Changed),
         _ => return Err(Outcome::Launch),
     };
     let mut writer = pipes.writer().ok_or(Outcome::Launch)?;
@@ -853,19 +859,40 @@ fn failed(outcome: Outcome) -> Finish {
     }
     match outcome {
         Outcome::Start => claude(ErrorKey::ClaudeCodeFailed),
-        // A stuck or closing lane: the reason the stuck view gives (Unavailable).
-        Outcome::Refused => Finish::Failed(EngineFailure::Claude(
-            UserError::new(
-                ErrorKey::ClaudeCodeUnavailable,
-                Vec::new(),
-                vec![Action::OpenSettings],
-            )
-            .expect("one action is within the limit"),
-        )),
+        Outcome::Refused => Finish::Failed(EngineFailure::Claude(open_settings(
+            ErrorKey::ClaudeCodeUnavailable,
+        ))),
+        Outcome::Folders => Finish::Failed(EngineFailure::Claude(open_settings(
+            ErrorKey::ClaudeCodeFolder,
+        ))),
+        Outcome::Changed => Finish::Failed(EngineFailure::Claude(changed_install())),
         Outcome::Stream(failure) => Finish::Failed(EngineFailure::ClaudeStream(failure)),
         Outcome::Eof => Finish::Truncated,
         Outcome::Clean | Outcome::Deadline | Outcome::Launch => {
             Finish::Failed(EngineFailure::Provider)
         }
     }
+}
+
+pub(crate) fn changed_install() -> UserError {
+    UserError::new(ErrorKey::ClaudeCodeFailed, Vec::new(), vec![Action::Retry])
+        .expect("one action is within the limit")
+}
+
+pub(crate) fn open_settings(key: ErrorKey) -> UserError {
+    UserError::new(key, Vec::new(), vec![Action::OpenSettings])
+        .expect("one action is within the limit")
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_changed_image_never_gets_input_and_offers_a_fresh_look() {
+    let rejected = LaunchFailed::Lane(Failure::Changed);
+    let result = connected(async { Some(Err(rejected)) }, Instant::now()).await;
+    let outcome = result.err().unwrap();
+    assert_eq!(outcome, Outcome::Changed);
+    assert!(
+        matches!(failed(outcome), Finish::Failed(EngineFailure::Claude(reason))
+        if reason.key() == ErrorKey::ClaudeCodeFailed && reason.actions() == [Action::Retry])
+    );
 }

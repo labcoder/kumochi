@@ -46,13 +46,13 @@ fn history_only_admission_never_claims_a_list_or_issue_card() {
             thread: ThreadId(3),
             before: None,
         },
-    }) = chat.main_history_request()
+    }) = chat.request_event_page()
     else {
         panic!("the selected conversation needs its newest event page");
     };
     chat.apply(issue_page(request, 3));
     chat.changed();
-    assert_eq!(chat.main_history_request(), None);
+    assert_eq!(chat.request_event_page(), None);
     assert_eq!(pending_requests(&chat), []);
 }
 
@@ -60,10 +60,10 @@ fn history_only_admission_never_claims_a_list_or_issue_card() {
 fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
     let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
-    assert_eq!(browse.pump_requests(), [], "a hidden list reads nothing");
+    assert_eq!(browse.requests(), [], "a hidden list reads nothing");
     browse.show_for(Some(ThreadId(3)));
     assert_eq!(
-        browse.pump_requests(),
+        browse.requests(),
         [
             DataToBrain::PageRequest {
                 request: 1,
@@ -83,13 +83,13 @@ fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
     );
     browse.apply(issue_page(2, 3));
     assert_eq!(
-        browse.pump_requests(),
+        browse.requests(),
         [DataToBrain::IssueCardsRequest {
             request: 3,
             drafts: Bounded::new(vec![DraftId(9)]).unwrap(),
         }]
     );
-    assert_eq!(browse.pump_requests(), [], "a card in flight is read once");
+    assert_eq!(browse.requests(), [], "a card in flight is read once");
     assert_eq!(
         pending_requests(&browse),
         [(1, View::Browse), (3, View::Browse)]
@@ -97,7 +97,7 @@ fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
     chat.connected();
     chat.show_for(Some(ThreadId(1)));
     assert_eq!(
-        chat.pump_requests(),
+        chat.requests(),
         [DataToBrain::PageRequest {
             request: 4,
             page: PageOf::Events {
@@ -109,18 +109,8 @@ fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
     );
 }
 
-/// Kumo's chat reads the list only while its loaded history holds a stopped task's note, and a
-/// listed row is current only until a run state or a change asks for the list again, even for
-/// the first row, whose latest run may have moved.
-#[test]
-fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
-    let (_, mut chat) = Threads::bounded_pair();
-    chat.connected();
-    chat.show_for(Some(ThreadId(1)));
-    let [DataToBrain::PageRequest { request, .. }] = chat.pump_requests()[..] else {
-        panic!("Kumo's chat reads its page and no list");
-    };
-    let stopped = PageEvent {
+fn stopped_task_note() -> PageEvent {
+    PageEvent {
         id: EventId(2),
         created_ms: 0,
         run: None,
@@ -131,14 +121,27 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
         text: String::new(),
         cut: false,
         written: false,
+    }
+}
+
+/// Kumo's chat reads the list only while its loaded history holds a stopped task's note, and a
+/// listed row is current only until a run state or a change asks for the list again, even for
+/// the first row, whose latest run may have moved.
+#[test]
+fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
+    let (_, mut chat) = Threads::bounded_pair();
+    chat.connected();
+    chat.show_for(Some(ThreadId(1)));
+    let [DataToBrain::PageRequest { request, .. }] = chat.requests()[..] else {
+        panic!("Kumo's chat reads its page and no list");
     };
     chat.apply(DataToShell::Page {
         request,
         thread: ThreadId(1),
-        events: vec![stopped],
+        events: vec![stopped_task_note()],
         next: None,
     });
-    let list = chat.pump_requests();
+    let list = chat.requests();
     assert_eq!(
         list,
         [DataToBrain::PageRequest {
@@ -166,7 +169,7 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
         next: None,
     });
     assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
-    assert_eq!(chat.pump_requests(), []);
+    assert_eq!(chat.requests(), []);
     let list = |request| {
         [DataToBrain::PageRequest {
             request,
@@ -182,7 +185,7 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
         Some(&task),
         "another thread's run moves only its own row"
     );
-    assert_eq!(chat.pump_requests(), list(request + 2));
+    assert_eq!(chat.requests(), list(request + 2));
     chat.run_state(ThreadId(7));
     assert_eq!(chat.current_row(ThreadId(7)), None, "its run moved");
     let landed = |chat: &mut Threads, request| {
@@ -198,12 +201,12 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
         None,
         "a read sent before its run moved leaves it stale"
     );
-    assert_eq!(chat.pump_requests(), list(request + 3));
+    assert_eq!(chat.requests(), list(request + 3));
     landed(&mut chat, request + 3);
     assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
     chat.run_state(ThreadId(7));
     assert_eq!(
-        chat.pump_requests(),
+        chat.requests(),
         list(request + 4),
         "even the first row is read again"
     );
@@ -248,20 +251,20 @@ fn issue_unavailable_releases_only_pending_identity_and_preserves_shared_authori
     );
     assert_eq!(
         chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [3, 4]
+        [3]
     );
     browse.apply(issue_page(2, 3));
-    chat.apply(issue_page(4, 3));
+    chat.apply(issue_page(3, 3));
     assert_eq!(
         browse.requests(),
         [DataToBrain::IssueCardsRequest {
-            request: 5,
+            request: 4,
             drafts: Bounded::new(vec![DraftId(9)]).unwrap(),
         }]
     );
-    browse.apply(full_issue(5, 1, ActionState::Draft));
+    browse.apply(full_issue(4, 1, ActionState::Draft));
     browse.apply(DataToShell::IssueCardsDone {
-        request: 5,
+        request: 4,
         status: IssueCardsStatus::Complete,
     });
     let expected = browse.issue(DraftId(9)).unwrap().card().unwrap().clone();
@@ -347,17 +350,17 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
     );
     assert_eq!(
         chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [3, 4]
+        [3]
     );
     browse.apply(issue_page(2, 3));
     assert_eq!(
         browse.requests(),
         [DataToBrain::IssueCardsRequest {
-            request: 5,
+            request: 4,
             drafts: Bounded::new(vec![DraftId(9)]).unwrap()
         }]
     );
-    chat.apply(issue_page(4, 3));
+    chat.apply(issue_page(3, 3));
     assert_eq!(chat.requests(), []);
     browse.action_state(
         DraftId(9),
@@ -366,24 +369,24 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
         None,
         None,
     );
-    browse.apply(full_issue(5, 1, ActionState::Draft));
+    browse.apply(full_issue(4, 1, ActionState::Draft));
     assert!(
         browse.reads.borrow().cards.entries[&DraftId(9)]
             .full
             .is_none()
     );
     browse.apply(DataToShell::IssueCardsDone {
-        request: 5,
+        request: 4,
         status: IssueCardsStatus::Failed,
     });
     assert_eq!(
         browse.requests(),
         [DataToBrain::IssueCardsRequest {
-            request: 6,
+            request: 5,
             drafts: Bounded::new(vec![DraftId(9)]).unwrap()
         }]
     );
-    browse.apply(full_issue(6, 2, ActionState::Sending));
+    browse.apply(full_issue(5, 2, ActionState::Sending));
     assert_eq!(
         chat.reads.borrow().cards.entries[&DraftId(9)]
             .full
@@ -400,7 +403,7 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
             .state,
         ActionState::Sending
     );
-    assert!(browse.owns_request(6));
+    assert!(browse.owns_request(5));
     let debug = format!("{:?}", browse.reads.borrow().cards);
     assert!(!debug.contains("private-card-marker"));
     assert!(!debug.contains(&format!("{:?}", b"private-card-marker")));
@@ -415,7 +418,7 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
     );
     browse.action_state(DraftId(9), StateVersion(2), ActionState::Draft, None, None);
     assert!(browse.cards_broken());
-    browse.apply(full_issue(6, 3, ActionState::Draft));
+    browse.apply(full_issue(5, 3, ActionState::Draft));
     assert_eq!(
         browse.reads.borrow().cards.entries[&DraftId(9)]
             .full
@@ -429,7 +432,7 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
     assert_eq!(chat.reads.borrow().cards.entries.len(), 1);
     chat.hide();
     assert_eq!(browse.reads.borrow().cards.entries.len(), 0);
-    browse.apply(full_issue(6, 4, ActionState::Draft));
+    browse.apply(full_issue(5, 4, ActionState::Draft));
     assert_eq!(browse.reads.borrow().cards.entries.len(), 0);
     browse.disconnected();
     chat.disconnected();
@@ -662,17 +665,17 @@ fn issue_readers_share_authority_but_require_current_display_ownership() {
     );
     assert_eq!(
         chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [3, 4]
+        [3]
     );
     browse.apply(issue_page(2, 3));
     assert_eq!(
         browse.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [5]
+        [4]
     );
     assert!(browse.issue(DraftId(9)).unwrap().loading());
     assert!(chat.issue(DraftId(9)).is_none());
     assert!(browse.issue(DraftId(999)).is_none());
-    browse.apply(full_issue(5, 1, ActionState::Draft));
+    browse.apply(full_issue(4, 1, ActionState::Draft));
     assert_eq!(
         browse
             .issue(DraftId(9))
@@ -695,15 +698,15 @@ fn issue_readers_share_authority_but_require_current_display_ownership() {
     );
     assert!(browse.issue(DraftId(9)).unwrap().card().is_none());
     browse.apply(DataToShell::IssueCardsDone {
-        request: 5,
+        request: 4,
         status: IssueCardsStatus::Complete,
     });
     assert_eq!(
         browse.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [6]
+        [5]
     );
     browse.apply(DataToShell::IssueCardsDone {
-        request: 6,
+        request: 5,
         status: IssueCardsStatus::Failed,
     });
     {
@@ -721,72 +724,6 @@ fn issue_readers_share_authority_but_require_current_display_ownership() {
     assert_eq!(browse.requests(), []);
     browse.disconnected();
     assert!(browse.issue(DraftId(9)).is_none());
-}
-
-#[test]
-fn unknown_issue_repair_replaces_queued_older_read_when_shared_admission_is_full() {
-    use kumochi_protocol::message::{ActionState, IssueCardsStatus, StateVersion};
-    let (mut browse, mut chat) = Threads::pair();
-    browse.connected();
-    browse.show_for(Some(ThreadId(3)));
-    chat.connected();
-    chat.show_for(Some(ThreadId(4)));
-    assert_eq!(
-        browse.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [1, 2]
-    );
-    assert_eq!(
-        chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [3, 4]
-    );
-    browse.apply(DataToShell::Page {
-        request: 2,
-        thread: ThreadId(3),
-        events: vec![PageEvent {
-            id: EventId(9),
-            created_ms: 0,
-            run: None,
-            kind: PageEventKind::Issue { draft: DraftId(9) },
-            text: "title".into(),
-            cut: false,
-            written: false,
-        }],
-        next: Some(EventId(8)),
-    });
-    assert_eq!(
-        browse.requests(),
-        [DataToBrain::IssueCardsRequest {
-            request: 5,
-            drafts: Bounded::new(vec![DraftId(9)]).unwrap()
-        }]
-    );
-    assert_eq!(browse.reads.borrow().pending.len(), 4);
-    browse.older_events();
-    assert_eq!(browse.requests(), []);
-    assert_eq!(browse.event_needed, Some(Read::More));
-    browse.action_state(
-        DraftId(999),
-        StateVersion(1),
-        ActionState::Draft,
-        None,
-        None,
-    );
-    assert_eq!(browse.requests(), []);
-    assert_eq!(chat.requests(), []);
-    browse.apply(DataToShell::IssueCardsDone {
-        request: 5,
-        status: IssueCardsStatus::Complete,
-    });
-    assert_eq!(
-        browse.requests(),
-        [DataToBrain::PageRequest {
-            request: 6,
-            page: PageOf::Events {
-                thread: ThreadId(3),
-                before: None
-            }
-        }]
-    );
 }
 
 #[test]
@@ -840,7 +777,7 @@ fn cards_and_pages_share_capacity_but_only_their_matching_terminals_release_it()
     browse.connected();
     browse.show();
     chat.connected();
-    chat.show();
+    chat.show_for(Some(ThreadId(3)));
     assert_eq!(
         browse.requests().iter().map(request_id).collect::<Vec<_>>(),
         [1]
@@ -988,7 +925,7 @@ fn only_a_repair_issued_after_committed_done_proves_the_stored_answer() {
     state.settled(ThreadId(3), RunId(1));
     state.run_state(ThreadId(3));
     state.apply(DataToShell::Page {
-        request: request_id(&first[1]),
+        request: request_id(&first[0]),
         thread: ThreadId(3),
         events: vec![event(1)],
         next: None,
@@ -1033,7 +970,7 @@ fn an_older_page_cannot_replace_a_failed_post_done_repair_as_proof() {
     state.show_for(Some(ThreadId(3)));
     let first = state.requests();
     state.apply(DataToShell::Page {
-        request: request_id(&first[1]),
+        request: request_id(&first[0]),
         thread: ThreadId(3),
         events: vec![event(8)],
         next: Some(EventId(8)),
@@ -1065,7 +1002,7 @@ fn selection_and_connection_lifetimes_fence_stored_answer_proof() {
     let first = state.requests();
     state.select(Some(ThreadId(4)));
     state.apply(DataToShell::Page {
-        request: request_id(&first[1]),
+        request: request_id(&first[0]),
         thread: ThreadId(3),
         events: vec![event(1)],
         next: None,
@@ -1166,9 +1103,9 @@ fn panel_and_chat_allocate_disjoint_ids_through_hide_and_reconnect() {
     );
     assert_eq!(
         chat_requests.iter().map(request_id).collect::<Vec<_>>(),
-        [3, 4]
+        [3]
     );
-    for request in 1..=4 {
+    for request in 1..=3 {
         assert_eq!(panel.owns_request(request), request <= 2);
         assert_eq!(chat.owns_request(request), request >= 3);
     }
@@ -1184,11 +1121,11 @@ fn panel_and_chat_allocate_disjoint_ids_through_hide_and_reconnect() {
     }
     assert_eq!(
         panel.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [5, 6]
+        [4, 5]
     );
     assert_eq!(
         chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [7, 8]
+        [6]
     );
     panel.disconnected();
     chat.disconnected();
@@ -1196,11 +1133,11 @@ fn panel_and_chat_allocate_disjoint_ids_through_hide_and_reconnect() {
     chat.connected();
     assert_eq!(
         panel.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [9, 10]
+        [7, 8]
     );
     assert_eq!(
         chat.requests().iter().map(request_id).collect::<Vec<_>>(),
-        [11, 12]
+        [9]
     );
 }
 
@@ -1236,10 +1173,9 @@ fn reopening_the_same_focus_reads_first_not_older_events() {
     let mut state = Threads::chat();
     state.connected();
     state.show_for(Some(ThreadId(3)));
-    let requests = state.requests();
-    state.apply(reply(request_id(&requests[0]), &[3], None));
+    let first = state.requests().remove(0);
     state.apply(DataToShell::Page {
-        request: 2,
+        request: request_id(&first),
         thread: ThreadId(3),
         events: vec![event(8)],
         next: Some(EventId(8)),
@@ -1256,16 +1192,13 @@ fn reopening_the_same_focus_reads_first_not_older_events() {
     assert!(!state.loaded);
     assert_eq!(
         state.requests(),
-        [
-            list_request(3),
-            DataToBrain::PageRequest {
-                request: 4,
-                page: PageOf::Events {
-                    thread: ThreadId(3),
-                    before: None
-                },
+        [DataToBrain::PageRequest {
+            request: 2,
+            page: PageOf::Events {
+                thread: ThreadId(3),
+                before: None
             },
-        ]
+        }]
     );
 }
 
@@ -1276,6 +1209,7 @@ fn both_reducers_hold_exactly_four_slots_until_their_stale_pages_land() {
     chat.connected();
     panel.show_for(Some(ThreadId(3)));
     chat.show_for(Some(ThreadId(3)));
+    chat.events.push(stopped_task_note());
     let panel_requests = panel.requests();
     let chat_requests = chat.requests();
     assert_eq!(
@@ -1334,22 +1268,29 @@ fn both_reducers_hold_exactly_four_slots_until_their_stale_pages_land() {
     );
     assert_eq!(
         chat.requests(),
-        [
-            DataToBrain::PageRequest {
-                request: 7,
-                page: PageOf::Threads {
-                    search: Some("chat search".to_owned()),
-                    after: None
-                }
+        [DataToBrain::PageRequest {
+            request: 7,
+            page: PageOf::Events {
+                thread: ThreadId(1),
+                before: None
             },
-            DataToBrain::PageRequest {
-                request: 8,
-                page: PageOf::Events {
-                    thread: ThreadId(1),
-                    before: None
-                }
+        }]
+    );
+    chat.apply(DataToShell::Page {
+        request: 7,
+        thread: ThreadId(1),
+        events: vec![stopped_task_note()],
+        next: None,
+    });
+    assert_eq!(
+        chat.requests(),
+        [DataToBrain::PageRequest {
+            request: 8,
+            page: PageOf::Threads {
+                search: Some("chat search".to_owned()),
+                after: None
             },
-        ]
+        }]
     );
     assert_eq!(panel.requests(), []);
     assert_eq!(chat.requests(), []);
@@ -1360,6 +1301,7 @@ fn delete_and_committed_rename_fanout_update_both_reducers() {
     for mut state in [Threads::default(), Threads::chat()] {
         state.connected();
         state.show_for(Some(ThreadId(3)));
+        state.events.push(stopped_task_note());
         let requests = state.requests();
         state.apply(reply(request_id(&requests[0]), &[3, 2], None));
         state.renamed(ThreadId(2), "committed title");
@@ -1389,7 +1331,7 @@ fn delete_and_committed_rename_fanout_update_both_reducers() {
     }
 }
 
-fn settings(name: &str) -> SettingsView {
+pub(super) fn settings(name: &str) -> SettingsView {
     SettingsView {
         assistant_name: kumochi_protocol::message::AssistantName::new(name).expect("valid"),
         user_name: None,
@@ -2057,7 +1999,7 @@ fn older_after_a_failed_reconnect_read_replaces_the_unverified_legacy_cache() {
         screen: kumochi_protocol::message::HeldScreen::Attached,
     };
     chat.apply(DataToShell::Page {
-        request: request_id(&first[1]),
+        request: request_id(&first[0]),
         thread,
         events: cached.clone(),
         next: Some(EventId(51)),
@@ -2068,7 +2010,7 @@ fn older_after_a_failed_reconnect_read_replaces_the_unverified_legacy_cache() {
     chat.connected();
     let reconnect = chat.requests();
     chat.apply(DataToShell::PageFailed {
-        request: request_id(&reconnect[1]),
+        request: request_id(&reconnect[0]),
     });
     assert!(chat.failed && !chat.loaded);
     assert_eq!(chat.events, cached);
@@ -2738,10 +2680,9 @@ fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
     let mut state = Threads::chat();
     state.connected();
     state.show_for(Some(ThreadId(3)));
-    let requests = state.requests();
-    state.apply(reply(request_id(&requests[0]), &[3], None));
+    let first = state.requests().remove(0);
     state.apply(DataToShell::Page {
-        request: 2,
+        request: request_id(&first),
         thread: ThreadId(3),
         events: vec![event(9)],
         next: Some(EventId(9)),
@@ -2759,6 +2700,13 @@ fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
     assert_eq!(state.requests(), []);
     state.events_changed(ThreadId(3));
     state.run_state(ThreadId(3));
+    state.action_state(
+        DraftId(9),
+        kumochi_protocol::message::StateVersion(1),
+        kumochi_protocol::message::ActionState::Draft,
+        None,
+        None,
+    );
     let refresh = state.requests();
     assert_eq!(
         refresh,

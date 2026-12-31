@@ -202,7 +202,7 @@ the omission variation outside the product: there is no option to weaken signing
 
 ## Anthropic API key check
 
-Use a fresh test profile. The Mac has no [Claude Code subscription host](claude-code.md).
+Use a fresh test profile. The [Claude Code subscription host](claude-code.md) stays off on Mac.
 
 ```sh
 cargo xtask mac-bundle \
@@ -292,8 +292,10 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
-  `en.lproj` and `es.lproj` carry it in each language as `InfoPlist.strings`; any other language
-  gets the `Info.plist`'s English.
+  The Desktop, Documents and Downloads folder usage descriptions share `mac-folder-usage`,
+  with the shell edition’s display name filled in at packaging. `en.lproj` and `es.lproj`
+  carry these texts in each language as `InfoPlist.strings`; any other language gets the
+  `Info.plist`'s English.
 - **Version.** Every app, including each nested helper, declares `LSMinimumSystemVersion`
   `14.0` in its `Info.plist`. This sets the launch requirement, not the Mach-O deployment target.
   Every `CFBundleShortVersionString` has [Apple's three numeric parts](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring):

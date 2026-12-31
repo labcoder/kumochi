@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
 
 use super::{
     R, S, T, ack, admit, draw_step, end_run, engine, fresh, run_end, started, state, step,
+    typed_turn,
 };
 use crate::coordinator::{
     ClearMainKey, Coordinator, Effect, Input, MainChatStored, Stale, StoreOp,
@@ -255,11 +256,7 @@ fn replacement_spends_consent_without_stopping_until_fresh_valid_input() {
     };
 
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 2,
-            thread: None,
-            text: "unconfirmed".into(),
-        }),
+        core.handle(typed_turn(2, None, "unconfirmed")),
         Ok(refused(2)),
     );
     assert_eq!(

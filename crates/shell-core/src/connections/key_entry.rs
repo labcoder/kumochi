@@ -49,6 +49,40 @@ impl fmt::Debug for Taken {
     }
 }
 
+/// The key as the person typed it into the row's field, until Submit moves it into a loan.
+#[derive(Default)]
+pub struct Draft(Zeroizing<String>);
+
+impl Draft {
+    /// Keeps `text` in place of what it held, which is wiped.
+    pub fn set(&mut self, text: &str) {
+        // A fresh buffer of the exact size: growing one would free the old bytes unwiped.
+        self.0 = Zeroizing::new(text.to_owned());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Moves the key into `frame` as it is, untrimmed, and holds nothing afterwards.
+    pub fn take_into(&mut self, mut frame: Lent) -> Taken {
+        let key = std::mem::take(&mut self.0);
+        match frame.as_mut().get_mut(..key.len()) {
+            Some(region) => {
+                region.copy_from_slice(key.as_bytes());
+                Taken::Draft(frame, key.len())
+            }
+            None => Taken::TooLong(frame),
+        }
+    }
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Draft(***)")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Ticket {
     attempt: Weak<()>,

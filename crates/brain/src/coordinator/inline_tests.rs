@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{Deleted, EventId, ThreadId};
 
-use super::{R, T, build_context, ends_failed, engine, fresh, kept, request};
+use super::{R, T, build_context, ends_failed, engine, fresh, kept, request, typed_turn};
 use crate::context::{Built, Origin};
 use crate::coordinator::{
     BuildContext, BuildKey, CompactBuilt, CompactContext, ContextBuilt, Coordinator, Effect, Input,
@@ -164,12 +164,8 @@ fn rebuilt(attempt: u64) -> Effect {
 /// read and was admitted, and its request started.
 fn compacting() -> Coordinator {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
         Ok(vec![kept(R), build_context(R, T, 1)])
@@ -305,12 +301,8 @@ fn an_empty_summary_or_nothing_to_rewrite_fails_the_run_on_its_budget() {
         Ok(ends_failed(Failure::Budget))
     );
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(too_large(1, Some(ROOM))).expect("current");
     assert_eq!(
@@ -325,12 +317,8 @@ fn an_empty_summary_or_nothing_to_rewrite_fails_the_run_on_its_budget() {
 #[test]
 fn a_delete_between_the_compact_read_and_the_grant_rebuilds_and_never_compacts_twice() {
     let mut core = fresh();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     core.handle(Input::TurnStored { run: R }).expect("current");
     core.handle(too_large(1, Some(ROOM))).expect("current");
     assert_eq!(core.handle(compact_built(2, &[T, B])), Ok(vec![start(2)]));
@@ -383,12 +371,8 @@ fn stop_or_a_replacement_leaves_a_held_summary_ack_stale() {
             Ok(vec![store_summary(2, "Short")])
         );
         if replace {
-            core.handle(Input::Turn {
-                turn: 1,
-                thread: Some(T),
-                text: "again".into(),
-            })
-            .expect("a turn is never stale");
+            core.handle(typed_turn(1, Some(T), "again"))
+                .expect("a turn is never stale");
         } else {
             core.handle(Input::Stop {
                 run: R,
@@ -414,12 +398,7 @@ fn inline_read(
 ) -> CompactBuilt {
     use crate::context::{ConnectionTag, RunSnapshot};
     use kumochi_protocol::message::AssistantName;
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "words".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, None, "words")).unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let effects = core
         .handle(Input::ContextBuilt(ContextBuilt {
@@ -579,12 +558,8 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
         }),
     ))
     .expect("never stale");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .expect("a turn is never stale");
+    core.handle(typed_turn(1, None, "hi"))
+        .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
         Ok(vec![kept(R), {

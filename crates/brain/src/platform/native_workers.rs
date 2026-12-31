@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{Containment, ContainmentTier, Job, Mode, SpeechMode};
+use crate::connections::model::budget::Budget;
 use crate::{BrainError, config::Config, runtime::Brain};
 
 use crate::engines::claude_code::lane::{Host, Lane};
@@ -10,6 +11,7 @@ use crate::runtime::voice::{Speech, Started, absent};
 use crate::voice::{stt::SttHandle, supertonic::Supertonic, tts::TtsHandle};
 use crate::{runtime::claude, speech, voice};
 
+#[derive(Clone, Copy)]
 pub(crate) enum ClaudeSetting {
     Enabled,
     Disabled,
@@ -79,22 +81,82 @@ pub(crate) fn start(
     if let Some(models) = models {
         start_voice(brain, models, &stuck, exe, jobs);
     }
-    let lane = claude_host(vault_held, jobs, exe).and_then(|host| {
+    let host = claude_host(vault_held, jobs, exe);
+    let budget = Budget::from_var(kumochi_protocol::constants::CLAUDE_QUESTIONS_ENV);
+    brain.attach_claude(connection(setting, host, budget));
+}
+
+fn connection(setting: ClaudeSetting, host: Option<Host>, budget: Budget) -> claude::Claude {
+    let lane = host.and_then(|host| {
         Lane::start(host)
             .inspect_err(|error| {
                 tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "Claude Code's lane didn't start");
             })
             .ok()
     });
-    let claude = match (setting, lane) {
-        (ClaudeSetting::Enabled, Some(lane)) => claude::Claude::start(lane, claude::SIGN_IN),
+    match (setting, lane) {
+        (ClaudeSetting::Enabled, Some(lane)) => {
+            claude::Claude::start_with_budget(lane, claude::SIGN_IN, budget)
+        }
         (ClaudeSetting::Enabled, None) => claude::Claude::default(),
         (ClaudeSetting::Disabled, lane) => claude::Claude::turned_off(lane),
-    };
-    #[cfg(any(test, windows))]
-    brain.attach_claude(claude);
-    #[cfg(not(any(test, windows)))]
-    drop(claude);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn parent_claude(
+    profile: &super::SessionLock,
+    config: &Config,
+    vault_held: Arc<AtomicBool>,
+    budget: Budget,
+) -> Option<claude::Claude> {
+    let held = profile.shared_custody()?;
+    let host = mac_host(
+        held.product(),
+        super::claude::Parent::Bound(Arc::clone(held)),
+        vault_held,
+    )?;
+    let setting = claude_setting(config, Mode::ParentBound);
+    Some(connection(setting, Some(host), budget))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_host(
+    base: &Path,
+    parent: super::claude::Parent,
+    vault_held: Arc<AtomicBool>,
+) -> Option<Host> {
+    use crate::engines::claude_code::lane::Program;
+
+    Some(Host {
+        find: Box::new(|| {
+            super::claude::discover().map(|exe| Program {
+                exe,
+                prefix: Vec::new(),
+            })
+        }),
+        base: base.to_owned(),
+        parent,
+        vault_held,
+        console: super::Stdio::Piped,
+        terminate: Job::terminate,
+        brain_exe: std::env::current_exe()
+            .inspect_err(
+                |error| tracing::warn!(kind = ?error.kind(), "no brain image for Claude Code"),
+            )
+            .ok()?,
+        runtime: tokio::runtime::Handle::current(),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn parent_claude(
+    _: &super::SessionLock,
+    _: &Config,
+    _: Arc<AtomicBool>,
+    _: Budget,
+) -> Option<claude::Claude> {
+    None
 }
 
 /// The speech workers of a start whose helpers' job is made late: speech input only in
@@ -273,7 +335,7 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
         }),
         base,
         vault_held,
-        brain_job: Arc::clone(jobs),
+        parent: Arc::clone(jobs),
         console: super::Stdio::Console,
         terminate: Job::terminate,
         brain_exe: brain_exe.to_owned(),
@@ -284,6 +346,63 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
 #[cfg(not(windows))]
 fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_default_on_setting_cannot_attach_a_mac_claude_lane() {
+    let scratch = crate::test_support::Scratch::new("claude-no-mac-host");
+    let config = Config::load(
+        Some(scratch.dir().to_owned()),
+        kumochi_protocol::message::ThreadId(1),
+    );
+    assert!(config.claude_code_enabled());
+    let profile = super::SessionLock::try_acquire(&scratch.dir().join("lock")).unwrap();
+    assert!(parent_claude(&profile, &config, Arc::default(), Budget::default()).is_none());
+    let jobs = Arc::new(Job::new().unwrap());
+    assert!(
+        claude_host(
+            Arc::new(AtomicBool::new(true)),
+            &jobs,
+            &std::env::current_exe().unwrap()
+        )
+        .is_none()
+    );
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn a_bound_host_waits_for_the_account_workers_flag_before_discovery() {
+    use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
+
+    let base = crate::test_support::Scratch::trusted("claude-bound-host");
+    super::owner_only_dir(base.dir()).unwrap();
+    let held = Arc::new(AtomicBool::new(false));
+    let mut host = mac_host(
+        base.dir(),
+        super::claude::Parent::Fixture(true),
+        Arc::clone(&held),
+    )
+    .unwrap();
+    host.find = Box::new(|| Err(super::claude::FindError::NotFound));
+    let budget = Budget::limited(Some(1));
+    let mut claude = connection(ClaudeSetting::Enabled, Some(host), budget.clone());
+    let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let done = tokio::time::timeout_at(by, claude.next()).await.unwrap();
+    claude.wake(done);
+    assert_eq!(claude.view(), ClaudeCodeView::InUse);
+    let lock = base
+        .dir()
+        .join(kumochi_protocol::constants::CLAUDE_CODE_LOCK);
+    assert!(!lock.exists());
+    held.store(true, std::sync::atomic::Ordering::Release);
+    claude.op(ConnectionOp::FindClaudeCode);
+    let done = tokio::time::timeout_at(by, claude.next()).await.unwrap();
+    claude.wake(done);
+    assert_eq!(claude.view(), ClaudeCodeView::NotFound);
+    assert!(lock.exists());
+    assert_eq!(budget.spent(), 0);
+    assert!(claude.close(by).await);
 }
 
 #[cfg(test)]

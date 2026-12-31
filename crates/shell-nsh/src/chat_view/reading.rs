@@ -24,13 +24,7 @@ const CLAMP: f32 = 0.5;
 pub(super) const AHEAD: f32 = 600.0;
 
 /// A press on a card's button, with the card's place and the rows it was in.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Press {
-    /// Its card has yet to take the height it gives it.
-    Waits((Place, Mapping)),
-    /// The list has shown its card's buttons, and nothing has moved it since.
-    Shown((Place, Mapping)),
-}
+pub(super) type Press = (Place, Mapping);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollIntent {
@@ -730,7 +724,7 @@ impl List {
     pub(super) fn replacing(self, place: Place, card: ElementRef) {
         if self.active.get_untracked()
             && !self.following_newest()
-            && !matches!(self.serial.get().2, Some(Press::Waits((at, _))) if at == place)
+            && !matches!(self.serial.get().2, Some((at, _)) if at == place)
         {
             self.element.keep_below(card);
             self.track_viewport(Viewport::NeedsMeasurement);
@@ -744,7 +738,7 @@ impl List {
     pub(super) fn pressed(self, place: Place, key: RowKey, card: ElementRef) {
         let page = self.conversation.page;
         let rows = page.with_untracked(|p| p.mapping);
-        self.press(Some(Press::Waits((place, rows))));
+        self.press(Some((place, rows)));
         let noted = self.serial.get();
         let (card, list) = (card.measure(), self.element.measure());
         spawn(async move {
@@ -763,7 +757,7 @@ impl List {
                 self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), move |list| {
                     list.scroll_to_index(index, percentage(0.0), px(0.0), false);
                 });
-                self.press(Some(Press::Waits((place, rows))));
+                self.press(Some((place, rows)));
             }
         });
     }
@@ -774,28 +768,18 @@ impl List {
         self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
     }
 
-    /// Lets the press [`Self::keep_in_view`] showed stand for the next height of its card too, as
-    /// when a video's own shape comes after its player. One dropped since stays dropped.
-    pub(super) fn pressed_still(self, place: Place) {
-        if let (.., Some(Press::Shown(pressed))) = self.serial.get()
-            && pressed.0 == place
-        {
-            self.press(Some(Press::Waits(pressed)));
-        }
-    }
-
     /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
     /// `place` has the height its press gave it. Another press, a move by the reader or new rows
     /// drop that, and a list following its end keeps what is above it in place already.
     pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
-        let (serial, count, Some(Press::Waits(pressed))) = self.serial.get() else {
+        let (serial, count, Some(pressed)) = self.serial.get() else {
             return;
         };
         if pressed.0 != place {
             return;
         }
-        let (rows, shown) = (pressed.1, Some(Press::Shown(pressed)));
-        self.serial.with(|s| s.2 = shown);
+        let rows = pressed.1;
+        self.serial.with(|s| s.2 = None);
         let position = self.element.measure_scroll_position();
         let (buttons, list) = (buttons.measure(), self.element.measure());
         spawn(async move {
@@ -804,7 +788,7 @@ impl List {
                 return;
             };
             let same =
-                self.serial.get() == (serial, count, shown) && self.current_mapping() == Some(rows);
+                self.serial.get() == (serial, count, None) && self.current_mapping() == Some(rows);
             if !same || !self.active.get_untracked() || self.following_newest() {
                 return;
             }
@@ -821,7 +805,6 @@ impl List {
                 self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
                     list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
                 });
-                self.serial.with(|s| s.2 = shown);
             }
         });
     }

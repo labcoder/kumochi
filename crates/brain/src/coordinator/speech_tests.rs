@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 
 use super::{
     Coordinator, Effect, Input, R, Stale, StoreOp, T, admit, end_run, engine, fresh, run_end,
-    spoken, state, text,
+    spoken, state, text, typed_turn,
 };
 use crate::coordinator::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 use crate::engines::{Finish, TurnEvent};
@@ -125,12 +125,7 @@ pub(super) fn queued() -> Coordinator {
         language: Some(SpokenLanguage::English),
     })
     .unwrap();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, None, "hi")).unwrap();
     admit(&mut core, R);
     core
 }
@@ -560,12 +555,7 @@ fn a_late_decision_for_a_released_run_on_a_plain_output_stays_stale() {
         language: Some(SpokenLanguage::English),
     })
     .unwrap();
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "hi".into(),
-    })
-    .unwrap();
+    core.handle(typed_turn(1, None, "hi")).unwrap();
     admit(&mut core, R);
     queue_drawing(&mut core, 0);
     finish(&mut core);
@@ -951,12 +941,8 @@ fn without_spoken_replies_or_an_output_device_a_run_stays_text() {
             })
             .expect("never stale");
         }
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "hi".into(),
-        })
-        .expect("a turn is never stale");
+        core.handle(typed_turn(1, None, "hi"))
+            .expect("a turn is never stale");
         admit(&mut core, R);
         assert_eq!(
             say(&mut core, "Hello there. "),
@@ -1333,11 +1319,7 @@ fn withdrawing_another_generation_changes_nothing() {
 fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
     let mut core = draining();
     let effects = core
-        .handle(Input::Turn {
-            turn: 2,
-            thread: Some(T),
-            text: "next".into(),
-        })
+        .handle(typed_turn(2, Some(T), "next"))
         .expect("a turn is never stale");
     let next = RunId(11);
     assert_eq!(

@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; scroll views told of their new size (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; scroll views told of their new size (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -281,7 +281,6 @@ impl Mounter {
         let selection_dirty = std::mem::replace(&mut self.selection_dirty, false);
         crate::selectable_view::end_batch(surface, selection_dirty);
         crate::navigation::end_batch(surface);
-        crate::text_input::sensitive::sync(surface);
         crate::system::end_batch(surface);
         // Overlays shown, moved or gone: their popup windows follow.
         crate::popup::sync(surface);
@@ -361,7 +360,6 @@ impl Mounter {
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
                 crate::transition::moving(surface, child, Some(parent));
                 child.insert_before(parent, before.as_ref());
-                crate::text_input::sensitive::reparented(surface, child);
                 crate::text::retire_unshown_selection(surface.key());
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                 if parent.kind() == ViewKind::Stack {
