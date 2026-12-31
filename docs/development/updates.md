@@ -544,13 +544,14 @@ and macro. So a real key is never given to `cargo`: the task is built first, wit
 and only the built program gets it.
 
 ```console
-unset KEY KUMOCHI_UPDATE_KEY
+set +x +a; unset KEY KUMOCHI_UPDATE_KEY
 cargo build --locked -p xtask
 read -rs KEY; printf '%s\n' "$KEY" | target/debug/xtask update-answer public; unset KEY
 ```
 
-The first line matters in a shell that was used before: a variable that was exported once stays
-exported when it is read into again, and a `KUMOCHI_UPDATE_KEY` left set would reach the build.
+The first line matters in a shell that was used before: tracing would print the key, a variable
+that was exported once stays exported when it is read into again, and a `KUMOCHI_UPDATE_KEY` left
+set would reach the build.
 
 The task hides the key from everything it prints. It doesn't erase it from its own memory, which
 lasts only until the task ends, right after it has signed or printed.
