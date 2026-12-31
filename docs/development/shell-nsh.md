@@ -5813,138 +5813,19 @@ with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
 them needs two lines there.
 
-On Windows, creating a surface installs the sensitive editors on its UI thread. The field starts
-empty and masked. A promotion discards any old composition and pending ordinary values. It also
-replaces a GDI editor with DirectWrite, using a fallback face for GDI-only fonts. RichEdit
-has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
-ordinary text reads. UI Automation reports a password even when revealed. Its Value pattern
-returns `UIA_E_NOTSUPPORTED` for password reads, not a successful empty string. Sensitive fields
-refuse replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
-
-The draft belongs to one visible native window root, not to the listener. Routed editing uses
-the receiving root even when another window retains logical focus. First focus and autofocus
-wait for admission; later focus, blur and removal supersede a pending request. Waiting inputs
-do not reserve focus against an eligible sibling. Immediate and deferred autofocus both require
-a shown root. The first live mount, a new listener and each
-reattachment report fresh state
-through `SensitiveChange`. Reordering within a root preserves the draft; moving to another clears it.
-Edits, selection changes and blur invalidate tickets. `Submit` keeps focus; `BlurAndSubmit`
-blurs first. Both publish a fresh masked ticket before the empty submit event. Neither sends an extra
-Enter key press. Deactivating a window masks and invalidates all its fields, even unfocused
-and already masked ones.
-The first Escape leaves the field even if clearing fails; it does not dismiss the dialog.
-Removal of the field or any ancestor, modal dismissal, a change of stack top, and window hide,
-minimize or close retire the field synchronously, before any exit animation. A focused field
-retained for a stack transition reports one blur after retirement; node removal stays quiet.
-Navigation skips transition images of sensitive subtrees. A ticket requires a live editor and
-no outstanding change or selection notification.
-Promotion and clearing empty the undo buffer. If clearing fails, the editor and its cached
-drawing are discarded, reporting an empty new visit to the admitted listener before losing
-admission. The native buffer is then freed without a successful wipe. No draft is handed out
-twice. Wiping app storage cannot erase OS input events, clipboard history, native glyphs,
-revealed pixels, swap or process dumps.
-
-Typing belongs to the backend alone. The contract is C1–C6 in `nsh_core::sensitive`, and
-`sensitive::key_action` says what a key can be on each OS. On Windows, a key's removal decides
-whose it is and its dispatch decides what it means:
-
-```mermaid
-sequenceDiagram
-    participant Q as Thread queue
-    participant H as WH_GETMESSAGE hook
-    participant L as Message loop
-    participant W as Window procedure
-    Q->>H: WM_KEYDOWN removed
-    H->>H: turn::claim stores one turn, id n
-    H->>L: WM_NSH_FIELDKEY(n)
-    L->>L: TranslateMessage ignores it
-    L->>W: DispatchMessage
-    W->>W: turn::take(n), translate, type or command
-```
-
-`turn::claim` runs before `TranslateMessage`. A held field key comes first, on any window of
-the thread. Then a new key is the loop's while a menu or move/size loop runs. Otherwise only a
-sensitive field focused in the receiving root, with no dialog over it, owns keys, and modifiers
-and lock keys stay the system's. An owned key becomes `WM_NSH_FIELDKEY` with a fresh turn id, so
-no character of it is ever queued. With no sensitive input on the thread, it leaves every key as
-it was. One turn is stored at a time. The next key-down removal, a protected release's removal,
-each focus change, a take or clear of the draft, a dialog and a loop's entry empty it, so a key
-acts only in the dispatch right after its own removal. A press ends at its release's removal,
-so a late release can't end a newer press of the same key; until then its repeats are the field's
-and do nothing once its focus interval ends.
-
-At dispatch the key's text comes from one `ToUnicodeEx` that changes no state, checked clean by
-translating the layout's own Space with no keys held. Only when a dead key from elsewhere is
-pending does a stateful Space with an empty key state spend it, twice at most, before the key is
-translated again; if it won't clear, the key types nothing. Those Spaces are the only stateful
-translation the backend makes. A dead key pressed in the field types nothing (D12, the owner's
-call, reversible in `turn::dead_key_in_field`). Paste carries any character, including those a
-layout reaches only through a dead key, such as `'` on US-International or `_` on Greek
-Polytonic. Printable text with Ctrl held goes first, by virtual key, to the window's shortcuts,
-the app's bindings, the menu's shortcuts and the field's own commands, never to a raw key
-listener; AltGr text always types. A `VK_PACKET` unit is read at its removal, and a surrogate
-pair across two packets types one character. Text goes in through the splice `fill` uses, whole
-or not at all, while the field still owns the focus interval the key went down in, its input
-method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sensitive field.
-
-A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
-`WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
-the outer message loop, so a missed exit notification can't keep it open. Binding a field
-refuses on a thread without the hook. Copy and cut stay off even when shown.
 The inline row shows a refusal even before `ReadyToSubmit`. If the link drops before
 Commit, the row says it can't accept a key while offline. Once entry is usable again
 on that visit, it says “Couldn’t verify this key. Try again.” once, without resending.
 After Commit the saved state decides: an unknown save isn't a refusal, but the same
 attempt can still report one after the saved key is read back. Replaying a request
 doesn't restore a refusal that editing dismissed.
-An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
-Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
-(main or keypad) before application shortcuts. Modified Return never submits a sensitive field.
-Once the field or its covering alert or sheet consumes Paste or Return, even via a fallback
-like Ctrl+Shift+V, the held key cannot repeat as a second command or a shortcut after dismissal
-or modifier release. Paste on a sensitive or `pasteBehavior: request` field emits an empty
-request, never a native text insertion or a submit. Building its menu never probes the clipboard.
-Sensitive edit menus, including host commands for auxiliary windows, bind the field's root,
-focus generation and selection ticket before posting, then recheck before tracking and on choice.
-Only the posting window's matching wake can take the pending popup. An ordinary menu cannot
-follow a field promoted to sensitive.
 
-The Windows binding associates one empty read-only editor with distinct mounted eye
-and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
-requires a visible, enabled control. Submit is not a member of the reveal focus pair.
-The shell supplies the host check and a separate mount, visit and session lifetime. The panel
-also needs its confirmed opening. A bound draft refuses unguarded fill and show.
-`take_into` allows a submit button to own focus, fill requires the original focused selection,
-and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
-Revocation retires the editor before the next batch or main-thread request; redraw also checks
-the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an
-ancestor bitmap cannot replay a revoked reveal. Mask and erase don't depend on a request.
-
-Only a native key or menu choice can ask the caller to capture a paste stamp and deadline.
-Application menu commands and simulated keys carry no such authority. The editor
-owns the selection lease; the caller owns the pending operation. A second paste and Return wait
-for neither: they are ignored while it is pending. Edits, selection changes, cover, blur, Hide
-and retirement invalidate the selection. Pointer down records the actual press target and
-keeps the caret. Show requires the matching pressed state and acknowledged epoch before and
-after focus handoff. A visible Hide masks immediately even if a selection change is still
-awaiting acknowledgment. Accessibility reports a local Hide as handled without sending a
-duplicate press. A stale gesture never sends a new intent or reverses direction.
-
-Submit checks the host and pending work before the press can change focus. A refused down
-cannot become a press on release. An admitted down keeps focus and records the exact draft
-ticket and press generation. Only a completed press on that button at that ticket can submit.
-Keyboard and accessibility activation check the ticket at acceptance. Return and Submit on a
-shown draft mask synchronously, then publish the exact ticket from the mask notification.
-A late Hide cannot invalidate that ticket. Each path publishes to the same one-use slot
-before sending its usual event. A paste blocks submission from capture through the read;
-a queued submission blocks a fresh paste and Show.
-
-`Editor::with_text_wiped` reads UTF-16 into wiped scratch, never an ordinary text value.
-`fill` checks editability, representability, and the Unicode scalar limit after replacing the
-selection. Multiline fills accept LF, not CR, so the text round-trips. The adapter verifies
-the whole native write and restores the prior draft and selection on failure. Lowering the
-limit doesn't truncate a draft or block deletions. CI runs
-`text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+On Windows, a field with `autoFocus` takes the focus only once something shows it: its views aren't
+hidden and its window is open and not minimized. Upstream takes the focus as soon as the field is
+attached, so a field in a hidden window took the typing meant for a visible one. It waits up to 30
+frames. An explicit focus elsewhere, a blur or its removal ends the wait. A held Return submits
+once, and never in a field the focus moves to under it. CI runs `text_input::focus_tests` and
+focused ordinary RichEdit checks with the pinned gallery fonts.
 
 On Windows, deleting the last text marked with a language can leave its colour at RichEdit's
 insertion point. Changing the host's default colour then misses the next letter. When the text
