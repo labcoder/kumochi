@@ -5481,15 +5481,17 @@ download gave no path. That isn't promised for every provider, so `picked::open`
 whose content isn't here.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
-tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
+tests and the engine's integration target only for changes under `vendor/`, in a disposable
+NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
 Two of NativeShell 0.12.0's own core tests take Unix paths for granted and fail on Windows
 (`bytes_in_memory_decode_at_another_size_without_a_download_slot` and
 `an_asset_program_resolves_within_the_asset_directories`); CI skips them by name until the next
-upgrade.
+upgrade. It also leaves out the engine's `websocket::` tests, which need NativeShell's `websocket`
+feature; Kumochi builds without it.
 The source tree supplies the gallery and compatibility fonts, engine example apps, and the
 Android `Native.java` event table. This checks the real Java codes against every Rust kind
-without building Android. To also run the engine integration target, use the commands below.
+without building Android. To run both by hand, the WebSocket tests included, use the commands below.
 Keep the source-tree manifests and licence: the recorded manifest and licence changes are
 against the published packages, not the source tree. With `nsh_src` set to the absolute path
 of the clean pinned tree, run from Kumochi's root:
