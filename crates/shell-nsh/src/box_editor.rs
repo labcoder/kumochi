@@ -906,9 +906,8 @@ impl BoxEditor {
     }
 
     /// Enter, as the field reports it, made on the write `stamp` names: a press only on the newest,
-    /// so it never sends words the field didn't show; the field is being sent them. The focused
-    /// field's Enter key is the window's ([`answers`]), so this is another way to confirm, such as
-    /// a screen reader's, or a held Enter's repeat the window didn't take: none answers the line.
+    /// so it never sends words the field didn't show; the field is being sent them. A held Enter's
+    /// repeats look like presses here, so none answers the line ([`answers`] does).
     pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
         if stamp == self.written.get_untracked() && self.reminder.with_untracked(Option::is_none) {
             self.press(seen);
@@ -1029,18 +1028,19 @@ impl BoxEditor {
     }
 }
 
-/// An Enter that goes down anew in a box's focused `field` runs `press`. The window's keys come
-/// before the field and know a held key's repeats, which they drop, while the field reports each
-/// repeat as another Enter ([`BoxEditor::submitted`]). So an Enter held since before the field
-/// had the focus, as on a button that hands it over, sends nothing, and none answers the line.
-pub(crate) fn answers(field: ElementRef, press: impl Fn() + Clone + 'static) -> impl IntoElement {
+/// Under the line, an Enter that goes down anew in `editor`'s `field` runs `press`. The window's
+/// keys come before the field and know a held key's repeats, which they drop; the field reports
+/// each repeat as another Enter ([`BoxEditor::submitted`]).
+pub(crate) fn answers(
+    editor: BoxEditor,
+    field: ElementRef,
+    press: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
     let focused = signal(false);
     field.on_focus_in(move || focused.set(true));
     field.on_focus_out(move || focused.set(false));
-    // shortcut: a repeat that lands before this key is bound, in the turn the field takes the focus,
-    // still reaches the field; bind it with the field if a focus handed over late sends that way.
     when(
-        move || focused.get(),
+        move || focused.get() && editor.reminded().is_some(),
         move || {
             let press = press.clone();
             let options = KeyOptions {

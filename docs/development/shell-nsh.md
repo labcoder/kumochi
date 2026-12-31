@@ -3017,8 +3017,7 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   dock needs before the chat's recovery card scrolls apart from the box.
 - **A press carries what it was made on** ([custody.md](custody.md), "Attached images"), so Enter is
   refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
-  focus to the field, and only a fresh press sends: the box binds Enter as a window key while its field has
-  the focus ([custody.md](custody.md), "Pressing").
+  focus to the field, and only a fresh press sends.
 
 | Change | Motion | Reduced motion |
 |---|---|---|
