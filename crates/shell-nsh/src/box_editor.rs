@@ -1029,16 +1029,11 @@ impl BoxEditor {
     }
 }
 
-/// An Enter that goes down anew in `editor`'s focused `field` runs `press`. The window's keys
-/// come before the field and know a held key's repeats, which they drop, while the field reports
-/// each repeat as another Enter ([`BoxEditor::submitted`]). So an Enter held since before the
-/// field had the focus, as on a button that hands it over, sends nothing, and none answers the
-/// line.
-pub(crate) fn answers(
-    editor: BoxEditor,
-    field: ElementRef,
-    press: impl Fn() + Clone + 'static,
-) -> impl IntoElement {
+/// An Enter that goes down anew in a box's focused `field` runs `press`. The window's keys come
+/// before the field and know a held key's repeats, which they drop, while the field reports each
+/// repeat as another Enter ([`BoxEditor::submitted`]). So an Enter held since before the field
+/// had the focus, as on a button that hands it over, sends nothing, and none answers the line.
+pub(crate) fn answers(field: ElementRef, press: impl Fn() + Clone + 'static) -> impl IntoElement {
     let focused = signal(false);
     field.on_focus_in(move || focused.set(true));
     field.on_focus_out(move || focused.set(false));

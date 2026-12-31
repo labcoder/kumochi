@@ -1396,7 +1396,7 @@ fn composer_plate(
         })
         .child(image_row(&attaching))
         .child(field_input(field, state, seat, had_focus, events))
-        .child(answers(editor, field, move || {
+        .child(answers(field, move || {
             if admitted.get_untracked() {
                 editor.press(composer.with_untracked(Composer::seen));
             }

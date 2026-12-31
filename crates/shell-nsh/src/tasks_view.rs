@@ -1018,7 +1018,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     }),
                 ),
         )
-        .child(answers(editor, field, press))
+        .child(answers(field, press))
         .child(reminder(editor))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(

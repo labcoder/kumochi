@@ -1602,7 +1602,7 @@ fn a_second_enter_on_one_draft_sends_nothing() {
     let write = write.clone();
     let told = chat.boxed(enter(field, "hello"));
     assert!(told.is_empty(), "under its clear: {told:?}");
-    drop(chat.apply(&write));
+    chat.apply(&write);
     let told = chat.boxed(enter(field, "hello"));
     assert!(told.is_empty(), "after it: {told:?}");
     assert_eq!(texts(&chat.turns()), [(1, "hello")]);
