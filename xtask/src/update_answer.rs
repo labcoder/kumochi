@@ -341,7 +341,8 @@ fn pair(secret: &Secret<String>) -> Result<(Ed25519KeyPair, SigningKey<Sha2_128f
         .ok()
         .context("the signing key's SLH-DSA part was refused")?;
     // An SLH-DSA secret key carries its public half, and loading it recomputes nothing. One
-    // changed since it was made would name the right half and sign what no copy takes.
+    // whose seed changed since it was made would name the right half and sign what no copy
+    // takes. A change in its second 16 bytes passes: they only vary a signature.
     let tried = slh_dsa.verifying_key().verify(TRIAL, &slh_dsa.sign(TRIAL));
     ensure!(
         tried.is_ok(),
@@ -372,7 +373,7 @@ fn public(secret: &Secret<String>) -> Result<String> {
 
 /// Writes a new SLH-DSA-SHA2-128f secret key from the system's random numbers, what a secret
 /// key holds after its Ed25519 seed, as a line to `caught`: the output when it isn't a terminal,
-/// which would show it. The key is kept nowhere else.
+/// which would show it. The key is written nowhere else.
 fn new_half(caught: Option<impl std::io::Write>) -> Result<()> {
     let mut caught = caught.context(
         "a new half is a secret: catch it in a pipe or a shell variable; printed here it would show",
@@ -490,7 +491,7 @@ mod tests {
     }
 
     /// A new half completes a secret key, and `public` prints the public half that key names.
-    /// A key with one digit of its SLH-DSA part changed still names that half, so only signing
+    /// A key with one digit of its SLH-DSA seed changed still names that half, so only signing
     /// with it shows the damage: `public` says so instead of printing a half the key can't
     /// sign for. Neither a terminal nor a failure shows anything of a secret.
     #[test]

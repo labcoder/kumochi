@@ -72,16 +72,10 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
 #[test]
 fn beta_preparation_requires_speech_and_both_public_update_keys() {
     let speech = Some(SPEECH_LIBRARIES);
-    let key = |slh_dsa| PublicKey {
-        ed25519: [1; 32],
-        slh_dsa,
-    };
-    let (both, unmade) = ([key([2; 32]); 2], [key([2; 32]), key(UNMADE_UPDATE_HALF)]);
-    assert!(beta_speech(None, &both).is_err());
-    assert!(beta_speech(speech, &[]).is_err());
-    assert!(beta_speech(speech, &both[..1]).is_err());
-    assert!(beta_speech(speech, &unmade).is_err());
-    assert_eq!(beta_speech(speech, &both).unwrap(), SPEECH_LIBRARIES);
+    assert!(beta_speech(None, 2).is_err());
+    assert!(beta_speech(speech, 0).is_err());
+    assert!(beta_speech(speech, 1).is_err());
+    assert_eq!(beta_speech(speech, 2).unwrap(), SPEECH_LIBRARIES);
 }
 
 #[test]

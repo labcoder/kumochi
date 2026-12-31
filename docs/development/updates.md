@@ -81,9 +81,6 @@ flowchart TD
   halves are published, so they prove nothing outside a rehearsal: RFC 8032's first two
   Ed25519 test vectors, and the first two keys of NIST's SLH-DSA-SHA2-128f signature generation
   tests (ACVP `SLH-DSA-sigGen-FIPS205`, group 1).
-- **A half that isn't made yet is all zeros.** Kumochi's two SLH-DSA halves are, until the owner
-  has made them. Nobody holds a secret for such a key, so nothing is signed for it, and
-  `mac-bundle --prepare-beta` refuses to build a release for signing while either key holds one.
 - **A system is listed once.** A body that lists one twice is `Malformed`, so no two readers can
   differ on which file it names.
 - **A lower serial is a replay.** That is what keeps an old file from bringing back a model that
@@ -547,9 +544,16 @@ and macro. So a real key is never given to `cargo`: the task is built first, wit
 and only the built program gets it.
 
 ```console
+unset KEY KUMOCHI_UPDATE_KEY
 cargo build --locked -p xtask
 read -rs KEY; printf '%s\n' "$KEY" | target/debug/xtask update-answer public; unset KEY
 ```
+
+The first line matters in a shell that was used before: a variable that was exported once stays
+exported when it is read into again, and a `KUMOCHI_UPDATE_KEY` left set would reach the build.
+
+The task hides the key from everything it prints. It doesn't erase it from its own memory, which
+lasts only until the task ends, right after it has signed or printed.
 
 A workflow does the same in two steps, with the variable set only in the second, which runs
 `target/debug/xtask update-answer make …` and compiles nothing.
@@ -560,15 +564,18 @@ which is in use. An answer signed with any other key, or with halves of both, is
 it is written, since no copy would take it.
 
 `new-half` writes a new SLH-DSA secret key from the system's random numbers, as 128 digits: the
-second part of a secret key, after an Ed25519 seed of 32 random bytes. It keeps nothing, and it
-stops when its output is a terminal, which would show the key: a pipe or a shell variable
-catches it.
+second part of a secret key, after an Ed25519 seed of 32 random bytes. It writes the key nowhere
+else, and it stops when its output is a terminal, which would show the key: a pipe or a shell
+variable catches it. It can't tell a file or a log from a pipe, so where the output goes is the
+caller's care.
 
 **A key is tried when it is loaded.** An SLH-DSA secret key carries its public half in its last
-64 digits, and reading it recomputes nothing. One whose other digits changed since it was made
+64 digits, and reading it recomputes nothing. One whose first 32 digits changed since it was made
 would still name the right half and sign what no copy takes. So the task signs once with the key
-it is given and checks the result, and `public` and `make` stop on a key that fails. A saved
-copy that `public` prints the expected halves for is whole.
+it is given and checks the result against that half, and `public` and `make` stop on a key
+that fails. The trial shows that the key signs for the half it names, not that every digit is as
+it was made: the next 32 digits only vary a signature, and a change there passes. Whether a
+saved copy is whole is shown by comparing it with the original, digit for digit.
 
 **Changing from one key to the other.** Losing either half of a key's secret retires that key.
 

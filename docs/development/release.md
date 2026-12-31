@@ -64,8 +64,8 @@ staging them in this run's draft. Only then, about an hour in, does GitHub ask
 the owner to approve `release-signing`. Cancel an unwanted run: it holds the release
 queue while waiting for approval. Missing secrets stop the Mac job before its build.
 
-Mac requires Release speech and both public update keys, each with both of its
-halves, before importing the certificate. It checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
+Mac requires Release speech and both public update keys before importing the
+certificate. It checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
 before extraction and both library pins before signing. It [notarizes the app and
 DMG](mac-dev-bundle.md#notarization). It downloads Setup by draft ID and requires
 the original Windows build hash before signing the update for Setup and the

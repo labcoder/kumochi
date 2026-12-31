@@ -177,8 +177,6 @@ const KUMOCHI_UPDATE_SOURCE: UpdateSource = UpdateSource {
 };
 
 /// Kumochi's update keys: the main one, then the spare.
-// shortcut: their SLH-DSA halves are [`UNMADE_UPDATE_HALF`] until the owner has made them, and no
-// Release is signed meanwhile (`mac-bundle --prepare-beta`); the real halves replace both.
 const UPDATE_KEYS: [crate::update::PublicKey; 2] = [
     update_key(
         b"cff8ce8a94394eab9c862f06cb7762b27153445a146723300fe1c9f19e2ba3db",
@@ -189,10 +187,6 @@ const UPDATE_KEYS: [crate::update::PublicKey; 2] = [
         b"0000000000000000000000000000000000000000000000000000000000000000",
     ),
 ];
-
-/// Stands where an update key's SLH-DSA half isn't made yet. Nobody takes it for a key, and a
-/// Release whose keys hold it isn't signed.
-pub const UNMADE_UPDATE_HALF: [u8; 32] = [0; 32];
 
 /// Stand-in update keys for rehearsals, which only Dev and Gate builds trust. Their secret halves
 /// are published: the Ed25519 halves are RFC 8032's first two test vectors, and the SLH-DSA
@@ -989,8 +983,8 @@ mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
         GenerationName, KUMOCHI_UPDATE_SOURCE, ProductIdentity, REHEARSAL_UPDATE_KEYS, SCREEN_LOG,
-        SHELL_LOG, SPEECH_LOG, UNMADE_UPDATE_HALF, UPDATE_SOURCE, VOICE_LOG, account_targets,
-        generation_name, generation_target,
+        SHELL_LOG, SPEECH_LOG, UPDATE_SOURCE, VOICE_LOG, account_targets, generation_name,
+        generation_target,
     };
 
     /// Tests run as Dev, which has no source, so Kumochi's own is read here. A check off HTTPS
@@ -1017,17 +1011,18 @@ mod tests {
         assert_eq!(UPDATE_SOURCE.is_some(), kumochi);
     }
 
-    /// One half twice would leave no spare, and a rehearsal key's secret halves are published.
-    /// Only the two SLH-DSA halves that aren't made yet are the same.
+    /// One half twice would leave no spare, a rehearsal key's secret halves are published, and
+    /// zeros are what stands for a half nobody has made.
     #[test]
     fn kumochi_has_two_update_keys_of_its_own() {
         let [main, spare] = ProductIdentity::RELEASE.update_keys else {
             panic!("a main key and a spare");
         };
         assert_ne!(main.ed25519, spare.ed25519);
-        assert!(main.slh_dsa != spare.slh_dsa || main.slh_dsa == UNMADE_UPDATE_HALF);
-        for rehearsal in REHEARSAL_UPDATE_KEYS {
-            for key in [main, spare] {
+        assert_ne!(main.slh_dsa, spare.slh_dsa);
+        for key in [main, spare] {
+            assert!(![key.ed25519, key.slh_dsa].contains(&[0; 32]), "{key:?}");
+            for rehearsal in REHEARSAL_UPDATE_KEYS {
                 assert_ne!(key.ed25519, rehearsal.ed25519);
                 assert_ne!(key.slh_dsa, rehearsal.slh_dsa);
             }
