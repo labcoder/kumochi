@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal,
     Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, font_scale,
-    list, provide_context, px, relative, request_animation_frame, signal, spawn, stored, timer,
-    untracked, view, when,
+    list, pixel_ratio, provide_context, px, relative, request_animation_frame, signal, spawn,
+    stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -619,12 +619,20 @@ struct RowLayout {
     text: f32,
 }
 
+/// Whether `a` and `b` are one column's width. A row's frame is on whole device pixels, and the
+/// list's width less its sides isn't: at 125% a 642-pixel list makes them 473.59998 and
+/// 473.60001. Two real widths are a pixel apart or more.
+fn same_width(a: Points, b: Points) -> bool {
+    ((a.0 - b.0) * untracked(pixel_ratio)).abs() < 0.5
+}
+
 impl RowPlace {
     fn in_column(self, width: Points, text: f32) -> Points {
         // Estimate reflow from the old column, never from the length of a later answer. Text
         // twice the size takes twice the lines, each twice as tall.
         let grown = (text / self.text).powi(2) * self.size.width.0 / width.0;
-        if (width, text) != (self.size.width, self.text) && self.inset.0 > 0.0 {
+        let same = same_width(width, self.size.width) && text.to_bits() == self.text.to_bits();
+        if !same && self.inset.0 > 0.0 {
             px(self.inset.0.min(self.size.height.0) * grown)
         } else {
             self.inset

@@ -2546,12 +2546,16 @@ End goes to Latest, retiring any older in-flight request. A tall row keeps its r
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
-window, can't count that depth: the message is another height there. It goes to the message's
-top and sets the depth by the same rule from the size the row's cell reports. A cell's first
-report can be the frame of the row it showed before, so that one waits a frame and sets the
-depth only if nothing has moved the list; its own frame follows in the same commit, and sets it
-there. An open list follows each new width or text size the same way, with no frame at the old
-depth. Latest has a slot of its own below the list that keeps its height while Latest
+window, can't count that depth: the message is another height there. It shows the message's
+top, or the depth a size it kept for the row gives, and counts the place anew only from a size
+the row's cell reports in this visit: the message may have changed height since an earlier one.
+A cell's first report can be the frame of the row it showed before, so that one waits a frame
+and counts only if nothing has moved the list; a later report counts at once. A reused cell
+that reports its own frame after the old one, and an open list taking a new width or text
+size, are counted before the next frame in the mounted tests. One step to a much wider list
+can leave the row unbound before its cell reports, and then nothing is counted (OSC-2165).
+Widths are the same within half a device pixel (`same_width`): a row's frame is on whole
+pixels and the list's width less its sides isn't. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
