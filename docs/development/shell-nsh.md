@@ -647,9 +647,8 @@ Code names a token and never writes a raw colour, length or timing:
 - Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
   on `selection`: at least 4.5:1 in both looks. It is one step under opaque, because NativeShell
   draws a fully opaque selection as a 30% tint. Unset, RichEdit tints the system
-  highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
-  is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
-  instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
+  highlight for a light window, and Dusk's light ink fades on it. A Windows contrast
+  theme doesn't change it, as it doesn't the app's surfaces. The Mac keeps AppKit's selection
   (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
 - The window's spring is `ui::motion::window`, a response (how long one swing would take
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
