@@ -2,7 +2,7 @@
 //! app, which every window, the taskbar and Alt+Tab show, and 2 and 3 for the tray's outline on a
 //! dark and on a light taskbar. New art is new PNGs under the same names. It also writes the
 //! version resource, whose description Explorer names the taskbar button by. This build owns the
-//! executable's icon and version resources, so no packaging step may write them into it too.
+//! executable's icons, version and manifest, so no packaging step may write them into it too.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -19,6 +19,7 @@ const ICONS: [(u16, &str, &[u16]); 3] = [
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
 
 fn main() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon");
@@ -58,6 +59,7 @@ fn main() {
         res.extend(resource(RT_GROUP_ICON, group, &directory));
     }
     res.extend(resource(RT_VERSION, 1, &version_info()));
+    res.extend(resource(RT_MANIFEST, 1, include_bytes!("shell.manifest")));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("icons.res");
     fs::write(&out, res).expect("the build's own folder takes the resource file");
     // The linker turns a `.res` input into the executable's resources; tests get them too.
