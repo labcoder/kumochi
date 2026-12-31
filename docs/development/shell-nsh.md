@@ -2537,7 +2537,7 @@ the list stays within one point of the newest end. Page Up and Page Down request
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. Latest has a slot of its own below the list that keeps its height while Latest
-comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
+comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
@@ -5704,12 +5704,15 @@ one inside NativeShell's SVG guards. Only SVGs shipped with the app may reach th
 streaming, and answer diagrams go through the checked picture worker and return as RGBA pixels,
 never as SVG image sources.
 
-The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
-`None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
-time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
-Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
-when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
-end and stays a line short. And a reported offset at either end of the range is taken as it is:
+NativeShell's `ListLayout::follow_end` is a bound setting that `None` turns off, so Chat keeps one
+list as the reader arrives at the end or leaves it, with the tasks that list's scope owns, such as
+Page Up's measurement (OSC-1735). The core's patch makes following start from the end a laid-out
+list has when it is turned on, so a row growing in that commit is followed; upstream anchors at the
+grown end and stays a line short. A followed list also stays at its end when rows above the
+viewport shrink while rows in view grow by as much, and goes back to the end when its last row
+shrinks below its estimate. The first comparison allows `PIN_SLACK`, because the new end and the
+old one moved by the kept shift round separately: without it a reader resting a little short of
+the end was pulled there when only a row above shrank. And a reported offset at either end of the range is taken as it is:
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
