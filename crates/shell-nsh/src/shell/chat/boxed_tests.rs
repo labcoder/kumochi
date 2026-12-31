@@ -1588,6 +1588,26 @@ fn enter(field: Source, words: &str) -> BoxInput {
     }
 }
 
+/// One draft goes once however often its Enter comes, as a held key's repeats or a second confirm
+/// do: the press made on the sent words is stale while their clear is on its way and after it
+/// lands. Mutation: take a press made on words whose clear is out, or on a spent generation.
+#[test]
+fn a_second_enter_on_one_draft_sends_nothing() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let told = chat.boxed(enter(field, "hello"));
+    let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+        panic!("a sent press clears its field: {told:?}");
+    };
+    let write = write.clone();
+    let told = chat.boxed(enter(field, "hello"));
+    assert!(told.is_empty(), "under its clear: {told:?}");
+    chat.apply(&write);
+    let told = chat.boxed(enter(field, "hello"));
+    assert!(told.is_empty(), "after it: {told:?}");
+    assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+}
+
 /// With no model, Enter sends nothing and says so; a model that comes takes the line away and
 /// sends nothing by itself, and the next Enter goes. Mutations: decide the press as any other;
 /// leave the line to an edit.
