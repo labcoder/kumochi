@@ -1564,14 +1564,15 @@ fn a_press_with_no_brain_keeps_its_words_as_offline() {
 
 /// Nothing is connected that could answer, but for a key that is as `anthropic` says.
 fn accounts(chat: &mut Opened, anthropic: KeyView) {
+    let generation = chat.shell.session.as_ref().expect("connected").generation();
     let _ = chat.shell.apply(LinkEvent::Account {
-        generation: 1,
+        generation,
         view: AccountView::SignedOut {
             revocation_unconfirmed: false,
         },
     });
     let _ = chat.shell.apply(LinkEvent::Connections {
-        generation: 1,
+        generation,
         view: ConnectionsView {
             anthropic,
             anthropic_revision: None,
@@ -1644,6 +1645,46 @@ fn enter_with_no_model_keeps_the_words_until_one_is_connected() {
         "{told:?}"
     );
     assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn only_the_pair_that_announced_its_fixture_takes_a_send_without_an_account() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let no_model = |chat: &mut Opened, field| {
+        let told = chat.boxed(enter(field, "hello"));
+        assert!(matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::ChatNoModelTitle,
+                ..
+            }]
+        ));
+        assert_eq!(chat.turns(), []);
+    };
+    accounts(&mut chat, KeyView::Missing);
+    no_model(&mut chat, field);
+    let _ = chat
+        .shell
+        .apply(LinkEvent::FixtureEngineActive { generation: 1 });
+    accounts(&mut chat, KeyView::Missing);
+    drop(chat.box_told());
+    chat.sent(field, "hello");
+    assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    accounts(&mut chat, KeyView::Missing);
+    let _ = chat
+        .shell
+        .apply(LinkEvent::FixtureEngineActive { generation: 1 });
+    let told = chat.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the first pair's unconfirmed words come back: {told:?}");
+    };
+    let restored = chat.apply(write);
+    no_model(&mut chat, restored);
 }
 
 /// A model saved on this computer can answer before its list arrives and while its server doesn't.

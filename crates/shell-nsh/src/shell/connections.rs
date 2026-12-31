@@ -214,6 +214,8 @@ pub(super) struct Mounted {
     visits: [Option<(Host, Visit)>; 3],
     last: Projection,
     session: Option<u64>,
+    #[cfg(debug_assertions)]
+    fixture_engine: bool,
     key_generation: Option<Arc<()>>,
     key_deadline: Option<Instant>,
     submission: Option<Submission>,
@@ -258,6 +260,10 @@ impl Shell {
 
     /// Whether every engine's state has arrived and none is set up.
     pub(super) fn no_engine(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.connections.fixture_engine {
+            return false;
+        }
         self.connections.model.no_engine(Instant::now())
     }
 
@@ -280,6 +286,12 @@ impl Shell {
         .filter(|s| s.open());
         let mounted = &mut self.connections;
         mounted.set_session(session.map(Session::generation));
+        #[cfg(debug_assertions)]
+        if let LinkEvent::FixtureEngineActive { generation } = event
+            && mounted.session == Some(*generation)
+        {
+            mounted.fixture_engine = true;
+        }
         mounted.retire_departed();
         if matches!(
             event,
@@ -571,6 +583,10 @@ impl Mounted {
 
     fn set_session(&mut self, session: Option<u64>) {
         if self.session != session {
+            #[cfg(debug_assertions)]
+            {
+                self.fixture_engine = false;
+            }
             self.key_generation = session.map(|_| Arc::new(()));
             self.session = session;
             self.model.set_session(session);

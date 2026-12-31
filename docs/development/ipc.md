@@ -315,8 +315,8 @@ keep at most one outstanding ask without an echoed request id. Even after a time
 can't be reused until its answer drains or the connection ends.
 
 A debug brain using the fixture engine sends the fieldless `FixtureEngineActive` control frame
-once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
-only for the current connection and clears it when the link changes.
+once after the pair opens. It doesn't change the handshake. A debug shell counts the fixture
+as an available engine only for the connection that announced it.
 
 `ScreenHolds` speaks for the default model unless a shell asks about another: the app asks
 about the shown chat's own model.
