@@ -2475,7 +2475,7 @@ fn a_swipe_that_stops_as_the_list_scrolls_by_itself_saves_the_place_it_shows() {
     let applied = |m: &Mounted| m.applied.get(&list).copied().unwrap_or_default();
     m.scroll(m.end() - 300.0);
     apply_reader_inputs(&mut m);
-    let (before, last, by) = (0..60)
+    let (before, mut late, by) = (0..60)
         .find_map(|_| {
             let before = applied(&m);
             let sample = m.unmarked_sample(-40.0, Geometry::Available);
@@ -2486,7 +2486,6 @@ fn a_swipe_that_stops_as_the_list_scrolls_by_itself_saves_the_place_it_shows() {
         })
         .expect("a row measured over the view moves the list");
     // The next frame took the reader 30 points on before that scroll reached the system. They stop.
-    let mut late = last;
     late.offset.y -= Points(30.0);
     late.delta.y = Points(-30.0);
     let at = point(Points(0.0), late.offset.y + by);
