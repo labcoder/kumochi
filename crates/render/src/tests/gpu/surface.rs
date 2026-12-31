@@ -32,7 +32,7 @@ const ONE_DRAWN: Drawn = Drawn {
 #[test]
 fn the_shader_device_reserves_no_shared_blocks() {
     let _one_at_a_time = shared();
-    drop(crate::stage::shader_device(true));
+    crate::stage::assert_committed_shader_allocations();
 }
 
 #[test]

@@ -7,16 +7,24 @@ use super::ready;
 /// A second device in the process, opened as `NativeShell`'s shader renderer opens its own at the
 /// pinned revision (Direct3D 12 with FXC, low power, its limits and memory hint), with one pipeline drawn
 /// once, so the runtime, driver and compiler state the shell's shader Kumo loads is already here.
-/// Checks after the draw that the device used no shared allocator blocks.
-pub(crate) fn shader_device(force_fallback_adapter: bool) -> (wgpu::Device, wgpu::Queue) {
-    let (device, queue) = shader_device_on(
-        &wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter,
-            ..Default::default()
-        },
-        1 << 20..2 << 20,
-    );
+pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
+    checked_shader_device(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn assert_committed_shader_allocations() {
+    drop(checked_shader_device(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    }));
+}
+
+fn checked_shader_device(
+    options: &wgpu::RequestAdapterOptions<'_, '_>,
+) -> (wgpu::Device, wgpu::Queue) {
+    let (device, queue) = shader_device_on(options, 1 << 20..2 << 20);
     let report = device
         .generate_allocator_report()
         .expect("a DX12 allocator");

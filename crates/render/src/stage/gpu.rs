@@ -41,7 +41,9 @@ pub use label::Page;
 #[cfg(test)]
 pub(crate) use label::words as label_words;
 #[cfg(all(test, windows))]
-pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
+pub(crate) use shader::{
+    assert_committed_shader_allocations, assert_lost_shader_allocations, shader_device,
+};
 pub use surface::{Released, Surface};
 
 use super::{
