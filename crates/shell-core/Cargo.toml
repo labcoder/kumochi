@@ -101,6 +101,11 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
 ] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+    "objc2",
     "CGDirectDisplay",
     "CGDisplayConfiguration",
     "CGError",

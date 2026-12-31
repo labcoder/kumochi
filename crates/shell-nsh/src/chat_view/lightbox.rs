@@ -1,6 +1,4 @@
-//! What shows over the dimmed chat, in the panel or window it was opened in: a diagram's picture
-//! here, and a video's own card. It closes with that host's visit, so hiding the panel or leaving the
-//! conversation ends it.
+//! A diagram over the dimmed chat, for one visit.
 
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
@@ -35,7 +33,7 @@ pub(super) fn lightbox(list: List) -> impl IntoElement {
 
 /// A layer over the dimmed chat, for what is opened there in `visit`. Esc `close`s it, and the host's
 /// own content is out of reach while it is mounted.
-pub(super) fn layer(list: List, visit: u64, close: impl Fn() + Copy + 'static) -> Overlay {
+fn layer(list: List, visit: u64, close: impl Fn() + Copy + 'static) -> Overlay {
     hold_escape(list.conversation, visit, close);
     list.conversation.pictures.cover();
     // A message sent by voice starts another visit of the same host, and the focus was in here.
@@ -84,7 +82,7 @@ fn over(list: List, opened: Opened) -> impl IntoElement {
     let pictures = conversation.pictures;
     let close = move || {
         pictures.open(None);
-        list.hand_back(opener, visit, || {});
+        list.hand_back(opener, visit);
     };
     provide_context(Screen {
         list: list.element,

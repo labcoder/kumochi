@@ -117,3 +117,25 @@ fn debug_leaves_the_path_out() {
     assert!(!shown.contains("plum-marker"), "{shown}");
     assert!(!shown.contains("112, 108, 117, 109"), "{shown}");
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_same_card_checks_the_current_file_and_its_mp4_header_each_time() {
+    let dir = crate::scratch::dir("video-handoff");
+    let path = dir.canonicalize().unwrap().join("report.mp4");
+    let clip = ClipPath {
+        path: path.clone(),
+        name: "report.mp4".into(),
+    };
+    for (content, accepted) in [
+        (&b"\0\0\0\x08ftyp"[..], true),
+        (b"\0\0\0\x09ftyp", false),
+        (b"#EXTM3U\n", false),
+        (b"", false),
+    ] {
+        std::fs::write(&path, content).unwrap();
+        assert_eq!(clip.open().is_ok(), accepted);
+    }
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(clip.open().map(drop), Err(crate::attach::Unread::Missing));
+}

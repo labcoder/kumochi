@@ -883,8 +883,8 @@ pub const ATTACH_IMAGES: bool = true;
 /// stays its code block and no drawing worker starts. A worker that can't start leaves code too.
 pub const DIAGRAM_PICTURES: bool = true;
 
-/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
-/// drawn and no file is opened (OSC-961).
+/// Whether a person's own message that names a local MP4 shows a preview and a button to open it
+/// in the default player. Off: no card is drawn and no file is opened (OSC-961).
 pub const CHAT_VIDEO: bool = true;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.

@@ -212,8 +212,6 @@ texts! {
     ChatExpand => "chat-expand",
     ChatCollapse => "chat-collapse",
     ChatVideoPlay => "chat-video-play",
-    ChatVideoPause => "chat-video-pause",
-    ChatVideoPosition => "chat-video-position",
     ChatVideoMissing => "chat-video-missing",
     ChatVideoNotAFile => "chat-video-not-a-file",
     ChatVideoCantPlay => "chat-video-cant-play",
