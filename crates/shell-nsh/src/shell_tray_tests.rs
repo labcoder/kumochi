@@ -364,22 +364,16 @@ fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     );
 }
 
-#[cfg(target_os = "macos")]
+/// A quit `NativeShell` hears (the app menu's, Command-Q, the Dock's, a logout) is the pump's Quit:
+/// `hear_quits` sends this event.
 #[test]
-fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
-    use crate::platform::{Os, Surfaces, macos};
-
+fn a_heard_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     let now = Instant::now();
     let (mut shell, _) = connected(now);
     working(&mut shell);
-    let (route, events) = async_channel::unbounded();
-    <Os as Surfaces>::watch(route);
-    let native = macos::app_options()
-        .on_user_quit
-        .expect("a native user quit route");
+    let heard = || NativeEvent::Picked(Pick::Quit);
     let ask = |shell: &mut Shell| {
-        native();
-        shell.native(events.try_recv().expect("the native request"), now);
+        shell.native(heard(), now);
         let [Ask::Question(ticket)] = asks(shell)[..] else {
             panic!("the working task needs confirmation");
         };
@@ -395,8 +389,7 @@ fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     let second = ask(&mut shell);
     assert_ne!(first, second);
     answer(&mut shell, second, Decision::Quit { suppress: false }, now);
-    native();
-    shell.native(events.try_recv().expect("another native request"), now);
+    shell.native(heard(), now);
     assert!(shell.quit);
     assert_eq!(
         shell

@@ -9,7 +9,9 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind, WindowLevel, WindowPosition};
-use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
+use nsh_core::element::desktop::{
+    WindowRef, cancel_quit_request, current_window, displays, open_window, window,
+};
 use nsh_core::element::{
     ComponentBuilder, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect,
     element_ref, font_scale, native, on_key, px, signal, size, spawn, text, timer, view, when,
@@ -87,7 +89,7 @@ impl QuitQuestion {
                 }
             }
             Ask::Dismiss(ticket) => self.dismiss(ticket),
-            Ask::Declined => Os::quit_declined(),
+            Ask::Declined => cancel_quit_request(),
         }
     }
 

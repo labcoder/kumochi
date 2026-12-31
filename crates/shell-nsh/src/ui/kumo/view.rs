@@ -695,10 +695,10 @@ fn window_on_screen() -> Memo<bool> {
     })
 }
 
-/// Nobody can see the mount's own window: hidden, minimized or wholly covered. Other windows of ours
-/// may still show and keep frames coming, so what moves here rests by this.
+/// Nobody can see the mount's own window: hidden or minimized. Other windows of ours may still
+/// show and keep frames coming, so what moves here rests by this.
 pub(in crate::ui) fn out_of_sight() -> Memo<bool> {
-    computed(|| window_state().is_some_and(|state| !state.visible || state.covered))
+    computed(|| window_state().is_some_and(|state| !state.visible))
 }
 
 /// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.

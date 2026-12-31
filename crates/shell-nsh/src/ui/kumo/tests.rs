@@ -1778,7 +1778,7 @@ fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
 
 /// Another window of ours can keep frames coming while Chat's is out of sight. Kumo asks for none
 /// then, stops drifting, draws a change of state once, so he is right as soon as he shows, and moves again from
-/// there. Mutation: leave `visible` or `covered` out of `out_of_sight`.
+/// there. Mutation: leave `visible` out of `out_of_sight`.
 #[test]
 fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
     use std::time::SystemTime;
@@ -1864,8 +1864,7 @@ fn kumo_rests_while_nobody_can_see_the_window_he_is_in() {
         core
     };
 
-    let unseen: [(&str, Change); 3] = [
-        ("covered", |state| state.covered = true),
+    let unseen: [(&str, Change); 2] = [
         ("minimized", |state| {
             state.minimized = true;
             state.visible = false;

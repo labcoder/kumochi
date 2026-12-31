@@ -144,35 +144,28 @@ turn, only while still current; a second refusal logs a warning without blocking
 NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
 switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
-normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
-NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
-window before raising or restoring its target. It runs outside the mount batch so a resize on
-restore can apply its layout. A minimized window deminiaturizes first; the adapter checks the
-window and keyboard again before making it key. Both checks require a live window watch and
-reject a hide still waiting for full screen to end. Unlike explicit `Focus`, this never activates
-the app, so a delayed request can't take back the keyboard after a switch away.
+normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog, and
+shows it with NativeShell's `WindowRef::show`, which restores a minimized window and makes it key.
+Unlike `focus`, `show` only asks macOS for activation, so a delayed request can't take back the
+keyboard after a switch away.
 
-The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
-same pump decision as tray Quit, including the working-task warning and Cancel. NativeShell checks the
-`aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
-logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
-with the system reply pending. Quit All, missing and unknown reasons remain user quits.
-The app menu's Quit and Command-Q come with no Apple event, so AppKit's termination is
-cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
-System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
-So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
-a [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:)).
-The shell's quit approves it. The pump's decline refuses it at once and makes a later Quit the
-app's own. That decline is `Ask::Declined`, sent through `Host::quit_declined`, and the pump
-sends it when it accepts a Cancel (the question's or General's), when a question closes before
-anyone answers it, and when a quit is asked for while a cancelled question closes. A Cancel the
-pump ignores, because Quit already won, declines nothing. Answering Cancel and then quitting
-anyway closed Kumochi without Settings reopening it (OSC-1741). A user decision has no
-deadline: it lasts as long as the question, so the question never outlives the request. A
-repeat request gets Cancel and adds no second promise. A logout, restart or shutdown during
-the decision still reaches the system listener, and the decision's Cancel no longer refuses
-it. Only a session end can add a second wait, since refusing it would stop the logout. Its
-110-second expiry refuses each wait, and an approval's one reply ends the process.
+NativeShell's quit request listener (`hear_quits`) sends every quit it hears to the same pump
+decision as tray Quit, including the working-task warning and Cancel: the app menu's Quit,
+Command-Q, the Dock's Quit, a script's and, because the Mac asks for the system's requests too
+(`QuitRequestOptions::system`), a logout, restart or shutdown. So a session end while a task works
+shows the quit question and waits for its answer, as other Mac apps ask before a logout.
+NativeShell holds whoever waits for the outcome: AppKit's termination
+[reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:))
+for a session end, and the quit Apple event of another process, such as the Dock's Quit or System
+Settings' Quit & Reopen after a privacy grant. The shell's quit approves them. The pump's decline
+is `Ask::Declined`, which calls `cancel_quit_request`: it refuses them at once and makes a later
+Quit a new request. The pump sends it when it accepts a Cancel (the question's or General's), when
+a question closes before anyone answers it, and when a quit is asked for while a cancelled
+question closes. A Cancel the pump ignores, because Quit already won, declines nothing. Answering
+Cancel and then quitting anyway closed Kumochi without Settings reopening it (OSC-1741). Requests
+that arrive during the decision share it. NativeShell refuses a session end or another process's
+request left unanswered for 110 seconds, before AppKit's own logout timeout; the question stays
+open, and its Quit then quits as the app's own.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -183,7 +176,7 @@ first, from the link's `Refusal`: a brain whose custody refused the data folder 
 folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
 after READY also get a line, without changing the shell's exit code: preserve and move the folder
 aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
-with a build that can complete it (80). After a quit Apple event's quit, logout's included,
+with a build that can complete it (80). After a session end's quit
 `AppKit` ends the process itself, with status 0 and no stderr line. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
@@ -5457,11 +5450,6 @@ a newly mounted retained scroll, and retaining an outer form doesn't keep an ord
 Chat history, Tasks and the model picker list keep their existing culling or virtualization.
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
-
-`WindowState::covered` is Kumochi's addition to `nsh-core`, set by `nsh-platform-macos` from the
-window's own `occlusionState`; [Kumo](kumo.md) and the loading spinners rest by it. AppKit reports
-some windows visible late or never, so one counts as covered only once it has been seen since it was
-last ordered in. The Windows backend leaves it `false`.
 
 A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
 control, so the surface shows between them and the ring reads whatever the control's fill. The

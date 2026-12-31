@@ -67,7 +67,7 @@ pub(crate) enum Ask {
     Saving(Ticket),
     SaveFailed(Ticket),
     Dismiss(Ticket),
-    /// Quit was declined: a quit another app asked for and still waits on is refused.
+    /// Quit was declined: `NativeShell`'s pending quit request, and whoever waits on it, is refused.
     Declined,
 }
 

@@ -246,10 +246,6 @@ pub(crate) trait Host {
     /// A backend that ends the engine without a quit request can still tell the brain.
     fn on_session_end(_owner: std::rc::Rc<shell::Quit>) {}
 
-    /// The shell declined Quit: a quit another app asked for and still waits on, as the Mac's
-    /// Dock or System Settings do, is refused now.
-    fn quit_declined() {}
-
     /// The root just opened a window with a title bar, which isn't shown yet. Engine thread.
     fn opened() {}
 

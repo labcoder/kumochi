@@ -1,4 +1,4 @@
-// Modified for Kumochi: the app's quit handling (docs/development/shell-nsh.md).
+// Modified for Kumochi: close the main window after its owned sheet (docs/development/shell-nsh.md).
 //! `AppView` (one surface as an AppKit view, for embedding) and the
 //! standalone app ([`run_app`]: one `AppView` filling a window).
 
@@ -19,7 +19,7 @@ use nsh_platform_apple::http_store::EmbeddedApp;
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, ProtocolObject},
+    runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
@@ -221,10 +221,6 @@ pub struct AppOptions {
     /// runs, so the Dock never shows an accessory app.
     /// [`background`](Self::background) takes precedence.
     pub activation_policy: ActivationPolicy,
-    /// Standalone handler for Quit from the app menu, keyboard or Dock.
-    /// When set, the app decides whether to quit. System termination still
-    /// follows the configured quit request listener.
-    pub on_user_quit: Option<fn()>,
     /// Hides the standalone window on close while retaining its engine. In
     /// window model v2 the host never shows; a Dock reopen reaches the app's
     /// `reopen` listeners, which open or focus the window they want (an
@@ -316,7 +312,6 @@ impl Default for AppOptions {
             background: false,
             headless: false,
             activation_policy: ActivationPolicy::Regular,
-            on_user_quit: None,
             keep_alive_on_close: false,
             components: Default::default(),
             appearance: Appearance::System,
@@ -768,7 +763,6 @@ struct Running {
     keep_alive_on_close: bool,
     quit_options: QuitRequestOptions,
     quit_requests: QuitRequests,
-    on_user_quit: Option<fn()>,
     /// It runs in the background ([`AppOptions::background`]).
     #[cfg(feature = "dev")]
     background: bool,
@@ -779,149 +773,32 @@ struct Running {
     held: Cell<bool>,
 }
 
-/// Who decides the pending quit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pending {
-    /// The root's listener, for the app's own Quit or its main window's close.
-    Local,
-    /// The app's quit hook ([`AppOptions::on_user_quit`]), for another process's quit Apple event.
-    User,
-    /// The root's listener, for logging out, restarting or shutting down.
-    System,
-}
-
-/// AppKit's answer to one termination request, and whom it goes to.
-#[derive(Debug, PartialEq, Eq)]
-struct Answer {
-    reply: NSApplicationTerminateReply,
-    /// Ask the app's quit hook.
-    hook: bool,
-    /// Tell the root's quit request listener.
-    listener: bool,
-}
-
-/// The root's quit request listener, as the runner has it.
-#[derive(Clone, Copy)]
-struct Listener {
-    mounted: bool,
-    options: QuitRequestOptions,
-}
-
 /// A confirmation is shared by all exit sources. A system request can
 /// join a confirmation already shown for Quit or the main window.
 #[derive(Default)]
 struct QuitRequests {
-    pending: Option<Pending>,
-    /// Changes with each decider, so a stale timeout or Cancel cannot answer a later one.
+    /// `Some(true)` also owes AppKit a termination reply.
+    pending: Option<bool>,
+    /// The quit events of other processes that wait for the same answer.
+    events: Vec<QuitEvent>,
     serial: u64,
-    /// `TerminateLater` answers still waiting for a reply (`replyToApplicationShouldTerminate:`).
-    /// Only a session end can add a second, since refusing it would stop the logout. A refusal
-    /// answers each; an approval's one reply ends the process.
-    owed: u32,
 }
 
 impl QuitRequests {
-    /// Answers `applicationShouldTerminate:` when `hook` or the listener decides; `None` leaves
-    /// the quit to the runner. A quit Apple event's sender gets AppKit's answer as its reply, so
-    /// it waits for the decision. The app's own Quit is cancelled while the app decides.
-    fn answer(&mut self, source: QuitSource, hook: bool, listener: Listener) -> Option<Answer> {
-        let system = source == QuitSource::SessionEnding;
-        if hook && !system {
-            if source == QuitSource::App {
-                return Some(Answer {
-                    reply: NSApplicationTerminateReply::TerminateCancel,
-                    hook: true,
-                    listener: false,
-                });
-            }
-            // A repeat makes no second promise: the decision already asked for answers the first.
-            if matches!(self.pending, Some(Pending::User | Pending::System)) {
-                return Some(Answer {
-                    reply: NSApplicationTerminateReply::TerminateCancel,
-                    hook: false,
-                    listener: false,
-                });
-            }
-            self.start(Pending::User);
-            return Some(self.later(true, false));
-        }
-        if !listener.mounted || (system && !listener.options.system) {
-            return None;
-        }
-        let extended = listener.options.system || listener.options.main_window_close;
-        let notify = !extended || self.request(system);
-        Some(if system {
-            self.later(false, notify)
-        } else {
-            Answer {
-                reply: NSApplicationTerminateReply::TerminateCancel,
-                hook: false,
-                listener: notify,
-            }
-        })
-    }
-
-    /// Whether the listener needs telling. A system request joins its confirmation, and takes
-    /// over a user decision, whose Cancel then no longer refuses it.
+    /// Whether a new confirmation is needed. Starting a system request
+    /// changes the serial so an old timeout cannot cancel a later one.
     fn request(&mut self, system: bool) -> bool {
-        let notify = match self.pending {
-            None => true,
-            Some(Pending::User) => system,
-            Some(Pending::Local | Pending::System) => false,
-        };
-        if notify || (system && self.pending == Some(Pending::Local)) {
-            self.start(if system {
-                Pending::System
-            } else {
-                Pending::Local
-            });
+        let notify = self.pending.is_none();
+        if notify || (system && self.pending != Some(true)) {
+            self.serial += 1;
+            self.pending = Some(system);
         }
         notify
     }
 
-    fn start(&mut self, pending: Pending) {
-        self.serial += 1;
-        self.pending = Some(pending);
-    }
-
-    fn later(&mut self, hook: bool, listener: bool) -> Answer {
-        self.owed += 1;
-        Answer {
-            reply: NSApplicationTerminateReply::TerminateLater,
-            hook,
-            listener,
-        }
-    }
-
-    /// The app quits: whether AppKit waits to be told to end the process, which one reply does.
-    fn approve(&mut self) -> bool {
-        self.pending = None;
-        std::mem::take(&mut self.owed) > 0
-    }
-
-    /// Clears the request; how many of AppKit's waits to refuse.
-    fn refuse(&mut self) -> u32 {
-        self.pending = None;
-        std::mem::take(&mut self.owed)
-    }
-
-    /// The hook declined: refuses only the user decision it was asked for.
-    fn decline(&mut self) -> u32 {
-        if self.pending == Some(Pending::User) {
-            self.refuse()
-        } else {
-            0
-        }
-    }
-
-    /// `serial`'s session end passed its deadline: refuses it if AppKit still waits on it. A
-    /// user decision has none; it lasts as long as the app's question.
-    fn expire(&mut self, serial: u64) -> u32 {
-        if self.serial == serial && self.pending == Some(Pending::System) && self.owed > 0 {
-            self.refuse()
-        } else {
-            0
-        }
+    /// Clears the confirmation; whether AppKit needs an answer.
+    fn take(&mut self) -> bool {
+        self.pending.take() == Some(true)
     }
 }
 
@@ -1190,7 +1067,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
-            if let Some(reply) = request_quit(quit_source(), true) {
+            if let Some(reply) = ask_quit(system_quit()) {
                 return reply;
             }
             finish_running(app);
@@ -1383,27 +1260,19 @@ pub(crate) fn close_main_window(key: u64) -> bool {
 /// Stops its engine and returns from [`run_app`]. May be called from any thread;
 /// the request is dispatched to AppKit's main thread. With no standalone runner
 /// this has no effect; embedded hosts own their application lifecycle.
-/// With a quit Apple event or a system quit pending, runs the engine's
-/// cleanup first, then approves AppKit's process termination instead of
-/// returning.
+/// With an intercepted system quit pending, runs the engine's cleanup
+/// first, then approves AppKit's process termination instead of returning.
 pub fn quit_app() {
     dispatch2::DispatchQueue::main().exec_async(|| {
         if RUNNING.with(|running| running.borrow().is_some())
             && let Some(mtm) = MainThreadMarker::new()
         {
             let app = NSApplication::sharedApplication(mtm);
-            let system = RUNNING.with(|running| {
-                running
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .quit_requests
-                    .approve()
-            });
+            let system =
+                RUNNING.with(|running| running.borrow_mut().as_mut().unwrap().quit_requests.take());
             // Stop the engine and flush storage before AppKit can exit
-            // the process. Only a request with a pending reply uses AppKit
-            // termination; the app's own Quit still returns ownership to
-            // run_app's caller.
+            // the process. Only a system request uses AppKit termination;
+            // ordinary Quit still returns ownership to run_app's caller.
             if system {
                 // Keep AppKit's event loop running to finish termination.
                 stop_running();
@@ -1484,83 +1353,53 @@ fn engine_thread_lost_on_main() {
     }
 }
 
-/// Answers AppKit's termination request ([`QuitRequests::answer`]) and tells whom it goes to;
-/// `None` without a runner or anyone to decide.
-fn request_quit(source: QuitSource, use_hook: bool) -> Option<NSApplicationTerminateReply> {
+/// Reports a standalone quit request without waiting for the engine.
+/// System requests keep AppKit's termination pending until answered, and the
+/// quit event of a script waits for the same answer.
+fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
     let request = RUNNING.with(|running| {
         let mut running = running.borrow_mut();
         let running = running.as_mut()?;
-        let surface = running.view.surface().clone();
-        let listener = Listener {
-            mounted: surface.chrome.asks_quit.get(),
-            options: running.quit_options,
-        };
-        let hook = running.on_user_quit.filter(|_| use_hook);
-        let answer = running
-            .quit_requests
-            .answer(source, hook.is_some(), listener)?;
-        let system = (running.quit_requests.pending == Some(Pending::System))
-            .then_some(running.quit_requests.serial);
-        Some((answer, hook, surface, system))
+        let surface = running.view.surface();
+        if !surface.chrome.asks_quit.get() || (system && !running.quit_options.system) {
+            return None;
+        }
+        let extended = running.quit_options.system || running.quit_options.main_window_close;
+        let requests = &mut running.quit_requests;
+        let notify = requests.request(system) || !extended;
+        // AppKit holds the system's event itself until it has our reply.
+        let event = if system { None } else { QuitEvent::current() };
+        let awaited = system || event.is_some();
+        requests.events.extend(event);
+        Some((surface.clone(), notify, awaited, requests.serial))
     });
-    let (answer, hook, surface, system) = request?;
-    if answer.reply == NSApplicationTerminateReply::TerminateLater
-        && let Some(serial) = system
-    {
-        expire_reply(surface.key(), serial);
-    }
-    if answer.listener {
+    let (surface, notify, awaited, serial) = request?;
+    if notify {
         crate::chrome::ask_quit(&surface);
     }
-    if answer.hook
-        && let Some(ask) = hook
-    {
-        ask();
-    }
-    Some(answer.reply)
-}
-
-/// AppKit gives logout two minutes. Explicitly cancel before that deadline rather than
-/// leaving our pending state behind.
-fn expire_reply(key: u64, serial: u64) {
-    crate::surface::after(110_000, move || {
-        let refused = RUNNING.with(|running| {
-            running
-                .borrow_mut()
-                .as_mut()
-                .filter(|running| running.view.surface().key() == key)
-                .map_or(0, |running| running.quit_requests.expire(serial))
-        });
-        refuse_termination(refused);
-    });
-}
-
-/// Refuses that many of AppKit's pending terminations, outside a mount or delegate callback.
-fn refuse_termination(count: u32) {
-    if count > 0 {
-        dispatch2::DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().unwrap();
-            let app = NSApplication::sharedApplication(mtm);
-            for _ in 0..count {
-                app.replyToApplicationShouldTerminate(false);
+    if awaited {
+        // AppKit gives logout two minutes, and AppleScript an event as
+        // long. Explicitly cancel before that deadline rather than leaving
+        // our pending state behind.
+        let key = surface.key();
+        crate::surface::after(110_000, move || {
+            let expired = RUNNING.with(|running| {
+                running.borrow().as_ref().is_some_and(|running| {
+                    running.view.surface().key() == key
+                        && running.quit_requests.serial == serial
+                        && running.quit_requests.pending.is_some()
+                })
+            });
+            if expired {
+                cancel_quit_request(key);
             }
         });
     }
-}
-
-/// The app's quit hook ([`AppOptions::on_user_quit`]) declined a quit another process asked
-/// for: AppKit tells that process now, and a later quit is the app's own. A logout, restart or
-/// shutdown that arrived meanwhile is not refused. May be called from any thread.
-pub fn decline_user_quit() {
-    dispatch2::DispatchQueue::main().exec_async(|| {
-        let refused = RUNNING.with(|running| {
-            running
-                .borrow_mut()
-                .as_mut()
-                .map_or(0, |running| running.quit_requests.decline())
-        });
-        refuse_termination(refused);
-    });
+    Some(if system {
+        NSApplicationTerminateReply::TerminateLater
+    } else {
+        NSApplicationTerminateReply::TerminateCancel
+    })
 }
 
 /// The main close uses either the window's guard or the shared quit
@@ -1574,7 +1413,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
                 && running.quit_options.main_window_close
         })
     });
-    ask && request_quit(QuitSource::App, false).is_some()
+    ask && ask_quit(false).is_some()
 }
 
 /// Configures only the standalone runner owning this surface.
@@ -1601,80 +1440,40 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
 
 /// Resolves AppKit's pending request outside a mount or delegate callback.
 pub(crate) fn cancel_quit_request(key: u64) {
-    let refused = RUNNING.with(|running| {
-        running
-            .borrow_mut()
-            .as_mut()
-            .filter(|running| running.view.surface().key() == key)
-            .map_or(0, |running| running.quit_requests.refuse())
+    let (system, events) = RUNNING.with(|running| {
+        let mut running = running.borrow_mut();
+        let ours = |running: &&mut Running| running.view.surface().key() == key;
+        let Some(running) = running.as_mut().filter(ours) else {
+            return Default::default();
+        };
+        let requests = &mut running.quit_requests;
+        (requests.take(), std::mem::take(&mut requests.events))
     });
-    refuse_termination(refused);
+    for event in events {
+        event.answer(false);
+    }
+    if system {
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().unwrap();
+            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(false);
+        });
+    }
 }
 
-/// Where the quit AppKit asks about came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuitSource {
-    /// The app's own Quit item, Command-Q or `terminate:`: nobody waits for an answer.
-    App,
-    /// Another process's quit Apple event, such as the Dock's Quit or System Settings' Quit &
-    /// Reopen, whose sender waits for the termination's outcome.
-    Requested,
-    /// Logging out, restarting or shutting down: a quit Apple event with that reason
-    /// (`keyAEQuitReason`).
-    SessionEnding,
-}
-
-/// The source of the quit AppKit asks about, from the Apple event it is handling, if any.
-fn quit_source() -> QuitSource {
+/// Whether the quit AppKit asks about is the system's: logging out,
+/// restarting or shutting down send the app a quit Apple event with a
+/// reason (`keyAEQuitReason`); the Quit item, Command-Q and the Dock's
+/// Quit carry none.
+fn system_quit() -> bool {
     /// `keyAEQuitReason`, `'why?'`.
     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
-    let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
-        return QuitSource::App;
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
     };
-    // SAFETY: Foundation's shared Apple event manager on the main thread.
-    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
-    let Some(manager) = manager else {
-        return QuitSource::App;
-    };
-    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event. Foundation
-    // forbids retaining it, so it is taken unretained and only read during this callback.
-    let event: *mut AnyObject = unsafe { msg_send![&manager, currentAppleEvent] };
-    // SAFETY: a current event stays alive while AppKit handles it, which outlasts this callback.
-    let Some(event) = (unsafe { event.as_ref() }) else {
-        return QuitSource::App;
-    };
-    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
-    let class: u32 = unsafe { msg_send![event, eventClass] };
-    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
-    let id: u32 = unsafe { msg_send![event, eventID] };
-    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
-    let parameter: Option<Retained<AnyObject>> =
-        unsafe { msg_send![event, paramDescriptorForKeyword: QUIT_REASON] };
-    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
-    let attribute: Option<Retained<AnyObject>> =
-        unsafe { msg_send![event, attributeDescriptorForKeyword: QUIT_REASON] };
-    let code = |reason: Retained<AnyObject>| {
-        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
-        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
-        if kind == u32::from_be_bytes(*b"enum") {
-            // SAFETY: this enumerated descriptor's OSType is a UInt32.
-            unsafe { msg_send![&reason, enumCodeValue] }
-        } else {
-            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
-            unsafe { msg_send![&reason, typeCodeValue] }
-        }
-    };
-    quit_event(class, id, parameter.map(code), attribute.map(code))
-}
-
-fn quit_event(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> QuitSource {
-    if class != u32::from_be_bytes(*b"aevt") || id != u32::from_be_bytes(*b"quit") {
-        return QuitSource::App;
-    }
-    match parameter.or(attribute).map(u32::to_be_bytes) {
-        Some(reason) if matches!(&reason, b"shut" | b"rest" | b"rlgo") => QuitSource::SessionEnding,
-        _ => QuitSource::Requested,
-    }
+    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
+    let reason: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
+    reason.is_some()
 }
 
 /// A quit Apple event that another process sent, held until its answer is
@@ -1754,13 +1553,16 @@ fn stop_event_loop(app: &NSApplication) {
 
 /// Stops the standalone app's engine (its window closes).
 fn stop_running() {
-    if let Some(mut running) = RUNNING.with(|r| r.borrow_mut().take()) {
-        let app = NSApplication::sharedApplication(running.view.surface().mtm);
-        for _ in 0..running.quit_requests.refuse() {
-            app.replyToApplicationShouldTerminate(false);
+    if let Some(running) = RUNNING.with(|r| r.borrow_mut().take()) {
+        if running.quit_requests.pending == Some(true) {
+            NSApplication::sharedApplication(running.view.surface().mtm)
+                .replyToApplicationShouldTerminate(false);
         }
         running.view.stop();
         drop(running.window);
+        for event in running.quit_requests.events {
+            event.answer(true);
+        }
     }
 }
 
@@ -1964,7 +1766,6 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
             keep_alive_on_close: options.keep_alive_on_close,
             quit_options: QuitRequestOptions::default(),
             quit_requests: QuitRequests::default(),
-            on_user_quit: options.on_user_quit,
             #[cfg(feature = "dev")]
             background: options.background,
             #[cfg(feature = "dev")]
@@ -2048,167 +1849,6 @@ mod tests {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
-
-    /// Only logout, restart and shutdown bypass the user's confirmation, and every other quit
-    /// Apple event (the Dock's Quit, System Settings' Quit & Reopen, Quit All) still has a sender
-    /// waiting for the reply, unlike the app's own Quit.
-    #[test]
-    fn quit_apple_events_are_told_apart_from_the_apps_own_quit() {
-        use super::{QuitSource, quit_event};
-        let class = u32::from_be_bytes(*b"aevt");
-        let quit = u32::from_be_bytes(*b"quit");
-        let all = Some(u32::from_be_bytes(*b"quia"));
-        assert_eq!(quit_event(class, quit, None, None), QuitSource::Requested);
-        for reason in [*b"shut", *b"rest", *b"rlgo"] {
-            let code = Some(u32::from_be_bytes(reason));
-            assert_eq!(
-                quit_event(class, quit, code, None),
-                QuitSource::SessionEnding
-            );
-            assert_eq!(
-                quit_event(class, quit, None, code),
-                QuitSource::SessionEnding
-            );
-            assert_eq!(quit_event(class, quit, all, code), QuitSource::Requested);
-            assert_eq!(quit_event(class, 0, code, None), QuitSource::App);
-            assert_eq!(quit_event(0, quit, None, code), QuitSource::App);
-        }
-        for ordinary in [*b"quia", *b"logo", *b"????"] {
-            let code = Some(u32::from_be_bytes(ordinary));
-            assert_eq!(quit_event(class, quit, code, None), QuitSource::Requested);
-            assert_eq!(quit_event(class, quit, None, code), QuitSource::Requested);
-        }
-    }
-
-    #[test]
-    fn only_ordinary_termination_is_redirected_to_the_host() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, true))
-        );
-        assert!(requests.approve());
-        assert_eq!(
-            requests.answer(QuitSource::App, true, listener()),
-            Some(answer(CANCEL, true, false))
-        );
-        assert!(!requests.approve());
-        let unmounted = super::Listener {
-            mounted: false,
-            ..listener()
-        };
-        for source in [
-            QuitSource::App,
-            QuitSource::Requested,
-            QuitSource::SessionEnding,
-        ] {
-            assert_eq!(requests.answer(source, false, unmounted), None);
-        }
-        assert_eq!(requests.refuse(), 0);
-    }
-
-    const LATER: objc2_app_kit::NSApplicationTerminateReply =
-        objc2_app_kit::NSApplicationTerminateReply::TerminateLater;
-    const CANCEL: objc2_app_kit::NSApplicationTerminateReply =
-        objc2_app_kit::NSApplicationTerminateReply::TerminateCancel;
-
-    fn answer(
-        reply: objc2_app_kit::NSApplicationTerminateReply,
-        hook: bool,
-        listener: bool,
-    ) -> super::Answer {
-        super::Answer {
-            reply,
-            hook,
-            listener,
-        }
-    }
-
-    /// The root's listener as Kumochi mounts it, with system requests.
-    fn listener() -> super::Listener {
-        super::Listener {
-            mounted: true,
-            options: nsh_core::desktop::QuitRequestOptions::default().system(true),
-        }
-    }
-
-    /// The sender of a quit Apple event (System Settings' Quit & Reopen) learns the app quit
-    /// only from AppKit's reply, so the answer waits for the hook's decision (OSC-1741).
-    #[test]
-    fn an_apple_event_quit_waits_for_the_app_and_is_approved_when_it_quits() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(LATER, true, false))
-        );
-        assert!(requests.approve(), "AppKit is told to end the process");
-        assert!(!requests.approve(), "one approval per wait");
-    }
-
-    #[test]
-    fn a_declined_apple_event_quit_is_refused_at_once_and_a_later_quit_is_the_apps_own() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        let serial = requests.serial;
-        assert_eq!(requests.decline(), 1);
-        assert_eq!(requests.expire(serial), 0);
-        assert!(
-            !requests.approve(),
-            "the tray's later Quit approves nothing"
-        );
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(LATER, true, false)),
-            "a new request asks again"
-        );
-        assert_eq!(
-            requests.expire(requests.serial),
-            0,
-            "a user decision lasts as long as the question"
-        );
-        assert_eq!(requests.decline(), 1);
-    }
-
-    #[test]
-    fn a_repeated_apple_event_quit_makes_no_second_promise() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(CANCEL, false, false))
-        );
-        assert_eq!(requests.decline(), 1, "one wait, refused once");
-    }
-
-    /// A logout during the user's decision reaches the system listener, and the decision's
-    /// Cancel or deadline no longer refuses it.
-    #[test]
-    fn a_session_end_during_a_users_decision_reaches_the_system_listener() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        let user = requests.serial;
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, true))
-        );
-        assert_eq!(requests.decline(), 0);
-        assert_eq!(requests.expire(user), 0);
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, false)),
-            "the listener already heard"
-        );
-        assert_eq!(
-            requests.expire(requests.serial),
-            3,
-            "its deadline refuses every wait"
-        );
-    }
 
     /// The app's policy, unless it runs in the background, which never
     /// activates it.

@@ -1,4 +1,4 @@
-// Modified for Kumochi: window animation, reopen, activation, state and owned sheet teardown (docs/development/shell-nsh.md).
+// Modified for Kumochi: window animation, activation, state and owned sheet teardown (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -719,10 +719,6 @@ impl Sight {
     /// it is covered; a hidden window's never does.
     fn placed(self) -> bool {
         self.shown && !self.minimized && self.on_screen
-    }
-
-    fn can_reopen(self, active: bool, has_key: bool, hidden: Option<bool>) -> bool {
-        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
     }
 }
 
@@ -1496,8 +1492,7 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
 /// `setFrame:display:animate:`, which otherwise jumped to its end (#5213).
 fn leaves_batch(request: &WindowRequest) -> bool {
     match request {
-        // Modified for Kumochi: a Dock reopen restores a minimized window.
-        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) | WindowRequest::Reopen => true,
+        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) => true,
         WindowRequest::SetBounds(frame) => frame.animated == Some(true),
         _ => false,
     }
@@ -1633,27 +1628,6 @@ fn apply_request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         WindowRequest::Show => show(surface, id, &window, false),
         WindowRequest::Hide => hide(surface, id, &window),
         WindowRequest::Focus => show(surface, id, &window, true),
-        WindowRequest::Reopen => {
-            let app = NSApplication::sharedApplication(mtm);
-            let current = || {
-                let hidden = with_watch(surface, id, |watch| {
-                    crate::window_state::hidden(watch, &window)
-                });
-                Sight::of(&window, &app).can_reopen(
-                    app.isActive() && !app.isHidden(),
-                    app.keyWindow().is_some(),
-                    hidden,
-                )
-            };
-            if current() {
-                crate::panels::shown(&window);
-                let direct =
-                    direct_restore(window.isMiniaturized(), true, window.canBecomeKeyWindow());
-                make_key(&window, direct, || {
-                    window_of(surface, id).as_deref() == Some(&*window) && current()
-                });
-            }
-        }
         WindowRequest::Close => close_request(surface, id, &window),
         WindowRequest::Minimize => {
             window.miniaturize(None);
@@ -1860,17 +1834,6 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
     minimized && key && can_become_key
 }
 
-fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
-    if direct {
-        window.deminiaturize(None);
-        if after_restore() {
-            window.makeKeyWindow();
-        }
-    } else {
-        window.makeKeyAndOrderFront(None);
-    }
-}
-
 /// Orders `window` front: the app activates first when it may (ordering a
 /// window front in an inactive app leaves it behind the front app's), the
 /// window becomes key when it may.
@@ -1904,7 +1867,12 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
     .apply(&app);
     end_launch();
     if key && can_become_key {
-        make_key(window, direct, || true);
+        if direct {
+            window.deminiaturize(None);
+            window.makeKeyWindow();
+        } else {
+            window.makeKeyAndOrderFront(None);
+        }
         became_key(surface, window);
     } else {
         window.orderFront(None);
@@ -3771,36 +3739,6 @@ mod tests {
         assert!(!direct_restore(false, true, true));
         assert!(!direct_restore(true, false, true));
         assert!(!direct_restore(true, true, false));
-    }
-
-    #[test]
-    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
-        assert!(leaves_batch(&WindowRequest::Reopen));
-        assert!(!leaves_batch(&WindowRequest::Focus));
-    }
-
-    #[test]
-    fn a_delayed_reopen_cannot_reclaim_activation_or_displace_a_key_window() {
-        let mut target = Sight {
-            shown: false,
-            minimized: false,
-            on_screen: true,
-            occluded: true,
-        };
-        assert!(!target.can_reopen(true, false, Some(false)));
-        target.minimized = true;
-        assert!(target.can_reopen(true, false, Some(false)));
-        assert!(!target.can_reopen(false, false, Some(false)));
-        assert!(!target.can_reopen(true, true, Some(false)));
-        target.shown = true;
-        target.minimized = false;
-        assert!(target.can_reopen(true, false, Some(false)));
-        assert!(!target.can_reopen(false, false, Some(false)));
-        assert!(
-            !target.can_reopen(true, false, Some(true)),
-            "full-screen hide pending"
-        );
-        assert!(!target.can_reopen(true, false, None), "no watch");
     }
 
     #[test]

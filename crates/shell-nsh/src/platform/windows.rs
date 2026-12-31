@@ -362,7 +362,9 @@ mod tests {
                     |_| {},
                 )
                 .expect("backstop");
-                app::hear_quits(|| panic!("a session end isn't a quit request"));
+                // With no pump to take it, a quit request would reach the panic.
+                let (route, _) = async_channel::bounded(1);
+                app::hear_quits(route, || panic!("a session end isn't a quit request"));
                 Windows::on_session_end(Rc::new(Quit::new(
                     backstop,
                     Some(LINK.with(Clone::clone)),

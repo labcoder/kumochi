@@ -390,7 +390,7 @@ impl Component for EmptyApp {
             Rc::clone(&popout),
             quit_question.pending(),
         );
-        hear_quits(asker(&owner));
+        hear_quits(natives.clone(), asker(&owner));
         Os::on_session_end(Rc::clone(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
@@ -1215,10 +1215,16 @@ fn leave(
     });
 }
 
-/// Sends every quit request to `ask`, the one quit: the app's own, and those the backend asks of
-/// the system, so a logout quits as the tray's Quit does.
-pub(crate) fn hear_quits(ask: impl Fn() + 'static) {
-    on_quit_request(ask);
+/// Sends every quit request `NativeShell` hears to the pump's Quit, the tray's own: the app menu's,
+/// Command-Q, the Dock's, and those the backend asks of the system, so a logout quits as the
+/// tray's Quit does. The pump answers with the shell's quit or `Ask::Declined`. With no pump left
+/// to decide, `quit` goes on.
+pub(crate) fn hear_quits(natives: Sender<NativeEvent>, quit: impl Fn() + 'static) {
+    on_quit_request(move || {
+        if natives.try_send(NativeEvent::Picked(Pick::Quit)).is_err() {
+            quit();
+        }
+    });
     set_quit_mode(QuitMode::Explicit);
     set_quit_request_options(Os::quit_requests());
 }

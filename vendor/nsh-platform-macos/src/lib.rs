@@ -97,8 +97,8 @@ pub use crate::app::host_profile;
 pub use crate::app::set_root;
 pub use crate::{
     app::{
-        ActivationPolicy, AppOptions, AppSource, AppView, WindowDisplay, decline_user_quit,
-        quit_app, run_app, set_components, set_ui_sets,
+        ActivationPolicy, AppOptions, AppSource, AppView, WindowDisplay, quit_app, run_app,
+        set_components, set_ui_sets,
     },
     image::AssetBase,
     login_item::LoginItem,
