@@ -28,7 +28,7 @@ use crate::platform::shell::connections::Host;
 use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{FieldLanding, Header, Mount, ViewPress, ViewState};
-use crate::platform::{ADOPTED, Dock as _, Os, Panels as _, WINDOW_MARKER};
+use crate::platform::{ADOPTED, Dock as _, Host as _, Os, Panels as _, WINDOW_MARKER};
 use crate::ui::attention::watch_window;
 use crate::ui::kumo::view::HeaderKumo;
 
@@ -271,6 +271,7 @@ impl Popout {
                 })
                 .content(move || body.content());
             if let Some(window) = open_window(declared) {
+                Os::opened();
                 self.window.replace(Some(window));
             } else {
                 self.life.set(None);

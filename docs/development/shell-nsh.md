@@ -2274,6 +2274,9 @@ is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done
 or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
 the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+On Windows, `title_bar::follow_system` gives each window with a system title bar the system's default
+material behind it as it opens, the wallpaper tint other apps' title bars have on Windows 11 22H2 and
+later: NativeShell turns it off and has no option for it (`Host::opened`).
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
 refresh or fewer, near 30 frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
