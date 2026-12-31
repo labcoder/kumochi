@@ -30,6 +30,12 @@ const ONE_DRAWN: Drawn = Drawn {
 };
 
 #[test]
+fn the_shader_device_reserves_no_shared_blocks() {
+    let _one_at_a_time = shared();
+    crate::stage::assert_committed_shader_allocations();
+}
+
+#[test]
 fn a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy() {
     in_child(
         "a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy",

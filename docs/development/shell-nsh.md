@@ -5211,8 +5211,9 @@ more than the data behind them:
 
 - **Memory blocks.** wgpu places small buffers and textures in shared blocks. Upstream asks for
   `MemoryHints::MemoryUsage`, whose device-memory blocks start at 8 MiB, and the device's first
-  512 KiB buffer took one. The patch asks for 4 MiB blocks (`MemoryHints::Manual`, still growing to
-  64 MiB), the smallest wgpu accepts. Host-memory blocks are 4 MiB either way.
+  512 KiB buffer took one. The shader device asks for `MemoryHints::Manual` with a 1 to 2 MiB
+  range, below the 4 MiB minimum. The [carried Direct3D 12 backend](render.md#the-carried-wgpu-hal)
+  then commits each resource separately. Vulkan keeps 4 MiB blocks without growing them.
 - **Descriptor heap.** `max_non_sampler_bindings` is 4,096 where upstream asks for 65,536.
   Direct3D 12 makes a shader-visible heap that deep when the device opens. A shader view holds one
   bind group, which takes at most 7 of its entries (two uniform buffers, four pictures and the
@@ -5220,18 +5221,16 @@ more than the data behind them:
   than ten shader views at a time. wgpu treats a full heap as out of memory and the device is
   lost, so a change that mounts shader views by the hundred raises this first.
 
-With both, and with Kumo's cloud shaded, the release Gate shell's private bytes on the reference
-machine went from about 155.5 MB to between 147.2 and 148.3 MB with the peek open, and from 165.3
-to 158.8 MB with Chat open (27 December 2026, 40-second runs, three per state with the patch and
+With the earlier 4 MiB blocks and smaller descriptor heap, the shaded release Gate shell's
+private bytes on the reference machine went from 155.5 to 147.2–148.3 MB with the peek open
+and from 165.3 to 158.8 MB with Chat open (27 December 2026, 40 s, three runs per state with the patch and
 one or two without). The brain and both workers add 10 MB, so the whole tree read 157 to 158 MB
 and 169 MB. When the computer is busy the shader can miss its wait and the cloud stays plain,
-which reads about 6 MB lower. About 10 MB of the device's cost remains that its data doesn't
-explain: that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole
-4 MiB host block. Going lower would mean changing wgpu-hal's allocator. The memory limits on the
-reference machine are set with that in mind, both for the shaded cloud: 160 MB of private bytes
-with the peek open and 170 MB with Chat open, over the shell, the brain and both workers
-(OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
-nothing by them.
+which reads about 6 MB lower. On NativeShell 0.12 the two 4 MiB blocks still cost much more than
+the 512 KiB buffer and 64 KiB of staging they held. In one comparison, committing resources
+individually brought the four-process peaks from 160.19 to 151.97 MB with the peek and 173.28
+to 164.51 MB with Chat (31 December 2026, 40 seconds per state on the second launch). The
+limits for the shaded cloud remain 160 MB with the peek and 170 MB with Chat (OSC-2098).
 
 On Windows the shader renderer asks Direct3D 12 alone first (`backend_order`), so a computer whose
 first adapter runs it never loads Vulkan. When that adapter is software (WARP: Haswell's integrated

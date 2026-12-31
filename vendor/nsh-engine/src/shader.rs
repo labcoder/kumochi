@@ -525,9 +525,10 @@ impl Renderer {
                     ..wgpu::Limits::downlevel_webgl2_defaults()
                 }
                 .using_resolution(adapter.limits()),
-                // Direct3D 12 charges each allocator block in full: take the smallest wgpu allows.
+                // Below the 4 MiB floor, our Direct3D 12 backend commits each resource;
+                // Vulkan keeps 4 MiB blocks without growing them.
                 memory_hints: wgpu::MemoryHints::Manual {
-                    suballocated_device_memory_block_size: 4 << 20..64 << 20,
+                    suballocated_device_memory_block_size: 1 << 20..2 << 20,
                 },
                 ..Default::default()
             }),

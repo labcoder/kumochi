@@ -8,13 +8,34 @@ use super::ready;
 /// pinned revision (Direct3D 12 with FXC, low power, its limits and memory hint), with one pipeline drawn
 /// once, so the runtime, driver and compiler state the shell's shader Kumo loads is already here.
 pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
-    shader_device_on(&wgpu::RequestAdapterOptions {
+    checked_shader_device(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         ..Default::default()
     })
 }
 
-fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Device, wgpu::Queue) {
+pub(crate) fn assert_committed_shader_allocations() {
+    drop(checked_shader_device(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    }));
+}
+
+fn checked_shader_device(
+    options: &wgpu::RequestAdapterOptions<'_, '_>,
+) -> (wgpu::Device, wgpu::Queue) {
+    let (device, queue) = shader_device_on(options, 1 << 20..2 << 20);
+    let report = device
+        .generate_allocator_report()
+        .expect("a DX12 allocator");
+    assert_eq!(report.total_reserved_bytes, 0, "no shared shader blocks");
+    (device, queue)
+}
+
+fn shader_device_on(
+    options: &wgpu::RequestAdapterOptions<'_, '_>,
+    blocks: std::ops::Range<u64>,
+) -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(super::instance_descriptor());
     let adapter = ready(instance.request_adapter(options))
         .and_then(Result::ok)
@@ -27,7 +48,7 @@ fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Dev
     let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits,
         memory_hints: wgpu::MemoryHints::Manual {
-            suballocated_device_memory_block_size: 4 << 20..64 << 20,
+            suballocated_device_memory_block_size: blocks,
         },
         ..wgpu::DeviceDescriptor::default()
     }))
@@ -106,10 +127,13 @@ fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Dev
 }
 
 pub(crate) fn assert_lost_shader_allocations() {
-    let (device, queue) = shader_device_on(&wgpu::RequestAdapterOptions {
-        force_fallback_adapter: true,
-        ..Default::default()
-    });
+    let (device, queue) = shader_device_on(
+        &wgpu::RequestAdapterOptions {
+            force_fallback_adapter: true,
+            ..Default::default()
+        },
+        4 << 20..64 << 20,
+    );
     let allocated = || {
         device
             .generate_allocator_report()

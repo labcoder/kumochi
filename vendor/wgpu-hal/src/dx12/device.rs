@@ -1,4 +1,4 @@
-// Modified for Kumochi: do not retain bytecode for a job with its own cache.
+// Modified for Kumochi: external bytecode cache and sub-block memory hints.
 use alloc::borrow::ToOwned;
 use alloc::{
     borrow::Cow,
@@ -47,7 +47,7 @@ impl super::Device {
         features: wgt::Features,
         limits: &wgt::Limits,
         memory_hints: &wgt::MemoryHints,
-        private_caps: super::PrivateCapabilities,
+        mut private_caps: super::PrivateCapabilities,
         library: &Arc<D3D12Lib>,
         dcomp_lib: &Arc<DCompLib>,
         memory_budget_thresholds: wgt::MemoryBudgetThresholds,
@@ -61,6 +61,13 @@ impl super::Device {
             auxil::dxgi::exception::register_exception_handler();
         }
 
+        if matches!(
+            memory_hints,
+            wgt::MemoryHints::Manual { suballocated_device_memory_block_size: sizes }
+                if sizes.end < 4 << 20
+        ) {
+            private_caps.suballocation_supported = false;
+        }
         let mem_allocator =
             suballocation::Allocator::new(&raw, memory_hints, memory_budget_thresholds)?;
 

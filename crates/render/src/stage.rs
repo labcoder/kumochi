@@ -31,7 +31,9 @@ pub(crate) use frame::{HoldPaint, LineBuf};
 pub(crate) use gpu::label_words;
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 #[cfg(all(test, windows))]
-pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
+pub(crate) use gpu::{
+    assert_committed_shader_allocations, assert_lost_shader_allocations, shader_device,
+};
 pub use input::{Align, BuildInput, LabelHalo, Object, Part, Shape, Span};
 pub use label::{Label, Placed, Sheet};
 #[cfg(any(windows, target_os = "macos", test))]

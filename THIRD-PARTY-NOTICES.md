@@ -201,8 +201,9 @@ Copyright 2026 Longbridge <https://longbridge.com>
   package (SHA-256 `a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff`), a
   snapshot of wgpu@2b38d994b38dd001157d31fd3321111103a8dd80.
 - License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-hal/`.
-- Changes: the Direct3D 12 backend lets a pipeline worker supply a cache for FXC bytecode.
-  The complete change is in `vendor/wgpu-hal/patch.diff`, described in
+- Changes: the Direct3D 12 backend lets a pipeline worker supply a cache for FXC bytecode
+  and commits resources individually for block requests below the allocator's minimum.
+  The complete changes are in `vendor/wgpu-hal/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md#the-carried-wgpu-hal).
 
 ## Local chat models (downloaded by Ollama on request, not distributed with Kumochi)
