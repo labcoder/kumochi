@@ -1823,8 +1823,10 @@ impl ShaderView {
         if poll {
             let _ = renderer.device.poll(wgpu::PollType::Poll);
         }
+        // The poll that reports a loss, on any backend, destroyed the buffers
+        // of the frames it brought back.
         #[cfg(windows)]
-        if renderer.dx12_lost() {
+        if renderer.lost() {
             return false;
         }
         let collected = self.frames.collect();
@@ -1876,11 +1878,13 @@ impl ShaderView {
             return self.pending() && self.collect_frame(renderer);
         }
         let collected = self.collect_frame(renderer);
+        // The watcher's flag on Direct3D 12, the generic one elsewhere.
+        #[cfg(windows)]
+        if renderer.lost.load(Ordering::Acquire) {
+            return false;
+        }
         #[cfg(windows)]
         if let Some(dx12) = &renderer.dx12 {
-            if dx12.lost.load(Ordering::Acquire) {
-                return false;
-            }
             self.frames
                 .core_loss
                 .get_or_insert_with(|| dx12.lost.clone());

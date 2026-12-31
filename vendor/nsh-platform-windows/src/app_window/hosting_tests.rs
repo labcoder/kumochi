@@ -12,12 +12,12 @@ use nsh_core::{
 };
 
 use super::*;
-#[cfg(feature = "test-support")]
-use crate::shader::host::fail_visual_waits_for_test;
 use crate::shader::host::{
     SETTLED, bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test,
     serial_for_test, unpresented_promote_for_test, visual_shown_for_test,
 };
+#[cfg(feature = "test-support")]
+use crate::shader::host::{fail_visual_waits_for_test, pending_for_test};
 
 const WINDOW: NodeId = 96;
 const FILL: NodeId = 100;
@@ -730,7 +730,9 @@ fn Pictured() -> impl nsh_core::prelude::IntoElement {
 }
 
 /// A device no Direct3D 12 watcher follows is lost while a view shows its
-/// frames: the view lets go of it, and the app shows its plain picture.
+/// frames and waits for one more, whose buffer goes with the device: the view
+/// leaves it unread and lets go of the device, and the app shows its plain
+/// picture.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "requires a Vulkan driver; run cargo test -p nsh-platform-windows --lib a_lost_vulkan_device_leaves_the_app_its_plain_picture -- --ignored"]
@@ -761,6 +763,14 @@ fn a_lost_vulkan_device_leaves_the_app_its_plain_picture() {
     shows("ink");
     drawn_once(&w);
     let device = w.surface().shader_renderer().expect("the device");
+    for _ in 0..400 {
+        if pending_for_test(&w.fill) {
+            break;
+        }
+        w.tick();
+    }
+    // Only a tick polls, so the next one hears of the frame and the loss at once.
+    assert!(pending_for_test(&w.fill), "a frame is on its way back");
     device.destroy_for_test();
     let lost = Rc::downgrade(&device);
     drop(device);

@@ -520,6 +520,15 @@ pub(crate) fn serial_for_test(view: &NshView) -> u64 {
         .map_or(0, |s| s.view.frame().serial)
 }
 
+/// Whether a frame of `view`'s fill is on its way back (tests only).
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pending_for_test(view: &NshView) -> bool {
+    view.state()
+        .shader
+        .as_ref()
+        .is_some_and(|s| s.view.pending())
+}
+
 /// Whether the visual `view`'s fill is presented to shows a frame of it
 /// (tests only).
 #[cfg(test)]

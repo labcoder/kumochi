@@ -5166,7 +5166,9 @@ A device the Direct3D 12 watcher doesn't follow, such as one on Vulkan, isn't re
 loss sets NativeShell's generic flag (`track_device_loss`); at the next batch, frame or paint the
 surface lets go of it, drops it on a thread of its own and tells the app that shaders are
 unavailable, so Kumo shows his plain picture until the app restarts. This spends nothing of the
-Direct3D 12 replacement's one attempt.
+Direct3D 12 replacement's one attempt. On any backend, the poll that reports a loss has already
+destroyed the buffers of the frames it brought back, so a view asks for the loss right after it
+polls, and reads and submits nothing more.
 Direct3D 12 opened no new device on an adapter while the process's own removed device on it
 lived, and a driver reset removes that one. So a replacement opens only after every view has let
 go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
