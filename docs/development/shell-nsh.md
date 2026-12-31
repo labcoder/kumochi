@@ -2561,6 +2561,9 @@ the same. Latest has a slot of its own below the list that keeps its height whil
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
+The button is made again in each visit, as the rows are, because a press counts only in the visit
+its control was made in: Latest stays up while Chat closes and reopens, and one kept from the
+visit before took no press.
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore

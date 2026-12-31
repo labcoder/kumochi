@@ -2741,6 +2741,26 @@ fn stop_and_reopen(m: &mut Mounted, before: u32, late: ReaderScrollEvent) -> Lis
     shown
 }
 
+/// Latest stays up while Chat closes and reopens with the reader's place kept, and takes a press
+/// in the visit that follows. Mutation: keep the button of the visit Latest began to show in.
+#[test]
+fn latest_takes_a_press_after_chat_closes_and_reopens() {
+    let mut m = Mounted::new(1);
+    let end = m.position();
+    m.scroll(m.end() - 300.0);
+    apply_reader_inputs(&mut m);
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    assert_ne!(m.position(), end, "reopened at the reader's place");
+    m.press("Latest ↓");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    assert_eq!(m.button("Latest ↓"), None);
+    assert_eq!(m.position(), end);
+}
+
 #[test]
 fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     let mut m = Mounted::new(4);
