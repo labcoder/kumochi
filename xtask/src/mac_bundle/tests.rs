@@ -298,6 +298,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
             "CFBundleIdentifier": id,
             "CFBundleExecutable": exe,
             "CFBundlePackageType": "APPL",
+            "NSHumanReadableCopyright": COPYRIGHT,
             "CFBundleVersion": "1765920000",
             "CFBundleShortVersionString": version,
             "LSMinimumSystemVersion": "14.0",
@@ -1783,6 +1784,7 @@ fn the_nested_dev_picture_app_has_only_the_sandbox() {
     assert!(!contents.join("Resources").exists());
     let info = to_json(&std::fs::read(contents.join("Info.plist")).unwrap()).unwrap();
     assert_eq!(info["CFBundleIdentifier"], AppleIds::DEV.picture);
+    assert_eq!(info["NSHumanReadableCopyright"], COPYRIGHT);
     assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
     assert_eq!(info["LSMinimumSystemVersion"], "14.0");
     assert_eq!(info["LSBackgroundOnly"], true);
@@ -1805,6 +1807,7 @@ fn a_beta_needs_the_release_picture_app_even_without_a_picture_request() {
     let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
     let info = to_json(&std::fs::read(app.join("Contents/Info.plist")).unwrap()).unwrap();
     assert_eq!(info["CFBundleIdentifier"], id);
+    assert_eq!(info["NSHumanReadableCopyright"], COPYRIGHT);
     assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
     assert_eq!(info["LSBackgroundOnly"], true);
     assert!(!app.join("Contents/embedded.provisionprofile").exists());

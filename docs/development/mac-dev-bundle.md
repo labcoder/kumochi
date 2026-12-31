@@ -298,6 +298,7 @@ flowchart LR
   `Info.plist`'s English.
 - **Version.** Every app, including each nested helper, declares `LSMinimumSystemVersion`
   `14.0` in its `Info.plist`. This sets the launch requirement, not the Mach-O deployment target.
+  All three bundles set `NSHumanReadableCopyright` from `constants::COPYRIGHT`.
   Every `CFBundleShortVersionString` has [Apple's three numeric parts](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring):
   `1.0.0` for `1.0.0-beta.1`. About and updates keep the full version, including the beta number.
   `CFBundleVersion` is the build's Unix time in seconds. Copies of each edition share that edition's

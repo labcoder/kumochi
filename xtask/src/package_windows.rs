@@ -5,8 +5,8 @@ use std::process::Command;
 use crate::notices::{SHIPPED_PACKAGES, WINDOWS_SPEECH};
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, CHECK_ARG, CHECK_OK, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION,
-    NSH_SHELL_EXE, ProductIdentity, SETUP_UPDATE_FLAG, SHELL_AFTER_UPDATE, SHELL_EXE,
+    BRAIN_EXE, CHECK_ARG, CHECK_OK, COPYRIGHT, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG,
+    GATE_EDITION, NSH_SHELL_EXE, ProductIdentity, SETUP_UPDATE_FLAG, SHELL_AFTER_UPDATE, SHELL_EXE,
     UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP, UNINSTALL_OPEN,
     UNINSTALL_OTHERS, UNINSTALL_OWED, UPDATE_INSTALL_ARG,
 };
@@ -128,7 +128,14 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DCHECK_OK={CHECK_OK}"))
         .arg(format!("/DUPDATE_INSTALL_ARG={UPDATE_INSTALL_ARG}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
+        .arg(format!("/DCOPYRIGHT={COPYRIGHT}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
+        .arg(format!(
+            "/DFILE_VERSION={}.{}.{}.0",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ))
         .arg(format!(
             "/DAPP_ID={}",
             ProductIdentity::RELEASE.shell_app_id

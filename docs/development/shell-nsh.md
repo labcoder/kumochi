@@ -497,7 +497,7 @@ next accepted Settings snapshot, not immediately. A native refusal without a pop
 the next confirmed change or new settings connection. Window visibility alone doesn't prove
 that Explorer shows a button.
 
-**Version resource.** `build.rs` also writes the executable's version resource: its
+**Version resource.** `build.rs` shares `crates/windows_resource.rs` with the brain. The shell's
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
 `ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.
 Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
