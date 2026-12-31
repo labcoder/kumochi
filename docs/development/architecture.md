@@ -375,13 +375,15 @@ On the Mac:
   the crate pins the alias to that rule.
 - `accounts` takes the admitted authority once, without reopening it. The vault sees the
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
-- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
-  leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
-  and speech stay unavailable.
+- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock")
+  for screen and speech. The separate Claude Code host remains off. Its Normal start takes
+  the profile already held by the brain, the account worker's live vault flag and the run's
+  budget. It uses its own lock and guard, never the helpers' job or the Kernel-only startup.
 - The engine sends within the budget the prerequisites are given. An approved Mac live check can
   pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
   the parent-bound brain in its arguments, not its environment, which stays empty. Responses
-  and Anthropic Messages share the allowance. The brain's start log records the cap, and the
+  and Anthropic Messages share the allowance. The dormant Claude Code host uses that same
+  counter at question send, not at discovery or launch. The brain's start log records the cap, and the
   shell does not relaunch or offer Retry for a capped brain:
   a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
   path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference

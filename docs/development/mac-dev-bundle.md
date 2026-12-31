@@ -202,7 +202,7 @@ the omission variation outside the product: there is no option to weaken signing
 
 ## Anthropic API key check
 
-Use a fresh test profile. The Mac has no [Claude Code subscription host](claude-code.md).
+Use a fresh test profile. The [Claude Code subscription host](claude-code.md) stays off on Mac.
 
 ```sh
 cargo xtask mac-bundle \

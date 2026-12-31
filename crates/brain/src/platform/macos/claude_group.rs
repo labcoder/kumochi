@@ -140,12 +140,15 @@ impl Run {
 
     pub(crate) fn start(
         &mut self,
-        _: &Job,
+        parent: &claude::Parent,
         launch: &Launch<'_, Image>,
         remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<StandardPipes, StartFailed> {
         let failed = |_| StartFailed::default();
         let request = Invocation::encode(launch).map_err(failed)?;
+        if !claude::intact(parent) {
+            return Err(StartFailed::default());
+        }
         let (guard, pipes) = Guard::spawn(launch.cwd, &self.lock, remaining).map_err(failed)?;
         let guard = self.guard.insert(guard);
         let failed = |_| StartFailed {
@@ -155,6 +158,12 @@ impl Run {
         guard.send(&request, remaining).map_err(failed)?;
         let root = guard.suspended(remaining).map_err(failed)?;
         let watch = RunWatch::arm([guard.pid, root], remaining).map_err(failed)?;
+        if !claude::intact(parent) {
+            return Err(StartFailed {
+                needs_end: true,
+                changed: false,
+            });
+        }
         guard
             .resume(root, launch.exe, remaining)
             .map_err(|_| StartFailed {

@@ -21,6 +21,23 @@ use super::{BridgeError, Input, MAX_INCOMING, MAX_REPLY, relay, run};
 #[cfg(windows)]
 use crate::platform::{Instance, PipeServer, create_owner_only, test_pair};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_parent_bound_bridge_replaces_the_payload_printing_panic_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static PRINTED: AtomicBool = AtomicBool::new(false);
+    if crate::test_support::ran_in_child(
+        "bridge::tests::the_parent_bound_bridge_replaces_the_payload_printing_panic_hook",
+    ) {
+        return;
+    }
+    std::panic::set_hook(Box::new(|_| PRINTED.store(true, Ordering::Relaxed)));
+    super::init_logging(crate::platform::Mode::ParentBound);
+    assert!(std::panic::catch_unwind(|| panic!("private marker")).is_err());
+    assert!(!PRINTED.load(Ordering::Relaxed));
+}
+
 #[test]
 fn ids_are_numbers_and_short_strings_and_their_keys_never_collide() {
     let id = |value: Value| JsonRpcId::from_value(&value);

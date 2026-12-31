@@ -171,11 +171,21 @@ impl Rig {
 
     /// As [`new`](Self::new), on a host `edit` changed first.
     async fn with(name: &str, script: &Script, edit: impl FnOnce(&mut Host)) -> Self {
+        Self::with_budget(name, script, edit, Budget::default()).await
+    }
+
+    async fn with_budget(
+        name: &str,
+        script: &Script,
+        edit: impl FnOnce(&mut Host),
+        budget: Budget,
+    ) -> Self {
         let base = Base::new(name);
         script.write(&base, None);
         let (mut host, _switches) = host(&base, "replay");
         edit(&mut host);
-        let mut claude = Claude::start(Lane::start(host).expect("lane"), SIGN_IN);
+        let mut claude =
+            Claude::start_with_budget(Lane::start(host).expect("lane"), SIGN_IN, budget);
         let t0 = Instant::now();
         let now = Arc::new(Mutex::new(t0));
         let read = Arc::clone(&now);
@@ -660,7 +670,7 @@ async fn a_provider_failed_question_checks_status_once_and_only_confirmed_sign_o
         }
         let mut rig = Rig::new(&format!("question-provider-{case}"), &script).await;
         if matches!(view, ClaudeCodeView::SignedOut { .. }) {
-            rig.claude.cancelled = Some(rig.claude.generation);
+            rig.claude.cancelled = true;
         }
         if let Some(mut status) = status {
             status["configDirectory"] = json!(rig.base.owned().join("config"));
@@ -1787,17 +1797,25 @@ async fn with_no_question_left_the_lease_goes_back_unused_and_nothing_is_seeded(
 /// T6b.
 #[tokio::test]
 async fn a_rebuild_spends_no_question() {
-    let mut rig = Rig::new("question-rebuild", &synthetic_signed_in()).await;
-    rig.claude.budget = Arc::new(Budget::limited(Some(1)));
+    let budget = Budget::limited(Some(1));
+    let mut rig = Rig::with_budget(
+        "question-rebuild",
+        &synthetic_signed_in(),
+        |_| {},
+        budget.clone(),
+    )
+    .await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     rig.drive(played.asked(Answer::Rebuild)).await;
     assert_eq!(rig.drive(played.events()).await, []);
+    assert_eq!(budget.spent(), 0);
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     let lease = played.lease();
     rig.drive(played.asked(lease)).await;
     answered(&rig.drive(played.events()).await);
+    assert!(!budget.reserve());
     rig.close().await;
 }
 

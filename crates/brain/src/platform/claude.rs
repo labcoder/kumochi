@@ -48,10 +48,33 @@ mod unsupported;
 pub(crate) use unsupported::Run;
 
 #[cfg(target_os = "macos")]
-#[expect(dead_code, reason = "the parent-bound host isn't attached yet")]
 pub(crate) fn discover() -> Result<Executable, FindError> {
     let home = kumochi_storage::account_home().map_err(|_| FindError::NotFound)?;
     Executable::installed(&home)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) type Parent = std::sync::Arc<super::Job>;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn intact(_: &Parent) -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) enum Parent {
+    Bound(std::sync::Arc<super::InstanceLock>),
+    #[cfg(test)]
+    Fixture(bool),
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn intact(parent: &Parent) -> bool {
+    match parent {
+        Parent::Bound(lock) => lock.intact(),
+        #[cfg(test)]
+        Parent::Fixture(intact) => *intact,
+    }
 }
 
 pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);

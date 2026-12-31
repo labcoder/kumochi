@@ -101,7 +101,7 @@ fn begin(cwd: &Path) -> (claude::Run, claude::StandardPipes) {
     let mut run = claude::Run::new(Arc::new(claude::lock(&cwd.join("lock")).unwrap())).unwrap();
     let by = Instant::now() + LIMIT * 2;
     let pipes = run
-        .start(&Job::new().unwrap(), &cli, &|| {
+        .start(&claude::Parent::Fixture(true), &cli, &|| {
             by.checked_duration_since(Instant::now())
         })
         .unwrap();

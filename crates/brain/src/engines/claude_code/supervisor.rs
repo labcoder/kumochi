@@ -818,6 +818,7 @@ fn begin(
     };
     let mcp_config = work.join("mcp.json");
     let config = mcp_json(&host.brain_exe, id).ok_or(LaunchFailed::Spawn)?;
+    host.check().map_err(LaunchFailed::Lane)?;
     platform::claude::write_config(&mcp_config, &config).map_err(|_| LaunchFailed::Spawn)?;
     let run = running
         .run
@@ -857,7 +858,7 @@ fn begin(
     let remaining = || control.remaining(closing, deadline);
     let launch = data.launch(program.exe.borrow(), &paths.work, Stdio::Piped);
     let child_pipes = run
-        .start(&host.brain_job, &launch, &|| remaining().ok())
+        .start(&host.parent, &launch, &|| remaining().ok())
         .map_err(|error| match remaining() {
             Err(reason) => reason,
             Ok(_) if error.changed => LaunchFailed::Lane(Failure::Changed),
@@ -953,8 +954,15 @@ fn make_folder(
     host: &Host,
     id: LaunchId,
 ) -> Result<(PathBuf, PathBuf), LaunchFailed> {
+    host.check().map_err(LaunchFailed::Lane)?;
     let folder = |path: &Path| {
-        platform::owner_only_dir(path).map_err(|error| LaunchFailed::Lane(Failure::folder(error)))
+        platform::owner_only_dir(path).map_err(|error| {
+            LaunchFailed::Lane(
+                host.check()
+                    .err()
+                    .unwrap_or_else(|| Failure::folder(&host.base, error)),
+            )
+        })
     };
     let engine = host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
     running.parents.push(folder(&engine)?);
@@ -1050,6 +1058,9 @@ impl Running {
         loop {
             // A retry is the first attempt's checked walk again: the name is a fresh 128-bit id,
             // and the parent stays trust-checked and held without delete sharing through each one.
+            if !platform::claude::intact(&host.parent) {
+                return Teardown::FolderLeft;
+            }
             match platform::remove_tree(dir) {
                 Ok(()) => return Teardown::Done,
                 Err(platform::Untrusted::Io) => {}

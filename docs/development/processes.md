@@ -134,8 +134,8 @@ macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and ru
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-This tier alone starts no helper: a parent-bound brain starts one only through the
-[helpers' gate](#the-helpers-lock), which can admit a speech leaf.
+This tier alone starts no helper: a parent-bound brain starts screen and speech leaves only
+through the [helpers' gate](#the-helpers-lock).
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a
@@ -143,7 +143,10 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
-The Mac Claude Code host stays off. The shell can't reserve a
+The Mac Claude Code host and its bridge stay off behind the same build switch.
+The dormant Normal path takes the held profile and uses the Claude lock rather than
+waiting for the screen and speech job. It attaches after the last startup fence, before
+serving, and closes through the brain's existing lane shutdown. The shell can't reserve a
 separate CLI group's number after the brain dies. Putting the CLI in the brain's group
 would make Stop kill the brain, so a one-shot guard owns the CLI instead.
 
