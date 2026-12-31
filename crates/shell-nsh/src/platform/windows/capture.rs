@@ -126,20 +126,24 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
 mod tests {
     use std::iter;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use nsh_core::element::Root;
+    use nsh_core::element::{Root, input};
     use nsh_core::prelude::{
         IntoElement, ParentElement, Styled, component, overlay, point, px, signal, spawn, view,
         when,
     };
     use nsh_platform_windows::{App, AppOptions, AppView};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, DispatchMessageW, EndMenu, FindWindowExW,
-        GetWindowDisplayAffinity, GetWindowThreadProcessId, IsIconic, KillTimer, MF_STRING, MSG,
-        PM_REMOVE, PeekMessageW, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, TPM_RETURNCMD,
-        TrackPopupMenuEx, WDA_EXCLUDEFROMCAPTURE,
+        GW_OWNER, GetClassNameW, GetWindow, GetWindowDisplayAffinity, GetWindowThreadProcessId,
+        IsIconic, KillTimer, MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+        SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetTimer, ShowWindow, TPM_RETURNCMD, TrackPopupMenuEx,
+        WDA_EXCLUDEFROMCAPTURE, WM_CHAR,
     };
     use windows::core::{PCWSTR, w};
 
@@ -186,8 +190,8 @@ mod tests {
         PROXY.set(None);
     }
 
-    /// The shown windows of `class` on this thread.
-    fn showing(class: PCWSTR) -> Vec<HWND> {
+    /// This thread's top-level windows of `class`, or of any when it is null.
+    fn windows(class: PCWSTR) -> Vec<HWND> {
         let next = |after| {
             // SAFETY: a search among the system's top-level windows by class.
             unsafe { FindWindowExW(None, after, class, PCWSTR::null()) }.ok()
@@ -197,8 +201,128 @@ mod tests {
         iter::successors(next(None), |after| next(Some(*after)))
             // SAFETY: a read of the window's thread.
             .filter(|window| unsafe { GetWindowThreadProcessId(*window, None) } == thread)
-            .filter(|window| presence::shown(*window))
             .collect()
+    }
+
+    /// The shown windows of `class` on this thread.
+    fn showing(class: PCWSTR) -> Vec<HWND> {
+        let mut windows = windows(class);
+        windows.retain(|window| presence::shown(*window));
+        windows
+    }
+
+    /// Dispatches the messages this thread has.
+    fn pump() {
+        let mut message = MSG::default();
+        // SAFETY: takes this thread's own messages into a local.
+        while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            // SAFETY: the message just taken.
+            unsafe { DispatchMessageW(&raw const message) };
+        }
+    }
+
+    /// Covers the panel as a capture does, or `None` when a window refused.
+    fn cover() -> Option<Held> {
+        let Reply::Read(held) = answer(Slot::Text, Op::Snapshot, None) else {
+            return None;
+        };
+        (answer(Slot::Text, Op::Exclude, held) == Reply::Done).then_some(held)?
+    }
+
+    /// Windows and the input method keep windows of their own for a text field, owned by the
+    /// field's window: all are covered, whether they were there before the capture or came under
+    /// it, and typing goes on. Mutation: destroy one that comes under it.
+    #[test]
+    fn a_focused_fields_input_method_windows_are_covered_and_typing_goes_on() {
+        static TYPED: AtomicUsize = AtomicUsize::new(0);
+
+        #[component]
+        fn Field() -> impl IntoElement {
+            input()
+                .auto_focus(true)
+                .w(px(200.0))
+                .h(px(30.0))
+                .on_change(|_: &str| {
+                    TYPED.fetch_add(1, Ordering::SeqCst);
+                })
+        }
+
+        fn types(panel: HWND) {
+            let (before, end) = (
+                TYPED.load(Ordering::SeqCst),
+                Instant::now() + Duration::from_secs(10),
+            );
+            while TYPED.load(Ordering::SeqCst) == before {
+                assert!(Instant::now() < end, "a letter reaches the field");
+                // SAFETY: a letter for this test's own window.
+                unsafe { PostMessageW(Some(panel), WM_CHAR, WPARAM(0x61), LPARAM(1)) }
+                    .expect("posted");
+                pump();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn owned(panel: HWND) -> Vec<(HWND, String)> {
+            windows(PCWSTR::null())
+                .into_iter()
+                // SAFETY: a read of the window's owner; none when it has none.
+                .filter(|window| unsafe { GetWindow(*window, GW_OWNER) }.ok() == Some(panel))
+                .map(|window| {
+                    let mut name = [0; 64];
+                    // SAFETY: a read of the class into a local.
+                    let read = unsafe { GetClassNameW(window, &mut name) };
+                    let read = usize::try_from(read).expect("a length");
+                    (window, String::from_utf16_lossy(&name[..read]))
+                })
+                .collect()
+        }
+
+        // Each on a thread of its own, since these windows are made once for a thread.
+        for focused_first in [true, false] {
+            let run = move || {
+                let view = AppView::new(None, AppOptions::default()).expect("a window");
+                let panel = view.hwnd();
+                let _marker = panel_under(panel);
+                // SAFETY: shows and activates this test's own window.
+                let _was_visible = unsafe { ShowWindow(panel, SW_SHOWNORMAL) };
+                let focus = || {
+                    view.load(App::Rust(Root::new::<Field>(|| ())));
+                    // SAFETY: the focus goes to this thread's own window.
+                    unsafe { SetFocus(Some(panel)) }.ok();
+                    types(panel);
+                };
+                if focused_first {
+                    focus();
+                }
+                let there = owned(panel);
+                let held = cover();
+                if !focused_first {
+                    focus();
+                }
+                let answered: Vec<_> = owned(panel)
+                    .into_iter()
+                    .map(|(window, class)| {
+                        let came = !there.iter().any(|(before, _)| *before == window);
+                        (class, came, affinity(window))
+                    })
+                    .collect();
+                eprintln!(
+                    "focused first: {focused_first}; class, came under it, affinity: {answered:?}"
+                );
+                assert!(held.is_some(), "a window refused: {answered:?}");
+                assert!(answered.iter().any(|(class, ..)| class == "IME"));
+                assert!(
+                    (answered.iter()).all(|(.., affinity)| *affinity == WDA_EXCLUDEFROMCAPTURE.0),
+                    "{answered:?}"
+                );
+                types(panel);
+                assert_eq!(answer(Slot::Text, Op::Restore, held), Reply::Done);
+                assert!((owned(panel).iter()).all(|(window, _)| affinity(*window) == 0));
+                types(panel);
+                view.stop();
+            };
+            std::thread::spawn(run).join().expect("the run passes");
+        }
     }
 
     /// `NativeShell` shows a tip, and the whole of a cut-off text, in a popup of its own that the
@@ -239,12 +363,7 @@ mod tests {
         let tips = |count: usize| {
             let end = Instant::now() + Duration::from_secs(10);
             loop {
-                let mut message = MSG::default();
-                // SAFETY: takes this thread's own messages into a local.
-                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-                    // SAFETY: the message just taken.
-                    unsafe { DispatchMessageW(&raw const message) };
-                }
+                pump();
                 let tips = showing(w!("NshPopup"));
                 if tips.len() == count {
                     return tips;
@@ -282,13 +401,6 @@ mod tests {
             static LEFT: Cell<u32> = const { Cell::new(0) };
             static COVERED: Cell<Option<Held>> = const { Cell::new(None) };
             static SEEN: Cell<Option<(u32, Reply, u32)>> = const { Cell::new(None) };
-        }
-
-        fn cover() -> Option<Held> {
-            let Reply::Read(held) = answer(Slot::Text, Op::Snapshot, None) else {
-                return None;
-            };
-            (answer(Slot::Text, Op::Exclude, held) == Reply::Done).then_some(held)?
         }
 
         /// Runs inside the menu's own message loop, as the shell's asks do.

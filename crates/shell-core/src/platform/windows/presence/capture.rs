@@ -194,8 +194,16 @@ fn closed(window: HWND) -> bool {
     !unsafe { IsWindow(Some(window)) }.as_bool()
 }
 
-/// Sets `window`'s display affinity and reads it back.
+/// Sets `window`'s display affinity and reads it back. One that has it already is left alone, so a
+/// window that refused its exclusion is no obstacle to the restore.
 fn set(window: HWND, value: u32) -> Result<(), WindowError> {
+    if read(window)? == value {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if tests::refuses() {
+        return Err(WindowError::AffinityNotApplied);
+    }
     // SAFETY: a window of the calling UI thread, live or refused.
     unsafe { SetWindowDisplayAffinity(window, WINDOW_DISPLAY_AFFINITY(value)) }?;
     if read(window)? == value {
@@ -226,6 +234,17 @@ mod tests {
 
     use super::{Affinity, WindowError};
 
+    thread_local! {
+        /// Which change of an affinity from now on Windows refuses here: 1 is the next, 0 none.
+        static REFUSED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub(super) fn refuses() -> bool {
+        let left = REFUSED.get();
+        REFUSED.set(left.saturating_sub(1));
+        left == 1
+    }
+
     /// A hidden, disabled top-level window that only this test touches.
     struct TestWindow(HWND);
 
@@ -235,6 +254,10 @@ mod tests {
         }
 
         fn owned_by(owner: Option<&Self>) -> Self {
+            Self::open(owner).expect("Windows creates a hidden test window")
+        }
+
+        fn open(owner: Option<&Self>) -> windows::core::Result<Self> {
             // SAFETY: creates a hidden, disabled window of the system STATIC class on this thread.
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -251,9 +274,8 @@ mod tests {
                     None,
                     None,
                 )
-            }
-            .expect("Windows creates a hidden test window");
-            Self(hwnd)
+            }?;
+            Ok(Self(hwnd))
         }
 
         fn affinity(&self) -> u32 {
@@ -324,6 +346,55 @@ mod tests {
         let after = TestWindow::owned_by(Some(&window));
         let all = [&window, &menu, &submenu, &late, &nested, &after].map(TestWindow::affinity);
         assert_eq!(all, [0, 0, WDA_MONITOR.0, 0, 0, 0]);
+    }
+
+    /// Mutations: stop at the window that refused; let it fail the restore; keep the hook after a
+    /// restore or after the receipt is dropped.
+    #[test]
+    fn an_exclusion_refused_halfway_is_undone_by_its_restore_or_its_drop() {
+        let excluded = WDA_EXCLUDEFROMCAPTURE.0;
+        for restored in [true, false] {
+            let window = TestWindow::new();
+            let owned = [(); 2].map(|()| TestWindow::owned_by(Some(&window)));
+            let life = Rc::new(Cell::new(false));
+            let prior = Affinity::snapshot(window.0, Rc::clone(&life)).expect("they read");
+            REFUSED.set(2);
+            assert!(
+                matches!(
+                    prior.exclude(window.0, &life),
+                    Err(WindowError::AffinityNotApplied)
+                ),
+                "one refused"
+            );
+            assert_eq!(window.affinity(), excluded, "the window itself is covered");
+            let under = TestWindow::owned_by(Some(&window));
+            assert_eq!(under.affinity(), excluded, "and what opens over it");
+            if restored {
+                prior.restore(window.0, &life).expect("all are restored");
+                let all = [&window, &owned[0], &owned[1], &under].map(TestWindow::affinity);
+                assert_eq!(all, [0; 4]);
+                // SAFETY: this thread created the live window.
+                unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) }
+                    .expect("a hook left behind would follow this");
+            }
+            drop(prior);
+            let after = TestWindow::owned_by(Some(&window));
+            assert_eq!(after.affinity(), 0, "the hook is gone");
+        }
+    }
+
+    /// Mutation: let it open uncovered.
+    #[test]
+    fn a_window_that_cannot_be_covered_does_not_open_under_an_exclusion() {
+        let window = TestWindow::new();
+        let life = Rc::new(Cell::new(false));
+        let prior = Affinity::snapshot(window.0, Rc::clone(&life)).expect("the affinity reads");
+        prior.exclude(window.0, &life).expect("it is excluded");
+        REFUSED.set(1);
+        assert!(TestWindow::open(Some(&window)).is_err(), "it never opens");
+        let next = TestWindow::owned_by(Some(&window));
+        assert_eq!(next.affinity(), WDA_EXCLUDEFROMCAPTURE.0, "the next does");
+        prior.restore(window.0, &life).expect("all are restored");
     }
 
     #[test]
