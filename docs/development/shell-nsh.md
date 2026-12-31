@@ -5140,7 +5140,7 @@ features off and `shader` on. It's a macOS dependency: the Mac backend runs its 
 Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
 tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
-`webview`, `video` or `media` features: its URL-loading, web view and media code is always compiled. A
+`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
 network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
 runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
