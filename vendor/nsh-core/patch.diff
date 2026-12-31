@@ -1265,14 +1265,23 @@ index c2177e0..ec2b2a2 100644
                      cx.prepared = None;
                  }
 diff --git a/src/core/list.rs b/src/core/list.rs
-index 83def3b..77643e0 100644
+index 83def3b..da0e620 100644
 --- a/src/core/list.rs
 +++ b/src/core/list.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: following the end; a row kept in place without ending a scroll (docs/development/shell-nsh.md).
++// Modified for Kumochi: following the end; a row kept in place without ending a scroll; NativeShell's own nsh#9397, the row a scroll goes to is measured wherever it is (docs/development/shell-nsh.md).
  //! Virtualized list state: item sizes, offsets, the render window and cell
  //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
  //! offsets and applies its decisions to the tree.
+@@ -78,7 +79,7 @@
+ //! their ranges are in its offsets, and the last one stops at the end of
+ //! the list's content, as CSS `position: sticky` stops at its container's.
+ 
+-use std::collections::BTreeMap;
++use std::{collections::BTreeMap, ops::RangeInclusive};
+ 
+ use rustc_hash::FxHashMap;
+ 
 @@ -691,6 +692,9 @@ struct Pin {
      /// nearer: a report farther away is the user taking over (a wheel, a
      /// drag, the scroll bar).
@@ -1342,7 +1351,23 @@ index 83def3b..77643e0 100644
          let body = self.blocks().body;
          let row = self
              .find_row((top - body).max(0.0) as f64)
-@@ -1709,7 +1740,11 @@ impl ListState {
+@@ -1681,7 +1712,14 @@ impl ListState {
+             }
+             && self.viewport_measured()
+         {
+-            self.pin = None;
++            // The row it scrolled to may be out of the viewport and not
++            // measured yet: followed from here as after a landing.
++            let measured = self.unmeasured_target().is_none();
++            self.dirty |= !measured;
++            self.pin = (!measured).then_some(Pin {
++                animating: false,
++                ..pin
++            });
+         }
+     }
+ 
+@@ -1709,7 +1747,11 @@ impl ListState {
          // A native bounce's overshoot past either end is the platform's.
          let range = 0.0..=(self.content_len() - self.viewport).max(0.0);
          let within = range.contains(&at) && range.contains(&self.offset);
@@ -1355,7 +1380,7 @@ index 83def3b..77643e0 100644
              self.offset
          } else {
              at
-@@ -1729,6 +1764,23 @@ impl ListState {
+@@ -1729,6 +1771,23 @@ impl ListState {
              }
              self.offset = at;
              self.dirty = true;
@@ -1379,7 +1404,7 @@ index 83def3b..77643e0 100644
          }
          if let Some(pin) = &mut self.pin
              && settled
-@@ -1767,9 +1819,30 @@ impl ListState {
+@@ -1767,9 +1826,30 @@ impl ListState {
              at: offset,
              animating: animated,
              nearest: f32::INFINITY,
@@ -1410,7 +1435,53 @@ index 83def3b..77643e0 100644
      /// Whether the list's End key follows its end (`Core::key_scrolled`):
      /// not in its parent's viewport (the key moves the view around it),
      /// nor inverted (End shows its first items).
-@@ -2454,10 +2527,15 @@ impl ListState {
+@@ -1885,8 +1965,8 @@ impl ListState {
+ 
+     /// After measurements: where a pinned list goes for its target, which
+     /// moved as estimated sizes became real ones. The pin ends once the
+-    /// list is there and every item in the viewport is measured (nothing
+-    /// visible can move it any more).
++    /// list is there and every item in the viewport and the target's row
++    /// are measured (nothing visible can move it any more).
+     pub(super) fn follow_pin(&mut self, anchored: f32) -> Follow {
+         let Some(mut pin) = self.pin else {
+             return Follow::Stay;
+@@ -1917,7 +1997,7 @@ impl ListState {
+             self.jump(target);
+         }
+         pin.at = target;
+-        self.pin = (!self.viewport_measured()).then_some(pin);
++        self.pin = (!self.viewport_measured() || self.unmeasured_target().is_some()).then_some(pin);
+         if delta == 0.0 {
+             Follow::Stay
+         } else {
+@@ -1930,6 +2010,25 @@ impl ListState {
+         self.pin.is_some()
+     }
+ 
++    /// The items of the row `scrollToIndex` went to.
++    fn target_row(&self) -> Option<RangeInclusive<u32>> {
++        let PinTarget::Index { index, .. } = self.pin?.target else {
++            return None;
++        };
++        let first = self.row_of(index.min(self.count.checked_sub(1)?)) * self.columns;
++        let last = first.saturating_add(self.columns).min(self.count) - 1;
++        Some(first..=last)
++    }
++
++    /// The items of [`Self::target_row`] while one of them is not measured.
++    /// `viewOffset` may put the viewport far into a row, and the row's
++    /// estimate then ends above all that the window renders: it is bound
++    /// wherever it is, or its size would never be known.
++    fn unmeasured_target(&self) -> Option<RangeInclusive<u32>> {
++        self.target_row()
++            .filter(|row| row.clone().any(|i| !self.sizes.items.contains_key(&i)))
++    }
++
+     /// Whether every item overlapping the viewport has its measured size.
+     pub(super) fn viewport_measured(&self) -> bool {
+         let start = self.natural_offset();
+@@ -2454,10 +2553,15 @@ impl ListState {
              return;
          }
          if threshold != self.follow_end {
@@ -1428,7 +1499,7 @@ index 83def3b..77643e0 100644
              self.dirty = true;
          }
          self.unwatch_scroll_ownership();
-@@ -2733,13 +2811,21 @@ impl ListState {
+@@ -2733,13 +2837,21 @@ impl ListState {
                  return 0.0;
              }
              let distance = was - (self.offset - kept);
@@ -1453,7 +1524,36 @@ index 83def3b..77643e0 100644
                  return 0.0;
              }
              // A row growing under its own layout animation: the scroll
-@@ -3969,6 +4055,45 @@ mod tests {
+@@ -3174,7 +3286,19 @@ impl ListState {
+                 .last()
+                 .copied()
+         });
+-        let kept = std::mem::take(&mut self.kept);
++        let mut kept = std::mem::take(&mut self.kept);
++        let kept_len = kept.len();
++        // The row a scroll went to is kept rendered too until it is
++        // measured, also outside the window. An animated scroll goes by the
++        // estimate and is corrected as it lands.
++        if self.pin.is_some_and(|pin| !pin.animating)
++            && self
++                .target_row()
++                .is_some_and(|row| range.is_none_or(|(f, l)| *row.start() < f || l < *row.end()))
++            && let Some(target) = self.unmeasured_target()
++        {
++            kept.extend(target);
++        }
+         let wanted = |i: u32| {
+             range.is_some_and(|(f, l)| (f..=l).contains(&i))
+                 || sticky == Some(i)
+@@ -3286,6 +3410,7 @@ impl ListState {
+             }
+         }
+         binds[new..].sort_unstable_by_key(|b| b.1);
++        kept.truncate(kept_len);
+         self.kept = kept;
+         // The overscan binds the next round, once the viewport's rows are
+         // laid out.
+@@ -3969,6 +4094,45 @@ mod tests {
          }
      }
  
@@ -1499,7 +1599,7 @@ index 83def3b..77643e0 100644
      /// Once the user scrolls, rows prepended before no longer count as put
      /// above a row being read: measured in view, they push the rows below.
      #[test]
-@@ -4277,6 +4402,82 @@ mod tests {
+@@ -4277,6 +4441,82 @@ mod tests {
          assert_eq!(l.anchor_end(0.0), 5000.0);
      }
  
@@ -1582,7 +1682,7 @@ index 83def3b..77643e0 100644
      #[test]
      fn a_growing_viewport_scrolls_a_bottom_aligned_list_only_forward() {
          let at_end = || {
-@@ -4696,6 +4897,46 @@ mod tests {
+@@ -4696,6 +4936,46 @@ mod tests {
          l
      }
  
@@ -1629,7 +1729,7 @@ index 83def3b..77643e0 100644
      /// The last row grows by `by`: `end` moves away by that much.
      fn last_row_grows(l: &mut ListState, by: f32) {
          let size = l.sizes.items.get(&99).copied().unwrap_or(50.0) + by;
-@@ -4812,12 +5053,13 @@ mod tests {
+@@ -4812,12 +5092,13 @@ mod tests {
          // The last row shrinks by 20 pt and the platform's clamp of the
          // offset past the new end has not reported yet.
          l.measured(99, 30.0);
@@ -1647,7 +1747,7 @@ index 83def3b..77643e0 100644
          assert_eq!(l.offset, l.own_end());
      }
  
-@@ -4885,9 +5127,11 @@ mod tests {
+@@ -4885,9 +5166,11 @@ mod tests {
          assert_eq!(l.ownership, ScrollOwnership::Idle);
          l.set_follow_end(Some(80.0), false);
          l.measured(99, 90.0);
@@ -3507,15 +3607,84 @@ index 1bab1ba..bcb93c7 100644
      c.apply(Op::SetProp {
          id: 2,
 diff --git a/src/core/tests/lists.rs b/src/core/tests/lists.rs
-index edba996..5a395ef 100644
+index edba996..08769d3 100644
 --- a/src/core/tests/lists.rs
 +++ b/src/core/tests/lists.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: list cells move with their rows and are left behind, not hidden (docs/development/shell-nsh.md).
++// Modified for Kumochi: list cells move with their rows and are left behind, not hidden; the test of NativeShell's own nsh#9397 (docs/development/shell-nsh.md).
  use super::*;
  
  /// A list of fixed-box texts whose strings move to another row each tick
-@@ -1052,8 +1053,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
+@@ -637,6 +638,68 @@ fn a_list_measures_where_its_viewport_starts_among_its_rows() {
+     assert_eq!(scroll_position(&mut c, 2), at);
+ }
+ 
++/// A list made anew goes back into a row much taller than its estimate,
++/// however far: the estimate puts that row above every row the list
++/// renders, and it is rendered and measured all the same (nsh#9379).
++#[test]
++fn a_list_made_anew_scrolls_back_far_into_a_tall_row() {
++    let row_height = |index: u32| if index % 2 == 1 { 875.0 } else { 40.0 };
++    for (columns, inverted) in [(1, false), (2, false), (1, true)] {
++        for (index, offset) in [(13, 746.5), (501, 860.0), (13, 0.0), (0, 0.0)] {
++            // Asked as the list opens, and once it has laid out rows.
++            for (animated, opened) in [(false, false), (false, true), (true, true)] {
++                let case = format!("{columns} columns, {inverted}, {index}, {animated}, {opened}");
++                let mut c = core();
++                thousand_rows(&mut c);
++                c.apply(Op::SetProp {
++                    id: 2,
++                    prop: Prop::Columns(columns),
++                })
++                .unwrap();
++                c.apply(Op::SetProp {
++                    id: 2,
++                    prop: Prop::Inverted(inverted),
++                })
++                .unwrap();
++                let (mut next_id, mut cells) = (100, Vec::new());
++                let mut platform = ScrollingPlatform::default();
++                if opened {
++                    platform.settle(&mut c, &mut next_id, &mut cells, &row_height);
++                }
++                c.apply(Op::Command {
++                    id: 2,
++                    command: Command::ScrollToIndex {
++                        index,
++                        animated,
++                        view_position: crate::geometry::Percentage(0.0),
++                        view_offset: px(-offset),
++                    },
++                })
++                .unwrap();
++                platform.settle(&mut c, &mut next_id, &mut cells, &row_height);
++                let list = c.nodes[c.key(2).unwrap() as usize].list.as_ref().unwrap();
++                let target = list.target_offset(super::super::list::PinTarget::Index {
++                    index,
++                    view_position: 0.0,
++                    view_offset: -offset,
++                });
++                assert_eq!(platform.y, target, "{case}");
++                if !inverted {
++                    let (shown, at) = row_laid_out_at(&c, platform.y);
++                    assert_eq!((shown / columns, at), (index / columns, offset), "{case}");
++                }
++                let size = list.row_extent(index);
++                let tall = if columns == 2 {
++                    875.0
++                } else {
++                    row_height(index)
++                };
++                assert_eq!(size, tall, "{case}: the row was not measured");
++            }
++        }
++    }
++}
++
+ #[test]
+ fn list_keeps_visible_content_anchored() {
+     let mut c = core();
+@@ -1052,8 +1115,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
  
      // Growing row 0 by 200 pt shifts rows 17..20 onto y = 1000..1200 and
      // unbinds rows 21..24 whose mounted frames sit at y = 1050..1250.
@@ -3526,7 +3695,7 @@ index edba996..5a395ef 100644
      apply(
          &mut c,
          vec![style_op(cells[0], &[("height", Number(250.0))])],
-@@ -1062,8 +1063,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
+@@ -1062,8 +1125,8 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
      for &cell in &cells[21..24] {
          assert_eq!(
              hidden_in(&batch, cell),
@@ -3537,7 +3706,7 @@ index edba996..5a395ef 100644
          );
      }
  
-@@ -1077,7 +1078,7 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
+@@ -1077,7 +1140,7 @@ fn left_behind_list_cells_hide_when_overlapping_folded_overscan() {
      for &cell in &cells[21..24] {
          assert_eq!(
              hidden_in(&restored, cell),

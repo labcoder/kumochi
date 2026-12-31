@@ -226,13 +226,12 @@ impl List {
             ScrollIntent::for_motion(event.delta.y).edge(),
         ));
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
+        let same_host = self.tag.with_untracked(|tag| event.host.as_str() == tag);
         if !event.offset_installed {
             self.pause(current);
-            self.track_viewport(Viewport::OffsetNotInstalled);
-            return;
+            return self.after_uninstalled(same_host, event.delta.y);
         }
-        let same_layout =
-            current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        let same_layout = current == mapping && same_host;
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
             let intent = if same_layout
@@ -310,6 +309,17 @@ impl List {
         self.near(event, mapping, reading);
         if anchor.is_none() {
             self.measure_unnamed(event);
+        }
+    }
+
+    /// A sample whose offset the engine didn't install says only which way the reader went. One of
+    /// the mounted host met a scroll of the list's own and moved the list all the same: its place
+    /// is read, since a swipe that stops there sends no later sample.
+    fn after_uninstalled(self, same_host: bool, moved: Points) {
+        if same_host {
+            self.read_after(ScrollIntent::for_motion(moved));
+        } else {
+            self.track_viewport(Viewport::OffsetNotInstalled);
         }
     }
 

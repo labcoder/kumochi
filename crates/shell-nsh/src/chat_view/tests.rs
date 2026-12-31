@@ -2436,6 +2436,76 @@ fn a_thumb_jump_back_into_a_row_whose_cell_was_reused_saves_the_place_it_shows()
     }
 }
 
+/// Reads up from the newest row into the tall message, to `share` of its height.
+fn read_into_the_tall_message(m: &mut Mounted, share: f32) -> ListScrollPosition {
+    while m.position().index != 25 {
+        m.scroll(m.physical_sample().offset.y.0 - 120.0);
+        apply_reader_inputs(m);
+    }
+    let deeper = share * m.tall_row_height() - m.position().offset.0;
+    m.scroll(m.physical_sample().offset.y.0 + deeper);
+    apply_reader_inputs(m);
+    m.position()
+}
+
+/// A new list has no cell for the row it reopens in and places it by an estimate. Mutation: let
+/// the list stop following the row it scrolled to before it has measured that row.
+#[test]
+fn reopening_deep_inside_a_tall_message_shows_the_place_it_was_closed_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    let shown = read_into_the_tall_message(&mut m, 0.75);
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    let reopened = m.position();
+    assert!(
+        reopened.index == 25 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
+/// The list holds what shows still with a scroll of its own when a row over it is measured, and a
+/// sample the system made before it applied that scroll says only which way the reader went.
+/// Mutation: read no place after such a sample.
+#[test]
+fn a_swipe_that_stops_as_the_list_scrolls_by_itself_saves_the_place_it_shows() {
+    let mut m = Mounted::new(1);
+    let list = m.list();
+    let applied = |m: &Mounted| m.applied.get(&list).copied().unwrap_or_default();
+    m.scroll(m.end() - 300.0);
+    apply_reader_inputs(&mut m);
+    let (before, last, by) = (0..60)
+        .find_map(|_| {
+            let before = applied(&m);
+            let sample = m.unmarked_sample(-40.0, Geometry::Available);
+            m.native_reader(sample.clone());
+            apply_reader_inputs(&mut m);
+            let by = m.physical_sample().offset.y - sample.offset.y;
+            (applied(&m) != before).then_some((before, sample, by))
+        })
+        .expect("a row measured over the view moves the list");
+    // The next frame took the reader 30 points on before that scroll reached the system. They stop.
+    let mut late = last;
+    late.offset.y -= Points(30.0);
+    late.delta.y = Points(-30.0);
+    let at = point(Points(0.0), late.offset.y + by);
+    assert!(m.core.reader_scrolled(list, before, late));
+    apply_reader_inputs(&mut m);
+    m.core.set_scroll_offset(list, at, applied(&m));
+    apply_reader_inputs(&mut m);
+    let shown = m.position();
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    let reopened = m.position();
+    assert!(
+        reopened.index == shown.index && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
 #[test]
 fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     let mut m = Mounted::new(4);

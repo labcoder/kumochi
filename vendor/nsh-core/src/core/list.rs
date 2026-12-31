@@ -1,4 +1,4 @@
-// Modified for Kumochi: following the end; a row kept in place without ending a scroll (docs/development/shell-nsh.md).
+// Modified for Kumochi: following the end; a row kept in place without ending a scroll; NativeShell's own nsh#9397, the row a scroll goes to is measured wherever it is (docs/development/shell-nsh.md).
 //! Virtualized list state: item sizes, offsets, the render window and cell
 //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
 //! offsets and applies its decisions to the tree.
@@ -79,7 +79,7 @@
 //! their ranges are in its offsets, and the last one stops at the end of
 //! the list's content, as CSS `position: sticky` stops at its container's.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::RangeInclusive};
 
 use rustc_hash::FxHashMap;
 
@@ -1712,7 +1712,14 @@ impl ListState {
             }
             && self.viewport_measured()
         {
-            self.pin = None;
+            // The row it scrolled to may be out of the viewport and not
+            // measured yet: followed from here as after a landing.
+            let measured = self.unmeasured_target().is_none();
+            self.dirty |= !measured;
+            self.pin = (!measured).then_some(Pin {
+                animating: false,
+                ..pin
+            });
         }
     }
 
@@ -1958,8 +1965,8 @@ impl ListState {
 
     /// After measurements: where a pinned list goes for its target, which
     /// moved as estimated sizes became real ones. The pin ends once the
-    /// list is there and every item in the viewport is measured (nothing
-    /// visible can move it any more).
+    /// list is there and every item in the viewport and the target's row
+    /// are measured (nothing visible can move it any more).
     pub(super) fn follow_pin(&mut self, anchored: f32) -> Follow {
         let Some(mut pin) = self.pin else {
             return Follow::Stay;
@@ -1990,7 +1997,7 @@ impl ListState {
             self.jump(target);
         }
         pin.at = target;
-        self.pin = (!self.viewport_measured()).then_some(pin);
+        self.pin = (!self.viewport_measured() || self.unmeasured_target().is_some()).then_some(pin);
         if delta == 0.0 {
             Follow::Stay
         } else {
@@ -2001,6 +2008,25 @@ impl ListState {
     /// Whether a scroll command's target is still followed.
     pub(super) fn pinned(&self) -> bool {
         self.pin.is_some()
+    }
+
+    /// The items of the row `scrollToIndex` went to.
+    fn target_row(&self) -> Option<RangeInclusive<u32>> {
+        let PinTarget::Index { index, .. } = self.pin?.target else {
+            return None;
+        };
+        let first = self.row_of(index.min(self.count.checked_sub(1)?)) * self.columns;
+        let last = first.saturating_add(self.columns).min(self.count) - 1;
+        Some(first..=last)
+    }
+
+    /// The items of [`Self::target_row`] while one of them is not measured.
+    /// `viewOffset` may put the viewport far into a row, and the row's
+    /// estimate then ends above all that the window renders: it is bound
+    /// wherever it is, or its size would never be known.
+    fn unmeasured_target(&self) -> Option<RangeInclusive<u32>> {
+        self.target_row()
+            .filter(|row| row.clone().any(|i| !self.sizes.items.contains_key(&i)))
     }
 
     /// Whether every item overlapping the viewport has its measured size.
@@ -3260,7 +3286,19 @@ impl ListState {
                 .last()
                 .copied()
         });
-        let kept = std::mem::take(&mut self.kept);
+        let mut kept = std::mem::take(&mut self.kept);
+        let kept_len = kept.len();
+        // The row a scroll went to is kept rendered too until it is
+        // measured, also outside the window. An animated scroll goes by the
+        // estimate and is corrected as it lands.
+        if self.pin.is_some_and(|pin| !pin.animating)
+            && self
+                .target_row()
+                .is_some_and(|row| range.is_none_or(|(f, l)| *row.start() < f || l < *row.end()))
+            && let Some(target) = self.unmeasured_target()
+        {
+            kept.extend(target);
+        }
         let wanted = |i: u32| {
             range.is_some_and(|(f, l)| (f..=l).contains(&i))
                 || sticky == Some(i)
@@ -3372,6 +3410,7 @@ impl ListState {
             }
         }
         binds[new..].sort_unstable_by_key(|b| b.1);
+        kept.truncate(kept_len);
         self.kept = kept;
         // The overscan binds the next round, once the viewport's rows are
         // laid out.

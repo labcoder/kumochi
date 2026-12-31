@@ -5742,6 +5742,13 @@ the end was pulled there when only a row above shrank. And a reported offset at 
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
+The copy also carries NativeShell's own nsh#9397, merged after 0.12.0: the row a scroll to an
+index goes to is rendered until it is measured, wherever it is, and the list follows it until
+then. Chat returns to a place with one such scroll, to a row and a depth in it. Without those
+lines a new list placed the row by its 82-point estimate and counted a depth past that in the rows
+under it, so Chat reopened some rows down when it was closed deep in a tall message with enough
+rows after it. They leave with the upgrade that has them.
+
 When a row returns in its own spare cell, the list needs no new render. The core checks that
 cell's current size against its last measurement. If it changed while out of view, the normal
 measurement and anchoring pass runs again in the same batch. Otherwise Latest can stop at
@@ -5839,7 +5846,9 @@ The engine rejects an obsolete visit before
 changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but its geometry
 was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the
-viewport afresh instead of trusting the sample.
+viewport afresh instead of trusting the sample. It does the same after a receipt of the mounted
+host whose offset wasn't installed: the list moved by it under a scroll of its own, and a swipe
+that stops there sends no later one.
 The ordinary coalesced `on_scroll` is unchanged.
 
 Chat's list never decides to load history. It tells the shell three things, and
