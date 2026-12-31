@@ -847,6 +847,7 @@ impl<M: TextEngine> Core<M> {
                 let Some(node) = inst.bound.get_mut(&id) else {
                     return;
                 };
+                let attrs = *attrs;
                 let old = std::mem::replace(&mut node.attrs, attrs.clone());
                 // The app's classes changed: the styles go again.
                 let restyle = (attrs.class != old.class).then(|| {
