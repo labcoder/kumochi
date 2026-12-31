@@ -2566,10 +2566,12 @@ fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
 }
 
 /// Chat stays open as its list takes one width after another, as someone drags the window's edge
-/// inside a tall message, at three screen scales, then a new text size: each commit shows the
-/// same share of it, before any further frame. Mutations: set the share a frame after every new
-/// size; tell a row's first layout by whether the list holds a size for it, which a new text size
-/// clears; take a row's width for the list's column only when the two are equal to the last bit.
+/// inside a tall message, at four screen scales, then a new text size: each commit shows the
+/// same share of it, before any further frame. At 114 DPI a row is half a pixel wider than the
+/// list less its sides at every width. Mutations: set the share a frame after every new size;
+/// tell a row's first layout by whether the list holds a size for it, which a new text size
+/// clears; take a row's width for the list's column only when the two are equal to the last bit,
+/// or under half a pixel apart.
 #[test]
 fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once() {
     let share = |m: &Mounted| m.position().offset.0 / m.tall_row_height();
@@ -2578,6 +2580,7 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
         (1.0, [520.0, 640.0, 900.0, 700.0, 480.0], &[1.5, 2.0][..]),
         (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], no_texts),
         (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], no_texts),
+        (1.1875, [684.0, 800.0, 1070.0, 830.0, 684.0], &[1.5][..]),
     ] {
         let mut m = Mounted::ending_at(1, 1025);
         show_at(&mut m, ratio, 480.0 * ratio);
@@ -2594,7 +2597,8 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
             );
         }
         for &text in texts {
-            set_text_size(&mut m, text, Size::new(Points(480.0), Points(240.0)));
+            let extent = Size::new(Points(pixels[4] / ratio), Points(240.0));
+            set_text_size(&mut m, text, ratio, extent);
             m.flush(Frames::Hold);
             let (now, after) = (m.position(), share(&m));
             assert!(
@@ -3522,24 +3526,26 @@ fn short_message_past(m: &Mounted) -> (u32, f32) {
 }
 
 fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
-    set_text_size(m, font_scale, extent);
+    set_text_size(m, font_scale, 1.0, extent);
     m.settle();
 }
 
-fn set_text_size(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
+fn set_text_size(m: &mut Mounted, font_scale: f32, ratio: f32, extent: Size<Points>) {
     m.core.set_viewport(extent);
     m.core.set_font_scale(font_scale);
     m.core.set_environment(Environment {
         os: Os::Windows,
         window: extent,
         font_scale,
+        pixel_ratio: ratio,
         ..Environment::default()
     });
 }
 
 /// Shows the fixture `pixels` wide on a screen of `ratio` device pixels to a point. A list
 /// between 512 and 552 points wide is where its width less its sides and a row's own width,
-/// which is whole pixels, come out a rounding apart: 642 pixels at 125%, 770 at 150%.
+/// which is whole pixels, come out a rounding apart: 642 pixels at 125%, 770 at 150%. At 114 DPI
+/// (1.1875) they are half a pixel apart at every width.
 fn show_at(m: &mut Mounted, ratio: f32, pixels: f32) {
     let extent = Size::new(Points(pixels / ratio), Points(240.0));
     m.core.set_viewport(extent);

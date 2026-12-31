@@ -621,9 +621,11 @@ struct RowLayout {
 
 /// Whether `a` and `b` are one column's width. A row's frame is on whole device pixels, and the
 /// list's width less its sides isn't: at 125% a 642-pixel list makes them 473.59998 and
-/// 473.60001. Two real widths are a pixel apart or more.
+/// 473.60001, and at 114 DPI a 684-pixel list makes them 636.5 pixels and 637. Rounding moves a
+/// row's width by at most half a pixel and half the 64th of one the core snaps to first, so 0.51
+/// takes every row for its column. At such a tie the next whole pixel width counts as the same.
 fn same_width(a: Points, b: Points) -> bool {
-    ((a.0 - b.0) * untracked(pixel_ratio)).abs() < 0.5
+    ((a.0 - b.0) * untracked(pixel_ratio)).abs() < 0.51
 }
 
 impl RowPlace {

@@ -2554,8 +2554,10 @@ and counts only if nothing has moved the list; a later report counts at once. A 
 that reports its own frame after the old one, and an open list taking a new width or text
 size, are counted before the next frame in the mounted tests. One step to a much wider list
 can leave the row unbound before its cell reports, and then nothing is counted (OSC-2165).
-Widths are the same within half a device pixel (`same_width`): a row's frame is on whole
-pixels and the list's width less its sides isn't. Latest has a slot of its own below the list that keeps its height while Latest
+Widths are the same within 0.51 of a device pixel (`same_width`): a row's frame is on whole
+pixels and the list's width less its sides isn't, and rounding puts them up to half a pixel and
+a 128th apart (a 684-pixel list at 114 DPI). At such a tie the next whole pixel width counts as
+the same. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
