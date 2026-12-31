@@ -5,6 +5,8 @@
 
 /// The name people see.
 pub const DISPLAY_NAME: &str = "Kumochi";
+
+/// The copyright Windows shows in file properties and macOS in each app bundle.
 pub const COPYRIGHT: &str = "Copyright 2026 Oscar Sanchez";
 
 /// The fixed product identity sent on GitHub requests.
