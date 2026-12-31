@@ -70,7 +70,7 @@ pub(crate) enum Input {
         Visit,
         Admission,
         std::sync::Weak<()>,
-        async_channel::Sender<(Host, KeyBinding)>,
+        async_channel::Sender<KeyBinding>,
     ),
     LendKey(KeyBinding, async_channel::Sender<Loan>),
     KeyReturned,
@@ -108,16 +108,6 @@ impl std::fmt::Debug for KeyBinding {
 }
 
 impl KeyBinding {
-    #[cfg(test)]
-    pub(crate) fn detached(owner: &Arc<()>) -> Self {
-        Self {
-            visit: Visit::default(),
-            session: Session::detached(1, kumochi_protocol::message::Incarnation(1)),
-            generation: Admission(Arc::downgrade(owner)),
-            mount: Arc::downgrade(owner),
-        }
-    }
-
     pub(crate) fn live(&self) -> bool {
         self.mount.strong_count() != 0
             && self.generation.0.strong_count() != 0
@@ -341,15 +331,12 @@ impl Shell {
                     && self.connections.admission().as_ref() == Some(&generation)
                     && self.connections.last.admission.as_ref() == Some(&generation)
                 {
-                    drop(reply.try_send((
-                        host,
-                        KeyBinding {
-                            visit: token,
-                            session: session.clone(),
-                            generation,
-                            mount,
-                        },
-                    )));
+                    drop(reply.try_send(KeyBinding {
+                        visit: token,
+                        session: session.clone(),
+                        generation,
+                        mount,
+                    }));
                 }
             }
             Input::LendKey(binding, reply) if current(&binding.visit) && binding.live() => {

@@ -858,3 +858,31 @@ fn unknown_reads_once_then_only_on_press_or_reconnect_and_never_resubmits() {
         assert!(row.controls.is_empty());
     }
 }
+
+#[test]
+fn a_typed_draft_never_prints_and_holds_nothing_once_taken() {
+    let mut row = Row::new();
+    let mut draft = Draft::default();
+    draft.set("sk-ant-planted");
+    draft.set(std::str::from_utf8(DUMMY).unwrap());
+    assert_eq!(format!("{draft:?}"), "Draft(***)");
+    let (_, frame) = row.lend().unwrap();
+    let Taken::Draft(mut frame, len) = draft.take_into(frame) else {
+        panic!("a key that fits is lent whole")
+    };
+    assert_eq!(&frame.as_mut()[..len], DUMMY);
+    assert!(draft.is_empty());
+    assert!(!format!("{:?}", Taken::Draft(frame, len)).contains("sk-ant"));
+}
+
+#[test]
+fn a_draft_longer_than_the_loan_is_refused_whole_and_still_cleared() {
+    let mut draft = Draft::default();
+    draft.set(&"k".repeat(crate::platform::clipboard::MAX_KEY_CLIPBOARD_BYTES + 1));
+    let (_, frame) = Row::new().lend().unwrap();
+    let Taken::TooLong(mut frame) = draft.take_into(frame) else {
+        panic!("an overlong key must not be cut to fit")
+    };
+    assert!(draft.is_empty());
+    assert!(frame.as_mut().iter().all(|&byte| byte != b'k'));
+}

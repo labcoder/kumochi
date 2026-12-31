@@ -7,9 +7,13 @@ that can retry a previously authorized removal.
 
 ## Anthropic API key
 
-NativeShell uses one masked field in Welcome and in Settings → Connections, in the panel or
-window. Enter or Submit checks the draft with Anthropic before saving it. Typing and Paste
-only edit the draft. The eye shows only that draft; a saved key is never read into the field.
+The row is the system's own password field (`NSSecureTextField` on the Mac, the edit control's
+password mode on Windows) in Welcome and in Settings → Connections, in the panel or window.
+Typing and the system's Paste only edit the draft, which the shell keeps in a zeroizing `Draft`.
+Enter or Submit moves it into the brain's frame loan and checks it with Anthropic before saving
+it. The eye shows only that draft; a saved key is never read into the field. The system and
+NativeShell hold their own copies of what was typed, as for any password field, and those aren't
+wiped. [How the row behaves](shell-nsh.md#connections).
 See the [signed Mac check](mac-dev-bundle.md#anthropic-api-key-check).
 
 ### Clipboard and legacy staging
@@ -19,8 +23,8 @@ samples the clipboard sequence number as metadata. A row-only Windows adapter re
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
-trim. The macOS reader serves `KeyClipboardRead::capture_for_entry` independently of
-`key-paste-acceptance`, which gates the old staging route. Signed checks settle whether reading a
+trim. Only the old staging route, which `key-paste-acceptance` gates, uses the macOS reader; the
+key row's field takes the system's paste and reads no clipboard itself. Signed checks settle whether reading a
 lazily provided item off the main thread is safe and whether macOS still treats the click as a
 user paste; Apple
 documents neither. Off the UI thread it opens the general pasteboard only while
@@ -90,9 +94,9 @@ Only keys connected inside Kumochi are used; live checks must read the same Kumo
 credential, never another app's key.
 
 The [NativeShell field](shell-nsh.md#connections) never calls `Connections::enter_key`
-or stages a write. Only a native paste command captures the clipboard sequence or change
-count. A worker reads one bounded line for that editor and selection. A later clipboard
-change cancels the read. `clippy.toml` disallows NativeShell's unbounded `clipboard_text`.
+or stages a write, and the shell never reads the clipboard for it: Paste is the system's, into
+a field limited to 2,048 characters. `clippy.toml` disallows NativeShell's unbounded
+`clipboard_text`.
 
 ### Saved keys and verification
 

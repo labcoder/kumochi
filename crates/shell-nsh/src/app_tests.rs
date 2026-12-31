@@ -585,7 +585,7 @@ fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
     let node = items
         .iter()
         .find_map(|item| match item {
-            MountItem::Input { id, config } if config.sensitive => {
+            MountItem::Input { id, config } if config.secure => {
                 assert!(config.secure && !config.editable);
                 assert_eq!(config.placeholder, "••••••••");
                 Some(*id)
@@ -611,7 +611,6 @@ fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
 #[test]
 fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     use nsh_core::desktop::{DesktopCommand, WindowEvent};
-    use nsh_core::sensitive::SensitiveState;
     use nsh_core::{Command, EventKind, EventPayload};
 
     let mut core = Core::new(
@@ -643,7 +642,7 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     assert!(
         !items
             .iter()
-            .any(|item| matches!(item, MountItem::Input { config, .. } if config.sensitive))
+            .any(|item| matches!(item, MountItem::Input { config, .. } if config.secure))
     );
     let report = |core: &mut Core<crate::platform::TextEngine>, state| {
         assert!(core.component_event(
@@ -665,25 +664,23 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     let mut minimized = WindowState::default();
     minimized.minimized = true;
     for hidden in [minimized, WindowState::default(), minimized] {
-        let state = SensitiveState {
-            visit: nsh_core::sensitive::next_epoch(),
-            filled: true,
-            shown: true,
-            epoch: nsh_core::sensitive::next_epoch(),
-        }
-        .to_payload();
-        assert!(core.component_event(old, EventKind::SensitiveChange, &state));
+        let state = EventPayload::Text {
+            text: "k".into(),
+            count: 1,
+            stamp: 0,
+            splice: None,
+        };
+        assert!(core.component_event(old, EventKind::ChangeText, &state));
         let _ = core.commit();
         report(&mut core, hidden);
         let _ = core.commit();
         assert!(!core.listens(old, EventKind::SubmitEditing));
-        assert!(!core.listens(old, EventKind::PasteRequest));
-        assert!(!core.component_event(old, EventKind::SensitiveChange, &state));
+        assert!(!core.component_event(old, EventKind::ChangeText, &state));
         report(&mut core, shown);
         let next = core.commit().unwrap().items;
         let new = fresh_welcome_editor(&next);
         assert_ne!(old, new);
-        assert!(core.listens(new, EventKind::SensitiveChange));
+        assert!(core.listens(new, EventKind::ChangeText));
         assert!(!core.listens(old, EventKind::SubmitEditing));
         assert!(core.listens(window, EventKind::Window));
         old = new;
@@ -2262,7 +2259,7 @@ fn the_welcome_guide_closes_his_eyes_while_the_key_field_has_focus() {
         let field = items
             .iter()
             .find_map(|item| match item {
-                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                MountItem::Input { id, config } if config.secure => Some(*id),
                 _ => None,
             })
             .expect("the key field");
