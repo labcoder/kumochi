@@ -1356,10 +1356,9 @@ async fn a_redirected_base_is_refused_before_the_marker() {
     let (mut host, _switches) = host(&base, "out");
     host.base = link;
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(
-        call(&mut lane, Work::Disconnect).await,
-        Err(Failure::Cleanup)
-    );
+    for work in [Work::Disconnect, Work::Cleanup] {
+        assert_eq!(call(&mut lane, work).await, Err(Failure::Spawn), "{work:?}");
+    }
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&there).expect("still there"), KEPT);
     assert!(
