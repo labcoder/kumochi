@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; retained scroll content; a video's open file; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; retained scroll content; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -5033,8 +5033,6 @@ pub enum NativeProp {
     /// What a web view or video loads, as Rust sets it (TS sets `src`,
     /// `html` and `baseUrl`).
     Source(WebSource),
-    /// The open file a video plays, in place of a URL (Rust only).
-    File(crate::VideoFile),
     /// `src` of a web view or video: the URL it loads.
     #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
     Src(Option<Arc<str>>),
