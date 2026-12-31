@@ -219,9 +219,9 @@ fn closed(window: HWND) -> bool {
 fn set(window: HWND, value: u32) -> Result<(), WindowError> {
     // SAFETY: a window of the calling UI thread, live or refused.
     let change = || unsafe { SetWindowDisplayAffinity(window, WINDOW_DISPLAY_AFFINITY(value)) };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let change = || {
-        if tests::fails(&tests::REFUSED) {
+        if refusals::next(&refusals::SET) {
             Err(windows::Win32::Foundation::E_ACCESSDENIED.into())
         } else {
             change()
@@ -236,8 +236,8 @@ fn set(window: HWND, value: u32) -> Result<(), WindowError> {
 }
 
 fn read(hwnd: HWND) -> Result<u32, WindowError> {
-    #[cfg(test)]
-    if tests::fails(&tests::UNREAD) {
+    #[cfg(any(test, feature = "test-support"))]
+    if refusals::next(&refusals::READ) {
         return Err(WindowError::NotWin32);
     }
     let mut value = 0;
@@ -246,11 +246,29 @@ fn read(hwnd: HWND) -> Result<u32, WindowError> {
     Ok(value)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod refusals {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// Which change of an affinity from now on Windows refuses here: 1 is the next, 0 none.
+        pub(super) static SET: Cell<u32> = const { Cell::new(0) };
+        /// Which read of one fails, counted the same way.
+        pub(super) static READ: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub(super) fn next(count: &'static LocalKey<Cell<u32>>) -> bool {
+        let left = count.get();
+        count.set(left.saturating_sub(1));
+        left == 1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::thread::LocalKey;
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -259,20 +277,8 @@ mod tests {
     };
     use windows::core::{PCWSTR, w};
 
+    use super::refusals::{READ as UNREAD, SET as REFUSED};
     use super::{Affinity, WindowError};
-
-    thread_local! {
-        /// Which change of an affinity from now on Windows refuses here: 1 is the next, 0 none.
-        pub(super) static REFUSED: Cell<u32> = const { Cell::new(0) };
-        /// Which read of one fails, counted the same way.
-        pub(super) static UNREAD: Cell<u32> = const { Cell::new(0) };
-    }
-
-    pub(super) fn fails(count: &'static LocalKey<Cell<u32>>) -> bool {
-        let left = count.get();
-        count.set(left.saturating_sub(1));
-        left == 1
-    }
 
     /// A hidden, disabled top-level window that only this test touches.
     struct TestWindow(HWND);
