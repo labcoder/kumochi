@@ -9938,7 +9938,8 @@ mod tests {
         let (view, input, mut cfg) = make_input_with_family(&surface, 507, "Segoe UI", "MMMM");
         cfg.style.font_size = Points(48.0);
         cfg.style.color = Color(0xf5f3_ffff);
-        cfg.selection_color = Some(Color(0x6659_e9ff));
+        // An opaque color is drawn as a 30% tint, any other as written.
+        cfg.selection_color = Some(Color(0x6659_e9fe));
         config(&surface, &view, &cfg);
         focus_editor(&input);
         set_selection(&view, 0, 4);
@@ -9965,7 +9966,9 @@ mod tests {
             )
         };
         let ink = colorref(cfg.style.color);
-        let own = (colorref(Color(0x6659_e9ff)), true);
+        let own = (input.highlight(cfg.style.color).unwrap().0, true);
+        let set = colorref(Color(0x6659_e9ff)).0.to_le_bytes();
+        assert!((own.0.0.to_le_bytes().iter().zip(set)).all(|(a, b)| a.abs_diff(b) <= 1));
         let real = crate::system::high_contrast();
         crate::system::simulate_high_contrast(false);
         assert_eq!(drawn(ink), own);
@@ -10095,7 +10098,6 @@ mod tests {
     fn registered_font_resolves_and_renders_after_input_creation() {
         use nsh_core::TextEngine;
 
-        let _fonts = crate::text::hold_fonts();
         let surface = Surface::new(Default::default());
         let (view, input, cfg) =
             make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
@@ -10461,12 +10463,7 @@ mod tests {
         assert!(surface.take_events().contains(&(
             30,
             EventKind::ChangeText,
-            EventPayload::Text {
-                text: "ab".into(),
-                count: 1,
-                stamp: 0,
-                splice: None,
-            },
+            typed("ab", 1, 0, (1, 1, 1)),
         )));
 
         apply(&[MountItem::InputValue {
@@ -10494,16 +10491,7 @@ mod tests {
         assert_eq!(input.text(), "a");
         assert_eq!(input.count.get(), 2);
         let events = surface.take_events();
-        assert!(events.contains(&(
-            30,
-            EventKind::ChangeText,
-            EventPayload::Text {
-                text: "a".into(),
-                count: 2,
-                stamp: 0,
-                splice: None,
-            },
-        )));
+        assert!(events.contains(&(30, EventKind::ChangeText, typed("a", 2, 0, (1, 2, 0)),)));
         assert!(events.contains(&(
             30,
             EventKind::KeyPress,
@@ -10533,16 +10521,7 @@ mod tests {
         assert_eq!(input.text(), "a");
         assert_eq!(input.count.get(), 4);
         let events = surface.take_events();
-        assert!(events.contains(&(
-            30,
-            EventKind::ChangeText,
-            EventPayload::Text {
-                text: "a".into(),
-                count: 4,
-                stamp: 0,
-                splice: None,
-            },
-        )));
+        assert!(events.contains(&(30, EventKind::ChangeText, typed("a", 4, 0, (1, 2, 0)),)));
         assert!(events.contains(&(
             30,
             EventKind::KeyPress,

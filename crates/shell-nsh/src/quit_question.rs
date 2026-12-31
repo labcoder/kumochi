@@ -124,6 +124,7 @@ impl QuitQuestion {
             self.closed(ticket);
             return;
         };
+        Os::opened();
         self.window.replace(Some(window));
         let this = Rc::clone(self);
         self.root.run(|| {

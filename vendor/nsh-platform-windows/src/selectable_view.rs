@@ -706,10 +706,6 @@ pub(crate) fn end_batch(surface: &Rc<Surface>, dirty: bool) {
             Some((u64::from(view.id()), text))
         }),
     );
-    if current.dragging && current.model.focus().is_none() {
-        end(current);
-        return;
-    }
     current.apply(&texts);
     if current.down.is_some() {
         current.cached_texts = Some(texts);

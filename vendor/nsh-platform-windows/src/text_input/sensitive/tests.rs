@@ -1025,6 +1025,9 @@ fn system_overlays_own_only_their_windows_paste_and_return() {
             let _other = enter(&s, 148).unwrap();
             assert!(crate::system::dialog_shown(&s));
         }
+        // The field rests until the answered alert is gone, a message later.
+        pump::pump_for(0);
+        s.take_events();
         press(key(VK_RETURN.0, true));
         assert!(matches!(s.take_events().as_slice(), [
             (149, EventKind::SensitiveChange, _),
@@ -1788,6 +1791,17 @@ fn autofocus_waits_for_first_admission_and_never_replays_after_exit() {
     s.windows.borrow_mut().clear();
 }
 
+/// Pages change at once unless they ask for a motion.
+fn sliding(id: NodeId) -> MountItem {
+    MountItem::ScreenConfig {
+        id,
+        config: Box::new(nsh_core::ScreenConfig {
+            animation: nsh_core::ScreenAnimation::Slide,
+            ..Default::default()
+        }),
+    }
+}
+
 fn stack_surface() -> Rc<Surface> {
     let s = Surface::new(Default::default());
     s.record_events();
@@ -1812,11 +1826,13 @@ fn stack_surface() -> Rc<Surface> {
                 id: 101,
                 kind: ViewKind::Screen,
             },
+            sliding(101),
             insert(100, 101),
             MountItem::Create {
                 id: 102,
                 kind: ViewKind::Screen,
             },
+            sliding(102),
             insert(100, 102),
         ],
     );

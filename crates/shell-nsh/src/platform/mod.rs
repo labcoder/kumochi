@@ -250,6 +250,9 @@ pub(crate) trait Host {
     /// Dock or System Settings do, is refused now.
     fn quit_declined() {}
 
+    /// The root just opened a window with a title bar, which isn't shown yet. Engine thread.
+    fn opened() {}
+
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
     fn watch_normal_windows(
         _windows: impl Fn() -> NormalWindows + Clone + 'static,

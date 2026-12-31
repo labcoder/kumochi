@@ -645,7 +645,8 @@ Code names a token and never writes a raw colour, length or timing:
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
 - Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
-  on the opaque `selection`: at least 4.5:1 in both looks. Unset, RichEdit tints the system
+  on `selection`: at least 4.5:1 in both looks. It is one step under opaque, because NativeShell
+  draws a fully opaque selection as a 30% tint. Unset, RichEdit tints the system
   highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
   is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
   instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
@@ -2273,6 +2274,9 @@ is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done
 or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
 the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+On Windows, `title_bar::follow_system` gives each window with a system title bar the system's default
+material behind it as it opens, the wallpaper tint other apps' title bars have on Windows 11 22H2 and
+later: NativeShell turns it off and has no option for it (`Host::opened`).
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
 refresh or fewer, near 30 frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a

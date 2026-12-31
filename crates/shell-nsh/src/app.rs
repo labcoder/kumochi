@@ -838,6 +838,7 @@ fn show_app(
         unshown();
         return;
     };
+    Os::opened();
     app.set(Some(Rc::new(AppWindow {
         id,
         window,

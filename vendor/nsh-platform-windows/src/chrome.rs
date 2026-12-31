@@ -4861,6 +4861,7 @@ mod tests {
         }
         let field = NshView::new(91, ViewKind::Input);
         field.insert_before(&window_root, None);
+        crate::text_input::config(&surface, &field, &Default::default());
 
         let bounds = crate::geom::rect(24.0, 36.0, 120.0, 28.0);
         crate::text_input::open_edit_menu(&surface, &field, bounds, &[EditAction::Copy]);
