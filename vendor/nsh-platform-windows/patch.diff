@@ -3647,7 +3647,7 @@ index 18082a4..2e15b92 100644
              //    `scale_changed_to` serves the cached 2x picture immediately
              //    and swaps in the overwritten SVG via background refresh.
 diff --git a/src/input.rs b/src/input.rs
-index 33fe327..f9267b6 100644
+index 33fe327..eb79760 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -3704,9 +3704,9 @@ index 33fe327..f9267b6 100644
 -/// selected, as in Windows' dialogs; a custom view reports its focus and
 -/// scrolls into view.
 +/// views ([`crate::keyboard::is_stop`]), each followed by the links of its
-+/// text ([`crate::text::visible_link_stops`]). A one-line field reached has its
-+/// text selected, as in Windows' dialogs; a custom view or a link reports
-+/// its focus and scrolls into view.
++/// text ([`crate::text::visible_link_stops`]). The field reached has its text
++/// selected, as in Windows' dialogs; a custom view or a link reports its
++/// focus and scrolls into view.
  pub(crate) fn tab(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      let m = event.modifiers;
      if event.vk != VK_TAB || m.ctrl || m.alt || m.meta {
@@ -9813,11 +9813,11 @@ index 0000000..8ef62a6
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index b187081..ab2ff46 100644
+index b187081..cf35325 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; text size changes at fixed DPI; empty fields take the new text color; Tab keeps a multiline field's selection (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; text size changes at fixed DPI; empty fields take the new text color (docs/development/shell-nsh.md).
  //! Text inputs: Windows' own text box, a windowless RichEdit control
  //! ([`crate::richedit`]), hosted in the input's view at the content box the
  //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -10600,18 +10600,7 @@ index b187081..ab2ff46 100644
      input.reported_text.replace(input.text());
      if let Some(surface) = surface_of(view) {
          process(&surface, view, input);
-@@ -4797,8 +5127,8 @@ pub(crate) fn focus_in_place(view: &NshView) {
- 
- /// Focuses `view` without a press (`focus()`, `autoFocus`): with
- /// `selectTextOnFocus`, its whole text selected as the focus arrives. A
--/// press's own handling decides after it ([`pointer`]); Tab selects all
--/// anyway ([`tab_to`]).
-+/// press's own handling decides after it ([`pointer`]); Tab selects a
-+/// one-line field's text anyway ([`tab_to`]).
- fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
-     let arrives = focused(surface).as_ref() != Some(view);
-     if arrives && crate::access::is_editor_sink(&view.state()) {
-@@ -4820,24 +5150,31 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
+@@ -4820,15 +5150,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {
@@ -10633,23 +10622,7 @@ index b187081..ab2ff46 100644
      set_focus(surface, None);
  }
  
--/// Focuses `view`, reached with Tab: as in Windows' dialogs, its text is
--/// selected.
-+/// Focuses `view`, reached with Tab: as in Windows' dialogs, a one-line
-+/// field's text is selected. One with several lines keeps its caret and
-+/// selection, so the next key doesn't replace a whole draft.
- pub(crate) fn tab_to(view: &NshView) {
-     let Some(surface) = surface_of(view) else {
-         return;
-     };
-+    if input_of(view).is_some_and(|i| i.multiline()) {
-+        focus_selecting(&surface, view);
-+        return;
-+    }
-     set_focus(&surface, Some(view));
-     if let Some(input) = input_of(view)
-         && input.focused.get()
-@@ -5640,6 +5977,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -5640,6 +5972,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                          key_press(surface, &view, "Enter");
                      }
                  }
@@ -10659,7 +10632,7 @@ index b187081..ab2ff46 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -5976,10 +6316,16 @@ mod blink {
+@@ -5976,10 +6311,16 @@ mod blink {
      }
  }
  
@@ -10676,20 +10649,14 @@ index b187081..ab2ff46 100644
      #[test]
      fn an_ime_context_stays_off_a_secure_field_through_another_window() {
          let host = HWND(0x1000 as *mut _);
-@@ -6052,90 +6398,453 @@ mod tests {
+@@ -6052,6 +6393,323 @@ mod tests {
          assert!((y + h - 48.0).abs() < 0.01);
      }
  
 +    /// A scale change reaches text that already carries an explicit format:
 +    /// the field's format is pushed onto it, not only made the default
 +    /// (#1760, #1764).
-     #[test]
--    fn multiline_scrollbars_have_native_overflow_ranges() {
--        for editable in [false, true] {
--            let config = InputConfig {
--                multiline: true,
--                editable,
--                ..Default::default()
++    #[test]
 +    fn a_scale_change_reaches_explicitly_formatted_text() {
 +        use windows::Win32::UI::Controls::RichEdit::{
 +            CHARFORMAT2W, EM_GETCHARFORMAT, EM_GETPARAFORMAT, SCF_SELECTION,
@@ -10724,29 +10691,7 @@ index b187081..ab2ff46 100644
 +                let e = editor(&input);
 +                let p = e.props();
 +                (p.char_format.Base.yHeight, p.para_format.dyLineSpacing)
-             };
--            let editor = Editor::new(
--                HWND::default(),
--                Props {
--                    client: RECT {
--                        right: 160,
--                        bottom: 80,
--                        ..Default::default()
--                    },
--                    bits: base_bits(&config),
--                    scroll: scroll_flags(&config),
--                    ..Default::default()
--                },
--                Box::new(|| {}),
--                Box::new(|| {}),
--            )
--            .expect("RichEdit");
--            let line =
--                "<entry name=\"a-long-xml-attribute-that-overflows-the-report-viewport\" />\r\n";
--            editor.set_text(&line.repeat(40));
--            editor.send(0x00BA, 0, 0); // EM_GETLINECOUNT forces text layout.
--            let (min, max, _, _) = editor.vscroll();
--            assert!(max - min > 80, "vertical overflow missing: {min}..{max}");
++            };
 +            let mut got_cf = CHARFORMAT2W::default();
 +            got_cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
 +            editor(&input).send(
@@ -10763,17 +10708,10 @@ index b187081..ab2ff46 100644
 +                got_pf.dyLineSpacing, 900,
 +                "the explicit format is gone at {scale}x"
 +            );
-         }
-     }
- 
--    /// The wheel's limit reaches the last line: scrolled there, the text's
--    /// end sits inside the client rectangle and no further scroll moves it
--    /// (#3200: the limit stopped about halfway at HiDPI).
-     #[test]
--    fn wheel_limit_reaches_the_last_line() {
--        let config = InputConfig {
--            multiline: true,
--            ..Default::default()
++        }
++    }
++
++    #[test]
 +    fn a_draft_returns_to_one_line_after_text_size_shrinks_at_fixed_dpi() {
 +        let surface = Surface::new(Default::default());
 +        let (view, input) = multiline(&surface, 20.0, (460.0, 20.0));
@@ -10783,48 +10721,16 @@ index b187081..ab2ff46 100644
 +            cfg.style.line_height = Points(20.0 * scale);
 +            config(&surface, &view, &cfg);
 +            resize(&view, (460.0, cfg.style.line_height.0));
-         };
--        let client = RECT {
--            right: 420,
--            bottom: 160,
--            ..Default::default()
++        };
 +        let press = |vk, modifiers| {
 +            send_key(&input, vk, modifiers);
 +            process(&surface, &view, &input);
-         };
--        let editor = Editor::new(
--            HWND::default(),
--            Props {
--                client,
--                bits: base_bits(&config),
--                scroll: scroll_flags(&config),
++        };
 +        let words = "selected words and unselected words";
 +        let retype = || {
 +            let ctrl = Modifiers {
 +                ctrl: true,
-                 ..Default::default()
--            },
--            Box::new(|| {}),
--            Box::new(|| {}),
--        )
--        .expect("RichEdit");
--        let text: Vec<String> = (1..=40)
--            .map(|i| format!("line {i:02}  abcdefghij"))
--            .collect();
--        editor.set_text(&text.join("\r\n"));
--        editor.send(0x00BA, 0, 0); // EM_GETLINECOUNT forces text layout.
--        let limit = editor.scroll_limit();
--        assert!(limit > client.bottom, "no overflow: {limit}");
--        let mut at = windows::Win32::Foundation::POINT { x: 0, y: limit };
--        editor.send(EM_SETSCROLLPOS, 0, &mut at as *mut _ as isize);
--        let mut now = windows::Win32::Foundation::POINT::default();
--        editor.send(EM_GETSCROLLPOS, 0, &mut now as *mut _ as isize);
--        assert_eq!(now.y, limit, "RichEdit clamped short of the limit");
--        let len = editor.text_units().len() as u32;
--        let last = editor.position(len);
--        assert!(
--            last.y >= client.top && last.y < client.bottom,
--            "the last line is not in view at the limit: {last:?}"
++                ..Default::default()
 +            };
 +            press(0x41, ctrl);
 +            press(VK_DELETE.0, Modifiers::default());
@@ -10893,15 +10799,11 @@ index b187081..ab2ff46 100644
 +            EM_GETCHARFORMAT,
 +            SCF_SELECTION as usize,
 +            &mut cf as *mut _ as isize,
-         );
++        );
 +        cf
-     }
- 
--    /// Several lines are as far apart as the line height says, the same
--    /// height the field is laid out with, also for text the field held
--    /// before the line height was set (#2655).
-     #[test]
--    fn multiline_lines_follow_the_line_height() {
++    }
++
++    #[test]
 +    fn a_draft_emptied_before_a_window_switch_types_in_the_new_color() {
 +        let surface = Surface::new(Default::default());
 +        let (view, input) = typed_draft(&surface, "abc");
@@ -10947,52 +10849,6 @@ index b187081..ab2ff46 100644
 +    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
 +        check_growing_draft(false);
 +        check_growing_draft(true);
-+    }
-+
-+    #[test]
-+    fn a_draft_keeps_its_caret_and_selection_when_tab_returns_to_it() {
-+        let surface = Surface::new(Default::default());
-+        let (draft, input) = typed_draft(&surface, "words to keep");
-+        let name = NshView::new(6, nsh_core::ViewKind::Input);
-+        name.state_mut().frame.origin = Point::new(Points(20.0), Points(200.0));
-+        name.insert_before(&surface.root, None);
-+        create(&surface, &name);
-+        config(&surface, &name, &InputConfig::default());
-+        resize(&name, (460.0, 20.0));
-+        value(&name, "Kumo", 1, 0);
-+        let line = input_of(&name).expect("the one-line field");
-+        let tab = |shift| {
-+            let event = KeyEvent {
-+                vk: 0x09,
-+                down: true,
-+                repeat: false,
-+                modifiers: Modifiers {
-+                    shift,
-+                    ..Default::default()
-+                },
-+                scan: 0,
-+                extended: false,
-+                sys: false,
-+                translated: false,
-+                time: None,
-+            };
-+            assert!(crate::input::tab(&surface, &event));
-+        };
-+        for (start, end) in [(0, 5), (5, 5)] {
-+            for shift in [false, true] {
-+                set_selection(&draft, start, end);
-+                set_selection(&name, 4, 4);
-+                tab(shift);
-+                assert_eq!(focused(&surface).as_ref(), Some(&name));
-+                assert_eq!(line.selection(), (0, 4), "one line, shift {shift}");
-+                tab(shift);
-+                assert_eq!(focused(&surface).as_ref(), Some(&draft));
-+                assert_eq!(input.selection(), (start, end), "the draft, shift {shift}");
-+            }
-+        }
-+        char_input(&surface, "!");
-+        assert_eq!(input.text(), "words! to keep");
-+        destroyed(&surface);
 +    }
 +
 +    fn check_growing_draft(inactive: bool) {
@@ -11114,94 +10970,10 @@ index b187081..ab2ff46 100644
 +        destroyed(&surface);
 +    }
 +
-+    #[test]
-+    fn multiline_scrollbars_have_native_overflow_ranges() {
-+        for editable in [false, true] {
-+            let config = InputConfig {
-+                multiline: true,
-+                editable,
-+                ..Default::default()
-+            };
-+            let editor = Editor::new(
-+                HWND::default(),
-+                Props {
-+                    client: RECT {
-+                        right: 160,
-+                        bottom: 80,
-+                        ..Default::default()
-+                    },
-+                    bits: base_bits(&config),
-+                    scroll: scroll_flags(&config),
-+                    ..Default::default()
-+                },
-+                Box::new(|| {}),
-+                Box::new(|| {}),
-+            )
-+            .expect("RichEdit");
-+            let line =
-+                "<entry name=\"a-long-xml-attribute-that-overflows-the-report-viewport\" />\r\n";
-+            editor.set_text(&line.repeat(40));
-+            editor.send(0x00BA, 0, 0); // EM_GETLINECOUNT forces text layout.
-+            let (min, max, _, _) = editor.vscroll();
-+            assert!(max - min > 80, "vertical overflow missing: {min}..{max}");
-+        }
-+    }
-+
-+    /// The wheel's limit reaches the last line: scrolled there, the text's
-+    /// end sits inside the client rectangle and no further scroll moves it
-+    /// (#3200: the limit stopped about halfway at HiDPI).
-+    #[test]
-+    fn wheel_limit_reaches_the_last_line() {
-+        let config = InputConfig {
-+            multiline: true,
-+            ..Default::default()
-+        };
-+        let client = RECT {
-+            right: 420,
-+            bottom: 160,
-+            ..Default::default()
-+        };
-+        let editor = Editor::new(
-+            HWND::default(),
-+            Props {
-+                client,
-+                bits: base_bits(&config),
-+                scroll: scroll_flags(&config),
-+                ..Default::default()
-+            },
-+            Box::new(|| {}),
-+            Box::new(|| {}),
-+        )
-+        .expect("RichEdit");
-+        let text: Vec<String> = (1..=40)
-+            .map(|i| format!("line {i:02}  abcdefghij"))
-+            .collect();
-+        editor.set_text(&text.join("\r\n"));
-+        editor.send(0x00BA, 0, 0); // EM_GETLINECOUNT forces text layout.
-+        let limit = editor.scroll_limit();
-+        assert!(limit > client.bottom, "no overflow: {limit}");
-+        let mut at = windows::Win32::Foundation::POINT { x: 0, y: limit };
-+        editor.send(EM_SETSCROLLPOS, 0, &mut at as *mut _ as isize);
-+        let mut now = windows::Win32::Foundation::POINT::default();
-+        editor.send(EM_GETSCROLLPOS, 0, &mut now as *mut _ as isize);
-+        assert_eq!(now.y, limit, "RichEdit clamped short of the limit");
-+        let len = editor.text_units().len() as u32;
-+        let last = editor.position(len);
-+        assert!(
-+            last.y >= client.top && last.y < client.bottom,
-+            "the last line is not in view at the limit: {last:?}"
-+        );
-+    }
-+
-+    /// Several lines are as far apart as the line height says, the same
-+    /// height the field is laid out with, also for text the field held
-+    /// before the line height was set (#2655).
-+    #[test]
-+    fn multiline_lines_follow_the_line_height() {
-         // Where the 12th of 12 lines starts below the first, in pixels.
-         let travel = |twips: i32| {
-             let config = InputConfig {
-@@ -6374,7 +7083,7 @@ mod tests {
+     #[test]
+     fn multiline_scrollbars_have_native_overflow_ranges() {
+         for editable in [false, true] {
+@@ -6374,7 +7032,7 @@ mod tests {
          let mut text = String::new();
          for (count, c) in "你好世界，再见".chars().enumerate() {
              text.push(c);
@@ -11210,7 +10982,7 @@ index b187081..ab2ff46 100644
              let caret = e.position(input.selection().1);
              assert!(
                  at_corner(caret),
-@@ -6495,6 +7204,8 @@ mod tests {
+@@ -6495,6 +7153,8 @@ mod tests {
                      EventPayload::Text {
                          text: "你".into(),
                          count: 1,
@@ -11219,7 +10991,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (
-@@ -6507,7 +7218,7 @@ mod tests {
+@@ -6507,7 +7167,7 @@ mod tests {
  
          // Replacing a selection while composing reports only the composition
          // text until commit.
@@ -11228,7 +11000,7 @@ index b187081..ab2ff46 100644
          surface.take_events();
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
-@@ -6537,6 +7248,8 @@ mod tests {
+@@ -6537,6 +7197,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你".into(),
                          count: 2,
@@ -11237,7 +11009,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (
-@@ -6575,6 +7288,482 @@ mod tests {
+@@ -6575,6 +7237,482 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -11720,7 +11492,7 @@ index b187081..ab2ff46 100644
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -6608,7 +7797,7 @@ mod tests {
+@@ -6608,7 +7746,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -11729,7 +11501,7 @@ index b187081..ab2ff46 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -6647,6 +7836,8 @@ mod tests {
+@@ -6647,6 +7785,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
@@ -11738,7 +11510,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (
-@@ -6679,6 +7870,8 @@ mod tests {
+@@ -6679,6 +7819,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
@@ -11747,7 +11519,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (
-@@ -6713,6 +7906,8 @@ mod tests {
+@@ -6713,6 +7855,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
@@ -11756,7 +11528,7 @@ index b187081..ab2ff46 100644
                  },
              )]
          );
-@@ -6731,7 +7926,7 @@ mod tests {
+@@ -6731,7 +7875,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -11765,7 +11537,7 @@ index b187081..ab2ff46 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -6826,7 +8021,7 @@ mod tests {
+@@ -6826,7 +7970,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -11774,7 +11546,7 @@ index b187081..ab2ff46 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -6874,7 +8069,7 @@ mod tests {
+@@ -6874,7 +8018,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -11783,7 +11555,7 @@ index b187081..ab2ff46 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -6909,7 +8104,7 @@ mod tests {
+@@ -6909,7 +8053,7 @@ mod tests {
      fn a_press_passed_on_places_the_caret() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 60.0));
@@ -11792,7 +11564,7 @@ index b187081..ab2ff46 100644
          // Between the third and the fourth character of the second line.
          let at = 6 + 3;
          let target = {
-@@ -6951,7 +8146,7 @@ mod tests {
+@@ -6951,7 +8095,7 @@ mod tests {
      fn a_focus_in_place_leaves_the_text_where_it_is() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 20.0));
@@ -11801,7 +11573,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 6, 6);
          let mut top = windows::Win32::Foundation::POINT::default();
          input.send(EM_SETSCROLLPOS, 0, &mut top as *mut _ as isize);
-@@ -6969,7 +8164,7 @@ mod tests {
+@@ -6969,7 +8113,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -11810,7 +11582,7 @@ index b187081..ab2ff46 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -7007,7 +8202,7 @@ mod tests {
+@@ -7007,7 +8151,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -11819,7 +11591,7 @@ index b187081..ab2ff46 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -7049,7 +8244,7 @@ mod tests {
+@@ -7049,7 +8193,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -11828,7 +11600,7 @@ index b187081..ab2ff46 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -7499,7 +8694,7 @@ mod tests {
+@@ -7499,7 +8643,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -11837,7 +11609,7 @@ index b187081..ab2ff46 100644
          (view, input, cfg)
      }
  
-@@ -7755,7 +8950,7 @@ mod tests {
+@@ -7755,7 +8899,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(15);
  
@@ -11846,7 +11618,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 3, 3);
          input.with_editor(Editor::take_notes);
          assert!(key(&surface, &spelling_guard_key(VK_BACK.0, false)));
-@@ -7769,7 +8964,7 @@ mod tests {
+@@ -7769,7 +8913,7 @@ mod tests {
              "redo of a normal deletion must not look like a spelling correction"
          );
  
@@ -11855,7 +11627,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          assert!(checked_typed_edit(&input, "", || {
-@@ -7816,7 +9011,7 @@ mod tests {
+@@ -7816,7 +8960,7 @@ mod tests {
          assert!(key(&surface, &spelling_guard_key(0x59, true)));
          assert_eq!(input.text(), "receive ");
  
@@ -11864,7 +11636,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 0, 7);
          input.with_editor(Editor::take_notes);
          assert!(!checked_typed_edit(&input, "", || {
-@@ -7862,7 +9057,7 @@ mod tests {
+@@ -7862,7 +9006,7 @@ mod tests {
          };
          let set = |to: &InputConfig, text: &str, start: usize, end: isize| {
              config(&surface, &view, to);
@@ -11873,7 +11645,7 @@ index b187081..ab2ff46 100644
              input.send(EM_SETSEL, start, end);
              input.with_editor(Editor::take_notes);
          };
-@@ -7951,7 +9146,7 @@ mod tests {
+@@ -7951,7 +9095,7 @@ mod tests {
                      ..Default::default()
                  },
              );
@@ -11882,7 +11654,7 @@ index b187081..ab2ff46 100644
              input.send(EM_SETSEL, 8, 8);
              input.with_editor(Editor::take_notes);
              assert!(checked_typed_edit(&input, " ", || {
-@@ -7989,7 +9184,7 @@ mod tests {
+@@ -7989,7 +9133,7 @@ mod tests {
          let (surface, view, input) = spelling_guard_fixture(19);
          // The word is typed and reported; then RichEdit's timer corrects it.
          let correct_late = |selection: (usize, usize)| {
@@ -11891,7 +11663,7 @@ index b187081..ab2ff46 100644
              process(&surface, &view, &input);
              assert_eq!(*input.reported_text.borrow(), "recieve ");
              input.send(EM_SETSEL, selection.0, selection.1 as isize);
-@@ -8016,7 +9211,7 @@ mod tests {
+@@ -8016,7 +9160,7 @@ mod tests {
          }
  
          // A backward selection stays backward: Shift+Left extends it.
@@ -11900,7 +11672,7 @@ index b187081..ab2ff46 100644
          process(&surface, &view, &input);
          input.send(EM_SETSEL, 0, 7);
          replace_selection(&input, "receive");
-@@ -8028,7 +9223,7 @@ mod tests {
+@@ -8028,7 +9172,7 @@ mod tests {
          assert_eq!(input.with_editor(Editor::selects_backward), Some(true));
  
          // Two words corrected in one tick.
@@ -11909,7 +11681,7 @@ index b187081..ab2ff46 100644
          process(&surface, &view, &input);
          let correct = |start: usize, end: usize, word: &str| {
              input.send(EM_SETSEL, start, end as isize);
-@@ -8080,7 +9275,7 @@ mod tests {
+@@ -8080,7 +9224,7 @@ mod tests {
          }
          const SPELLING_TIMER: u32 = 438;
          let (surface, view, input) = spelling_guard_fixture(20);
@@ -11918,7 +11690,7 @@ index b187081..ab2ff46 100644
          process(&surface, &view, &input);
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
-@@ -8106,7 +9301,7 @@ mod tests {
+@@ -8106,7 +9250,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(16);
  
@@ -11927,7 +11699,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          assert!(checked_typed_edit(&input, "", || {
-@@ -8171,7 +9366,7 @@ mod tests {
+@@ -8171,7 +9315,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(17);
  
@@ -11936,7 +11708,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 8, 9);
          input.with_editor(Editor::take_notes);
          replace_selection(&input, "");
-@@ -8220,7 +9415,7 @@ mod tests {
+@@ -8220,7 +9364,7 @@ mod tests {
          }
          let (_surface, view, input) = spelling_guard_fixture(18);
  
@@ -11945,7 +11717,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          input.with_editor(|e| e.fail_next_get_text());
-@@ -8706,6 +9901,8 @@ mod tests {
+@@ -8706,6 +9850,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -11954,7 +11726,7 @@ index b187081..ab2ff46 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -8719,6 +9916,8 @@ mod tests {
+@@ -8719,6 +9865,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -11963,7 +11735,7 @@ index b187081..ab2ff46 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -8778,6 +9977,8 @@ mod tests {
+@@ -8778,6 +9926,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -11972,7 +11744,7 @@ index b187081..ab2ff46 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -8793,16 +9994,15 @@ mod tests {
+@@ -8793,16 +9943,15 @@ mod tests {
          assert!(surface.take_events().contains(&(
              30,
              EventKind::ChangeText,
@@ -11992,7 +11764,7 @@ index b187081..ab2ff46 100644
          }]);
          assert_eq!(input.text(), "ab");
          surface.take_events();
-@@ -8822,14 +10022,7 @@ mod tests {
+@@ -8822,14 +9971,7 @@ mod tests {
          assert_eq!(input.text(), "a");
          assert_eq!(input.count.get(), 2);
          let events = surface.take_events();
@@ -12008,7 +11780,7 @@ index b187081..ab2ff46 100644
          assert!(events.contains(&(
              30,
              EventKind::KeyPress,
-@@ -8844,6 +10037,8 @@ mod tests {
+@@ -8844,6 +9986,8 @@ mod tests {
              id: 30,
              text: "a".into(),
              count: 2,
@@ -12017,7 +11789,7 @@ index b187081..ab2ff46 100644
          }]);
          input.send(EM_SETSEL, 1, 2);
          replace_selection(&input, "你");
-@@ -8857,14 +10052,7 @@ mod tests {
+@@ -8857,14 +10001,7 @@ mod tests {
          assert_eq!(input.text(), "a");
          assert_eq!(input.count.get(), 4);
          let events = surface.take_events();
@@ -12033,7 +11805,7 @@ index b187081..ab2ff46 100644
          assert!(events.contains(&(
              30,
              EventKind::KeyPress,
-@@ -8939,7 +10127,7 @@ mod tests {
+@@ -8939,7 +10076,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -12042,7 +11814,7 @@ index b187081..ab2ff46 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -9401,6 +10589,8 @@ mod tests {
+@@ -9401,6 +10538,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -12051,7 +11823,7 @@ index b187081..ab2ff46 100644
                  },
              )]
          );
-@@ -10068,7 +11258,7 @@ mod tests {
+@@ -10068,7 +11207,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -12060,7 +11832,7 @@ index b187081..ab2ff46 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -10175,7 +11365,7 @@ mod tests {
+@@ -10175,7 +11314,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.
@@ -12069,7 +11841,7 @@ index b187081..ab2ff46 100644
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
          assert_eq!(lcid_at(&input, 0), 0x0804);
          assert_eq!(lcid_at(&input, 1), 0x0804);
-@@ -10526,7 +11716,7 @@ mod tests {
+@@ -10526,7 +11665,7 @@ mod tests {
          }
  
          // Programmatic `value` followed by typing at the end.
@@ -12078,7 +11850,7 @@ index b187081..ab2ff46 100644
          char_input(&surface, "!");
          assert_eq!(input.text(), "Deep Dive!");
          for (i, (face, _, lcid)) in char_formats(&input).into_iter().enumerate() {
-@@ -10538,7 +11728,7 @@ mod tests {
+@@ -10538,7 +11677,7 @@ mod tests {
          }
  
          // Clearing back to empty and retyping ASCII.
@@ -12087,7 +11859,7 @@ index b187081..ab2ff46 100644
          char_input(&surface, "Gateway");
          assert_eq!(input.text(), "Gateway");
          for (i, (face, _, lcid)) in char_formats(&input).into_iter().enumerate() {
-@@ -10645,7 +11835,7 @@ mod tests {
+@@ -10645,7 +11784,7 @@ mod tests {
              ..InputConfig::default()
          };
          config(&surface, &view, &cfg);
@@ -12096,7 +11868,7 @@ index b187081..ab2ff46 100644
  
          let (u1, _) = accessible_utf16(&view).expect("plain utf16");
          assert!(u1.continuations.get().is_none());
-@@ -10660,7 +11850,7 @@ mod tests {
+@@ -10660,7 +11799,7 @@ mod tests {
          assert_eq!(String::from_utf16_lossy(&u1), "hello\nworld");
  
          // Updating text invalidates the plain cache.
@@ -12105,7 +11877,7 @@ index b187081..ab2ff46 100644
          let (u3, _) = accessible_utf16(&view).expect("updated plain utf16");
          assert!(!Arc::ptr_eq(&u1, &u3));
          assert!(u3.continuations.get().is_none());
-@@ -10927,7 +12117,7 @@ mod tests {
+@@ -10927,7 +12066,7 @@ mod tests {
          assert_eq!(input.text(), "First line\nSecond line");
  
          // Real trailing newline stays selected on Ctrl+A and deletes cleanly.
@@ -12114,7 +11886,7 @@ index b187081..ab2ff46 100644
          assert!(key(&surface, &key_event(b'A' as u16, ctrl)));
          assert_eq!(editor(&input).raw_selection(), (0, 2));
          assert!(key(&surface, &key_event(VK_BACK.0, Modifiers::default())));
-@@ -10936,7 +12126,7 @@ mod tests {
+@@ -10936,7 +12075,7 @@ mod tests {
          // Extending selection past the end via Shift+End / Shift+Down / Shift+Right
          // clamps out the trailing `\r` while keeping the anchor so Shift+Left steps
          // back immediately from 22 to 21 (not 23 -> 22).
@@ -12123,7 +11895,7 @@ index b187081..ab2ff46 100644
          let _ = render_input(&input);
          assert!(pointer(
              &surface,
-@@ -11111,7 +12301,7 @@ mod tests {
+@@ -11111,7 +12250,7 @@ mod tests {
  
          // Replacing the text programmatically with same-length fallback runs must
          // also reapply fallback faces after `TxSetText` resets every run.
@@ -12132,7 +11904,7 @@ index b187081..ab2ff46 100644
          assert_eq!(*input.fallback_faces.borrow(), expected_runs);
          assert_eq!(input.fallback_len.get(), 3);
          assert_eq!(selection_face_at(&input, 1), expected_face);
-@@ -11297,7 +12487,7 @@ mod tests {
+@@ -11297,7 +12436,7 @@ mod tests {
          let input = input_of(&view).expect("input");
          let id = view.id();
  
@@ -12141,7 +11913,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -11437,7 +12627,7 @@ mod tests {
+@@ -11437,7 +12576,7 @@ mod tests {
          let input = input_of(&view).expect("input");
          let id = view.id();
  
@@ -12150,7 +11922,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -11515,7 +12705,7 @@ mod tests {
+@@ -11515,7 +12654,7 @@ mod tests {
              ..InputConfig::default()
          };
          config(surface, &view, &cfg);
@@ -12159,7 +11931,7 @@ index b187081..ab2ff46 100644
          {
              let mut state = view.state_mut();
              state.events.set(EventKind::KeyPress, true);
-@@ -11616,6 +12806,8 @@ mod tests {
+@@ -11616,6 +12755,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello".into(),
                          count: 0,
@@ -12168,7 +11940,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
              ]
-@@ -11638,6 +12830,8 @@ mod tests {
+@@ -11638,6 +12779,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello".into(),
                          count: 0,
@@ -12177,7 +11949,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (7221, EventKind::Blur, EventPayload::None),
-@@ -11681,6 +12875,8 @@ mod tests {
+@@ -11681,6 +12824,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello\n".into(),
                          count: 1,
@@ -12186,7 +11958,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (7222, EventKind::Blur, EventPayload::None),
-@@ -12692,6 +13888,8 @@ mod tests {
+@@ -12692,6 +13837,8 @@ mod tests {
                          EventPayload::Text {
                              text: "你好".into(),
                              count: 1,
@@ -12195,7 +11967,7 @@ index b187081..ab2ff46 100644
                          },
                      ),
                      (
-@@ -12726,6 +13924,8 @@ mod tests {
+@@ -12726,6 +13873,8 @@ mod tests {
                          EventPayload::Text {
                              text: "你好妈".into(),
                              count: 2,
@@ -12204,7 +11976,7 @@ index b187081..ab2ff46 100644
                          },
                      ),
                      (
-@@ -12792,7 +13992,7 @@ mod tests {
+@@ -12792,7 +13941,7 @@ mod tests {
              assert_eq!(input.selection(), (3, 3), "multiline={multiline}");
  
              // 5. Accepted preedit past maxLength (end without replacing) clips.
@@ -12213,7 +11985,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12814,6 +14014,8 @@ mod tests {
+@@ -12814,6 +13963,8 @@ mod tests {
                          EventPayload::Text {
                              text: "nih".into(),
                              count: 6,
@@ -12222,7 +11994,7 @@ index b187081..ab2ff46 100644
                          },
                      ),
                      (
-@@ -12826,7 +14028,7 @@ mod tests {
+@@ -12826,7 +13977,7 @@ mod tests {
              );
  
              // 6. Unseen composition (start + insert + end before process()) clips.
@@ -12231,7 +12003,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12843,7 +14045,7 @@ mod tests {
+@@ -12843,7 +13994,7 @@ mod tests {
              );
  
              // 7. Over-length programmatic value stays intact on commit and backspace.
@@ -12240,7 +12012,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12905,7 +14107,7 @@ mod tests {
+@@ -12905,7 +14056,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -12249,7 +12021,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 1, 1);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -12931,7 +14133,7 @@ mod tests {
+@@ -12931,7 +14082,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -12258,7 +12030,7 @@ index b187081..ab2ff46 100644
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
          input.send(EM_SETSEL, 1, 1);
          input.with_editor(Editor::take_notes);
-@@ -12961,6 +14163,8 @@ mod tests {
+@@ -12961,6 +14112,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 2,
@@ -12267,7 +12039,7 @@ index b187081..ab2ff46 100644
                      },
                  ),
                  (
-@@ -13011,7 +14215,7 @@ mod tests {
+@@ -13011,7 +14164,7 @@ mod tests {
              },
          );
          // Room = 1: single emoji (2 UTF-16 units, 1 scalar value) fits whole.
@@ -12276,7 +12048,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 2, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("😀");
-@@ -13019,7 +14223,7 @@ mod tests {
+@@ -13019,7 +14172,7 @@ mod tests {
          assert_eq!(input.text(), "ab😀");
  
          // Room = 1: skin-tone emoji cluster (2 scalar values) is rejected whole.
@@ -12285,7 +12057,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 2, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("👍🏽");
-@@ -13047,7 +14251,7 @@ mod tests {
+@@ -13047,7 +14200,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -12294,7 +12066,7 @@ index b187081..ab2ff46 100644
          input.send(EM_SETSEL, 0, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("😁🎉");
-@@ -13103,7 +14307,7 @@ mod tests {
+@@ -13103,7 +14256,7 @@ mod tests {
                  },
              );
              set_focus(&surface, Some(&view));
@@ -12303,7 +12075,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
  
-@@ -13221,7 +14425,7 @@ mod tests {
+@@ -13221,7 +14374,7 @@ mod tests {
                  },
              );
              set_focus(&surface, Some(&view));
@@ -12312,7 +12084,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
  
              // Earlier edit: "abc" -> "x".
-@@ -13251,7 +14455,7 @@ mod tests {
+@@ -13251,7 +14404,7 @@ mod tests {
              assert_eq!(input.text(), "x你好", "multiline={multiline}");
  
              // Selection-replacing clipped commit at maxLength preserves earlier undo.
@@ -12321,7 +12093,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              assert!(key(&surface, &key_event(0x41, ctrl)));
              char_input(&surface, "xyz");
-@@ -13274,7 +14478,7 @@ mod tests {
+@@ -13274,7 +14427,7 @@ mod tests {
  
              // Zero-room no-op clipped commit falls back to delete_range so RichEdit
              // never retains discarded redo entries or resurrects clipped text.
@@ -12330,7 +12102,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              input.send(EM_SETSEL, 3, 3);
              assert!(key(&surface, &key_event(VK_BACK.0, Modifiers::default())));
-@@ -13313,7 +14517,7 @@ mod tests {
+@@ -13313,7 +14466,7 @@ mod tests {
              );
  
              // Direct external insert after typing preserves earlier undo ("x你好" -> "x" -> "abc").
@@ -12339,7 +12111,7 @@ index b187081..ab2ff46 100644
              input.with_editor(Editor::take_notes);
              assert!(key(&surface, &key_event(0x41, ctrl)));
              char_input(&surface, "x");
-@@ -13374,7 +14578,7 @@ mod tests {
+@@ -13374,7 +14527,7 @@ mod tests {
          field.insert_before(&surface.root, None);
          let input = input_of(&field).expect("input");
          set_focus(&surface, Some(&field));
