@@ -2547,9 +2547,11 @@ when it rewraps. A message shorter than the list keeps its depth in points at a 
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
 window, can't count that depth: the message is another height there. It goes to the message's
-top, and a frame after the row is laid out it sets the depth by the same rule from the size the
-row has then, unless something has moved the list. The frame matters: a reused cell reports the
-frame of the row it showed before, then its own. Latest has a slot of its own below the list that keeps its height while Latest
+top and sets the depth by the same rule from the size the row's cell reports. A cell's first
+report can be the frame of the row it showed before, so that one waits a frame and sets the
+depth only if nothing has moved the list; its own frame follows in the same commit, and sets it
+there. An open list follows each new width or text size the same way, with no frame at the old
+depth. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).

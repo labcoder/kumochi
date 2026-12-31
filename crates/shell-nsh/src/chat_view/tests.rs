@@ -2497,20 +2497,34 @@ fn reopening_deep_inside_a_tall_message_shows_the_place_it_was_closed_at() {
     );
 }
 
-/// Closes Chat at a place and opens it at `width`, as a new list of another host shows it.
-fn reopen_at(m: &mut Mounted, width: f32) {
+/// Closes Chat at a place and opens it at `width`, as a new list of another host shows it. Gives
+/// the place each commit on the way left the list at.
+fn reopen_at(m: &mut Mounted, width: f32) -> Vec<ListScrollPosition> {
     m.change(Change::Active(false));
     m.change(Change::Open(false));
     m.core.set_viewport(Size::new(Points(width), Points(240.0)));
-    m.change(Change::Open(true));
-    m.change(Change::Active(true));
+    for change in [Change::Open(true), Change::Active(true)] {
+        m.changes.try_send(change).expect("mounted change receiver");
+    }
+    let mut committed = Vec::new();
+    for _ in 0..12 {
+        m.flush(Frames::Hold);
+        committed.push(m.position());
+        if !m.core.wants_frame() {
+            break;
+        }
+        m.core.run_frame(nsh_core::time::now());
+    }
+    m.settle();
+    committed
 }
 
 /// A place in a tall message shows the same share of it in a list of another width, as Open as
 /// window makes one: the depth in points counts from a height the message doesn't have there. A
 /// wider list has a shorter message, which that depth runs past; a cell that showed another row
-/// reports that row's frame before its own. Mutations: restore the depth in points; set the share
-/// from the first size the row's cell reports.
+/// reports that row's frame before its own, and no commit shows the message's top meanwhile.
+/// Mutations: restore the depth in points; set the share from the first size the row's cell
+/// reports; set it a frame after the cell's own size.
 #[test]
 fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
     for (newest, share, width) in [
@@ -2531,19 +2545,52 @@ fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
         };
         let before = shown.offset.0 / m.tall_row_height();
         assert!(before > 0.02, "fixture at {before}");
-        reopen_at(&mut m, width);
+        let committed = reopen_at(&mut m, width);
         let now = m.position();
         let after = now.offset.0 / m.tall_row_height();
         assert!(
             now.index == shown.index && (after - before).abs() <= 0.02,
             "{share} of it, ending at {newest}, {width} wide: {now:?}, {after} of it, not {before}"
         );
+        let top = committed
+            .iter()
+            .find(|at| at.index == shown.index && at.offset.0 < 1.0);
+        assert_eq!(top, None, "{share} of it, {width} wide: the message's top");
     }
 }
 
-/// A reader moves the list before the share is set, with a sample Chat can't read at once: the
-/// list stays where they put it. Mutation: set the share whatever moved the list since the row
-/// was laid out.
+/// Chat stays open as its list takes one width after another, as someone drags the window's edge
+/// inside a tall message, then a new text size: each commit shows the same share of it, before
+/// any further frame. Mutations: set the share a frame after every new size; tell a row's first
+/// layout by whether the list holds a size for it, which a new text size clears.
+#[test]
+fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once() {
+    let mut m = Mounted::ending_at(1, 1025);
+    let shown = read_into_the_tall_message(&mut m, 0.75);
+    let before = shown.offset.0 / m.tall_row_height();
+    for (text, width) in [
+        (1.0, 520.0),
+        (1.0, 640.0),
+        (1.0, 900.0),
+        (1.0, 700.0),
+        (1.0, 480.0),
+        (1.5, 480.0),
+        (1.5, 300.0),
+    ] {
+        set_text_size(&mut m, text, Size::new(Points(width), Points(240.0)));
+        m.flush(Frames::Hold);
+        let now = m.position();
+        let after = now.offset.0 / m.tall_row_height();
+        assert!(
+            now.index == shown.index && (after - before).abs() <= 0.02,
+            "{width} wide at {text}: {now:?}, {after} of it, not {before}"
+        );
+    }
+}
+
+/// A reader moves the list in the frame after its row's first layout, with a sample Chat can't
+/// read at once: the list stays where they put it. Mutation: restore on that frame whatever moved
+/// the list since.
 #[test]
 fn a_reader_who_scrolls_before_the_share_is_set_keeps_their_place() {
     let mut m = Mounted::ending_at(1, 1025);
@@ -2554,23 +2601,22 @@ fn a_reader_who_scrolls_before_the_share_is_set_keeps_their_place() {
     for change in [Change::Open(true), Change::Active(true)] {
         m.changes.try_send(change).expect("mounted change receiver");
     }
-    // The frame that goes to the message's top and lays it out, not the one that sets the share.
-    let at_its_top = (0..12).any(|_| {
+    let laid_out = (0..12).any(|_| {
         m.flush(Frames::Hold);
-        let at = m.position();
-        let there = at.index == 25 && at.offset.0.abs() < 1.0 && m.core.wants_frame();
+        let there = m.position().index == 25 && m.core.wants_frame();
         if !there {
             m.core.run_frame(nsh_core::time::now());
         }
         there
     });
-    assert!(at_its_top, "the list goes to the message's top first");
+    assert!(laid_out, "the row's first layout asks for a frame");
+    let before = m.position();
     m.unmarked_gesture(40.0, Geometry::Unavailable);
     apply_reader_inputs(&mut m);
     let now = m.position();
     assert!(
-        now.index == 25 && (now.offset.0 - 40.0).abs() <= 1.0,
-        "the reader went 40 points into the message, and the list shows {now:?}"
+        now.index == 25 && (now.offset.0 - before.offset.0 - 40.0).abs() <= 1.0,
+        "the reader went 40 points on from {before:?}, and the list shows {now:?}"
     );
 }
 
@@ -3398,6 +3444,11 @@ fn short_message_past(m: &Mounted) -> (u32, f32) {
 }
 
 fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
+    set_text_size(m, font_scale, extent);
+    m.settle();
+}
+
+fn set_text_size(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
     m.core.set_viewport(extent);
     m.core.set_font_scale(font_scale);
     m.core.set_environment(Environment {
@@ -3406,7 +3457,6 @@ fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
         font_scale,
         ..Environment::default()
     });
-    m.settle();
 }
 
 #[test]

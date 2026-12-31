@@ -934,11 +934,12 @@ impl List {
             older,
             ..
         } = cell;
+        let first = std::cell::Cell::new(true);
         let mut view = view()
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
-                    self.row_layout(key, bounds.size);
+                    self.row_layout(key, bounds.size, first.replace(false));
                 }
             });
         if older {

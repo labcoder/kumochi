@@ -215,7 +215,7 @@ impl List {
         })
     }
 
-    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>) {
+    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>, first: bool) {
         let c = self.conversation;
         if !self.active.get_untracked() || size.width.0 <= 0.0 || size.height.0 <= 0.0 {
             return;
@@ -239,7 +239,12 @@ impl List {
             && (size.width != passage.width
                 || untracked(font_scale).to_bits() != passage.text.to_bits())
         {
-            self.a_frame_later(Self::restore);
+            // A cell's first report can be the frame of the row it showed before; its own follows.
+            if first {
+                self.a_frame_later(Self::restore);
+            } else {
+                self.restore();
+            }
         }
     }
 
