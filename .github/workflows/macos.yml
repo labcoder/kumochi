@@ -283,9 +283,9 @@ jobs:
             | tee "$RUNNER_TEMP/color-scheme.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/color-scheme.log"
           cargo test --locked --offline -p nsh-platform-macos --lib \
-            scroll::tests::reader_input_reports_the_viewport_and_its_movement 2>&1 \
+            scroll::tests::reader_input_reports_ 2>&1 \
             | tee "$RUNNER_TEMP/reader-sample.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-sample.log"
+          grep -q 'test result: ok. 3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/reader-sample.log"
           cargo test --locked --offline -p nsh-platform-macos --lib \
             text_input::held_return::an_ordinary_held_return 2>&1 \
             | tee "$RUNNER_TEMP/held-return.log"

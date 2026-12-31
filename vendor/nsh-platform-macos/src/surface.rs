@@ -544,6 +544,9 @@ pub(crate) struct Surface {
     pub(crate) animation_writes: Cell<usize>,
     #[cfg(test)]
     pub(crate) input_syncs: Cell<usize>,
+    /// Test hook: the offset and movement of each reader sample sent.
+    #[cfg(test)]
+    pub(crate) reader_moves: RefCell<Vec<(f32, f32)>>,
     /// Views resized since the last pass ([`Surface::draw_when_shown`]).
     resized: RefCell<Vec<NshView>>,
     /// The background set under the root ([`crate::system`]).
@@ -704,6 +707,8 @@ impl Surface {
             animation_writes: Cell::new(0),
             #[cfg(test)]
             input_syncs: Cell::new(0),
+            #[cfg(test)]
+            reader_moves: RefCell::default(),
             resized: RefCell::default(),
             background: Cell::new(None),
             standalone: Cell::new(false),
@@ -963,6 +968,10 @@ impl Surface {
         applied: u32,
         sample: nsh_core::element::ReaderScrollEvent,
     ) {
+        #[cfg(test)]
+        self.reader_moves
+            .borrow_mut()
+            .push((sample.offset.y.0, sample.delta.y.0));
         self.control(|c| c.reader_scrolled(id, applied, sample));
     }
 
