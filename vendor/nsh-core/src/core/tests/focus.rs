@@ -1,4 +1,3 @@
-// Modified for Kumochi: the ring of a card past a clip that cuts its row's viewport (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]
@@ -1999,14 +1998,8 @@ fn a_focus_ring_in_a_scrolled_row_fits_the_page_around_it() {
     // Across the row nothing scrolls: an edge there cuts every card's ring.
     let cut = cards_ringed_inside(&Root::of::<CutAcross>());
     assert!(cut.len() > 4, "{cut:?}");
-    // Along it, scrolling would bring every card but the first clear of the
-    // edge. Modified for Kumochi: a clip that cuts the viewport itself is
-    // measured against the ring where it lies unscrolled, so the cards past
-    // the clip go inside as well as the first.
-    assert_eq!(
-        cards_ringed_inside(&Root::of::<CutAtStart>()),
-        [0, 1, 2, 3, 4]
-    );
+    // Along it, scrolling brings every card but the first clear of the edge.
+    assert_eq!(cards_ringed_inside(&Root::of::<CutAtStart>()), [0]);
     assert_eq!(cards_ringed_inside(&Root::of::<InScroll>()), none);
     assert_eq!(cards_ringed_inside(&Root::of::<InList>()), none);
     assert_eq!(cards_ringed_inside(&Root::of::<InClip>()), none);
