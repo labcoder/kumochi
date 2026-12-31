@@ -2369,9 +2369,9 @@ fn a_sample_delivered_after_the_row_over_it_grew_saves_what_the_list_shows() {
     assert_eq!(layout(&m), taken, "only the row's height changed");
     m.native_reader(sample);
     let shown = m.position();
-    assert_eq!(
-        shown.index, 7,
-        "the opened row now reaches under the offset"
+    assert!(
+        shown.index == 7 && (shown.offset.0 - (row.height.0 + 3.0)).abs() <= 0.5,
+        "the opened row now reaches under the offset: {shown:?}"
     );
     m.changes
         .try_send(Change::Active(false))
@@ -2385,6 +2385,55 @@ fn a_sample_delivered_after_the_row_over_it_grew_saves_what_the_list_shows() {
         reopened.index == 7 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
         "reopened at {reopened:?}, shown {shown:?}"
     );
+}
+
+/// The list remembers a row's size after its cell is reused, and the window or the text can change
+/// while the reader is elsewhere. Mutation: name the row of a sample from a size the list remembers.
+#[test]
+fn a_thumb_jump_back_into_a_row_whose_cell_was_reused_saves_the_place_it_shows() {
+    for change in ["narrower", "larger text", "nothing"] {
+        let mut m = Mounted::new(0);
+        let mut events = one_day();
+        for _ in 0..20 {
+            let mut newest = events[0].clone();
+            newest.id = EventId(newest.id.0 + 1);
+            events.insert(0, newest);
+        }
+        receive_day(&mut m, None, events, None);
+        open_work(&mut m, 7);
+        read_into(&mut m, 7, 60.0);
+        let back = m.physical_sample().offset.y.0;
+        m.scroll(m.end());
+        apply_reader_inputs(&mut m);
+        assert!(
+            !m.words().iter().any(|w| w.contains("tool call")),
+            "{change}: the opened row's cell shows another row"
+        );
+        match change {
+            "narrower" => {
+                m.core.set_viewport(Size::new(Points(300.0), Points(240.0)));
+                m.settle();
+            }
+            "larger text" => resize_text(&mut m, 1.5, Size::new(Points(480.0), Points(240.0))),
+            _ => {}
+        }
+        apply_reader_inputs(&mut m);
+        let from = m.physical_sample().offset.y.0;
+        m.unmarked_gesture(back - from, Geometry::Available);
+        apply_reader_inputs(&mut m);
+        apply_reader_inputs(&mut m);
+        let shown = m.position();
+        assert_eq!(shown.index, 7, "{change}: in the opened row");
+        m.change(Change::Active(false));
+        m.change(Change::Open(false));
+        m.change(Change::Open(true));
+        m.change(Change::Active(true));
+        let reopened = m.position();
+        assert!(
+            reopened.index == 7 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+            "{change}: reopened at {reopened:?}, shown {shown:?}"
+        );
+    }
 }
 
 #[test]

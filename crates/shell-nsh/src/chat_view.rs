@@ -637,7 +637,7 @@ enum Viewport {
     Measured,
     FollowingEnd(Size<Points>),
     NeedsMeasurement,
-    /// A reader's sample reached rows no layout had shown: their first layout measures the place.
+    /// A reader's sample reached rows no cell showed: the next row layout measures the place.
     Unseen,
     OffsetNotInstalled,
 }

@@ -116,8 +116,8 @@ pub struct ReaderScrollEvent {
     /// The mounted scroll view's native id.
     pub host: String,
     /// Set by the core where the offset is installed: the row its list starts in there and how
-    /// far into it ([`crate::ListScrollPosition`]), once a layout has measured that row. `None`
-    /// from a backend, off a list, and where an estimate places the row.
+    /// far into it ([`crate::ListScrollPosition`]), while a cell shows that row. `None` from a
+    /// backend, off a list, and where only an estimate or a size from a reused cell places it.
     pub row: Option<(u32, Points)>,
     /// The native viewport size (zero while geometry is unavailable).
     pub size: Size<Points>,

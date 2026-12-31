@@ -1549,13 +1549,14 @@ impl ListState {
     }
 
     /// [`Self::scroll_position`] at a reader's reported `offset`, which the list may hold its own
-    /// within [`PIN_SLACK`] of, once a layout has measured the row there: an estimate only places
-    /// a row that was never shown.
+    /// within [`PIN_SLACK`] of, while a cell shows the row there: an estimate, or a size kept
+    /// from a cell since reused, only places a row.
     pub(super) fn read_position(&self, offset: f32) -> Option<(u32, f32)> {
         let step = offset - self.offset;
         let top = self.natural_offset() + if self.inverted { -step } else { step };
         let at = self.position_at(top)?;
-        self.sizes.items.contains_key(&at.0).then_some(at)
+        let slot = self.slots.get(*self.by_index.get(&at.0)? as usize)?;
+        slot.ready().map(|_| at)
     }
 
     fn position_at(&self, top: f32) -> Option<(u32, f32)> {

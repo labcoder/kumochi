@@ -262,7 +262,7 @@ impl List {
             self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
-        // The engine names the row its list starts in, once a layout has measured that row.
+        // The engine names the row its list starts in, while one of its cells shows that row.
         let index = event.row.and_then(|(index, _)| usize::try_from(index).ok());
         let inset = event.row.map_or(px(0.0), |(_, inset)| inset);
         let key = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)));
@@ -313,8 +313,9 @@ impl List {
         }
     }
 
-    /// Measures the place of a sample that named no message. Rows no layout has shown are only
-    /// estimated, so theirs is measured when they are first laid out ([`Self::row_layout`]).
+    /// Measures the place of a sample that named no message. Rows no cell shows are placed by an
+    /// estimate or an old size, so theirs is measured when rows are next laid out
+    /// ([`Self::row_layout`]).
     fn measure_unnamed(self, event: &ReaderScrollEvent) {
         if event.row.is_some() {
             self.remeasure();

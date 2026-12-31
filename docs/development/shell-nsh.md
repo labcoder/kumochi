@@ -5815,11 +5815,12 @@ of a wheel, drag or key animation, from scroll commands and layout clamps. On Wi
 Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
 id, viewport, offset and displacement. The backends name no row. When the engine installs the
 offset into a list with no scroll of its own still on the way, it adds the row that list starts
-in at the reported offset and how far into it (`ListScrollPosition`), provided a layout has
-measured that row; a receipt whose offset isn't installed carries none. A thumb can jump to rows
-no layout has shown, which the list places only by its estimate: that receipt names no row, Chat
-keeps the place it last verified, and the first layout of the rows it reached measures the place
-(`Viewport::Unseen`). The engine rejects an obsolete visit before
+in at the reported offset and how far into it (`ListScrollPosition`), provided one of the list's
+cells shows that row now; a receipt whose offset isn't installed carries none. A thumb can jump
+to rows no cell shows, which the list places only by its estimate or by a size it kept from a
+cell since reused, at another width or text size perhaps: that receipt names no row, Chat keeps
+the place it last verified, and the next row layout measures the place (`Viewport::Unseen`).
+The engine rejects an obsolete visit before
 changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but its geometry
 was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the
