@@ -1,11 +1,17 @@
 //! Selects the native speech worker sources and the offline fixtures for this target.
 
+#[path = "../windows_resource.rs"]
+mod windows_resource;
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(draw_replay)");
     println!("cargo::rustc-check-cfg=cfg(has_speech_worker)");
     println!("cargo::rustc-check-cfg=cfg(speech_leaf_fixture)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if os == "windows" && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        windows_resource::link(kumochi_protocol::constants::BRAIN_EXE, &[]);
+    }
     if matches!(os.as_str(), "windows" | "macos") {
         println!("cargo::rustc-cfg=has_speech_worker");
     }

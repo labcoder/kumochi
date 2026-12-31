@@ -547,6 +547,10 @@ mod tests {
         };
         assert_eq!(text("FileDescription").as_deref(), Some(expected));
         assert_eq!(text("ProductName").as_deref(), Some(expected));
+        assert_eq!(
+            text("LegalCopyright").as_deref(),
+            Some(constants::COPYRIGHT)
+        );
         let version = env!("CARGO_PKG_VERSION");
         assert_eq!(text("FileVersion").as_deref(), Some(version));
         assert_eq!(text("ProductVersion").as_deref(), Some(version));

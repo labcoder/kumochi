@@ -5,6 +5,7 @@
 
 /// The name people see.
 pub const DISPLAY_NAME: &str = "Kumochi";
+pub const COPYRIGHT: &str = "Copyright 2026 Oscar Sanchez";
 
 /// The fixed product identity sent on GitHub requests.
 pub const HTTP_USER_AGENT: &str = "Kumochi";

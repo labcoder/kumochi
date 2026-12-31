@@ -13,8 +13,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_process::AppleSigner;
 use kumochi_protocol::constants::{
-    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE, ProductIdentity,
-    SHELL_EXE, live_budget_arg, live_budget_count,
+    AppleIds, BRAIN_EXE, COPYRIGHT, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE,
+    ProductIdentity, SHELL_EXE, live_budget_arg, live_budget_count,
 };
 use serde_json::{Value, json};
 
@@ -931,6 +931,7 @@ fn app_info(id: &str, exe: &str, version: u64) -> Value {
         "CFBundleIdentifier": id,
         "CFBundleExecutable": exe,
         "CFBundlePackageType": "APPL",
+        "NSHumanReadableCopyright": COPYRIGHT,
         "LSMinimumSystemVersion": "14.0",
         "CFBundleVersion": version.to_string(),
         "CFBundleShortVersionString": concat!(

@@ -208,6 +208,8 @@ Optimizations can inline or remove frames, and not every address has a source li
 
 The hosted installer check compares the Start menu shortcut's app ID with the release
 identity in `crates/protocol/src/constants.rs`, regardless of how that declaration wraps.
+The shell, brain and Setup take `LegalCopyright` from `constants::COPYRIGHT`. The check reads
+all three files' properties and compares them with the Required Notice in the staged notices.
 
 Build the kit and package from a checkout outside your user folder: the kit's source paths
 stay in the program, and the path check refuses paths under your user folder.
