@@ -27,7 +27,7 @@ fn a_local_file_opens_for_one_reader_and_no_writer() {
     let dir = scratch::dir("clip-plain");
     let path = root(&dir).join("My clip.mp4");
     std::fs::write(&path, b"abc").expect("written");
-    let mut file = open(&path).expect("opened");
+    let (_, mut file, _held) = open(&path).expect("opened");
     let mut read = Vec::new();
     file.read_to_end(&mut read).expect("read");
     assert_eq!(read, b"abc");
@@ -86,13 +86,14 @@ fn a_checked_folder_cannot_be_swapped_for_a_junction() {
         std::fs::create_dir_all(place.join("b")).expect("made");
         std::fs::write(place.join("b").join("a.mp4"), b"abc").expect("written");
     }
-    let opened = hold_folders(&path, || {
+    let opened = {
+        let _folders = hold_folders(&path).expect("held");
         // The file isn't open yet, so only the folders' own handles can refuse these.
         for held in [&folder, &folder.join("b")] {
             assert!(std::fs::rename(held, &moved).is_err(), "it stays in place");
         }
         in_place(&path, plain(&path))
-    });
+    };
     assert_eq!(opened.map(drop), Ok(()));
     std::fs::rename(&folder, &moved).expect("no longer held");
     std::fs::create_dir(&folder).expect("made");
@@ -113,6 +114,7 @@ fn a_synced_file_opens_when_its_content_is_here() {
     let mut read = Vec::new();
     open(&here)
         .expect("a file on the device opens")
+        .1
         .read_to_end(&mut read)
         .expect("read");
     assert!(read == content);

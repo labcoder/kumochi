@@ -24,8 +24,15 @@ pub(crate) mod picked {
 
 /// No checked open of a named video here: its card says it can't be played.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn open_clip(_: &Path) -> Result<std::fs::File, crate::attach::Unread> {
+pub(crate) fn open_clip(
+    _: &Path,
+) -> Result<(std::path::PathBuf, std::fs::File, ()), crate::attach::Unread> {
     Err(crate::attach::Unread::Failed)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn thumbnail(_: &Path, _: std::time::Duration) -> Option<([u32; 2], Vec<u8>)> {
+    None
 }
 
 /// No contained worker here: what needs one fails closed.

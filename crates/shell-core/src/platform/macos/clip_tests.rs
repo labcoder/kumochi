@@ -6,6 +6,27 @@ use super::{on_this_device, open};
 use crate::attach::Unread;
 use crate::scratch;
 
+#[test]
+fn only_ordinary_home_folders_can_be_previewed_without_a_press() {
+    let home = Path::new("/Users/example");
+    for (folder, allowed) in [
+        ("Movies", true),
+        ("Projects/July/Recordings", true),
+        ("Desktop", false),
+        ("downloads/projects", false),
+        ("DOCUMENTS", false),
+        ("Library/CloudStorage", false),
+        ("Pictures/Photos Library.photoslibrary/originals", false),
+        (".Trash", false),
+        ("", false),
+        ("/Users/other/Movies", false),
+        ("/Volumes/Media", false),
+    ] {
+        let path = home.join(folder).join("clip.mp4");
+        assert_eq!(super::preview::ordinary(&path, home), allowed, "{folder}");
+    }
+}
+
 /// `dir` with its links followed: the Mac's own temporary folder is behind one.
 fn root(dir: &Path) -> PathBuf {
     dir.canonicalize().expect("a folder")
@@ -23,6 +44,7 @@ fn a_local_file_opens() {
     let mut read = Vec::new();
     open(&path)
         .expect("opened")
+        .1
         .read_to_end(&mut read)
         .expect("read");
     assert_eq!(read, b"abc");

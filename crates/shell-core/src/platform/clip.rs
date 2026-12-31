@@ -8,11 +8,27 @@ use std::path::Path;
 use crate::attach::Unread;
 
 #[cfg(target_os = "macos")]
-pub(crate) use super::macos::clip::open;
+pub(crate) use super::macos::clip::{may_preview, open, thumbnail};
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) use super::unsupported::open_clip as open;
+pub(crate) use super::unsupported::{open_clip as open, thumbnail};
 #[cfg(windows)]
-pub(crate) use super::windows::clip::open;
+pub(crate) use super::windows::clip::{open, thumbnail};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn may_preview(_: &Path) -> bool {
+    true
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) const SIDE: u32 = 512;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn pixels(width: u32, height: u32) -> Option<Vec<u8>> {
+    if !(1..=SIDE).contains(&width) || !(1..=SIDE).contains(&height) {
+        return None;
+    }
+    Some(vec![0; usize::try_from(width * height * 4).ok()?])
+}
 
 /// Where a full path starts.
 #[derive(Clone, Copy)]

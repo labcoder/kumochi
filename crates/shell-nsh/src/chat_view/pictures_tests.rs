@@ -26,12 +26,12 @@ use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Command, Core, EdgeInsets, EventKind, EventPayload,
-    KeyEvent, MountItem, NativeProps, NodeId, PayloadValue, PressEvent, ROOT_ID, VideoProps,
-    ViewKind, ViewProps, WheelDelta, WheelEvent,
+    KeyEvent, MountItem, NodeId, PayloadValue, PressEvent, ROOT_ID, ViewKind, ViewProps,
+    WheelDelta, WheelEvent,
     keymap::{Keymap, Keystroke, Modifiers},
 };
 
-use super::super::clip::Open;
+use super::super::clip::Preview;
 use super::super::{Conversation, LIST_TOP, Moves, content, under_newest};
 use super::*;
 use crate::platform::shell::Shell;
@@ -67,7 +67,7 @@ struct App;
 
 /// Told the conversation and whether its host is active.
 type Told = Box<dyn FnOnce(Conversation, Signal<bool>)>;
-type Fixture = (Chat, Option<Draw>, Option<Open>, Receiver<Told>, Sent);
+type Fixture = (Chat, Option<Draw>, Option<Preview>, Receiver<Told>, Sent);
 /// What the list told the shell, which hears it only from [`Mounted::hear_list`].
 type Sent = Rc<RefCell<Vec<Input>>>;
 
@@ -149,10 +149,8 @@ pub(in super::super) struct Mounted<T: nsh_core::TextEngine = ApproxTextEngine> 
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
     axes: HashMap<NodeId, bool>,
     content: HashMap<NodeId, Size<Points>>,
-    images: HashMap<NodeId, [u32; 2]>,
-    pub(in super::super) videos: HashMap<NodeId, VideoProps>,
-    /// Each place a video was told to jump to.
-    pub(in super::super) seeks: Vec<f64>,
+    pub(in super::super) images: HashMap<NodeId, [u32; 2]>,
+    pub(in super::super) opened: Vec<std::path::PathBuf>,
     pub(in super::super) fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
     pub(in super::super) offsets: HashMap<NodeId, f32>,
@@ -192,11 +190,11 @@ impl Mounted {
         Self::with_media(events, switch, None)
     }
 
-    /// The same, with videos opened by `open`, or off.
+    /// The same, with video pictures supplied by `open`, or off.
     pub(in super::super) fn with_media(
         mut events: Vec<PageEvent>,
         switch: fn(Draw) -> Option<Draw>,
-        open: Option<Open>,
+        open: Option<Preview>,
     ) -> Self {
         events.reverse();
         Self::loaded(switch, open, |threads| {
@@ -207,7 +205,7 @@ impl Mounted {
     /// The conversation whose history `load` reads.
     fn loaded(
         switch: fn(Draw) -> Option<Draw>,
-        open: Option<Open>,
+        open: Option<Preview>,
         load: impl FnOnce(&mut Threads),
     ) -> Self {
         let mut mounted = Self::unsettled(ApproxTextEngine, switch, open, load);
@@ -220,7 +218,7 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
     fn unsettled(
         engine: T,
         switch: fn(Draw) -> Option<Draw>,
-        open: Option<Open>,
+        open: Option<Preview>,
         load: impl FnOnce(&mut Threads),
     ) -> Self {
         let mut shell = Shell::new(LinkHandle::detached());
@@ -273,8 +271,7 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             axes: HashMap::new(),
             content: HashMap::new(),
             images: HashMap::new(),
-            videos: HashMap::new(),
-            seeks: Vec::new(),
+            opened: Vec::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
             offsets: HashMap::new(),
@@ -340,14 +337,14 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
                     self.images.insert(id, [width, height]);
                 }
                 MountItem::Keymap(keys) => self.keys = Some(keys),
-                MountItem::NativeProps {
-                    id,
-                    props: NativeProps::Video(props),
-                } => drop(self.videos.insert(id, *props)),
                 MountItem::Command {
-                    command: Command::Seek(to),
+                    command: Command::FileRequest { request, .. },
                     ..
-                } => self.seeks.push(to),
+                } => {
+                    if let nsh_core::file_dialog::FileRequest::OpenPath(path) = *request {
+                        self.opened.push(path);
+                    }
+                }
                 MountItem::Command {
                     id,
                     command: Command::Focus,
@@ -413,7 +410,6 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
         self.text.remove(&id);
         self.layouts.remove(&id);
         self.images.remove(&id);
-        self.videos.remove(&id);
         self.fills.remove(&id);
         self.applied.remove(&id);
         self.layers.retain(|&layer| layer != id);
@@ -455,11 +451,6 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             let Pictures(store) = conversation.pictures;
             store.with(|store| store.running.is_some())
         })
-    }
-
-    pub(in super::super) fn draw_next(&mut self) {
-        let asked = self.next();
-        self.answer(asked, picture([440, 100], None));
     }
 
     fn asks_nothing(&mut self) {

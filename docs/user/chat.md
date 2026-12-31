@@ -50,11 +50,14 @@ written.
 With **Speak answers aloud** on, an answer's text appears as Kumo says it. If his voice is slow to
 start or stops, the text shows without it.
 
-A video on this computer plays in the chat: put its full path to an `.mp4` in your message, such as
-`C:\Clips\bug.mp4`, and press **Play video** on the card under it. Kumochi doesn't look at the file
-until then, and Kumo gets only your words. It doesn't play files on network drives, through links or
-shortcuts to other folders, or kept only online, and some formats, such as HEVC, don't play on every
-computer.
+Type or say the full path to a local `.mp4`, such as `C:\Clips\bug.mp4`. The first one in your
+message gets a card with the file name and, when available, a preview picture from your computer.
+Press **Play video** to open it in your default player. Kumo gets only your words. Kumochi won't
+open a file on a network drive, through a link or kept only online.
+
+On a Mac, previews are limited to ordinary folders in your home folder, such as Movies. Desktop,
+Documents, Downloads, Library and removable drives get no preview, even after you play a video.
+Pressing **Play video** can ask for permission. Showing the card won't.
 
 When Kumo uses a tool, such as drawing or searching your chats, a small line in the reply says so.
 Select it to see each call and how it ended.

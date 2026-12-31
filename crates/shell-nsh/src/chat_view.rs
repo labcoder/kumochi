@@ -219,7 +219,7 @@ pub(crate) struct Conversation {
     today: Signal<Day>,
     pictures: Pictures,
     /// None while videos are off: no message is read for a path.
-    clips: Stored<Option<clip::Clips>>,
+    clips: Stored<Option<clip::Preview>>,
 }
 
 impl Conversation {
@@ -245,21 +245,20 @@ impl Conversation {
         self.pictures.cover();
     }
 
-    /// Whether an expanded picture or video covers the host the conversation shows in.
+    /// Whether an expanded picture covers the host the conversation shows in.
     pub(crate) fn covered(self) -> bool {
         self.pictures.covered()
     }
 
     pub(crate) fn new(chat: Chat) -> Self {
         let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
-        let open = CHAT_VIDEO.then(clip::on_this_device);
-        Self::with_media(chat, Pictures::new(draw), open)
+        let preview = CHAT_VIDEO.then(clip::on_this_device);
+        Self::with_media(chat, Pictures::new(draw), preview)
     }
 
-    fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
+    fn with_media(chat: Chat, pictures: Pictures, preview: Option<clip::Preview>) -> Self {
         let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
-        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -276,15 +275,7 @@ impl Conversation {
             strings: stored(catalog()),
             today,
             pictures,
-            clips,
-        }
-    }
-
-    /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
-    /// start again by itself.
-    pub(crate) fn hush(self) {
-        if let Some(clips) = self.clips.get() {
-            clips.hush();
+            clips: stored(preview),
         }
     }
 
@@ -367,9 +358,6 @@ impl Conversation {
     pub(crate) fn changed(self) {
         let stretch = self.chat.with(|chat| chat.stretch());
         let left = self.pictures.follow(stretch);
-        if let Some(clips) = self.clips.get() {
-            clips.follow(stretch);
-        }
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
@@ -741,8 +729,8 @@ impl List {
 
     /// Puts the focus on `opener` as what it opened over the chat in the visit `during` closes, or in
     /// the message box where the whole of it isn't in view: the system scrolls the chat to what takes
-    /// the focus, and the chat is to stay where it is. `before` runs just before that.
-    fn hand_back(self, opener: Option<ElementRef>, during: u64, before: impl FnOnce() + 'static) {
+    /// the focus, and the chat is to stay where it is.
+    fn hand_back(self, opener: Option<ElementRef>, during: u64) {
         let (button, list) = (
             opener.map(|opener| opener.measure()),
             self.element.measure(),
@@ -755,7 +743,6 @@ impl List {
                     None => None,
                 };
                 let list = list.await;
-                before();
                 if untracked(|| self.visit.try_get()) != Some(Some(during)) {
                     return;
                 }
@@ -768,8 +755,7 @@ impl List {
         });
     }
 
-    /// Whether the list acts on the keys and the wheel in `visit`: not while a picture or a video is
-    /// over it. An expanded video's keys reach it all the same, as its row's do.
+    /// Whether the list acts on the keys and the wheel in `visit`: not while a picture is over it.
     fn hears(self, visit: Option<u64>) -> bool {
         self.accepts(visit)
             && self

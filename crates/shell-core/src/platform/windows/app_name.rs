@@ -111,14 +111,14 @@ fn listed(id: &str) -> Option<String> {
 }
 
 /// This thread's COM apartment, left again only if this joined it.
-struct Apartment {
+pub(super) struct Apartment {
     joined: bool,
 }
 
 impl Apartment {
     /// None when COM can't be used here. A thread already in the other kind of apartment can use it,
     /// and owes nothing back.
-    fn join() -> Option<Self> {
+    pub(super) fn join() -> Option<Self> {
         // SAFETY: no reserved pointer; this thread's own apartment.
         let answer = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let joined = answer.is_ok();

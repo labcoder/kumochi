@@ -1,15 +1,12 @@
-//! A video file a person names in their own message: which text names one, and the checked open its
-//! Play button makes. Nothing here touches the file before that press.
+//! A video a person names in their own message. Preview and Play each check the file anew.
 
 use std::fmt;
-use std::fs::File;
+use std::io::Read as _;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::attach::Unread;
-use crate::platform::clip::{ROOT, Root, open};
-
-mod player;
-pub use player::{Clip, NoPlay, Player, Turn};
+use crate::platform::clip::{ROOT, Root, may_preview, open, thumbnail};
 
 const ENDING: &str = ".mp4";
 /// The longest path looked for, in bytes. No file name is nearly this long; it bounds the search in a
@@ -39,13 +36,36 @@ impl ClipPath {
         &self.name
     }
 
-    /// Opens the file for one play, once it is a regular file on this device with its content here,
-    /// reached through no linked folder. Blocking, so never on the UI thread.
+    /// Checks the local file. Keep the second value alive until the system has taken the path.
+    /// Blocking, so never on the UI thread.
     ///
     /// # Errors
     /// Why it can't be read. No path is in it.
-    pub fn open(&self) -> Result<File, Unread> {
-        open(&self.path)
+    pub fn open(&self) -> Result<(PathBuf, impl Send + use<>), Unread> {
+        let (path, mut file, folders) = open(&self.path)?;
+        let len = file.metadata().map_err(|_| Unread::Failed)?.len();
+        let mut head = [0; 8];
+        file.read_exact(&mut head).map_err(|_| Unread::Failed)?;
+        let [a, b, c, d, kind @ ..] = head;
+        if kind != *b"ftyp" || !(8..=len).contains(&u64::from(u32::from_be_bytes([a, b, c, d]))) {
+            return Err(Unread::Failed);
+        }
+        Ok((path, (file, folders)))
+    }
+
+    /// The system's thumbnail, in RGBA. Run on a dedicated thread: the Mac disables downloads on it.
+    #[must_use]
+    pub fn preview(&self, due: Instant) -> Option<([u32; 2], Vec<u8>)> {
+        use std::sync::Mutex;
+        static SLOTS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
+        let _slot = SLOTS.iter().find_map(|slot| slot.try_lock().ok())?;
+        if Instant::now() >= due || !may_preview(&self.path) {
+            return None;
+        }
+        let (path, _held) = self.open().ok()?;
+        let left = due.checked_duration_since(Instant::now())?;
+        let picture = thumbnail(&path, left)?;
+        (Instant::now() < due).then_some(picture)
     }
 }
 
