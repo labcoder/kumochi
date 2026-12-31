@@ -312,12 +312,18 @@ impl List {
         }
     }
 
-    /// A sample whose offset the engine didn't install says only which way the reader went. One of
-    /// the mounted host met a scroll of the list's own and moved the list all the same: its place
-    /// is read, since a swipe that stops there sends no later sample.
+    /// A sample whose offset the engine didn't install says only which way the reader went: a
+    /// scroll of the list's own or a command still on its way decides where the list is. After
+    /// one of the mounted host the list is looked at a frame later, when the rows that came into
+    /// view are bound, since a swipe that stops there sends no later sample.
     fn after_uninstalled(self, event: &ReaderScrollEvent) {
         if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
-            self.read_after(ScrollIntent::for_motion(event.delta.y));
+            let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get().0 == serial {
+                    self.remeasure();
+                }
+            });
         } else {
             self.track_viewport(Viewport::OffsetNotInstalled);
         }

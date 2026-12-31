@@ -2262,9 +2262,9 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     m.assert_at(at);
 }
 
-/// One raw thumb offset `inset` points into where the list expects the tall message, which no
-/// layout has shown: until its cells are bound the list can only place it by its estimate.
-fn jump_into_the_unseen_tall_message(m: &mut Mounted, inset: f32) {
+/// The raw offset `inset` points into where a list expects the tall message, which no layout has
+/// shown: until its cells are bound the list can only place it by its estimate.
+fn unseen_tall_message_offset(inset: f32) -> f32 {
     let mut probe = Mounted::ending_at(1, 1025);
     probe.move_to(1000.0);
     let at = probe.position();
@@ -2276,8 +2276,16 @@ fn jump_into_the_unseen_tall_message(m: &mut Mounted, inset: f32) {
         at.index == 25 && (at.offset.0 - inset).abs() < 0.5,
         "the estimate's place: {at:?}"
     );
+    y
+}
+
+/// One raw thumb offset to there.
+fn jump_into_the_unseen_tall_message(m: &mut Mounted, inset: f32) {
     let from = m.physical_sample().offset.y.0;
-    m.unmarked_gesture(y - from, Geometry::Available);
+    m.unmarked_gesture(
+        unseen_tall_message_offset(inset) - from,
+        Geometry::Available,
+    );
 }
 
 /// Mutation: let a reader's sample name the row an estimate puts at the list's top, or measure
@@ -2438,10 +2446,14 @@ fn a_thumb_jump_back_into_a_row_whose_cell_was_reused_saves_the_place_it_shows()
 
 /// Reads up from the newest row into the tall message, to `share` of its height.
 fn read_into_the_tall_message(m: &mut Mounted, share: f32) -> ListScrollPosition {
-    while m.position().index != 25 {
+    for _ in 0..60 {
+        if m.position().index == 25 {
+            break;
+        }
         m.scroll(m.physical_sample().offset.y.0 - 120.0);
         apply_reader_inputs(m);
     }
+    assert_eq!(m.position().index, 25, "read up to the tall message");
     let deeper = share * m.tall_row_height() - m.position().offset.0;
     m.scroll(m.physical_sample().offset.y.0 + deeper);
     apply_reader_inputs(m);
@@ -2471,28 +2483,84 @@ fn reopening_deep_inside_a_tall_message_shows_the_place_it_was_closed_at() {
 #[test]
 fn a_swipe_that_stops_as_the_list_scrolls_by_itself_saves_the_place_it_shows() {
     let mut m = Mounted::new(1);
-    let list = m.list();
-    let applied = |m: &Mounted| m.applied.get(&list).copied().unwrap_or_default();
-    m.scroll(m.end() - 300.0);
-    apply_reader_inputs(&mut m);
-    let (before, mut late, by) = (0..60)
-        .find_map(|_| {
-            let before = applied(&m);
-            let sample = m.unmarked_sample(-40.0, Geometry::Available);
-            m.native_reader(sample.clone());
-            apply_reader_inputs(&mut m);
-            let by = m.physical_sample().offset.y - sample.offset.y;
-            (applied(&m) != before).then_some((before, sample, by))
-        })
-        .expect("a row measured over the view moves the list");
+    let (before, mut late, _) = meet_a_scroll_of_the_lists_own(&mut m);
     // The next frame took the reader 30 points on before that scroll reached the system. They stop.
     late.offset.y -= Points(30.0);
     late.delta.y = Points(-30.0);
-    let at = point(Points(0.0), late.offset.y + by);
+    stop_and_reopen(&mut m, before, late);
+}
+
+/// The same, where the last sample is a jump into rows no layout has shown: the list places them
+/// by its estimate until their cells are bound. Mutation: measure the place of such a sample
+/// before the rows it reached are bound.
+#[test]
+fn a_jump_that_meets_the_lists_own_scroll_saves_the_place_the_list_settles_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    let (before, mut late, by) = meet_a_scroll_of_the_lists_own(&mut m);
+    let to = Points(unseen_tall_message_offset(30.0)) - by;
+    late.delta.y = to - late.offset.y;
+    late.offset.y = to;
+    let shown = stop_and_reopen(&mut m, before, late);
+    assert!(
+        shown.index == 25 && shown.offset.0 > 240.0,
+        "its measured height moved the place its estimate gave: {shown:?}"
+    );
+}
+
+/// A sample made before a key's scroll reached the system says which way the reader was going,
+/// and the list shows where the key took it. Mutation: follow the end after such a sample.
+#[test]
+fn a_swipe_sample_that_arrives_after_a_keys_scroll_does_not_follow_the_end() {
+    let mut m = Mounted::new(1);
+    let list = m.list();
+    m.scroll(m.end() - 20.0);
+    apply_reader_inputs(&mut m);
+    let before = m.applied.get(&list).copied().unwrap_or_default();
+    let late = m.unmarked_sample(10.0, Geometry::Available);
+    m.key("ArrowDown");
+    apply_reader_inputs(&mut m);
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "the key reads, at the end too"
+    );
     assert!(m.core.reader_scrolled(list, before, late));
     apply_reader_inputs(&mut m);
-    m.core.set_scroll_offset(list, at, applied(&m));
-    apply_reader_inputs(&mut m);
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "a sample older than the key's scroll resumed following"
+    );
+}
+
+/// Reads up from near the end until a row measured over the view makes the list scroll by itself:
+/// the count applied before that scroll, the sample that met it and how far the list moved.
+fn meet_a_scroll_of_the_lists_own(m: &mut Mounted) -> (u32, ReaderScrollEvent, Points) {
+    let list = m.list();
+    m.scroll(m.end() - 300.0);
+    apply_reader_inputs(m);
+    (0..60)
+        .find_map(|_| {
+            let before = m.applied.get(&list).copied().unwrap_or_default();
+            let sample = m.unmarked_sample(-40.0, Geometry::Available);
+            m.native_reader(sample.clone());
+            apply_reader_inputs(m);
+            let by = m.physical_sample().offset.y - sample.offset.y;
+            (m.applied.get(&list).copied().unwrap_or_default() != before)
+                .then_some((before, sample, by))
+        })
+        .expect("a row measured over the view moves the list")
+}
+
+/// The system's `late` sample, made before the scroll counted after `before` reached it, is the
+/// reader's last: they stop, and the system comes to where the list's own scrolls take it from
+/// there. The place the list then shows, which reopening must show again.
+fn stop_and_reopen(m: &mut Mounted, before: u32, late: ReaderScrollEvent) -> ListScrollPosition {
+    let list = m.list();
+    assert!(m.core.reader_scrolled(list, before, late));
+    apply_reader_inputs(m);
+    let at = point(Points(0.0), m.physical_sample().offset.y);
+    let applied = m.applied.get(&list).copied().unwrap_or_default();
+    m.core.set_scroll_offset(list, at, applied);
+    apply_reader_inputs(m);
     let shown = m.position();
     m.change(Change::Active(false));
     m.change(Change::Open(false));
@@ -2503,6 +2571,7 @@ fn a_swipe_that_stops_as_the_list_scrolls_by_itself_saves_the_place_it_shows() {
         reopened.index == shown.index && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
         "reopened at {reopened:?}, shown {shown:?}"
     );
+    shown
 }
 
 #[test]

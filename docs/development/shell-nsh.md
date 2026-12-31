@@ -5846,9 +5846,11 @@ The engine rejects an obsolete visit before
 changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but its geometry
 was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the
-viewport afresh instead of trusting the sample. It does the same after a receipt of the mounted
-host whose offset wasn't installed: the list moved by it under a scroll of its own, and a swipe
-that stops there sends no later one.
+viewport afresh instead of trusting the sample. A receipt of the mounted host whose offset
+wasn't installed says which way the reader went, not where the list is: a scroll of the list's
+own or a command still on its way decides that. Chat looks at the list one frame later, when
+the rows that came into view are bound, and resumes following on no such receipt; a swipe that
+stops there sends no later one.
 The ordinary coalesced `on_scroll` is unchanged.
 
 Chat's list never decides to load history. It tells the shell three things, and
