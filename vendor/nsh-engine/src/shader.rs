@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, reused uploads and frames on visuals (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 //! The native backends' shader renderer (feature `shader`): what a shader view
 //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
 //! shows the way it shows a canvas' raster.
@@ -56,9 +56,9 @@ use nsh_core::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::frames::{FrameTarget, Submission, Uploads, texture_format};
+use crate::frames::{FrameTarget, Submission, Writes, texture_format};
 #[cfg(target_os = "android")]
-use crate::frames::{WindowFrame, Writes, write};
+use crate::frames::{WindowFrame, write};
 #[cfg(windows)]
 mod dx12;
 /// A per-job FXC cache for the Direct3D 12 pipeline worker.
@@ -1155,10 +1155,6 @@ struct Bindings {
     layout: usize,
     /// The uniforms' size it was made for.
     size: u32,
-    /// The built-ins the frames so far leave in its buffer (`None`: unwritten).
-    builtins_written: Option<[u32; 8]>,
-    /// The uniforms the frames so far leave in its buffer (`None`: unwritten).
-    uniforms_written: Option<Vec<u32>>,
 }
 
 /// The clock of `nsh.time`: seconds while it runs, kept while it is paused.
@@ -1205,8 +1201,9 @@ pub struct ShaderView {
     layer: Option<Arc<ShaderLayer>>,
     /// The uniforms with the animated slots written in.
     words: Vec<u32>,
-    /// Staging memory for the bytes its frames copy into its bindings.
-    uploads: Uploads,
+    /// The uniforms' bytes the last frame was written with
+    /// ([`frame_uniform_bytes`]).
+    uniform_bytes: Option<Arc<[u8]>>,
     /// `None` until the platform first supplies its geometry.
     layout: Option<(Size<Points>, f32)>,
     clock: Clock,
@@ -1249,7 +1246,7 @@ impl ShaderView {
     pub fn reset_renderer(&mut self) {
         self.frames = FrameTarget::default();
         self.bindings = None;
-        self.uploads = Uploads::default();
+        self.uniform_bytes = None;
         self.pictures = Default::default();
         self.pictures_changed = true;
         self.transition = None;
@@ -1282,6 +1279,7 @@ impl ShaderView {
             Some(l) => self.words = l.uniforms.to_vec(),
             None => {
                 self.words.clear();
+                self.uniform_bytes = None;
                 self.frames.clear_frame();
                 self.compiling = false;
             }
@@ -1941,29 +1939,31 @@ impl ShaderView {
         {
             self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
         }
-        let bindings = self.bindings.as_mut().expect("bindings");
+        let bindings = self.bindings.as_ref().expect("bindings");
         let overflow = layer.overflow;
         let scale = width as f32 / (box_size.width.0 + 2.0 * overflow.0).max(f32::MIN_POSITIVE);
-        // A program that reads no clock sees one time, so its built-ins stay the same.
-        let time = if layer.shader.animated() {
-            self.clock.elapsed(now).as_secs_f32()
-        } else {
-            0.0
+        let time = self.clock.elapsed(now).as_secs_f32();
+        // Written with the frame, wherever it is submitted.
+        let writes = Writes {
+            builtins: Some((
+                bindings.builtins.clone(),
+                builtin_bytes(builtins(
+                    box_size,
+                    time,
+                    scale,
+                    Percentage(progress),
+                    overflow,
+                )),
+            )),
+            uniforms: bindings.uniforms.as_ref().map(|buffer| {
+                let bytes = frame_uniform_bytes(&mut self.uniform_bytes, &self.words);
+                (buffer.clone(), bytes)
+            }),
         };
-        let nsh = builtins(box_size, time, scale, Percentage(progress), overflow);
         if let Some(destination) = destination {
             let mut encoder = renderer
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            // Copied ahead of the draw by the frame's own commands, wherever it is submitted.
-            write_changed(
-                &mut self.uploads,
-                &renderer.device,
-                &mut encoder,
-                bindings,
-                &nsh,
-                &self.words,
-            );
             let view = self.frames.view(destination);
             draw(&mut encoder, view, &pipeline, &bindings.group);
             self.frames.submit_on(
@@ -1971,20 +1971,11 @@ impl ShaderView {
                 Some(&|frame| renderer.submit(frame)),
                 destination,
                 encoder,
+                writes,
             );
         } else {
             #[cfg(target_os = "android")]
             if let Some(window) = window {
-                // shortcut: a window's frame is encoded on the thread that presents it, out of reach of the view's uploads, so its bytes are allocated with it; upgrade before shipping on Android.
-                let mut head = [0; 32];
-                write_words(&mut head, &nsh);
-                let writes = Writes {
-                    builtins: Some((bindings.builtins.clone(), head)),
-                    uniforms: bindings.uniforms.as_ref().map(|buffer| {
-                        let bytes = self.words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-                        (buffer.clone(), bytes)
-                    }),
-                };
                 let frame = ShaderFrame {
                     window,
                     pipeline,
@@ -2167,9 +2158,11 @@ fn bindings(
         group,
         layout,
         size,
-        builtins_written: None,
-        uniforms_written: None,
     }
+}
+
+fn words_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_ne_bytes()).collect()
 }
 
 /// Writes `words` into `bytes`, four bytes each.
@@ -2179,46 +2172,37 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
     }
 }
 
-/// The bytes of the built-ins in a frame's upload, ahead of its uniforms.
-const BUILTIN_BYTES: u64 = 32;
+/// The built-ins' bytes, inline: they are new with every frame.
+fn builtin_bytes(words: [u32; 8]) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    write_words(&mut bytes, &words);
+    bytes
+}
 
-/// Copies the built-ins `nsh` and the uniforms `words` that differ from what
-/// `bindings`' buffers hold into them, through one of `uploads`, ahead of
-/// the draw `encoder` goes on to encode.
-fn write_changed(
-    uploads: &mut Uploads,
-    device: &wgpu::Device,
-    encoder: &mut wgpu::CommandEncoder,
-    bindings: &mut Bindings,
-    nsh: &[u32; 8],
-    words: &[u32],
-) {
-    let builtins = bindings.builtins_written.as_ref() != Some(nsh);
-    let uniforms = bindings.uniforms.is_some()
-        && !words.is_empty()
-        && bindings.uniforms_written.as_deref() != Some(words);
-    if !builtins && !uniforms {
-        return;
+/// The bytes of a frame's uniforms `words`, kept in `last` for the next
+/// frame: the last frame's bytes written again in place once no frame on
+/// its way holds them (Apple's submitting thread lets go of a frame's once
+/// it wrote them), shared while they stay the same, else new ones. A frame
+/// on its way keeps the values it was encoded with.
+fn frame_uniform_bytes(last: &mut Option<Arc<[u8]>>, words: &[u32]) -> Arc<[u8]> {
+    if let Some(bytes) = last
+        && bytes.len() == std::mem::size_of_val(words)
+    {
+        if let Some(unique) = Arc::get_mut(bytes) {
+            write_words(unique, words);
+            return bytes.clone();
+        }
+        if bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(words)
+            .all(|(b, w)| *b == w.to_ne_bytes())
+        {
+            return bytes.clone();
+        }
     }
-    let len = std::mem::size_of_val(words) as u64;
-    // Without staging, nothing is copied or recorded: the next frame tries again.
-    let Some(upload) = uploads.fill(device, encoder, BUILTIN_BYTES + len, |bytes| {
-        let (head, tail) = bytes.split_at_mut(BUILTIN_BYTES as usize);
-        write_words(head, nsh);
-        write_words(tail, words);
-    }) else {
-        return;
-    };
-    if builtins {
-        encoder.copy_buffer_to_buffer(upload, 0, &bindings.builtins, 0, BUILTIN_BYTES);
-        bindings.builtins_written = Some(*nsh);
-    }
-    if let Some(buffer) = bindings.uniforms.as_ref().filter(|_| uniforms) {
-        encoder.copy_buffer_to_buffer(upload, BUILTIN_BYTES, buffer, 0, len);
-        let written = bindings.uniforms_written.get_or_insert_with(Vec::new);
-        written.clear();
-        written.extend_from_slice(words);
-    }
+    last.insert(Arc::from(words_bytes(words))).clone()
 }
 
 /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
@@ -2290,6 +2274,66 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_keeps_its_uniform_bytes_while_it_is_on_its_way() {
+        let mut last = None;
+        let first = frame_uniform_bytes(&mut last, &[1, 2]);
+        assert_eq!(*first, *words_bytes(&[1, 2]));
+        // A frame on its way keeps its bytes: new ones for new words...
+        let second = frame_uniform_bytes(&mut last, &[3, 4]);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, *words_bytes(&[1, 2]));
+        assert_eq!(*second, *words_bytes(&[3, 4]));
+        // ...and the same ones while the words stay the same.
+        let same = frame_uniform_bytes(&mut last, &[3, 4]);
+        assert!(Arc::ptr_eq(&second, &same));
+        // Once no frame holds them, they are written again in place.
+        drop((first, second, same));
+        let kept = last.as_ref().map(Arc::as_ptr);
+        let third = frame_uniform_bytes(&mut last, &[5, 6]);
+        assert_eq!(Some(Arc::as_ptr(&third)), kept);
+        assert_eq!(*third, *words_bytes(&[5, 6]));
+        // Another size: new bytes.
+        drop(third);
+        let fourth = frame_uniform_bytes(&mut last, &[7, 8, 9]);
+        assert_eq!(*fourth, *words_bytes(&[7, 8, 9]));
+    }
+
+    #[test]
+    fn shader_uniform_updates_keep_only_unchanged_bindings() {
+        use UniformValue::{Animated, List, Number};
+        let source = "struct Uniforms { level: f32, center: vec2f }\n\
+            fn shade(uv: vec2f) -> vec4f { return vec4f(uniforms.center, uniforms.level, 1.0); }";
+        let fill = |level: f32, x, y| {
+            Some(layer(
+                source,
+                &[("level", Number(level)), ("center", List(vec![x, y]))],
+            ))
+        };
+        let mut view = ShaderView::default();
+        view.set_layer(fill(0.25, Animated(7), Number(0.5)));
+        view.set_slot(0, AnimationValue::Number(0.75));
+        view.set_layer(fill(1.0, Animated(7), Number(-0.0)));
+        assert_eq!(
+            view.words,
+            [1.0f32.to_bits(), 0, 0.75f32.to_bits(), (-0.0f32).to_bits()]
+        );
+        // A different binding must not inherit its predecessor's value.
+        view.set_layer(fill(1.0, Animated(8), Number(0.0)));
+        assert_eq!(view.words[2], 0);
+        view.set_slot(0, AnimationValue::Number(0.125));
+        view.set_layer(fill(1.0, Number(0.25), Animated(8)));
+        assert_eq!(view.words[2..], [0.25f32.to_bits(), 0]);
+        view.set_slot(0, AnimationValue::Number(0.5));
+        view.set_layer(fill(1.0, Number(0.25), Number(0.75)));
+        assert_eq!(view.words[3], 0.75f32.to_bits());
+        view.set_layer(Some(layer(
+            "fn shade(uv: vec2f) -> vec4f { return vec4f(1.0); }",
+            &[],
+        )));
+        assert!(view.words.is_empty());
+    }
+
+    #[test]
     fn an_animated_slot_dirties_the_view_only_when_its_words_change() {
         let mut view = ShaderView::default();
         view.set_layer(Some(layer(
@@ -2324,7 +2368,7 @@ mod tests {
     /// An animated frame's main-thread work on its uniforms: a slot moved
     /// and the frame's writes, before (the uniforms copied to compare, a
     /// list of two writes with bytes of their own) and after (the slot's
-    /// words compared, both written into one reused upload's bytes):
+    /// words compared, the built-ins inline, the uniform bytes reused):
     /// `cargo test --release -p nsh-engine --features shader --lib
     /// bench_animated_frame_writes -- --ignored --nocapture`.
     #[test]
@@ -2356,8 +2400,6 @@ mod tests {
                 Points::ZERO,
             )
         };
-        let words_bytes =
-            |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_ne_bytes()).collect() };
         let start = Instant::now();
         for i in 0..FRAMES {
             let before = view.words.clone();
@@ -2368,14 +2410,12 @@ mod tests {
             black_box((changed, writes));
         }
         let before = start.elapsed();
-        let mut upload = vec![0; BUILTIN_BYTES as usize + 4 * view.words.len()];
         let start = Instant::now();
         for i in 0..FRAMES {
             view.set_slot(color, AnimationValue::Color(i));
-            let (head, tail) = upload.split_at_mut(BUILTIN_BYTES as usize);
-            write_words(head, &nsh(i));
-            write_words(tail, &view.words);
-            black_box(&upload);
+            let builtins = builtin_bytes(nsh(i));
+            let uniforms = frame_uniform_bytes(&mut view.uniform_bytes, &view.words);
+            black_box((builtins, uniforms));
         }
         let after = start.elapsed();
         let each = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(FRAMES);
@@ -2453,82 +2493,6 @@ mod tests {
         view.set_slot(0, AnimationValue::Color(0x00ff00ff));
         let f = frame(&mut view, &renderer);
         assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
-    }
-
-    #[test]
-    fn frames_reuse_their_staging_and_rewrite_what_changed() {
-        let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
-            eprintln!("no GPU: skipped");
-            return;
-        };
-        let mut view = ShaderView::default();
-        view.set_size(size(px(4.0), px(2.0)), 1.0);
-        // Red from an animated uniform, green from the box's width, blue from the scale.
-        view.set_layer(Some(layer(
-            "struct Uniforms { red: f32 }
-             fn shade(uv: vec2f) -> vec4f {
-               return vec4f(uniforms.red, nsh.size.x / 8.0, nsh.scale / 4.0, 1.0);
-             }",
-            &[("red", UniformValue::Animated(3))],
-        )));
-        let shown = |view: &mut ShaderView, red: f32| {
-            view.set_slot(0, AnimationValue::Number(red));
-            let f = frame(view, &renderer);
-            (f.width, f.height, pixel(&f, 0, 0))
-        };
-        let near =
-            |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1);
-        let (w, h, p) = shown(&mut view, 1.0);
-        assert_eq!((w, h), (4, 2));
-        assert!(near(p, [255, 128, 64, 255]), "{p:?}");
-        // Only the uniforms change: each frame shows its own value, from staging it reuses.
-        for i in 0..30 {
-            let red = if i % 2 == 0 { 0.0 } else { 1.0 };
-            let (_, _, p) = shown(&mut view, red);
-            assert!(
-                near(p, [(red * 255.0) as u8, 128, 64, 255]),
-                "frame {i}: {p:?}"
-            );
-        }
-        assert!(
-            view.uploads.len() <= 3,
-            "{} staging buffers",
-            view.uploads.len()
-        );
-        // A resize rewrites the built-ins...
-        view.set_size(size(px(2.0), px(2.0)), 1.0);
-        let (w, h, p) = shown(&mut view, 1.0);
-        assert_eq!((w, h), (2, 2));
-        assert!(near(p, [255, 64, 64, 255]), "{p:?}");
-        // ...and so does a new scale, with the uniforms as they were.
-        view.set_size(size(px(2.0), px(2.0)), 2.0);
-        let (w, h, p) = shown(&mut view, 1.0);
-        assert_eq!((w, h), (4, 4));
-        assert!(near(p, [255, 64, 128, 255]), "{p:?}");
-    }
-
-    #[test]
-    fn staging_that_cannot_be_made_copies_nothing_and_is_tried_again() {
-        let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
-            eprintln!("no GPU: skipped");
-            return;
-        };
-        let device = &renderer.device;
-        let encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let mut uploads = Uploads::default();
-        let too_big = (device.limits().max_buffer_size + 4).next_multiple_of(4);
-        assert!(
-            uploads
-                .fill(device, &encoder, too_big, |_| unreachable!())
-                .is_none()
-        );
-        assert_eq!(uploads.len(), 0);
-        let filled = uploads.fill(device, &encoder, 4, |bytes| {
-            bytes.copy_from_slice(&[1, 2, 3, 4])
-        });
-        assert_eq!(filled.map(wgpu::Buffer::size), Some(4));
-        assert_eq!(uploads.len(), 1);
     }
 
     #[test]
@@ -4081,19 +4045,6 @@ mod tests {
         texture_frame(&mut view, &renderer);
         assert_eq!(view.frame().serial, 2);
         assert_eq!(view.frame().width, 0, "nothing is read back");
-        // Frames the backend has shown hand their staging back.
-        for i in 0..30 {
-            let shown = view.surface().expect("a shared texture").value;
-            view.frames.signal_surfaces(shown);
-            view.set_layer(Some(red(if i % 2 == 0 { 0.25 } else { 0.75 })));
-            texture_frame(&mut view, &renderer);
-        }
-        assert_eq!(view.frame().serial, 32);
-        assert!(
-            view.uploads.len() <= 3,
-            "{} staging buffers",
-            view.uploads.len()
-        );
     }
 
     #[cfg(windows)]
