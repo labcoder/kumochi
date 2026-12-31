@@ -91,11 +91,55 @@ impl List {
                 if let Some(index) = index.and_then(|i| u32::try_from(i).ok()) {
                     self.delta_basis.replace(None);
                     self.track_viewport(Viewport::Measured);
-                    self.element
-                        .scroll_to_index(index, percentage(0.0), px(-anchor.offset), false);
+                    self.element.scroll_to_index(
+                        index,
+                        percentage(0.0),
+                        px(-self.depth_here(anchor)),
+                        false,
+                    );
                 }
             }
         }
+    }
+
+    /// How far into its message `anchor` is in this list. A depth taken at another width or text
+    /// size counts from a height the message doesn't have here: a message taller than the list,
+    /// one whose text changed size or one that now ends above that depth is placed by its share of
+    /// the height its row has here. Until this list has laid that row out it goes to the row's top,
+    /// and [`Self::row_layout`] restores again.
+    fn depth_here(self, mut anchor: HistoryAnchor) -> f32 {
+        let c = self.conversation;
+        let (width, text) = (self.column_width(), untracked(font_scale));
+        let resized = |p: &Passage| text.to_bits() != p.text.to_bits();
+        let taken = c.passage.get().filter(|p| p.event == anchor.event);
+        let Some(mut passage) = taken.filter(|p| p.width != width || resized(p)) else {
+            return anchor.offset;
+        };
+        let row = RowKey::Event(anchor.event);
+        let size = self.sizes.with(|sizes| sizes.get(&row).copied());
+        let Some(size) = size.filter(|size| size.width == width) else {
+            return if size.is_some() { anchor.offset } else { 0.0 };
+        };
+        passage.by_fraction |= resized(&passage) || anchor.offset >= size.height.0;
+        if passage.by_fraction {
+            anchor.offset = size.height.0 * passage.fraction;
+        }
+        (passage.width, passage.text) = (width, text);
+        c.passage.replace(Some(passage));
+        c.reading.set(Reading::At(anchor));
+        anchor.offset
+    }
+
+    /// Runs `act` on the next frame, if nothing has moved the reader or the list by then. The rows
+    /// a scroll brought into view are bound and laid out by that frame, and a reused cell has
+    /// reported its own row's size after the one it showed before.
+    fn a_frame_later(self, act: impl FnOnce(Self) + 'static) {
+        let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
+        request_animation_frame(move |_| {
+            if self.accepts(visit) && self.serial.get().0 == serial {
+                act(self);
+            }
+        });
     }
 
     fn has_room(self) -> bool {
@@ -188,24 +232,14 @@ impl List {
             self.confirm_depth(self.height.get_untracked());
         }
         let RowKey::Event(event) = key else { return };
-        if let (Reading::At(mut anchor), Some(mut passage)) =
-            (c.reading.get_untracked(), c.passage.get())
+        // The panel can take a new text size and its new width in two layouts.
+        if let (Reading::At(anchor), Some(passage)) = (c.reading.get_untracked(), c.passage.get())
             && event == anchor.event
             && event == passage.event
+            && (size.width != passage.width
+                || untracked(font_scale).to_bits() != passage.text.to_bits())
         {
-            let text = untracked(font_scale);
-            let resized = text.to_bits() != passage.text.to_bits();
-            // The panel can take a new text size and its new width in two layouts, and a message
-            // that unwraps can end above the depth it was read at.
-            passage.by_fraction |= resized || anchor.offset >= size.height.0;
-            if passage.by_fraction && (resized || size.width != passage.width) {
-                anchor.offset = size.height.0 * passage.fraction;
-                passage.width = size.width;
-                passage.text = text;
-                c.passage.replace(Some(passage));
-                c.reading.set(Reading::At(anchor));
-                self.restore();
-            }
+            self.a_frame_later(Self::restore);
         }
     }
 
@@ -244,7 +278,7 @@ impl List {
                 ScrollIntent::Read(HistoryEdge::Inside)
             };
             self.pause(current);
-            self.read_after(intent);
+            self.a_frame_later(move |list| list.read_after(intent));
             return;
         }
         // The sample is a settled look of its own: its offset and extent come from one snapshot.
@@ -318,12 +352,7 @@ impl List {
     /// view are bound, since a swipe that stops there sends no later sample.
     fn after_uninstalled(self, event: &ReaderScrollEvent) {
         if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
-            let (visit, (serial, ..)) = (self.visit.get_untracked(), self.serial.get());
-            request_animation_frame(move |_| {
-                if self.accepts(visit) && self.serial.get().0 == serial {
-                    self.remeasure();
-                }
-            });
+            self.a_frame_later(Self::remeasure);
         } else {
             self.track_viewport(Viewport::OffsetNotInstalled);
         }

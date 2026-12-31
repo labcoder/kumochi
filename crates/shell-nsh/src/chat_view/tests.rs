@@ -2314,6 +2314,26 @@ fn a_thumb_jump_into_rows_never_shown_saves_the_place_the_list_settles_at() {
     );
 }
 
+/// The same jump when its sample came without the list's geometry, as input pumped while a batch
+/// is applied does. Mutation: measure that sample's place at once.
+#[test]
+fn a_thumb_jump_without_geometry_saves_the_place_the_list_settles_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    let from = m.physical_sample().offset.y.0;
+    m.unmarked_gesture(
+        unseen_tall_message_offset(30.0) - from,
+        Geometry::Unavailable,
+    );
+    apply_reader_inputs(&mut m);
+    let shown = m.position();
+    reopen_at(&mut m, 480.0);
+    let reopened = m.position();
+    assert!(
+        shown.index == 25 && shown.offset.0 > 240.0 && reopened == shown,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
 /// Mutation: save the estimated row of a sample whose cells were never bound.
 #[test]
 fn closing_before_a_thumb_jump_is_drawn_keeps_the_last_place_the_reader_saw() {
@@ -2474,6 +2494,83 @@ fn reopening_deep_inside_a_tall_message_shows_the_place_it_was_closed_at() {
     assert!(
         reopened.index == 25 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
         "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
+/// Closes Chat at a place and opens it at `width`, as a new list of another host shows it.
+fn reopen_at(m: &mut Mounted, width: f32) {
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.core.set_viewport(Size::new(Points(width), Points(240.0)));
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+}
+
+/// A place in a tall message shows the same share of it in a list of another width, as Open as
+/// window makes one: the depth in points counts from a height the message doesn't have there. A
+/// wider list has a shorter message, which that depth runs past; a cell that showed another row
+/// reports that row's frame before its own. Mutations: restore the depth in points; set the share
+/// from the first size the row's cell reports.
+#[test]
+fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
+    for (newest, share, width) in [
+        (1025, 0.75, 900.0),
+        (1025, 0.03, 216.0),
+        (1000, 0.4, 900.0),
+        (1025, 0.75, 216.0),
+        (1025, 0.75, 480.0),
+    ] {
+        let mut m = Mounted::ending_at(1, newest);
+        let shown = if newest == 1025 {
+            read_into_the_tall_message(&mut m, share)
+        } else {
+            let up = (1.0 - share) * m.tall_row_height();
+            m.scroll(m.physical_sample().offset.y.0 - up);
+            apply_reader_inputs(&mut m);
+            m.position()
+        };
+        let before = shown.offset.0 / m.tall_row_height();
+        assert!(before > 0.02, "fixture at {before}");
+        reopen_at(&mut m, width);
+        let now = m.position();
+        let after = now.offset.0 / m.tall_row_height();
+        assert!(
+            now.index == shown.index && (after - before).abs() <= 0.02,
+            "{share} of it, ending at {newest}, {width} wide: {now:?}, {after} of it, not {before}"
+        );
+    }
+}
+
+/// A reader moves the list before the share is set, with a sample Chat can't read at once: the
+/// list stays where they put it. Mutation: set the share whatever moved the list since the row
+/// was laid out.
+#[test]
+fn a_reader_who_scrolls_before_the_share_is_set_keeps_their_place() {
+    let mut m = Mounted::ending_at(1, 1025);
+    read_into_the_tall_message(&mut m, 0.75);
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    m.core.set_viewport(Size::new(Points(900.0), Points(240.0)));
+    for change in [Change::Open(true), Change::Active(true)] {
+        m.changes.try_send(change).expect("mounted change receiver");
+    }
+    // The frame that goes to the message's top and lays it out, not the one that sets the share.
+    let at_its_top = (0..12).any(|_| {
+        m.flush(Frames::Hold);
+        let at = m.position();
+        let there = at.index == 25 && at.offset.0.abs() < 1.0 && m.core.wants_frame();
+        if !there {
+            m.core.run_frame(nsh_core::time::now());
+        }
+        there
+    });
+    assert!(at_its_top, "the list goes to the message's top first");
+    m.unmarked_gesture(40.0, Geometry::Unavailable);
+    apply_reader_inputs(&mut m);
+    let now = m.position();
+    assert!(
+        now.index == 25 && (now.offset.0 - 40.0).abs() <= 1.0,
+        "the reader went 40 points into the message, and the list shows {now:?}"
     );
 }
 

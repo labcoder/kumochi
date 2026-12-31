@@ -2544,7 +2544,12 @@ to the top of that activity row, either place moves to the row under it. While f
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
-relative depth when it unwraps and would end above that. Latest has a slot of its own below the list that keeps its height while Latest
+relative depth when it unwraps and would end above that. A list of another width or text size
+than the one the place was taken in, as when Chat reopens after its width changed or opens as a
+window, can't count that depth: the message is another height there. It goes to the message's
+top, and a frame after the row is laid out it sets the depth by the same rule from the size the
+row has then, unless something has moved the list. The frame matters: a reused cell reports the
+frame of the row it showed before, then its own. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
@@ -5850,9 +5855,9 @@ no newer command superseded it. If the current list's offset was installed but i
 was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the
 viewport afresh instead of trusting the sample. A receipt of the mounted host whose offset
 wasn't installed says which way the reader went, not where the list is: a scroll of the list's
-own or a command still on its way decides that. Chat looks at the list one frame later, when
-the rows that came into view are bound, and resumes following on no such receipt; a swipe that
-stops there sends no later one.
+own or a command still on its way decides that, and Chat resumes following on no such receipt.
+After either kind Chat looks at the list one frame later, when the rows that came into view are
+bound, if nothing has moved it meanwhile; a swipe that stops there sends no later sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
 Chat's list never decides to load history. It tells the shell three things, and
