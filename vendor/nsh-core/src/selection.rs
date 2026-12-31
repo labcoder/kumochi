@@ -35,9 +35,10 @@
 //! tie). A point is clamped into the chosen text's frame before
 //! [`SelectionTexts::offset_at`].
 //!
-//! Words are runs of letters, digits, `_` and combining marks, runs of
-//! spaces, or single other characters: punctuation, an emoji, each CJK
-//! ideograph or kana (scripts written without spaces between words). A long
+//! Words are runs of letters, digits, `_` and combining marks, with the
+//! apostrophes inside them (`don't`), runs of spaces, or single other
+//! characters: punctuation, an emoji, each CJK ideograph or kana (scripts
+//! written without spaces between words). A long
 //! press on a touch screen selects a token, as the phones' own text views keep
 //! a link or an address whole: the punctuation of a hostname, URL, path or id
 //! between two words joins them into one (`demo-app.pages.dev`,
@@ -48,10 +49,15 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
-    AttributedText,
-    geometry::{Bounds, Point, Points, point, size},
+    AttributedText, Color,
+    geometry::{Bounds, Percentage, Point, Points, point, size},
     text::escape_html,
 };
+
+mod document;
+
+#[doc(hidden)]
+pub use document::{DocumentLine, SelectionDocument};
 
 /// A place in the texts of an area: a text (its index in document order)
 /// and a UTF-16 offset in it.
@@ -114,6 +120,14 @@ pub trait SelectionTexts {
     /// Text `i`'s content box.
     fn frame(&self, i: usize) -> Bounds<Points>;
 
+    /// Text `i`'s hit box for pointer selection: its content box expanded by
+    /// any horizontal auto margins placing it inside its container. Defaults
+    /// to [`Self::frame`].
+    #[doc(hidden)]
+    fn hit_frame(&self, i: usize) -> Bounds<Points> {
+        self.frame(i)
+    }
+
     /// The UTF-16 offset of text `i` nearest `point` (inside its content
     /// box; the model clamps points into it first): the caret position a
     /// click there puts, as the text engine hit-tests its lines.
@@ -144,6 +158,26 @@ pub trait SelectionTexts {
     /// copied list keeps its markers as a browser's copy does. `None` by
     /// default.
     fn marker(&self, i: usize) -> Option<&str> {
+        let _ = i;
+        None
+    }
+
+    /// Every line of the area, when it mounts only those in view (the
+    /// area's [`ViewProps::selection_document`](crate::ViewProps::selection_document)):
+    /// Select All, a copy, and an end that scrolled out of view then cover
+    /// the lines no text shows. `None` by default: the texts are all there
+    /// is. Hidden: only components set it so far.
+    #[doc(hidden)]
+    fn document(&self) -> Option<SelectionDocument> {
+        None
+    }
+
+    /// The line of [`Self::document`] text `i` shows, by its
+    /// [`DocumentLine::id`] (the text's
+    /// [`ViewProps::document_line`](crate::ViewProps::document_line)); the
+    /// parts of a wrapped line all name it.
+    #[doc(hidden)]
+    fn document_line(&self, i: usize) -> Option<u32> {
         let _ = i;
         None
     }
@@ -252,12 +286,24 @@ pub struct SelectionModel {
     /// The keys of the texts of the anchor, the focus and the anchor unit's
     /// ends ([`SelectionTexts::key`]), as of the last change.
     keys: [Option<u64>; 4],
+    /// The anchor's and the focus's text up to them, as of the last change:
+    /// what tells other text put in their place from text that grew.
+    before: [String; 2],
     /// The x (area coordinates) a run of [`Movement::Line`] keeps to.
     goal_x: Option<f32>,
     /// The focus is at the end of a line rather than at the start of the
     /// next, which is the same offset where a line wraps: where
     /// [`Movement::LineEdge`] forward put it.
     upstream: bool,
+    /// The selection in the area's whole document, when it has one
+    /// ([`SelectionTexts::document`]): the ends above are then where it
+    /// meets the mounted texts.
+    whole: Option<Box<document::Whole>>,
+    /// Everything is selected ([`Self::select_all`]): the ends follow the
+    /// first and the last text listed. A page mounts only the texts near
+    /// its viewport, so the last one there when all was selected is rarely
+    /// the page's last.
+    all: bool,
 }
 
 impl SelectionModel {
@@ -268,7 +314,21 @@ impl SelectionModel {
 
     /// Nothing is selected (no range, or an empty one).
     pub fn is_empty(&self) -> bool {
+        if let Some(whole) = &self.whole {
+            return whole.is_empty();
+        }
         self.bounds().is_none_or(|(start, end)| start == end)
+    }
+
+    /// Which texts of the area are selected ([`Reach`]). `None` without a
+    /// selection, or with one in a [document](SelectionTexts::document),
+    /// which has its lines itself.
+    #[doc(hidden)]
+    pub fn reach(&self) -> Option<Reach> {
+        if self.all {
+            return Some(Reach::All);
+        }
+        Some(Reach::Between([self.keys[0]?, self.keys[1]?]))
     }
 
     /// A pointer press at `point`: one click puts the anchor there (nothing
@@ -282,11 +342,31 @@ impl SelectionModel {
         clicks: u32,
         extend: bool,
     ) -> bool {
-        let before = self.bounds();
         let Some(pos) = hit(texts, point) else {
             return self.clear();
         };
         self.forget_keys();
+        if let Some(document) = texts.document() {
+            let Some(at) = Self::document_position(texts, &document, pos) else {
+                return self.clear();
+            };
+            return self.change_document(texts, &document, Some(pos), |model, lines| {
+                model.press_at(lines, at, clicks, extend);
+            });
+        }
+        self.press_at(texts, pos, clicks, extend)
+    }
+
+    /// [`Self::press`] at position `pos`.
+    fn press_at(
+        &mut self,
+        texts: &impl SelectionTexts,
+        pos: TextPosition,
+        clicks: u32,
+        extend: bool,
+    ) -> bool {
+        let before = self.bounds();
+        self.all = false;
         if extend && self.anchor.is_some() {
             self.extend_to(texts, pos);
             self.remember(texts);
@@ -306,7 +386,7 @@ impl SelectionModel {
     /// the press's granularity (from text to text: above the first text is
     /// its start, below the last its end, between two the nearer edge).
     pub fn drag(&mut self, texts: &impl SelectionTexts, point: Point<Points>) -> bool {
-        if self.anchor.is_none() {
+        if self.anchor.is_none() && self.whole.is_none() {
             return false;
         }
         let Some(pos) = hit(texts, point) else {
@@ -314,6 +394,17 @@ impl SelectionModel {
         };
         let before = self.bounds();
         self.forget_keys();
+        if let Some(document) = texts.document() {
+            let Some(at) = Self::document_position(texts, &document, pos) else {
+                return false;
+            };
+            return self.change_document(texts, &document, Some(pos), |model, lines| {
+                if model.anchor.is_some() {
+                    model.extend_to(lines, at);
+                }
+            });
+        }
+        self.all = false;
         self.extend_to(texts, pos);
         self.remember(texts);
         self.bounds() != before
@@ -327,6 +418,15 @@ impl SelectionModel {
             return self.clear();
         };
         self.forget_keys();
+        if let Some(document) = texts.document() {
+            let Some(at) = Self::document_position(texts, &document, pos) else {
+                return self.clear();
+            };
+            return self.change_document(texts, &document, None, |model, lines| {
+                model.select_unit(lines, at, Unit::Token);
+            });
+        }
+        self.all = false;
         self.select_unit(texts, pos, Unit::Token);
         self.remember(texts);
         self.bounds() != before
@@ -340,10 +440,29 @@ impl SelectionModel {
         handle: Handle,
         point: Point<Points>,
     ) -> bool {
-        let Some((start, end)) = self.bounds() else {
+        let Some(pos) = hit(texts, point) else {
             return false;
         };
-        let Some(pos) = hit(texts, point) else {
+        if let Some(document) = texts.document() {
+            let Some(at) = Self::document_position(texts, &document, pos) else {
+                return false;
+            };
+            self.forget_keys();
+            return self.change_document(texts, &document, Some(pos), |model, lines| {
+                model.move_handle_to(lines, handle, at);
+            });
+        }
+        self.move_handle_to(texts, handle, pos)
+    }
+
+    /// [`Self::move_handle`] to position `pos`.
+    fn move_handle_to(
+        &mut self,
+        texts: &impl SelectionTexts,
+        handle: Handle,
+        pos: TextPosition,
+    ) -> bool {
+        let Some((start, end)) = self.bounds() else {
             return false;
         };
         // The end that stays becomes the anchor: from here on the selection
@@ -352,6 +471,7 @@ impl SelectionModel {
             Handle::Start => end,
             Handle::End => start,
         };
+        self.all = false;
         self.anchor = Some(fixed);
         self.focus = Some(pos);
         self.granularity = Unit::Character;
@@ -373,7 +493,18 @@ impl SelectionModel {
         if start.text >= texts.len() || end.text >= texts.len() {
             return self.clear();
         }
+        if let Some(document) = texts.document() {
+            let at = |pos| Self::document_position(texts, &document, clamp_position(texts, pos));
+            let Some((start, end)) = at(start).zip(at(end)) else {
+                return self.clear();
+            };
+            self.forget_keys();
+            return self.change_document(texts, &document, None, |model, lines| {
+                model.select_range(lines, start, end);
+            });
+        }
         let before = self.bounds();
+        self.all = false;
         self.anchor = Some(clamp_position(texts, start));
         self.focus = Some(clamp_position(texts, end));
         self.granularity = Unit::Character;
@@ -383,22 +514,33 @@ impl SelectionModel {
         self.bounds() != before
     }
 
-    /// Selects every text of the area.
+    /// Selects every text of the area, and every line of its document: also
+    /// the texts mounted later, while it lasts ([`Self::texts_changed`]).
     pub fn select_all(&mut self, texts: &impl SelectionTexts) -> bool {
+        if let Some(document) = texts.document() {
+            self.forget_keys();
+            return self.change_document(texts, &document, None, |model, lines| {
+                model.select_all(lines);
+            });
+        }
         if texts.is_empty() {
             return self.clear();
         }
         let last = texts.len() - 1;
-        self.select_range(
+        let was_all = self.all;
+        let changed = self.select_range(
             texts,
             TextPosition::new(0, 0),
             TextPosition::new(last, utf16_len(texts.content(last))),
-        )
+        );
+        self.all = true;
+        // A drag over all that is mounted selects less.
+        changed || !was_all
     }
 
     /// Clears the selection.
     pub fn clear(&mut self) -> bool {
-        let had = self.anchor.is_some();
+        let had = self.anchor.is_some() || self.whole.is_some();
         *self = Self::default();
         had
     }
@@ -415,42 +557,31 @@ impl SelectionModel {
         movement: Movement,
         direction: Direction,
     ) -> bool {
-        let (Some(anchor), Some(focus)) = (self.anchor, self.focus) else {
+        if let Some(document) = texts.document() {
+            return self.extend_document(texts, &document, movement, direction);
+        }
+        let Some((anchor, focus)) = self.directed(direction) else {
             return false;
         };
         if anchor.text >= texts.len() || focus.text >= texts.len() {
             return false;
         }
         let before = self.bounds();
-        let (anchor, focus) = if self.granularity == Unit::Character {
-            (anchor, focus)
-        } else {
-            let (start, end) = (anchor.min(focus), anchor.max(focus));
-            match direction {
-                Direction::Backward => (end, start),
-                Direction::Forward => (start, end),
-            }
-        };
         let forward = direction == Direction::Forward;
         let mut goal_x = None;
         let mut upstream = false;
         let to = match movement {
             Movement::Character => step(texts, focus, forward),
             Movement::Word => word_step(texts, focus, forward),
-            Movement::Line => {
-                let caret = caret(texts, focus, self.upstream);
-                let x = self.goal_x.unwrap_or(caret.left().0);
-                goal_x = Some(x);
-                line_step(texts, focus, caret, x, forward)
-            }
-            Movement::LineEdge => {
-                let caret = caret(texts, focus, self.upstream);
-                upstream = forward;
-                line_edge(texts, focus, caret, forward)
+            Movement::Line | Movement::LineEdge => {
+                let to;
+                (to, goal_x, upstream) = self.line_move(texts, focus, movement, forward);
+                to
             }
             Movement::Paragraph => paragraph_step(texts, focus, forward),
             Movement::Document => document_edge(texts, forward),
         };
+        self.all = false;
         self.anchor = Some(anchor);
         self.focus = Some(clamp_position(texts, to));
         self.granularity = Unit::Character;
@@ -459,6 +590,38 @@ impl SelectionModel {
         self.upstream = upstream;
         self.remember(texts);
         self.bounds() != before
+    }
+
+    /// The anchor and the focus a key towards `direction` extends: as they
+    /// are, or a selection of words' or paragraphs' ends so that the one
+    /// `direction` points to moves. `None` without an anchor.
+    fn directed(&self, direction: Direction) -> Option<(TextPosition, TextPosition)> {
+        let (anchor, focus) = (self.anchor?, self.focus?);
+        if self.granularity == Unit::Character {
+            return Some((anchor, focus));
+        }
+        let (start, end) = (anchor.min(focus), anchor.max(focus));
+        Some(match direction {
+            Direction::Backward => (end, start),
+            Direction::Forward => (start, end),
+        })
+    }
+
+    /// Where [`Movement::Line`] or [`Movement::LineEdge`] takes `focus`,
+    /// with the x and the line end the next key goes on from.
+    fn line_move(
+        &self,
+        texts: &impl SelectionTexts,
+        focus: TextPosition,
+        movement: Movement,
+        forward: bool,
+    ) -> (TextPosition, Option<f32>, bool) {
+        let caret = caret(texts, focus, self.upstream);
+        if movement == Movement::LineEdge {
+            return (line_edge(texts, focus, caret, forward), None, forward);
+        }
+        let x = self.goal_x.unwrap_or(caret.left().0);
+        (line_step(texts, focus, caret, x, forward), Some(x), false)
     }
 
     /// The caret at the selection's focus (a box of no width, line high, in
@@ -478,9 +641,21 @@ impl SelectionModel {
     }
 
     /// The texts changed (new content, texts added or gone): positions are
-    /// clamped to what is there, and a selection whose texts are gone is
-    /// cleared. `texts` is the new list.
+    /// clamped to what is there, and a selection whose texts are gone, or
+    /// say something else up to its ends (another message in the same
+    /// view), is cleared. `texts` is the new list. With everything selected
+    /// ([`Self::select_all`]), texts that came before or after are selected
+    /// too.
     pub fn texts_changed(&mut self, texts: &impl SelectionTexts) -> bool {
+        match texts.document() {
+            Some(document) if self.whole.is_some() => {
+                return self.change_document(texts, &document, None, |_, _| {});
+            }
+            // It got its document, or lost it, under the selection.
+            Some(_) => return self.clear(),
+            None if self.whole.is_some() => return self.clear(),
+            None => {}
+        }
         let (Some(mut anchor), Some(mut focus)) = (self.anchor, self.focus) else {
             return false;
         };
@@ -493,12 +668,32 @@ impl SelectionModel {
             }
             (0..texts.len()).find(|&i| texts.key(i) == key)
         };
-        let (Some(a), Some(f)) = (
+        let replaced = |i: usize, before: &str| {
+            let now = texts.content(i);
+            !now.starts_with(before) && !before.starts_with(now)
+        };
+        let (a, f) = (
             find(self.keys[0], anchor.text),
             find(self.keys[1], focus.text),
-        ) else {
+        );
+        if self.all {
+            // Its ends move to the texts that come: one of those may go
+            // again. With both gone it is another page.
+            let stays =
+                |end: Option<usize>, before: &str| end.is_some_and(|i| !replaced(i, before));
+            if !stays(a, &self.before[0]) && !stays(f, &self.before[1]) {
+                return self.clear();
+            }
+            let before = self.bounds();
+            self.select_all(texts);
+            return self.bounds() != before;
+        }
+        let (Some(a), Some(f)) = (a, f) else {
             return self.clear();
         };
+        if replaced(a, &self.before[0]) || replaced(f, &self.before[1]) {
+            return self.clear();
+        }
         let moved = a != anchor.text || f != focus.text;
         anchor.text = a;
         focus.text = f;
@@ -624,7 +819,9 @@ impl SelectionModel {
         }
     }
 
-    /// Save each end before new text can take the writing caret's place.
+    /// Records the keys of the texts the selection is in, and what they say
+    /// up to its ends. Each end is saved before new text can take the writing
+    /// caret's place.
     fn remember(&mut self, texts: &impl SelectionTexts) {
         let key = |p: Option<&mut TextPosition>| {
             let p = p.filter(|p| p.text < texts.len())?;
@@ -645,6 +842,13 @@ impl SelectionModel {
             key(self.anchor_unit.as_mut().map(|u| &mut u.0)),
             key(self.anchor_unit.as_mut().map(|u| &mut u.1)),
         ];
+        for (before, end) in self.before.iter_mut().zip([self.anchor, self.focus]) {
+            before.clear();
+            if let Some(end) = end.filter(|p| p.text < texts.len()) {
+                let content = texts.content(end.text);
+                before.push_str(&content[..byte_offset(content, end.offset)]);
+            }
+        }
     }
 
     /// Where the selection goes: the end a drag moves (`None` without a
@@ -707,25 +911,42 @@ impl SelectionModel {
     /// paragraphs, two messages; a table's rows stay a line apart); a text taken from its start gets its marker
     /// ([`SelectionTexts::marker`]) before it. An empty text inside the
     /// selection counts as a text, so a blank line stays in the copy.
+    ///
+    /// In a [document](SelectionTexts::document), the lines between the
+    /// ends, mounted or not, a line break between two.
     pub fn text(&self, texts: &impl SelectionTexts) -> String {
-        let rows = self.rows(texts, |i, range, marker| {
-            let mut part = String::new();
-            if let Some(marker) = marker {
-                part.push_str(marker);
-                part.push(' ');
-            }
-            part.push_str(&texts.copied(i, range));
-            part
-        });
+        if let Some(text) = self.document_text(texts) {
+            return text;
+        }
         let mut out = String::new();
-        for (n, (gap, cells)) in rows.iter().enumerate() {
-            if n > 0 {
-                out.push('\n');
-                if block_break(&rows, n, *gap) {
+        // The row being written: where it starts, its cells and whether a
+        // block gap lies above it; and the cells of the row before.
+        let (mut row, mut cells, mut gap, mut cells_before) = (0, 0, false, 0);
+        self.each_part(texts, |i, range, marker, place| {
+            match place {
+                Place::First => cells = 1,
+                Place::Continues => {}
+                Place::Cell => {
+                    cells += 1;
+                    out.push('\t');
+                }
+                Place::Row { gap: above } => {
+                    if gap && cells == 1 && cells_before == 1 {
+                        out.insert(row, '\n');
+                    }
                     out.push('\n');
+                    row = out.len();
+                    (cells_before, cells, gap) = (cells, 1, above);
                 }
             }
-            out.push_str(&cells.join("\t"));
+            if let Some(marker) = marker {
+                out.push_str(marker);
+                out.push(' ');
+            }
+            out.push_str(&texts.copied(i, range));
+        });
+        if gap && cells == 1 && cells_before == 1 {
+            out.insert(row, '\n');
         }
         out
     }
@@ -737,10 +958,19 @@ impl SelectionModel {
     /// in `<p>`s of their own and the others a `<br>` apart. `None` when
     /// nothing selected is bold, italic or a link (a plain copy stays
     /// plain text), or no selected text has runs
-    /// ([`SelectionTexts::attributed`]). Hidden: only the platforms' copy
-    /// reads it so far.
+    /// ([`SelectionTexts::attributed`]), or part of the selection is in
+    /// lines of a [document](SelectionTexts::document) that are not
+    /// mounted. Hidden: only the platforms' copy reads it so far.
     #[doc(hidden)]
     pub fn html(&self, texts: &impl SelectionTexts) -> Option<String> {
+        if !self.shows_all(texts) {
+            return None;
+        }
+        let ranges = self.ranges(texts);
+        let mut selected = ranges.iter().filter_map(|&(i, _)| texts.attributed(i));
+        if !selected.any(AttributedText::may_format_copy) {
+            return None;
+        }
         let mut formatted = false;
         let rows = self.rows(texts, |i, range, marker| {
             let mut part = String::new();
@@ -787,10 +1017,38 @@ impl SelectionModel {
     ) -> Vec<(bool, Vec<String>)> {
         // Rows of cells, each with whether a block gap lies above it.
         let mut rows: Vec<(bool, Vec<String>)> = Vec::new();
+        self.each_part(texts, |i, range, marker, place| {
+            let part = part(i, range, marker);
+            match place {
+                Place::First => rows.push((false, vec![part])),
+                Place::Continues => {
+                    if let Some(cell) = rows.last_mut().and_then(|r| r.1.last_mut()) {
+                        cell.push_str(&part);
+                    }
+                }
+                Place::Cell => {
+                    if let Some(row) = rows.last_mut() {
+                        row.1.push(part);
+                    }
+                }
+                Place::Row { gap } => rows.push((gap, vec![part])),
+            }
+        });
+        rows
+    }
+
+    /// Hands `part` each text of a copy in order: its index, its selected
+    /// range, its marker when the selection takes it from its start, and
+    /// where it goes after the one before.
+    fn each_part(
+        &self,
+        texts: &impl SelectionTexts,
+        mut part: impl FnMut(usize, Range<u32>, Option<&str>, Place),
+    ) {
         let mut previous: Option<(usize, Bounds<Points>)> = None;
         let ranges = self.ranges(texts);
         let (Some(&(first, _)), Some(&(last, _))) = (ranges.first(), ranges.last()) else {
-            return rows;
+            return;
         };
         let mut ranges = ranges.into_iter().peekable();
         for i in first..=last {
@@ -807,28 +1065,21 @@ impl SelectionModel {
             } else {
                 None
             };
-            let part = part(i, range, marker);
-            match previous {
-                Some((before, _)) if before + 1 == i && continues(texts, i) => {
-                    if let Some(cell) = rows.last_mut().and_then(|r| r.1.last_mut()) {
-                        cell.push_str(&part);
-                    }
-                }
+            let place = match previous {
+                Some((before, _)) if before + 1 == i && continues(texts, i) => Place::Continues,
                 Some((_, previous))
                     if previous.top() < frame.bottom() && frame.top() < previous.bottom() =>
                 {
-                    if let Some(row) = rows.last_mut() {
-                        row.1.push(part);
-                    }
+                    Place::Cell
                 }
-                Some((_, previous)) => {
-                    rows.push((frame.top() - previous.bottom() >= BLOCK_BREAK, vec![part]))
-                }
-                None => rows.push((false, vec![part])),
-            }
+                Some((_, previous)) => Place::Row {
+                    gap: frame.top() - previous.bottom() >= BLOCK_BREAK,
+                },
+                None => Place::First,
+            };
+            part(i, range, marker, place);
             previous = Some((i, frame));
         }
-        rows
     }
 
     /// The box around what is selected in `texts`, in their coordinates:
@@ -846,6 +1097,9 @@ impl SelectionModel {
     /// [`Self::text`] gives once everything is selected), in UTF-16 code
     /// units: what maps it back to the document the texts show.
     pub fn start_offset(&self, texts: &impl SelectionTexts) -> u32 {
+        if let Some(start) = self.document_start(texts) {
+            return start;
+        }
         self.bounds()
             .map_or(0, |(start, _)| copy_offset(texts, start))
     }
@@ -856,6 +1110,10 @@ impl SelectionModel {
     /// offset in it. `None` while nothing is selected. The core turns them
     /// into the list items they are in (`onSelectionChange`'s `anchor` and
     /// `focus`, [`end_fields`]).
+    ///
+    /// With everything selected the focus's offset is [`ALL`], past the end
+    /// of any text: the texts may be a part of the area's, and the core
+    /// then reports all of them (`Core::complete_selection`).
     pub fn ends(&self, texts: &impl SelectionTexts) -> Option<[(u64, u32); 2]> {
         if self.is_empty() {
             return None;
@@ -864,9 +1122,23 @@ impl SelectionModel {
         (anchor.text < texts.len() && focus.text < texts.len()).then(|| {
             [
                 (texts.key(anchor.text), anchor.offset),
-                (texts.key(focus.text), focus.offset),
+                (
+                    texts.key(focus.text),
+                    if self.all { ALL } else { focus.offset },
+                ),
             ]
         })
+    }
+
+    /// The copy of this selection in `texts`, all the texts of its area
+    /// ([`AreaTexts`]) where the backend's list has only the mounted ones:
+    /// [`Self::text`] and [`Self::html`]. `None` when an end is in none of
+    /// them.
+    #[doc(hidden)]
+    pub fn copy_in(&self, texts: &AreaTexts) -> Option<(String, Option<String>)> {
+        let mut model = self.clone();
+        model.texts_changed(texts);
+        (!model.is_empty()).then(|| (model.text(texts), model.html(texts)))
     }
 
     /// Puts the anchor at `pos` and selects the unit of `granularity`
@@ -1015,6 +1287,69 @@ fn copied_utf16_len_up_to(
     total
 }
 
+/// Where a text goes in a copy ([`SelectionModel::text`]).
+#[derive(Clone, Copy)]
+enum Place {
+    /// It is the first.
+    First,
+    /// On, with nothing between.
+    Continues,
+    /// The next cell of the row.
+    Cell,
+    /// A row of its own; whether a block gap lies above it.
+    Row { gap: bool },
+}
+
+/// Every text of a selectable view as the core has them, mounted or not
+/// (`Core::area_texts`): what a copy of a selection takes that reaches past
+/// the mounted ones ([`SelectionModel::copy_in`]).
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct AreaTexts {
+    pub(crate) listed: Vec<ListedText<crate::NodeId>>,
+    /// Whether each continues the text before it.
+    pub(crate) continues: Vec<bool>,
+}
+
+impl SelectionTexts for AreaTexts {
+    fn len(&self) -> usize {
+        self.listed.len()
+    }
+
+    fn content(&self, i: usize) -> &str {
+        &self.listed[i].text.text
+    }
+
+    fn copied(&self, i: usize, range: Range<u32>) -> String {
+        self.listed[i].text.copied_text(range)
+    }
+
+    fn attributed(&self, i: usize) -> Option<&AttributedText> {
+        Some(&self.listed[i].text)
+    }
+
+    fn frame(&self, i: usize) -> Bounds<Points> {
+        self.listed[i].frame
+    }
+
+    // Only copies are made of these texts: nothing hit-tests them.
+    fn offset_at(&self, _: usize, _: Point<Points>) -> u32 {
+        0
+    }
+
+    fn key(&self, i: usize) -> u64 {
+        u64::from(self.listed[i].view)
+    }
+
+    fn continues(&self, i: usize) -> bool {
+        self.continues[i]
+    }
+
+    fn marker(&self, i: usize) -> Option<&str> {
+        self.listed[i].marker.as_deref()
+    }
+}
+
 /// The payload keys of a selectable view's `onSelectionChange` that carry
 /// [`SelectionModel::ends`] from a platform to the core: the anchor's and
 /// the focus's text node and the UTF-16 offset in it. The core replaces
@@ -1039,6 +1374,45 @@ pub fn end_fields(ends: [(u64, u32); 2]) -> [(&'static str, crate::PayloadValue)
         (focus, number(f)),
         (focus_offset, number(u64::from(f_at))),
     ]
+}
+
+/// The offset [`SelectionModel::ends`] gives the focus when everything is
+/// selected. It fits an `int`, which Android's takes it in.
+#[doc(hidden)]
+pub const ALL: u32 = i32::MAX as u32;
+
+/// Which texts of an area a selection takes: also those with no native
+/// view, and the rows not rendered yet (`Core::ask_area_rows`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    /// All of them ([`SelectionModel::select_all`]).
+    All,
+    /// From one of these texts ([`SelectionTexts::key`]) to the other, in
+    /// either order.
+    Between([u64; 2]),
+}
+
+/// The [`Reach`] of the selection a platform's `onSelectionChange` payload
+/// reports ([`SelectionModel::ends`]); `None` when nothing is selected.
+#[doc(hidden)]
+pub fn reported_reach(payload: &crate::EventPayload) -> Option<Reach> {
+    let crate::EventPayload::Map(fields) = payload else {
+        return None;
+    };
+    let number = |key: &str| {
+        fields.iter().find_map(|(k, v)| match v {
+            crate::PayloadValue::Number(n) if *k == key => Some(*n),
+            _ => None,
+        })
+    };
+    let [(anchor, _), (focus, offset)] = END_FIELDS;
+    let ends = [number(anchor)? as u64, number(focus)? as u64];
+    Some(if number(offset)? == f64::from(ALL) {
+        Reach::All
+    } else {
+        Reach::Between(ends)
+    })
 }
 
 /// The payload keys of an end as listeners take it: the item's key and the
@@ -1097,6 +1471,29 @@ pub trait TextTree {
         let _ = view;
         (Point::default(), 1.0)
     }
+
+    /// Horizontal auto margins `(left, right)` expanding `view`'s selection
+    /// hit box in its own coordinates. Zero by default.
+    #[doc(hidden)]
+    fn selection_margins(&self, view: &Self::View) -> (Points, Points) {
+        let _ = view;
+        (Points::ZERO, Points::ZERO)
+    }
+}
+
+/// Expands a text's content box horizontally by its auto margins
+/// `(left, right)`.
+#[doc(hidden)]
+pub fn expand_hit_frame(frame: Bounds<Points>, margins: (Points, Points)) -> Bounds<Points> {
+    let left = margins.0.max(Points::ZERO);
+    let right = margins.1.max(Points::ZERO);
+    if left == Points::ZERO && right == Points::ZERO {
+        return frame;
+    }
+    Bounds::new(
+        point(frame.origin.x - left, frame.origin.y),
+        size(frame.size.width + left + right, frame.size.height),
+    )
 }
 
 /// A text [`list_texts`] listed.
@@ -1113,6 +1510,10 @@ pub struct ListedText<V> {
     pub zoom: f32,
     /// Its content box in the root's coordinates ([`SelectionTexts::frame`]).
     pub frame: Bounds<Points>,
+    /// Its hit box for pointer selection in the root's coordinates
+    /// ([`SelectionTexts::hit_frame`]).
+    #[doc(hidden)]
+    pub hit_frame: Bounds<Points>,
     /// The list marker beside it ([`marker_of`], [`SelectionTexts::marker`]).
     pub marker: Option<String>,
 }
@@ -1149,12 +1550,15 @@ pub fn list_texts<T: TextTree>(tree: &T, root: &T::View) -> Vec<ListedText<T::Vi
                 *chrome = Some((text.text.clone(), frame));
             } else {
                 let marker = marker_of(chrome.take().as_ref(), frame);
+                let (left, right) = tree.selection_margins(view);
+                let hit_frame = expand_hit_frame(frame, (left * zoom, right * zoom));
                 out.push(ListedText {
                     view: view.clone(),
                     text,
                     origin,
                     zoom,
                     frame,
+                    hit_frame,
                     marker,
                 });
             }
@@ -1300,10 +1704,15 @@ pub fn reading_order(runs: &[(Bounds<Points>, Range<usize>)]) -> Option<Vec<usiz
     Some(out)
 }
 
-/// Puts `items[start..]` in `order` ([`reading_order`]'s indices).
+/// Puts the items from `start` that `order` lists ([`reading_order`]'s
+/// indices) in that order. The items after them stay where they are: Android
+/// lists every text before it orders the first group.
 pub fn reorder<T>(items: &mut Vec<T>, start: usize, order: &[usize]) {
-    let mut taken: Vec<Option<T>> = items.drain(start..).map(Some).collect();
-    items.extend(order.iter().filter_map(|&i| taken[i - start].take()));
+    let mut taken: Vec<Option<T>> = items.drain(start..start + order.len()).map(Some).collect();
+    items.splice(
+        start..start,
+        order.iter().filter_map(|&i| taken[i - start].take()),
+    );
 }
 
 /// The virtual list rows a selection keeps rendered: the nodes of the
@@ -1336,6 +1745,44 @@ impl KeptRows {
             self.0.clear();
             Vec::new()
         })
+    }
+}
+
+/// The color a selection's highlight is drawn in, from `selectionColor`
+/// (or the platform's accent where it sets none). A color with an alpha of
+/// its own, any alpha below 1, is the highlight as the app wrote it
+/// (`selection:bg-primary/20`, as CSS's `::selection` draws it); only a
+/// fully opaque one is a tint, drawn at `tint` (each platform's system
+/// highlight: about 30% on the desktops), so an accent that also colors the
+/// handles and the caret keeps the text behind it readable. The line is
+/// exact, as WebKit draws `::selection`: a threshold would turn an alpha the
+/// app chose into another. Every platform that draws the highlight itself
+/// follows this, so one color looks the same everywhere; apps do not call
+/// it.
+#[doc(hidden)]
+pub fn highlight_color(color: Color, tint: Percentage) -> Color {
+    if color.0 & 0xff == 0xff {
+        color.with_alpha(tint.0)
+    } else {
+        color
+    }
+}
+
+/// The color a selection's handles (on the phones) are drawn in, from
+/// `selectionColor` (or the platform's accent): the color made opaque.
+/// A translucent color is the highlight as written ([`highlight_color`]),
+/// but a handle is a control the finger has to find, as solid as the
+/// system's own, so `selection:bg-primary/20` gives primary handles. A
+/// transparent color stays transparent: apps set one to show no selection
+/// of the platform's (a code field that draws its own), and the handles
+/// go with the highlight. Every platform that colors the handles follows
+/// this; apps do not call it.
+#[doc(hidden)]
+pub fn handle_color(color: Color) -> Color {
+    if color.0 & 0xff == 0 {
+        color
+    } else {
+        Color(color.0 | 0xff)
     }
 }
 
@@ -1385,7 +1832,20 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
             point.x.clamp(frame.left(), frame.right().max(frame.left())),
             point.y.clamp(frame.top(), frame.bottom().max(frame.top())),
         );
-        clamp_position(texts, TextPosition::new(i, texts.offset_at(i, clamped)))
+        let pos = clamp_position(texts, TextPosition::new(i, texts.offset_at(i, clamped)));
+        // A text the next one continues (a long line's wrapped part) ends in
+        // the whitespace it wrapped at, which the platforms leave out of its
+        // box (it hangs past the edge, as a browser's does): past the box's
+        // end that whitespace is taken too, as on any line, so the selection
+        // runs up to the next part with nothing left out between them.
+        if point.x > frame.right() && continues(texts, i + 1) {
+            let content = texts.content(i);
+            let rest = &content[byte_offset(content, pos.offset)..];
+            if !rest.is_empty() && rest.chars().all(|c| c.is_whitespace() && c != '\n') {
+                return TextPosition::new(i, utf16_len(content));
+            }
+        }
+        pos
     };
     let end_of = |i: usize| TextPosition::new(i, utf16_len(texts.content(i)));
     let start_of = |i: usize| TextPosition::new(i, 0);
@@ -1410,8 +1870,27 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     let h_overlaps =
         |a: Bounds<Points>, b: Bounds<Points>| a.left() < b.right() && b.left() < a.right();
 
-    // 1. Inside a text's frame: topmost (last in paint order) wins when frames overlap.
-    if let Some(i) = (0..count).rfind(|&i| texts.frame(i).contains(&point)) {
+    // 1. Inside a text's own frame first, then inside an expanded auto-margin
+    // hit box: topmost (last in paint order) wins on own frames, and inside a
+    // margin box the nearest text whose own frame overlaps that box wins so an
+    // empty margin never steals hits beside an overlapping text.
+    if let Some(i) = (0..count)
+        .rfind(|&i| texts.frame(i).contains(&point))
+        .or_else(|| {
+            let i = (0..count).rfind(|&i| texts.hit_frame(i).contains(&point))?;
+            let area = texts.hit_frame(i);
+            (0..count)
+                .filter(|&j| {
+                    let f = texts.frame(j);
+                    h_overlaps(f, area) && f.top() < area.bottom() && area.top() < f.bottom()
+                })
+                .min_by(|&a, &b| {
+                    let dist = |i| (h_dist(texts.frame(i)) + v_dist(texts.frame(i))).0;
+                    dist(a).total_cmp(&dist(b))
+                })
+                .or(Some(i))
+        })
+    {
         return Some(at(i));
     }
 
@@ -1423,7 +1902,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     let mut col_below: Option<(usize, Points)> = None;
     let mut any_covering_x = false;
     for i in 0..count {
-        let frame = texts.frame(i);
+        let frame = texts.hit_frame(i);
         if h_dist(frame) != Points::ZERO {
             continue;
         }
@@ -1444,21 +1923,21 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     let nearest_in_column = |anchor: Bounds<Points>, above: bool, base: Option<(usize, Points)>| {
         let mut best = base;
         for i in 0..count {
-            let frame = texts.frame(i);
+            let frame = texts.hit_frame(i);
             if !h_overlaps(frame, anchor) {
                 continue;
             }
             if above && frame.bottom() <= point.y {
                 let d = point.y - frame.bottom();
                 if best.is_none_or(|(bi, b)| {
-                    d < b || (d == b && h_dist(frame) <= h_dist(texts.frame(bi)))
+                    d < b || (d == b && h_dist(frame) <= h_dist(texts.hit_frame(bi)))
                 }) {
                     best = Some((i, d));
                 }
             } else if !above && frame.top() > point.y {
                 let d = frame.top() - point.y;
                 if best.is_none_or(|(bi, b)| {
-                    d < b || (d == b && h_dist(frame) < h_dist(texts.frame(bi)))
+                    d < b || (d == b && h_dist(frame) < h_dist(texts.hit_frame(bi)))
                 }) {
                     best = Some((i, d));
                 }
@@ -1470,9 +1949,9 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
                            other_idx: Option<usize>,
                            above: bool,
                            base: Option<(usize, Points)>| {
-        let anchor = texts.frame(anchor_idx);
+        let anchor = texts.hit_frame(anchor_idx);
         let restrict = other_idx
-            .map(|o| texts.frame(o))
+            .map(|o| texts.hit_frame(o))
             .filter(|o| o.size.width < anchor.size.width && h_overlaps(*o, anchor));
         // Among texts overlapping `anchor` that sit closer vertically than
         // `base` (and stay within any narrower opposite-side column), pick the
@@ -1480,7 +1959,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
         // pull in a closer text from a disjoint sibling column.
         let sub_anchor = (0..count)
             .filter(|&i| {
-                let frame = texts.frame(i);
+                let frame = texts.hit_frame(i);
                 if frame.size.width <= Points::ZERO || !h_overlaps(frame, anchor) {
                     return false;
                 }
@@ -1497,7 +1976,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
                 }
             })
             .min_by(|&a, &b| {
-                let (fa, fb) = (texts.frame(a), texts.frame(b));
+                let (fa, fb) = (texts.hit_frame(a), texts.hit_frame(b));
                 h_dist(fa)
                     .partial_cmp(&h_dist(fb))
                     .unwrap_or(std::cmp::Ordering::Equal)
@@ -1509,7 +1988,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
                     .then_with(|| if above { b.cmp(&a) } else { a.cmp(&b) })
             });
         match sub_anchor {
-            Some(sub) => nearest_in_column(texts.frame(sub), above, base),
+            Some(sub) => nearest_in_column(texts.hit_frame(sub), above, base),
             None => base,
         }
     };
@@ -1532,9 +2011,9 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
             col_above = refine_covering(b, None, true, None);
         }
     } else if let Some(anchor) = (0..count)
-        .filter(|&i| texts.frame(i).size.width > Points::ZERO)
+        .filter(|&i| texts.hit_frame(i).size.width > Points::ZERO)
         .min_by(|&a, &b| {
-            let (fa, fb) = (texts.frame(a), texts.frame(b));
+            let (fa, fb) = (texts.hit_frame(a), texts.hit_frame(b));
             h_dist(fa)
                 .partial_cmp(&h_dist(fb))
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -1545,7 +2024,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
                 })
         })
     {
-        let anchor_frame = texts.frame(anchor);
+        let anchor_frame = texts.hit_frame(anchor);
         col_above = nearest_in_column(anchor_frame, true, None);
         col_below = nearest_in_column(anchor_frame, false, None);
     }
@@ -1555,7 +2034,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     // Where the row ends: the bottom of its tallest text.
     let mut row_bottom = Points::ZERO;
     for i in 0..count {
-        let frame = texts.frame(i);
+        let frame = texts.hit_frame(i);
         if point.y >= frame.top() && point.y < frame.bottom() {
             row_bottom = row_bottom.max(frame.bottom());
             let distance = h_dist(frame);
@@ -1565,7 +2044,7 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
         }
     }
     if let Some((i, row_h_dist)) = nearest {
-        let row_frame = texts.frame(i);
+        let row_frame = texts.hit_frame(i);
         // Whether text `a` is the tail of the line just above the point's
         // row rather than a column of its own: it sits on one line with a
         // text above the point that is in the row's column (a key-value
@@ -1573,16 +2052,16 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
         // `105 - 592.5  Lightning`). Past the end of the shorter row, the
         // point is on that row, as a browser hit-tests the row's line box.
         let tail_of_line_above = |a: usize| {
-            let af = texts.frame(a);
+            let af = texts.hit_frame(a);
             // The bottom of the line above the row, in the row's column.
             let line_above = (0..count)
-                .map(|q| texts.frame(q))
+                .map(|q| texts.hit_frame(q))
                 .filter(|qf| h_overlaps(*qf, row_frame) && qf.bottom() <= row_frame.top())
                 .map(|qf| qf.bottom())
                 .reduce(Points::max);
             line_above.is_some_and(|bottom| {
                 (0..count).any(|p| {
-                    let pf = texts.frame(p);
+                    let pf = texts.hit_frame(p);
                     p != a
                         && pf.bottom() == bottom
                         && h_overlaps(pf, row_frame)
@@ -1597,8 +2076,8 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
         // right sidebar, or blank space in a 1-line table cell beside a
         // wrapped sibling cell).
         if let Some((a, to_above)) = col_above
-            && !h_overlaps(texts.frame(a), row_frame)
-            && h_dist(texts.frame(a)) < row_h_dist
+            && !h_overlaps(texts.hit_frame(a), row_frame)
+            && h_dist(texts.hit_frame(a)) < row_h_dist
             && !tail_of_line_above(a)
         {
             return Some(match col_below {
@@ -1607,8 +2086,8 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
                 // still on its own row.
                 Some((b, to_below))
                     if to_below < to_above
-                        && h_dist(texts.frame(b)) < row_h_dist
-                        && texts.frame(b).top() < row_bottom =>
+                        && h_dist(texts.hit_frame(b)) < row_h_dist
+                        && texts.hit_frame(b).top() < row_bottom =>
                 {
                     start_of(b)
                 }
@@ -1619,10 +2098,10 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     }
 
     // 4. Between rows, above all, or below all.
-    if (0..count).all(|i| texts.frame(i).bottom() > point.y) {
+    if (0..count).all(|i| texts.hit_frame(i).bottom() > point.y) {
         return Some(start_of(0));
     }
-    let below_all = (0..count).all(|i| texts.frame(i).bottom() <= point.y);
+    let below_all = (0..count).all(|i| texts.hit_frame(i).bottom() <= point.y);
     // Below and beside every text, in no text's column: the end, as a
     // browser's pointer past the end of a page's content selects to its end.
     if below_all && !any_covering_x {
@@ -1643,10 +2122,10 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
             // later sibling cells (e.g. a multi-column table), reach the end
             // of that row instead of truncating at column 1.
             let target = if below_all {
-                let af = texts.frame(a);
+                let af = texts.hit_frame(a);
                 (a..count)
                     .rev()
-                    .find(|&i| v_overlaps(texts.frame(i), af))
+                    .find(|&i| v_overlaps(texts.hit_frame(i), af))
                     .unwrap_or(a)
             } else {
                 a
@@ -1660,12 +2139,12 @@ fn hit(texts: &impl SelectionTexts, point: Point<Points>) -> Option<TextPosition
     // Fallback when only zero-width or zero-height frames exist.
     let above = (0..count)
         .rev()
-        .find(|&i| texts.frame(i).bottom() <= point.y);
-    let below = (0..count).find(|&i| texts.frame(i).top() > point.y);
+        .find(|&i| texts.hit_frame(i).bottom() <= point.y);
+    let below = (0..count).find(|&i| texts.hit_frame(i).top() > point.y);
     Some(match (above, below) {
         (Some(a), Some(b)) => {
-            let to_above = point.y - texts.frame(a).bottom();
-            let to_below = texts.frame(b).top() - point.y;
+            let to_above = point.y - texts.hit_frame(a).bottom();
+            let to_below = texts.hit_frame(b).top() - point.y;
             if to_above <= to_below {
                 end_of(a)
             } else {
@@ -1930,12 +2409,23 @@ fn char_beside(
 /// one before it, over the spaces, punctuation and line breaks between: a
 /// run of letters, digits and `_`, or one ideograph or kana.
 fn word_step(texts: &impl SelectionTexts, pos: TextPosition, forward: bool) -> TextPosition {
-    let is_word = |c: char| CharKind::of(c) == CharKind::Word;
+    let is_letter = |c: char| CharKind::of(c) == CharKind::Word;
+    // `c`, passed from `at` to `next`, is part of a word.
+    let is_word = |at: Walk, c: char, next: Walk| {
+        is_letter(c)
+            || is_apostrophe(c)
+                && at
+                    .beside(texts, !forward)
+                    .is_some_and(|(c, _)| is_letter(c))
+                && next
+                    .beside(texts, forward)
+                    .is_some_and(|(c, _)| is_letter(c))
+    };
     // The walk carries its byte index along, so each step costs the
     // character it passes, not a scan of the text from its start.
     let mut at = Walk::new(texts, pos);
     while let Some((c, next)) = at.beside(texts, forward) {
-        if is_word(c) || is_spaceless_script(c) {
+        if is_word(at, c, next) || is_spaceless_script(c) {
             break;
         }
         at = next;
@@ -1946,7 +2436,7 @@ fn word_step(texts: &impl SelectionTexts, pos: TextPosition, forward: bool) -> T
         return next.pos;
     }
     while let Some((c, next)) = at.beside(texts, forward) {
-        if !is_word(c) {
+        if !is_word(at, c, next) {
             break;
         }
         at = next;
@@ -2157,7 +2647,8 @@ enum CharKind {
     /// Spaces and tabs: a run is one unit.
     Space,
     /// A line break, punctuation, an emoji, a CJK ideograph or kana: each
-    /// is a unit of its own.
+    /// is a unit of its own (CJK: unless the platform's segmenter finds a
+    /// word, `crate::words`).
     Single,
 }
 
@@ -2177,18 +2668,28 @@ impl CharKind {
     }
 }
 
+/// An apostrophe, typed or typographic: part of the word between two of its
+/// characters (`don't`, `l’eau`), a quotation mark elsewhere.
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}')
+}
+
+/// The kind of character `i` of `chars`: [`CharKind::of`] it, but an
+/// apostrophe inside a word is of the word.
+fn kind_at(chars: &[(u32, char)], i: usize) -> CharKind {
+    let letter = |c: Option<&(u32, char)>| c.is_some_and(|c| CharKind::of(c.1) == CharKind::Word);
+    if is_apostrophe(chars[i].1) && i > 0 && letter(chars.get(i - 1)) && letter(chars.get(i + 1)) {
+        CharKind::Word
+    } else {
+        CharKind::of(chars[i].1)
+    }
+}
+
 /// Characters of scripts written without spaces between words (CJK
-/// ideographs, kana): each one is a word.
+/// ideographs, kana): each one is a word, unless the platform's segmenter
+/// finds a longer one (`crate::words`).
 fn is_spaceless_script(c: char) -> bool {
-    matches!(c,
-        '\u{3040}'..='\u{30FF}'     // Hiragana, Katakana
-        | '\u{31F0}'..='\u{31FF}'   // Katakana phonetic extensions
-        | '\u{3400}'..='\u{4DBF}'   // CJK extension A
-        | '\u{4E00}'..='\u{9FFF}'   // CJK unified ideographs
-        | '\u{F900}'..='\u{FAFF}'   // CJK compatibility ideographs
-        | '\u{FF66}'..='\u{FF9F}'   // Half-width Katakana
-        | '\u{20000}'..='\u{3FFFF}' // CJK extensions B and on
-    )
+    crate::words::is_spaceless(c)
 }
 
 /// Combining marks that belong to the word before them (accents written
@@ -2237,18 +2738,34 @@ fn word_range(text: &str, offset: u32, tokens: bool) -> Range<u32> {
         let end = chars[last].0 + chars[last].1.len_utf16() as u32;
         return chars[first].0..end;
     }
-    let kind = CharKind::of(chars[index].1);
+    // Chinese or Japanese: the platform's dictionary word there, if any.
+    if is_spaceless_script(chars[index].1) {
+        let at = text.char_indices().nth(index).map_or(0, |(i, _)| i);
+        if let Some(word) = crate::words::spaceless_word_at(text, at) {
+            let start = utf16_len(&text[..word.start]);
+            return start..start + utf16_len(&text[word]);
+        }
+    }
+    let kind = kind_at(&chars, index);
     let (mut first, mut last) = (index, index);
     if kind != CharKind::Single {
-        while first > 0 && CharKind::of(chars[first - 1].1) == kind {
+        while first > 0 && kind_at(&chars, first - 1) == kind {
             first -= 1;
         }
-        while last + 1 < chars.len() && CharKind::of(chars[last + 1].1) == kind {
+        while last + 1 < chars.len() && kind_at(&chars, last + 1) == kind {
             last += 1;
         }
     }
-    let end = chars[last].0 + chars[last].1.len_utf16() as u32;
-    chars[first].0..end
+    let (start, end) = (
+        chars[first].0,
+        chars[last].0 + chars[last].1.len_utf16() as u32,
+    );
+    // A word never ends inside a cluster: an emoji with a skin tone, a flag
+    // or a joined family is one emoji, not its parts.
+    let stops = caret_stops(text);
+    let before = stops.partition_point(|&s| s <= start) - 1;
+    let after = stops.partition_point(|&s| s < end);
+    stops[before]..stops.get(after).copied().unwrap_or(end)
 }
 
 /// Punctuation that joins the words on both sides of it into one: a
@@ -2287,7 +2804,7 @@ fn token_at(chars: &[(u32, char)], index: usize) -> Option<(usize, usize)> {
 
 /// `token_at`'s token, with the query's punctuation joining (`query`) or not.
 fn grow_token(chars: &[(u32, char)], index: usize, query: bool) -> Option<(usize, usize)> {
-    let word = |i: usize| CharKind::of(chars[i].1) == CharKind::Word;
+    let word = |i: usize| kind_at(chars, i) == CharKind::Word;
     let joiner = |i: usize| is_joiner(chars[i].1, query);
     let n = chars.len();
     // A word of the token to grow from.
@@ -2414,6 +2931,78 @@ fn clamp_position(texts: &impl SelectionTexts, pos: TextPosition) -> TextPositio
 mod tests {
     use super::*;
     use crate::geometry::{bounds, point, px, size};
+
+    #[test]
+    fn a_translucent_selection_color_is_the_highlight_as_written() {
+        let tint = crate::geometry::percentage(0.3);
+        // `selection:bg-primary/20`: the app chose the highlight's alpha.
+        assert_eq!(
+            highlight_color(Color(0x2563_eb33), tint),
+            Color(0x2563_eb33)
+        );
+        assert_eq!(
+            highlight_color(Color(0x2563_ebfe), tint),
+            Color(0x2563_ebfe)
+        );
+        // `selection:bg-transparent` hides the highlight, as in CSS.
+        assert_eq!(
+            highlight_color(Color(0x2563_eb00), tint),
+            Color(0x2563_eb00)
+        );
+        // An opaque color (an accent, the platform's default) is a tint.
+        assert_eq!(
+            highlight_color(Color(0x2563_ebff), tint),
+            Color(0x2563_eb4d)
+        );
+        assert_eq!(
+            highlight_color(Color(0x2563_ebff), crate::geometry::percentage(0.2)),
+            Color(0x2563_eb33)
+        );
+    }
+
+    /// The handles are as solid as the system's, whatever alpha the
+    /// highlight has, but stay hidden with a transparent one.
+    #[test]
+    fn a_selections_handles_are_its_color_made_opaque() {
+        assert_eq!(handle_color(Color(0x2563_eb33)), Color(0x2563_ebff));
+        assert_eq!(handle_color(Color(0x2563_eb01)), Color(0x2563_ebff));
+        assert_eq!(handle_color(Color(0x2563_ebff)), Color(0x2563_ebff));
+        // `selection:bg-transparent` (a code field drawing its own) hides them.
+        assert_eq!(handle_color(Color(0x2563_eb00)), Color(0x2563_eb00));
+    }
+
+    /// An apostrophe between two letters is in the word, for a double click,
+    /// a long press and a step by words; one at a word's edge quotes it.
+    #[test]
+    fn an_apostrophe_inside_a_word_is_part_of_it() {
+        for text in ["I don't know", "I don\u{2019}t know"] {
+            for tokens in [false, true] {
+                for at in 2..7 {
+                    assert_eq!(word_range(text, at, tokens), 2..7, "{text} at {at}");
+                }
+            }
+            let texts = Fake(vec![(
+                text.to_owned(),
+                bounds(point(px(0.0), px(0.0)), size(px(100.0), px(20.0))),
+            )]);
+            let step = |at, forward| word_step(&texts, TextPosition::new(0, at), forward).offset;
+            for at in 1..7 {
+                assert_eq!(step(at, true), 7, "{text} from {at}");
+            }
+            for at in 3..8 {
+                assert_eq!(step(at, false), 2, "{text} back from {at}");
+            }
+        }
+        for tokens in [false, true] {
+            assert_eq!(word_range("'quoted' word", 1, tokens), 1..7);
+            assert_eq!(word_range("'quoted' word", 0, tokens), 0..1);
+            assert_eq!(word_range("'quoted' word", 7, tokens), 7..8);
+            assert_eq!(word_range("the dogs' bowl", 5, tokens), 4..8);
+            assert_eq!(word_range("''", 1, tokens), 1..2);
+        }
+        assert_eq!(word_range("rock'n'roll", 5, false), 0..11);
+        assert_eq!(word_range("mother-in-law's", 0, true), 0..15);
+    }
 
     /// [`word_step`] as it was, finding each character from its text's
     /// start: the reference the walk must agree with.
@@ -3136,6 +3725,35 @@ mod tests {
         assert_eq!(word_range("", 0, false), 0..0);
     }
 
+    #[test]
+    fn a_word_takes_a_whole_emoji_cluster() {
+        // A skin tone, a joined family, a flag and an emoji presentation
+        // are each one emoji: a double click takes all of it.
+        for emoji in [
+            "👍🏽",
+            "👨\u{200D}👩\u{200D}👧",
+            "🇺🇸",
+            "❤\u{FE0F}",
+            "#\u{FE0F}\u{20E3}",
+        ] {
+            let text = format!("a {emoji} b");
+            let len = utf16_len(emoji);
+            for skip in 0..len {
+                assert_eq!(
+                    word_range(&text, 2 + skip, false),
+                    2..2 + len,
+                    "{emoji:?} at {skip}"
+                );
+            }
+            // The end of the line takes the emoji before it whole.
+            let text = format!("a {emoji}");
+            assert_eq!(word_range(&text, 2 + len, false), 2..2 + len, "{emoji:?}");
+        }
+        // Two flags side by side stay two.
+        assert_eq!(word_range("🇺🇸🇬🇧", 0, false), 0..4);
+        assert_eq!(word_range("🇺🇸🇬🇧", 4, false), 4..8);
+    }
+
     /// The word `word_range` finds at each `at` of `text` (the first
     /// occurrence of `at`, then `skip` characters into it).
     fn word_at(text: &str, at: &str, skip: usize) -> String {
@@ -3191,7 +3809,7 @@ mod tests {
         assert_eq!(word_at("so -- then", "--", 0), "-");
         // Prose and CJK as before.
         assert_eq!(word_at("the quick brown fox", "quick", 2), "quick");
-        assert_eq!(word_at("it's here", "it", 0), "it");
+        assert_eq!(word_at("it's here", "it", 0), "it's");
         assert_eq!(word_at("中文demo-app.pages.dev。", "中", 0), "中");
         assert_eq!(
             word_at("中文demo-app.pages.dev。", "app", 0),
@@ -3279,6 +3897,26 @@ mod tests {
         assert!(model.texts_changed(&fewer));
         assert_eq!(model.bounds(), None);
         assert!(!model.texts_changed(&fewer));
+    }
+
+    #[test]
+    fn other_text_in_the_same_view_clears_the_selection() {
+        let select = |texts: &Fake| {
+            let mut model = SelectionModel::new();
+            model.press(texts, at(16.0, 5.0), 1, false);
+            model.drag(texts, at(48.0, 5.0));
+            assert_eq!(model.text(texts), "llo ");
+            model
+        };
+        let one = |text| Fake::new(&[(text, (0.0, 0.0, 200.0, 20.0))]);
+        let mut model = select(&one("Hello world"));
+        // Text streamed in after it, or changed there, leaves it be.
+        assert!(!model.texts_changed(&one("Hello world, and more")));
+        assert!(!model.texts_changed(&one("Hello there")));
+        assert_eq!(model.bounds(), Some((pos(0, 2), pos(0, 6))));
+        // Another message shown in the same view.
+        assert!(model.texts_changed(&one("Good morning")));
+        assert_eq!(model.bounds(), None);
     }
 
     /// Texts with keys of their own, as backends give them (their nodes).
@@ -3420,6 +4058,45 @@ mod tests {
         assert!(model.text(&after).is_empty());
     }
 
+    /// Select All before a page mounted all its texts: those that come after
+    /// the last one, and before the first, are highlighted, until another
+    /// gesture says what is selected.
+    #[test]
+    fn select_all_takes_the_texts_that_come_later() {
+        let texts = |keys: std::ops::Range<u64>| {
+            let frames: Vec<_> = keys
+                .clone()
+                .map(|k| ("a row", (0.0, k as f32 * 20.0, 100.0, 20.0)))
+                .collect();
+            Keyed(Fake::new(&frames), keys.collect())
+        };
+        let mut model = SelectionModel::new();
+        // Dragging over all there is does not select what comes later.
+        model.select_range(&texts(3..5), pos(0, 0), pos(1, 5));
+        assert_eq!(model.reach(), Some(Reach::Between([3, 4])));
+        assert!(model.select_all(&texts(3..5)), "it selects more");
+        assert_eq!(model.reach(), Some(Reach::All));
+        assert!(!model.select_all(&texts(3..5)));
+        assert_eq!(model.ends(&texts(3..5)), Some([(3, 0), (4, ALL)]));
+        // Rows 5 and 6 come into view, then 1 and 2.
+        assert!(model.texts_changed(&texts(3..7)));
+        assert_eq!(model.ranges(&texts(3..7)).len(), 4);
+        assert!(model.texts_changed(&texts(1..7)));
+        assert_eq!(model.ranges(&texts(1..7)).len(), 6);
+        assert!(!model.texts_changed(&texts(1..7)));
+        // The last row goes again.
+        assert!(model.texts_changed(&texts(1..6)));
+        assert_eq!(model.ranges(&texts(1..6)).len(), 5);
+        assert!(model.texts_changed(&texts(1..7)));
+        // The texts it was made on are gone: another page.
+        assert!(model.clone().texts_changed(&texts(10..12)));
+
+        model.drag(&texts(1..7), at(16.0, 25.0));
+        let ranges = model.ranges(&texts(1..7));
+        assert!(!model.texts_changed(&texts(1..9)));
+        assert_eq!(model.ranges(&texts(1..9)), ranges);
+    }
+
     #[test]
     fn a_selection_follows_its_texts_by_key() {
         let texts = Keyed(column(), vec![10, 20, 30]);
@@ -3469,6 +4146,10 @@ mod tests {
         let shifted: Vec<usize> = order.iter().map(|i| i + 1).collect();
         reorder(&mut items, 1, &shifted);
         assert_eq!(items, ["x", "a", "b", "c1", "c2"]);
+        // Texts listed after the group stay behind it.
+        let mut items = vec!["x", "c1", "c2", "a", "b", "y", "z"];
+        reorder(&mut items, 1, &shifted);
+        assert_eq!(items, ["x", "a", "b", "c1", "c2", "y", "z"]);
         // Already in order, a row, an overlay: mount order.
         let in_order = [
             (frame(0.0, 0.0, 10.0), 0..1),
@@ -3537,6 +4218,40 @@ mod tests {
         fn continues(&self, i: usize) -> bool {
             self.1[i]
         }
+    }
+
+    /// A wrapped part that ends in the space it wrapped at: the platforms
+    /// measure it without that space (it hangs past the box), so a drag
+    /// past the box's end takes the space too, and a copy across the wrap
+    /// keeps it (#6110).
+    #[test]
+    fn a_drag_past_a_wrapped_part_takes_the_space_it_wrapped_at() {
+        // `time zone ` is 10 characters, its box 9 wide (8pt each).
+        let texts = Wrapped(
+            Fake::new(&[
+                ("time zone ", (0.0, 0.0, 72.0, 20.0)),
+                ("DEFAULT now()", (0.0, 20.0, 104.0, 20.0)),
+            ]),
+            vec![false, true],
+        );
+        let mut model = SelectionModel::new();
+        model.press(&texts, at(8.0, 5.0), 1, false);
+        model.drag(&texts, at(150.0, 5.0));
+        assert_eq!(model.focus(), Some(pos(0, 10)));
+        assert_eq!(model.ranges(&texts), vec![(0, 1..10)]);
+        assert_eq!(model.text(&texts), "ime zone ");
+        // On into the next part: the line as written.
+        model.drag(&texts, at(56.0, 25.0));
+        assert_eq!(model.text(&texts), "ime zone DEFAULT");
+        // A text no part continues keeps its box's end.
+        let alone = Wrapped(
+            Fake::new(&[("time zone ", (0.0, 0.0, 72.0, 20.0))]),
+            vec![false],
+        );
+        let mut model = SelectionModel::new();
+        model.press(&alone, at(8.0, 5.0), 1, false);
+        model.drag(&alone, at(150.0, 5.0));
+        assert_eq!(model.focus(), Some(pos(0, 9)));
     }
 
     /// `first line` alone, then `a long li` + `ne wrapped` (one line in two
@@ -4762,5 +5477,171 @@ mod tests {
                 black_box(copy_offset(black_box(&fake_texts), pos(n - 1, 15)));
             });
         }
+    }
+
+    struct HitFramed(Fake, Vec<(Points, Points)>);
+
+    impl SelectionTexts for HitFramed {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn content(&self, i: usize) -> &str {
+            self.0.content(i)
+        }
+
+        fn frame(&self, i: usize) -> Bounds<Points> {
+            self.0.frame(i)
+        }
+
+        fn hit_frame(&self, i: usize) -> Bounds<Points> {
+            expand_hit_frame(self.0.frame(i), self.1[i])
+        }
+
+        fn offset_at(&self, i: usize, point: Point<Points>) -> u32 {
+            self.0.offset_at(i, point)
+        }
+    }
+
+    #[test]
+    fn auto_margin_hit_frames_keep_aligned_table_cell_selection_inside_the_cell() {
+        // Three-column table: left [12..110], center [134..554], right [578..948].
+        // Short centered/right-aligned texts keep their natural width with auto margins
+        // filling the rest of their cell.
+        let spec: &[(&str, Frame)] = &[
+            ("a", (12.0, 0.0, 8.0, 20.0)),
+            ("C", (340.0, 0.0, 8.0, 20.0)),
+            ("1", (940.0, 0.0, 8.0, 20.0)),
+            ("long wrap", (12.0, 40.0, 72.0, 20.0)),
+            (
+                "This centered cell wraps narrow",
+                (134.0, 40.0, 420.0, 60.0),
+            ),
+            (
+                "This right cell wraps ending 42",
+                (578.0, 40.0, 370.0, 60.0),
+            ),
+            ("link", (12.0, 120.0, 32.0, 20.0)),
+            ("centered link", (292.0, 120.0, 104.0, 20.0)),
+            ("right link", (868.0, 120.0, 80.0, 20.0)),
+        ];
+        let margins = vec![
+            (Points::ZERO, Points::ZERO),
+            (Points(206.0), Points(206.0)),
+            (Points(362.0), Points::ZERO),
+            (Points::ZERO, Points::ZERO),
+            (Points::ZERO, Points::ZERO),
+            (Points::ZERO, Points::ZERO),
+            (Points::ZERO, Points::ZERO),
+            (Points(158.0), Points(158.0)),
+            (Points(290.0), Points::ZERO),
+        ];
+        let raw = Fake::new(spec);
+        let texts = HitFramed(Fake::new(spec), margins);
+
+        // Without hit_frame, dragging or double-clicking the empty left of an aligned cell
+        // falls through to the row above or the neighboring column.
+        let mut raw_model = SelectionModel::new();
+        raw_model.press(&raw, at(150.0, 130.0), 2, false);
+        assert_eq!(raw_model.text(&raw), "narrow");
+        raw_model.press(&raw, at(590.0, 10.0), 2, false);
+        assert_eq!(raw_model.text(&raw), "C");
+
+        // 1. Drag from the empty left of "centered link" across its text.
+        let mut model = SelectionModel::new();
+        model.press(&texts, at(150.0, 130.0), 1, false);
+        model.drag(&texts, at(410.0, 130.0));
+        assert_eq!(model.text(&texts), "centered link");
+
+        // 2. Drag from inside "link" into the empty left of "centered link".
+        model.press(&texts, at(20.0, 130.0), 1, false);
+        model.drag(&texts, at(150.0, 130.0));
+        assert_eq!(model.text(&texts), "ink");
+
+        // 3. Double-click the empty left of "centered link".
+        model.press(&texts, at(150.0, 130.0), 2, false);
+        assert_eq!(model.text(&texts), "centered");
+
+        // 4. Double-click the empty left of "1".
+        model.press(&texts, at(590.0, 10.0), 2, false);
+        assert_eq!(model.text(&texts), "1");
+
+        // 5. Drag from the empty left of "right link" across its text.
+        model.press(&texts, at(590.0, 130.0), 1, false);
+        model.drag(&texts, at(948.0, 130.0));
+        assert_eq!(model.text(&texts), "right link");
+    }
+
+    #[test]
+    fn auto_margin_hit_frame_does_not_cover_text_drawn_over_its_empty_space() {
+        // Header with absolute "Back" at x=[8..40] drawn before centered "Title" at
+        // x=[280..320] whose mx(auto) expands its hit_frame across [0..600].
+        let spec: &[(&str, Frame)] = &[
+            ("Back", (8.0, 0.0, 32.0, 20.0)),
+            ("Title", (280.0, 0.0, 40.0, 20.0)),
+        ];
+        let margins = vec![(Points::ZERO, Points::ZERO), (Points(280.0), Points(280.0))];
+        let texts = HitFramed(Fake::new(spec), margins);
+
+        // Drag across "Back".
+        let mut model = SelectionModel::new();
+        model.press(&texts, at(8.0, 10.0), 1, false);
+        model.drag(&texts, at(40.0, 10.0));
+        assert_eq!(model.text(&texts), "Back");
+
+        // Drag across the first half of "Back".
+        model.press(&texts, at(8.0, 10.0), 1, false);
+        model.drag(&texts, at(24.0, 10.0));
+        assert_eq!(model.text(&texts), "Ba");
+
+        // Double-click inside "Back".
+        model.press(&texts, at(16.0, 10.0), 2, false);
+        assert_eq!(model.text(&texts), "Back");
+
+        // Dragging right-to-left on "Back" ending 4pt past its left edge keeps "Back".
+        model.press(&texts, at(40.0, 10.0), 1, false);
+        model.drag(&texts, at(4.0, 10.0));
+        assert_eq!(model.text(&texts), "Back");
+
+        // Dragging from the middle of "Back" to 4pt past its left edge selects "Ba".
+        model.press(&texts, at(24.0, 10.0), 1, false);
+        model.drag(&texts, at(4.0, 10.0));
+        assert_eq!(model.text(&texts), "Ba");
+
+        // Dragging left-to-right starting 4pt before "Back" selects "Back".
+        model.press(&texts, at(4.0, 10.0), 1, false);
+        model.drag(&texts, at(40.0, 10.0));
+        assert_eq!(model.text(&texts), "Back");
+
+        // Double-clicking 4pt beside "Back" selects "Back", not "Title".
+        model.press(&texts, at(4.0, 10.0), 2, false);
+        assert_eq!(model.text(&texts), "Back");
+        model.press(&texts, at(44.0, 10.0), 2, false);
+        assert_eq!(model.text(&texts), "Back");
+
+        // Drag from empty space nearer "Title" across "Title" still selects "Title".
+        model.press(&texts, at(200.0, 10.0), 1, false);
+        model.drag(&texts, at(320.0, 10.0));
+        assert_eq!(model.text(&texts), "Title");
+
+        // Two stacked short lines beside a taller centered title: vertical distance
+        // breaks the horizontal tie so hits beside the lower line stay on it.
+        let stacked_spec: &[(&str, Frame)] = &[
+            ("Name", (8.0, 0.0, 40.0, 18.0)),
+            ("Role", (8.0, 22.0, 40.0, 18.0)),
+            ("Title", (240.0, 0.0, 80.0, 40.0)),
+        ];
+        let stacked_margins = vec![
+            (Points::ZERO, Points::ZERO),
+            (Points::ZERO, Points::ZERO),
+            (Points(240.0), Points(240.0)),
+        ];
+        let stacked = HitFramed(Fake::new(stacked_spec), stacked_margins);
+        let mut stacked_model = SelectionModel::new();
+        stacked_model.press(&stacked, at(48.0, 30.0), 1, false);
+        stacked_model.drag(&stacked, at(4.0, 30.0));
+        assert_eq!(stacked_model.text(&stacked), "Role");
+        stacked_model.press(&stacked, at(4.0, 30.0), 2, false);
+        assert_eq!(stacked_model.text(&stacked), "Role");
     }
 }

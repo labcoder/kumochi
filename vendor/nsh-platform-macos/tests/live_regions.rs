@@ -25,7 +25,7 @@ mod macos {
         time::{Duration, Instant},
     };
 
-    use nsh_core::{AccessibilityValue, LiveRegion, element::Root, prelude::*};
+    use nsh_core::{LiveRegion, element::Root, prelude::*};
     use nsh_platform_macos::{
         AppOptions, AppView,
         objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained, runtime::AnyObject},
@@ -42,7 +42,7 @@ mod macos {
     struct Shown {
         /// A text in a live region.
         status: &'static str,
-        /// A text in a live region that reads "minutes remaining" after it.
+        /// A text that is a live region itself.
         left: &'static str,
         /// The label of a live region that holds no text.
         badge: &'static str,
@@ -105,11 +105,7 @@ mod macos {
             .child(
                 text(move || shown.get().left)
                     .test_id("left")
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .accessibility_value(Some(AccessibilityValue {
-                        text: Some("minutes remaining".into()),
-                        ..AccessibilityValue::default()
-                    })),
+                    .accessibility_live_region(|| LiveRegion::Polite),
             )
             .child(
                 view()
@@ -148,7 +144,7 @@ mod macos {
             value.downcast::<NSString>().ok().map(|v| v.to_string())
         };
         value("status").unwrap_or_default() == shown.status
-            && value("left") == Some(format!("{}, minutes remaining", shown.left))
+            && value("left").unwrap_or_default() == shown.left
             && find(root, "badge")
                 .and_then(|v| v.accessibilityLabel())
                 .is_some_and(|l| l.to_string() == shown.badge)
@@ -209,7 +205,7 @@ mod macos {
         assert_eq!(said(|s| s.status = "Saving…"), ["Saving…"]);
         assert_eq!(said(|s| s.status = ""), nothing, "an empty text");
         assert_eq!(said(|s| s.status = "Not saved"), ["Not saved"]);
-        assert_eq!(said(|s| s.left = "41"), ["41, minutes remaining"]);
+        assert_eq!(said(|s| s.left = "41"), ["41"]);
         assert_eq!(said(|s| s.badge = "Two new"), ["Two new"]);
 
         assert_eq!(said(|s| s.hidden = true), nothing, "as it hides");

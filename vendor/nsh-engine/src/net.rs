@@ -9,10 +9,10 @@
 //! and the response head have deadlines, so long-lived bodies (event
 //! streams, large downloads) are not cut off.
 //!
-//! HTTP error statuses are responses, not failures. `cancel` shuts the
-//! request's socket down, so a read or write blocked on it (the response
-//! head, a body chunk, the TLS handshake, a proxy's `CONNECT`) returns at
-//! once and the server sees the connection close. A cancel during DNS or
+//! HTTP error statuses are responses, not failures. Dropping the task or
+//! calling `cancel` shuts its socket down, so a blocked read or write (the
+//! response head, a body chunk, the TLS handshake, a proxy's `CONNECT`)
+//! returns at once and the server sees it close. A cancel during DNS or
 //! the TCP connect takes effect when the socket exists. A connection that
 //! went back to the pool is no longer the request's, so a late cancel
 //! leaves it to the next request. `pause` interrupts nothing: a paused
@@ -30,7 +30,7 @@ use std::{
 };
 
 use ureq::{
-    Agent, ResponseExt, SendBody, http,
+    Agent, AsSendBody, Body, ResponseExt, SendBody, http,
     unversioned::{
         resolver::DefaultResolver,
         transport::{
@@ -190,7 +190,7 @@ impl std::fmt::Debug for Control {
     }
 }
 
-thread_local! {
+nsh_core::pooled_thread_local! {
     /// The request of this thread (one thread per request).
     static REQUEST: RefCell<Option<Arc<Control>>> = const { RefCell::new(None) };
 }
@@ -335,7 +335,11 @@ impl FetchTask for Task {
         self.control.changed.notify_all();
     }
 
-    fn cancel(self: Box<Self>) {
+    fn cancel(self: Box<Self>) {}
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
         {
             let mut s = self.control.state.lock().expect("control");
             self.control.cancelled.store(true, Ordering::Relaxed);
@@ -347,9 +351,7 @@ impl FetchTask for Task {
         }
         self.control.changed.notify_all();
         // Wakes a body reader waiting for its next chunk.
-        if let Some(body) = &self.body {
-            let _ = body.send(None);
-        }
+        self.body.take();
     }
 }
 
@@ -382,7 +384,13 @@ struct BodyReader {
 
 impl Read for BodyReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while self.at == self.current.len() {
+        loop {
+            if self.events.control.cancelled() {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            if self.at < self.current.len() {
+                break;
+            }
             if self.done {
                 return Ok(0);
             }
@@ -392,13 +400,10 @@ impl Read for BodyReader {
                     self.current = chunk;
                     self.at = 0;
                 }
-                Ok(None) | Err(_) => {
+                Ok(None) => self.done = true,
+                Err(_) => {
                     self.done = true;
-                    // A cancelled upload must not end as a complete body.
-                    if self.events.control.cancelled() {
-                        return Err(std::io::Error::other("cancelled"));
-                    }
-                    return Ok(0);
+                    return Err(std::io::Error::other("cancelled"));
                 }
             }
         }
@@ -407,6 +412,23 @@ impl Read for BodyReader {
         self.at += n;
         Ok(n)
     }
+}
+
+/// Runs `request`, on Windows through the proxy set there when the
+/// environment names none.
+fn send(
+    agent: &Agent,
+    #[cfg_attr(not(windows), allow(unused_variables))] url: &str,
+    request: http::Request<impl AsSendBody>,
+) -> Result<http::Response<Body>, ureq::Error> {
+    #[cfg(windows)]
+    if agent.config().proxy().is_none()
+        && let Some(proxy) = nsh_core::system_proxy::for_url(url)
+        && let Ok(proxy) = ureq::Proxy::new(&proxy)
+    {
+        return agent.run(agent.configure_request(request).proxy(Some(proxy)).build());
+    }
+    agent.run(request)
 }
 
 /// Makes the request and reports its response, on the request's thread.
@@ -428,7 +450,8 @@ fn run(
         builder = builder.header(name, value);
     }
     let mut response = match (request.body, body) {
-        (HttpBody::Bytes(bytes), _) => agent.run(builder.body(bytes)?)?,
+        (HttpBody::Bytes(bytes), _) => send(agent, &request.url, builder.body(bytes)?)?,
+        (HttpBody::Shared(bytes), _) => send(agent, &request.url, builder.body(bytes.bytes())?)?,
         (HttpBody::Stream, Some(chunks)) => {
             let reader = BodyReader {
                 chunks,
@@ -437,9 +460,13 @@ fn run(
                 events: events.clone(),
                 done: false,
             };
-            agent.run(builder.body(SendBody::from_owned_reader(reader))?)?
+            send(
+                agent,
+                &request.url,
+                builder.body(SendBody::from_owned_reader(reader))?,
+            )?
         }
-        _ => agent.run(builder.body(())?)?,
+        _ => send(agent, &request.url, builder.body(())?)?,
     };
     let url = response.get_uri();
     let redirected = *url != requested;
@@ -809,6 +836,72 @@ mod tests {
                 Err(RecvTimeoutError::Timeout) => panic!("the request's thread still runs"),
             }
         }
+    }
+
+    fn start_stream(
+        method: &str,
+        body: HttpBody,
+    ) -> (Box<dyn FetchTask>, Receiver<FetchEvent>, TcpStream) {
+        let (tx, rx) = channel();
+        let base = serve(move |s, _, _| {
+            let _ = tx.send(s.get_ref().try_clone().expect("stream"));
+        });
+        let mut r = request(method, &base);
+        r.body = body;
+        let (task, events) = start(r);
+        let peer = rx.recv_timeout(WAIT).expect("no request");
+        peer.set_read_timeout(Some(WAIT)).expect("timeout");
+        (task, events, peer)
+    }
+
+    #[test]
+    fn dropping_a_paused_stream_closes_the_connection() {
+        let (mut task, rx, mut peer) = start_stream("GET", HttpBody::Empty);
+        task.pause(true);
+        peer.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: first\n\n",
+        )
+        .expect("response");
+        assert!(matches!(next(&rx), FetchEvent::Head(_)));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        drop(task);
+        assert!(closes(&mut peer), "the connection stayed open");
+        ends(&rx);
+    }
+
+    #[test]
+    fn shared_bytes_are_sent_at_their_length() {
+        use std::io::Read as _;
+        let (tx, received) = channel();
+        let base = serve(move |s, _, headers| {
+            let length = (headers.iter()).find(|(name, _)| name == "content-length");
+            let mut body = vec![0; length.map_or(0, |(_, n)| n.parse().expect("length"))];
+            s.read_exact(&mut body).expect("body");
+            let _ = tx.send(body);
+            respond(s, "200 OK", b"");
+        });
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| n as u8).collect();
+        let mut r = request("PUT", &base);
+        r.body = HttpBody::Shared(bytes.clone().into());
+        let (_task, _rx) = start(r);
+        assert!(received.recv_timeout(WAIT).expect("no request") == bytes);
+    }
+
+    #[test]
+    fn dropping_a_streamed_post_aborts_the_upload() {
+        let (mut task, rx, mut peer) = start_stream("POST", HttpBody::Stream);
+        assert!(matches!(next(&rx), FetchEvent::BodyWanted));
+        task.send(b"first".to_vec());
+        assert!(matches!(next(&rx), FetchEvent::BodyWanted));
+        let mut chunk = [0; 10];
+        peer.read_exact(&mut chunk).expect("chunk");
+        assert_eq!(&chunk, b"5\r\nfirst\r\n");
+        drop(task);
+        assert!(closes(&mut peer), "expected EOF before the final chunk");
+        ends(&rx);
     }
 
     // The servers of the three close tests below keep their end open after

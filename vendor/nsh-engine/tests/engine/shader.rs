@@ -341,6 +341,92 @@ mount(() => (
     );
 }
 
+/// Attributes are set in the order they are written in: a run takes the
+/// others as they are after its `value` changed, wherever they stand.
+#[test]
+fn transitions_take_the_props_that_change_with_their_value_in_any_order() {
+    let run = |tag: &str, attrs: &str| {
+        let (_engine, rx) = start(&format!(
+            r##"import {{ mount, signal, {tag}, Text, View }} from "nsh";
+const page = signal(1);
+setTimeout(() => page.set(2), 50);
+mount(() => (
+  <View>
+    <{tag} {attrs} />
+    <Text>{{`page ${{page()}}`}}</Text>
+  </View>
+));
+"##
+        ));
+        let batches = items_until(&rx, |b| {
+            b.iter().skip(1).flatten().any(|i| {
+                matches!(
+                    i,
+                    MountItem::Text { .. } | MountItem::ShaderTransition { .. }
+                )
+            })
+        });
+        batches
+            .iter()
+            .flatten()
+            .filter_map(|i| match i {
+                MountItem::ShaderTransition { duration, .. } => Some(duration.as_millis()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for tag in ["ShaderTransition", "ScreenTransition"] {
+        let value = "value={page()}";
+        for (other, want) in [
+            ("duration={page() % 2 ? 100 : 500}", vec![500]),
+            (r#"fallback={page() % 2 ? "fade" : "none"}"#, vec![]),
+            (r#"fallback={page() % 2 ? "none" : "fade"}"#, vec![300]),
+        ] {
+            assert_eq!(
+                run(tag, &format!("{value} {other}")),
+                want,
+                "{tag}, value first: {other}"
+            );
+            assert_eq!(
+                run(tag, &format!("{other} {value}")),
+                want,
+                "{tag}, value last: {other}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_toggle_back_turns_the_running_transition_around() {
+    // 1 → 2, back to 1 while it runs (a toggle), then 3 (not the value the
+    // run left): only the toggle reverses (#6856).
+    let (_engine, rx) = start(
+        r##"import { mount, signal, ShaderTransition, Text } from "nsh";
+const page = signal(1);
+// One after the other: overdue timers run in one turn, which is one change.
+const later = (n: number, then?: () => void) => setTimeout(() => { page.set(n); then?.(); }, 30);
+later(2, () => later(1, () => later(3)));
+mount(() => (
+  <ShaderTransition value={page()} duration={10000} style={{ width: 100, height: 50 }}>
+    <Text>{`page ${page()}`}</Text>
+  </ShaderTransition>
+));
+"##,
+    );
+    let starts = |batches: &[Vec<MountItem>]| -> Vec<bool> {
+        batches
+            .iter()
+            .flatten()
+            .filter_map(|i| match i {
+                MountItem::ShaderTransition { reverse, .. } => Some(*reverse),
+                _ => None,
+            })
+            .collect()
+    };
+    let batches = items_until(&rx, |b| starts(b).len() >= 3);
+    assert_eq!(starts(&batches), vec![false, true, false]);
+}
+
 #[test]
 fn pages_and_dialogs_take_a_transition_shader() {
     let (_engine, rx) = start(
@@ -432,4 +518,37 @@ mount(() => (
     assert!(scales.contains(&(ShaderRole::Fill, 0.25)), "{scales:?}");
     // An effect pictures its children at full resolution.
     assert!(scales.contains(&(ShaderRole::Effect, 1.0)), "{scales:?}");
+}
+
+#[test]
+fn frame_rate_is_reactive_and_only_applies_to_fills() {
+    let (_engine, rx) = start(
+        r##"import { mount, signal, Shader, ShaderEffect } from "nsh";
+const hz = signal(30);
+const source = "fn shade(uv: vec2f) -> vec4f { return vec4f(uv, fract(nsh.time), 1.0); }";
+setTimeout(() => hz.set(0), 50);
+mount(() => (
+  <>
+    <Shader source={source} frameRate={hz()} style={{ width: 100, height: 50 }} />
+    <ShaderEffect source={source} {...({ frameRate: 30 } as {})} />
+  </>
+));
+"##,
+    );
+    let (layers, _) = layers(&rx, 3);
+    let fills: Vec<_> = layers
+        .iter()
+        .flatten()
+        .filter(|layer| layer.role == ShaderRole::Fill)
+        .collect();
+    assert_eq!(fills.len(), 2);
+    assert_eq!(fills[0].frame_rate, Some(30.0));
+    assert_eq!(fills[1].frame_rate, None);
+    assert_eq!(fills[0].source_revision, fills[1].source_revision);
+    assert!(
+        layers
+            .iter()
+            .flatten()
+            .any(|layer| layer.role == ShaderRole::Effect && layer.frame_rate.is_none())
+    );
 }

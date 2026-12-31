@@ -36,9 +36,9 @@ Hold Shift and press an arrow key to move the end you dragged. On Windows, Shift
 **Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
-Tab reaches each link of an answer in reading order, and Enter opens it. If the link has scrolled
-out of sight, the first Enter brings it back into view and the next one opens it.
-On Windows the menu key does the same. Screen readers announce each link by its words.
+On Windows, Tab reaches each link of an answer in reading order, and Enter or Space opens it.
+On a Mac, Tab passes links, as in other Mac apps: click one, or open it with VoiceOver.
+Screen readers announce each link by its words.
 A link's menu (right-click, or the menu key) offers **Load preview**: only that click
 contacts the linked site, from your machine and following its redirects, and the answer then
 shows that page's title and description under the text, with the site it came from. Nothing is

@@ -17,16 +17,19 @@ use crate::element::Registry;
 mod accessibility;
 mod android;
 mod app_settings;
-mod audio;
+pub(crate) mod audio;
 mod clipboard;
 mod desktop;
+mod desktop_files;
 mod device;
+mod extensions;
 mod fonts;
 mod fps;
 pub(crate) mod fs;
 mod haptics;
 mod host;
 mod image;
+mod media_session;
 mod net;
 mod notifications;
 mod os;
@@ -38,11 +41,28 @@ mod url_scheme;
 mod websocket;
 mod webview;
 
+pub use extensions::{ExtensionInfo, ExtensionState};
 pub use fs::grant_user_files;
 pub use updater::{
-    PackageVersion, UpdatePrompt, UpdatePromptOptions, UpdaterHost, UpdaterSink, UpdaterTransport,
-    prompt_for_update, set_update_presenter, set_updater_transport, updater_transport,
+    AndroidInstallOutcome, AndroidUpdater, PackageVersion, UpdatePrompt, UpdatePromptOptions,
+    UpdaterHost, UpdaterSink, UpdaterTransport, prompt_for_update, set_android_updater,
+    set_update_presenter, set_updater_transport, updater_transport,
 };
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    feature = "websocket",
+    feature = "websocket-gate"
+))]
+#[doc(hidden)]
+pub use websocket::install_native_websocket;
+
+/// Whether this build has `nsh/updater` (the `updater` feature), so
+/// [`UpdaterHost::host_profile`] exists. `nsh-engine` checks it at compile
+/// time: a platform that turns on `nsh-core/updater` without
+/// `nsh-engine/updater` would check updates against the default profile
+/// (no runtime parts) and refuse packages the launcher runs (#6671).
+#[doc(hidden)]
+pub const UPDATER: bool = cfg!(feature = "updater");
 
 /// The [`crate::element::Quotas`] kind WebSockets count under: the `websocket`
 /// module's connections and the global `WebSocket`'s (`nsh-js`) share
@@ -67,7 +87,10 @@ pub fn registries() -> &'static [Registry] {
     static REGISTRIES: OnceLock<Vec<Registry>> = OnceLock::new();
     REGISTRIES.get_or_init(|| {
         let mut desktop = Registry::runtime("nsh/desktop");
-        desktop.module::<desktop::Application>();
+        desktop
+            .module::<desktop::Application>()
+            .module::<desktop_files::DesktopFiles>()
+            .module::<desktop_files::FileDialog>();
         // `nsh`'s modules written in Rust; the rest of `nsh` is `nsh-js`'s.
         let mut nsh = Registry::runtime("nsh");
         nsh.module::<crate::element::Keyboard>()
@@ -87,6 +110,8 @@ pub fn registries() -> &'static [Registry] {
             .reexport(&["safeArea", "safeAreaInsets", "keyboardFrame"], &[]);
         #[cfg(not(feature = "audio-gate"))]
         nsh.class::<audio::Sound>().class::<audio::AudioPlayer>();
+        #[cfg(not(feature = "media-session-gate"))]
+        nsh.module::<media_session::MediaSession>();
         let mut mobile = Registry::runtime("nsh/mobile");
         mobile
             .register::<crate::mobile::TabBar>()
@@ -123,6 +148,16 @@ pub fn registries() -> &'static [Registry] {
 pub fn audio_registry() -> Registry {
     let mut nsh = Registry::runtime("nsh");
     nsh.class::<audio::Sound>().class::<audio::AudioPlayer>();
+    nsh
+}
+
+/// The `nsh` runtime's `MediaSession` module as its own registry, installed
+/// by the web runtime's `nsh_feature_media_session` gate when
+/// `media-session-gate` leaves it out of [`registries`].
+#[doc(hidden)]
+pub fn media_session_registry() -> Registry {
+    let mut nsh = Registry::runtime("nsh");
+    nsh.module::<media_session::MediaSession>();
     nsh
 }
 

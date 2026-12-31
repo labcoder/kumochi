@@ -1098,6 +1098,70 @@ mod tests {
     }
 
     #[test]
+    fn answer_svg_image_addresses_never_reach_nativeshells_image_loader() {
+        const MARKDOWN: &str = "![diagram from an answer](data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%221%22%20height=%221%22%3E%3Crect%20width=%221%22%20height=%221%22/%3E%3C/svg%3E)";
+
+        struct Answer<const PHASE: u8>;
+
+        impl<const PHASE: u8> Component for Answer<PHASE> {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let strings = catalog();
+                match PHASE {
+                    0 => mounted(computed(|| read(MARKDOWN)), &strings).into_element(),
+                    1 => formatted(
+                        Source::Prefix(MARKDOWN.into(), 0.0, None, false),
+                        &strings,
+                        Notes::new(NOTE_FOR),
+                        |_| {},
+                    )
+                    .into_element(),
+                    _ => writing(
+                        computed(move || {
+                            let document = Parser::new().options(streaming()).markdown(MARKDOWN);
+                            Open::new(document, &strings)
+                        }),
+                        0.0,
+                        None,
+                        view(),
+                    )
+                    .into_element(),
+                }
+            }
+        }
+
+        for (phase, root) in [
+            ("settled", Root::of::<Answer<0>>()),
+            ("streamed prefix", Root::of::<Answer<1>>()),
+            ("still writing", Root::of::<Answer<2>>()),
+        ] {
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(420.0), Points(400.0)),
+            );
+            core.set_tokens(tokens().expect("the product theme"));
+            core.mount_root(&root);
+            let batch = core.commit().expect("the answer");
+            assert!(batch.items.iter().any(|item| matches!(
+                item, MountItem::Text { text, .. } if text.text.contains("diagram from an answer")
+            )), "{phase}: the image label is shown");
+            assert!(
+                !batch.items.iter().any(|item| matches!(
+                    item,
+                    MountItem::Image { .. }
+                        | MountItem::Command {
+                            command: nsh_core::Command::ImageInfo { .. },
+                            ..
+                        }
+                )),
+                "{phase}: no image source or size request"
+            );
+        }
+    }
+
+    #[test]
     fn copy_reads_at_rest_on_solid_and_blurred_code_blocks() {
         use crate::ui::theme::{Look, appearance, tests::assert_card_text};
 

@@ -23,15 +23,15 @@ kumochi-svg-draw = { path = "crates/svg-draw" }
 fluent-bundle = "0.16"
 getrandom = { version = "0.3", features = ["std"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
-# NativeShell v0.9.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
+# NativeShell v0.12.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery"] }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383" }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["dx12-shader-recovery"] }
 # The macOS backend's remote-loading code has no features to turn off, so nothing may grant the UI
 # a network host (shell-nsh.md).
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["shader"] }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false, features = ["shader"] }
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "7b4d3a743925613d6b709ed111032741c7f49383", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
@@ -125,6 +125,15 @@ strip = true
 opt-level = "s"
 strip = true
 
+# Build the SVG worker's renderer and fonts for size too. This saves about 360 KB on Windows.
+# Name the renderer versions so NativeShell's own SVG stack keeps building for speed.
+[profile.release.package]
+"resvg@0.46" = { opt-level = "z" }
+"usvg@0.46" = { opt-level = "z" }
+"tiny-skia@0.11" = { opt-level = "z" }
+rustybuzz = { opt-level = "z" }
+ttf-parser = { opt-level = "z" }
+
 # Every version of these crates in the graph builds at opt-level 2 in dev and test; the brain's
 # tests spend their CPU in them. Not `"*"`: that made a cold build 3.5 times slower and every CI
 # run rebuilds the vendored crates.
@@ -148,7 +157,7 @@ xn-gemm-f32 = { opt-level = 2 }
 
 [patch.crates-io]
 ptts = { path = "vendor/ptts" }
-# wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
+# wgpu-core 30.0.2 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
 # Let the Windows pipeline worker reuse FXC's own output (docs/development/render.md).
 wgpu-hal = { path = "vendor/wgpu-hal" }
@@ -158,7 +167,5 @@ markdown = { path = "vendor/markdown" }
 [patch."https://github.com/longbridge/nsh"]
 nsh-core = { path = "vendor/nsh-core" }
 nsh-engine = { path = "vendor/nsh-engine" }
-# Asks for no wgpu back ends itself, so Windows builds leave Vulkan out (vendor/nsh-engine).
-nsh-gpu = { path = "vendor/nsh-gpu" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }
 nsh-platform-macos = { path = "vendor/nsh-platform-macos" }

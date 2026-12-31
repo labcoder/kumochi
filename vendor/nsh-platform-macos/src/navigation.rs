@@ -1,13 +1,14 @@
-// Modified for Kumochi: sensitive screen departure; which key is a repeat; a text's focused link (docs/development/shell-nsh.md).
+// Modified for Kumochi: which key is a repeat (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
 //! one below it while a transition runs): the others are hidden
 //! (`NSView.hidden`), so they are neither drawn nor picked. Changes of the
 //! app's screens are reconciled at the end of each batch, once every item
-//! is applied: a new top screen slides in from the right over the previous
-//! one (which moves left a bit); a top screen the app removes slides out as
-//! the image it last showed (rendered from its layers when it is detached,
+//! is applied: a new top screen shows at once, or with its `animation`: a
+//! `"slide"` comes in from the right over the previous one (which moves
+//! left a bit), and a top screen the app removes slides out as the image it
+//! last showed (rendered from its layers when it is detached,
 //! before the same batch tears its content down). The rendering leaves
 //! out what other processes draw, web pages and videos: their live views
 //! go with the image ([`crate::native::lend`]), so they do not go blank
@@ -54,7 +55,7 @@ use nsh_core::{
     PayloadValue, Point, Points, ROOT_ID, ScreenAnimation, ScreenConfig, Size, ViewKind,
     navigation::{
         Back, Reported, Stack, Tick, Transitions, back_target, innermost, insets_payload,
-        modal_in_offset, modal_out_offset, pop_offsets, push_offsets,
+        modal_in_offset, modal_out_offset, pop_offsets, push_offsets, transition_payload,
     },
 };
 use objc2::{
@@ -155,9 +156,14 @@ impl Fill {
 /// app's views keep going above it, below the hosted AppKit views; made by
 /// [`Container::new`], as a container's tracking mark must be set before
 /// AppKit sees it.
-fn new_backdrop(surface: &Surface, view: &NshView) -> Retained<Container> {
-    let c = Container::new(surface.mtm, NSRect::ZERO);
+fn new_backdrop(view: &NshView) -> Retained<Container> {
+    let c = Container::new(view.mtm(), NSRect::ZERO);
     c.setWantsLayer(true);
+    // Below the view's own decoration layers (`BEHIND`, `BORDER_BEHIND`),
+    // so borders and fills drawn on the `NavPage` stay visible over it.
+    if let Some(layer) = c.layer() {
+        layer.setZPosition(crate::decor::BEHIND - 1.0);
+    }
     view.with_body(|body| {
         body.addSubview_positioned_relativeTo(&c, NSWindowOrderingMode::Below, None)
     });
@@ -208,11 +214,21 @@ struct ModalNav {
     /// the app's removal only forgets it.
     closed: bool,
     reported: Reported,
-    /// The input or Tab stop that had the keyboard focus when it was
-    /// presented (a popover's trigger, a field; held weakly, as the app
-    /// may remove it meanwhile): it gets the focus back when the modal
-    /// closes, as on the other desktops.
-    focus_before: Option<objc2::rc::Weak<ViewObj>>,
+    /// What had the keyboard focus when it was presented (a popover's
+    /// trigger, a field): it gets the focus back when the modal closes, as
+    /// on the other desktops.
+    focus_before: Option<FocusBefore>,
+}
+
+/// What had the keyboard focus as a modal was presented.
+#[derive(Clone)]
+struct FocusBefore {
+    /// The input, Tab stop or web view; held weakly, as the app may remove
+    /// it meanwhile.
+    view: objc2::rc::Weak<ViewObj>,
+    /// The page of `view`, a web view, had it rather than the view (a
+    /// `focusable` web view is a stop itself).
+    page: bool,
 }
 
 /// What leaves the screen during a pop.
@@ -393,6 +409,32 @@ pub(crate) struct Nav {
     shaders: FxHashMap<NodeId, nsh_core::NavShader>,
 }
 
+/// Tells the page a [`Motion::Push`] or [`Motion::Pop`] moves that its
+/// transition started or ended (`kind`), when it listens.
+fn page_event(surface: &Surface, motion: &Motion, kind: EventKind) {
+    let (page, closing) = match motion.inner() {
+        Motion::Push { entering, .. } => (entering, false),
+        Motion::Pop {
+            leaving: Leaving::View(v),
+            ..
+        } => (v, true),
+        _ => return,
+    };
+    if page.state().events.contains(kind) {
+        surface.event(page.id(), kind, transition_payload(closing));
+    }
+}
+
+/// A page that came or went at once: its transition starts and ends
+/// together.
+fn page_events_at_once(surface: &Surface, page: &NshView, closing: bool) {
+    for kind in [EventKind::TransitionStart, EventKind::TransitionEnd] {
+        if page.state().events.contains(kind) {
+            surface.event(page.id(), kind, transition_payload(closing));
+        }
+    }
+}
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
     Bounds {
         origin: Point {
@@ -472,40 +514,49 @@ fn modal_host(surface: &Surface, id: NodeId, config: &ModalConfig) -> NshView {
     surface.root.clone()
 }
 
-/// The input or Tab stop that has the keyboard focus in the window of
-/// `root` (not the root, which holds it when nothing else does). A field
-/// edits in the window's shared field editor, a subview of the field only
-/// while it edits, and a text view sits in a scroll view: the input is the
-/// responder's nearest view of ours.
-fn focused(root: &NshView) -> Option<objc2::rc::Weak<ViewObj>> {
+/// The input, Tab stop or web view that has the keyboard focus in the
+/// window of `root` (not the root, which holds it when nothing else does).
+/// A field edits in the window's shared field editor, a subview of the
+/// field only while it edits, a text view sits in a scroll view, and a
+/// page's `WKWebView` in its web view: it is the responder's nearest view
+/// of ours. A web view is no Tab stop by default, but its page takes the
+/// keyboard, unless `focusable={false}` or `disabled` keeps it out.
+fn focused(root: &NshView) -> Option<FocusBefore> {
     let root = root.ns();
     let responder = crate::popup::focus_window(&*root.window()?).firstResponder()?;
-    let mut at = responder.downcast::<NSView>().ok()?;
-    if !crate::view::is_descendant(&at, root) {
+    let responder = responder.downcast::<NSView>().ok()?;
+    if !crate::view::is_descendant(&responder, root) {
         return None;
     }
+    let mut at = responder.clone();
     while &*at != root {
         if let Some(view) = NshView::from_ns(&at)
-            && (view.kind() == ViewKind::Input || crate::input::keeps_focus(&view))
+            && (view.kind() == ViewKind::Input
+                || view.kind() == ViewKind::WebView && view.state().props().focus_stop(true)
+                || crate::input::is_key_stop(&view))
         {
             let obj: &ViewObj = &view;
-            return Some(objc2::rc::Weak::from(obj));
+            return Some(FocusBefore {
+                view: objc2::rc::Weak::from(obj),
+                page: view.kind() == ViewKind::WebView && at != responder,
+            });
         }
         at = crate::view::superview(&at)?;
     }
     None
 }
 
-/// Gives the keyboard focus back to `view` (what had it before a modal
+/// Gives the keyboard focus back to `before` (what had it before a modal
 /// opened), if the focus fell to the root or the window meanwhile and
-/// `view` can still take it inside `scope` (the newest modal still
+/// it can still take it inside `scope` (the newest modal still
 /// presented, else the root). A field gets the caret at the end, as
-/// `focus()` puts it (AppKit would select its whole text).
-fn restore_focus(surface: &Surface, scope: &NSView, view: Option<objc2::rc::Weak<ViewObj>>) {
-    let Some(view) = view
-        .and_then(|w| w.load())
-        .and_then(|v| NshView::from_ns(&v))
-    else {
+/// `focus()` puts it (AppKit would select its whole text), and a page
+/// gets it through its web view.
+fn restore_focus(surface: &Rc<Surface>, scope: &NSView, before: Option<FocusBefore>) {
+    let Some(before) = before else {
+        return;
+    };
+    let Some(view) = before.view.load().and_then(|v| NshView::from_ns(&v)) else {
         return;
     };
     let Some(window) = scope.window() else {
@@ -529,7 +580,9 @@ fn restore_focus(surface: &Surface, scope: &NSView, view: Option<objc2::rc::Weak
         {
             crate::text_input::focus(&view);
         }
-    } else if crate::input::keeps_focus(&view) {
+    } else if before.page {
+        crate::native::focus_page(surface, &view, false);
+    } else if crate::input::is_key_stop(&view) {
         crate::popup::make_first_responder(&window, Some(view.ns()));
     }
 }
@@ -538,7 +591,7 @@ fn restore_focus(surface: &Surface, scope: &NSView, view: Option<objc2::rc::Weak
 fn hide(surface: &Surface, view: &NshView) {
     if !view.state().nav_hidden {
         drop_focus(surface, view.ns());
-        view.state_mut().nav_hidden = true;
+        view.set_nav_hidden(true);
         view.sync_hidden();
     }
 }
@@ -546,7 +599,7 @@ fn hide(surface: &Surface, view: &NshView) {
 /// Shows `view` again, unless its style hides it (`visibility: hidden`).
 fn show(view: &NshView) {
     if view.state().nav_hidden {
-        view.state_mut().nav_hidden = false;
+        view.set_nav_hidden(false);
         view.sync_hidden();
     }
 }
@@ -618,7 +671,7 @@ fn image_of(surface: &Surface, view: &NshView) -> Option<CFRetained<CGImage>> {
         if detached {
             layer.setGeometryFlipped(true);
         }
-        layer.renderInContext(&context);
+        nsh_platform_apple::layer_picture::render(&layer, &context);
         if detached {
             layer.setGeometryFlipped(false);
         }
@@ -679,9 +732,9 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
 }
 
 impl ScreenNav {
-    fn new(surface: &Surface, view: &NshView) -> Self {
-        let backdrop = new_backdrop(surface, view);
-        set_layer_color(&backdrop, Some(window_color(crate::system::dark(surface))));
+    fn new(view: &NshView, dark: bool) -> Self {
+        let backdrop = new_backdrop(view);
+        set_layer_color(&backdrop, Some(window_color(dark)));
         ScreenNav {
             view: view.clone(),
             config: ScreenConfig::default(),
@@ -708,12 +761,18 @@ impl ScreenNav {
     /// Places the background, and shows the `header` item (where the core
     /// put it) and only that one.
     fn layout(&mut self, surface: &Surface) {
-        let (w, h) = {
-            let f = self.view.state().frame;
-            (f.size.width.0, f.size.height.0)
+        let ((w, h), opaque) = {
+            let st = self.view.state();
+            (
+                (st.frame.size.width.0, st.frame.size.height.0),
+                crate::visual::opaque_background(st.background(), st.style(), false),
+            )
         };
         // `contentBackground={false}`: none, so what is under the stack shows through.
-        let (w, h) = if self.config.content_background {
+        // An opaque background on the screen itself also hides screens below it;
+        // skipping the backdrop sublayer keeps the screen's own backgroundColor
+        // and borders uncovered.
+        let (w, h) = if self.config.content_background && !opaque {
             (w, h)
         } else {
             (0.0, 0.0)
@@ -775,7 +834,7 @@ impl Nav {
     fn screen(&mut self, surface: &Surface, view: &NshView) -> &mut ScreenNav {
         self.screens
             .entry(view.id())
-            .or_insert_with(|| ScreenNav::new(surface, view))
+            .or_insert_with(|| ScreenNav::new(view, crate::system::dark(surface)))
     }
 
     /// Ends the transitions `which` selects at once.
@@ -783,13 +842,6 @@ impl Nav {
         for motion in self.transitions.take(which) {
             self.end(surface, motion);
         }
-    }
-
-    pub(crate) fn finish_retired(&mut self, surface: &Surface) {
-        self.finish(
-            surface,
-            |motion| matches!(motion, Motion::Shader { overlay, .. } if overlay.retired()),
-        );
     }
 
     /// Puts the views of `motion` where they are at eased progress `e`.
@@ -880,6 +932,7 @@ impl Nav {
             return;
         }
         self.apply(surface, &motion, 1.0);
+        page_event(surface, &motion, EventKind::TransitionEnd);
         match motion {
             Motion::Shader { .. } => {}
             Motion::Push { stack, .. } => self.settle(surface, stack.id()),
@@ -968,6 +1021,7 @@ impl Nav {
         motion: Motion,
         shader: Option<&nsh_core::NavShader>,
     ) {
+        page_event(surface, &motion, EventKind::TransitionStart);
         self.apply(surface, &motion, 0.0);
         let motion = match shader {
             Some(shader) => motion.through(surface, shader),
@@ -1032,6 +1086,14 @@ impl Nav {
             .cloned()
     }
 
+    /// Whether page `id` comes and goes with a motion, its own or its
+    /// shader's, rather than at once.
+    fn screen_moves(&self, surface: &Surface, id: NodeId) -> bool {
+        let animation = self.screens.get(&id).map(|s| s.config.animation);
+        Self::screen_motion(surface, animation.unwrap_or_default()).is_some()
+            || self.shader(surface, id).is_some()
+    }
+
     /// Forgets stack `id`, deleted (its screens with it): it is reconciled
     /// no more, and its transitions stop where they end without settling
     /// it or telling the app (its pages are gone), so that nothing here
@@ -1070,11 +1132,6 @@ impl Nav {
         let prev = st.screens.reconcile(&ids);
         let desired = st.screens.shown().to_vec();
         let (old, new) = (prev.last().copied(), desired.last().copied());
-        for screen in &children {
-            if Some(screen.id()) != new {
-                crate::text_input::cover_screen(screen, true);
-            }
-        }
         let frame = stack.state().frame;
         // The image the top screen showed when the app removed it.
         let image = st
@@ -1082,7 +1139,6 @@ impl Nav {
             .take()
             .filter(|(id, _)| Some(*id) == old && Some(*id) != new && find(*id).is_none())
             .map(|(_, image)| image);
-        self.finish_retired(surface);
         let leaving_animation = old
             .and_then(|id| self.screens.get(&id))
             .map(|s| s.config.animation);
@@ -1125,6 +1181,11 @@ impl Nav {
         };
         let own = Self::screen_motion(surface, animation.unwrap_or_default());
         if own.is_none() && shader.is_none() {
+            // At once: the page still hears it came or went.
+            let page = if pushing { find(new) } else { find(old) };
+            if let Some(page) = page {
+                page_events_at_once(surface, &page, !pushing);
+            }
             return;
         }
         let fade = own.is_some_and(|(_, fade)| fade);
@@ -1188,14 +1249,7 @@ impl Nav {
         let children = stack.child_views();
         let find = |id: NodeId| children.iter().find(|c| c.id() == id).cloned();
         let below = st.screens.top().and_then(find);
-        if let Some(leaving) = find(top) {
-            crate::text_input::cover_screen(&leaving, true);
-        }
-        if let Some(entering) = &below {
-            crate::text_input::cover_screen(entering, false);
-        }
         st.top = below.clone();
-        self.finish_retired(surface);
         let animation = self.screens.get(&top).map(|s| s.config.animation);
         let shader = self.shader(surface, top);
         let own = Self::screen_motion(surface, animation.unwrap_or_default());
@@ -1213,7 +1267,11 @@ impl Nav {
                 };
                 self.start(surface, own.map(|(d, _)| d), motion, shader.as_ref());
             }
-            _ => {
+            (_, leaving) => {
+                // At once: the page still hears it went.
+                if let Some(leaving) = &leaving {
+                    page_events_at_once(surface, leaving, true);
+                }
                 self.settle(surface, stack_id);
                 surface.event(top, EventKind::Dismiss, EventPayload::None);
             }
@@ -1246,9 +1304,12 @@ impl Nav {
     /// Where the keyboard focus may go in the window of `root`
     /// ([`focus_scope`]).
     fn scope(&self, root: &NshView) -> Retained<NSView> {
-        self.newest_in(root)
-            .and_then(|id| self.modals.get(&id)?.view.as_ref())
-            .map_or_else(|| Retained::from(root.ns()), |v| Retained::from(v.ns()))
+        Retained::from(self.modal_over(root).unwrap_or(root).ns())
+    }
+
+    /// The view of the newest modal presented over `root`.
+    fn modal_over(&self, root: &NshView) -> Option<&NshView> {
+        self.modals.get(&self.newest_in(root)?)?.view.as_ref()
     }
 
     /// The newest modal presented over `root`.
@@ -1305,7 +1366,7 @@ impl Nav {
             if let Some(n) = self.modals.get_mut(&newer)
                 && n.focus_before
                     .as_ref()
-                    .and_then(|w| w.load())
+                    .and_then(|before| before.view.load())
                     .is_some_and(|v| crate::view::is_descendant(&v, view.ns()))
             {
                 n.focus_before = focus_before.clone();
@@ -1524,51 +1585,36 @@ pub(crate) fn focus_scope(surface: &Surface) -> Retained<NSView> {
     }
 }
 
+/// The newest modal over the content of window root `root`: accessibility
+/// clients reach it alone, as the keyboard focus does.
+pub(crate) fn modal_over(surface: &Surface, root: &NshView) -> Option<NshView> {
+    surface.nav.try_borrow().ok()?.modal_over(root).cloned()
+}
+
+/// Whether a modal is over `view` in its window.
+pub(crate) fn is_behind_modal(surface: &Surface, view: &NSView) -> bool {
+    view.window()
+        .and_then(|window| modal_over(surface, &crate::input::root_in(surface, &window)))
+        .is_some_and(|modal| !crate::view::is_descendant(view, modal.ns()))
+}
+
+/// Whether a modal covers `view`: one is over it in its window. A view in
+/// an overlay's own panel ([`crate::popup`]) is over the window's modals.
+pub(crate) fn is_covered(surface: &Surface, view: &NshView) -> bool {
+    let Some(window) = view.ns().window() else {
+        return false;
+    };
+    let root = crate::input::root_in(surface, &window);
+    root.ns().window().as_deref() == Some(&*window)
+        && modal_over(surface, &root).is_some_and(|modal| !view.is_within(modal.ns()))
+}
+
 /// Goes back (the newest modal, the innermost stack or the app's
 /// `onBackPress`): whether something took it. The mouse's back button
 /// calls it too.
 pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
     let root = crate::input::event_root(surface);
     go_back_in(surface, &root)
-}
-
-#[cfg(test)]
-pub(crate) fn test_back(surface: &Rc<Surface>, stack: NodeId) {
-    surface.nav.borrow_mut().back(surface, stack);
-}
-
-#[cfg(test)]
-pub(crate) fn test_back_shader(surface: &Rc<Surface>, stack: &NshView) -> Rc<crate::shader::Mark> {
-    let mut nav = surface.nav.borrow_mut();
-    nav.back(surface, stack.id());
-    let mut motions = nav.transitions.take(|m| m.stack() == Some(stack.id()));
-    let motion = motions.pop().unwrap();
-    let Motion::Pop {
-        leaving: Leaving::View(upper),
-        below: Some(lower),
-        ..
-    } = &motion
-    else {
-        panic!("a retained native pop")
-    };
-    set_shift(lower, (0.0, 0.0));
-    let mark = crate::shader::Mark::detached_output(surface, stack);
-    let overlay = crate::shader::NavOverlay::detached_back(stack, upper, mark.clone());
-    nav.transitions.push(
-        Duration::from_secs(1),
-        Motion::Shader {
-            overlay: Box::new(overlay),
-            motion: Box::new(motion),
-        },
-    );
-    mark
-}
-
-#[cfg(test)]
-pub(crate) fn test_finish_motions(surface: &Surface) {
-    let mut nav = surface.nav.borrow_mut();
-    nav.tick(surface, 0.0);
-    nav.tick(surface, 2.0);
 }
 
 fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
@@ -1578,15 +1624,17 @@ fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
     }
 }
 
-/// `Command::Back`: goes back as without the app's listeners, once the
-/// batch being applied is in.
-pub(crate) fn default_back(surface: &Rc<Surface>) {
+/// `Command::Back`: goes back as without the app's listeners in window
+/// `window` (its root), if it is still open, once the batch being applied
+/// is in.
+pub(crate) fn default_back(surface: &Rc<Surface>, window: NodeId) {
     let key = surface.key();
     dispatch2::DispatchQueue::main().exec_async(move || {
         if let Some(surface) = Surface::with_key(key)
+            && let Some(root) = crate::window::root_view(&surface, window)
             && let Ok(mut nav) = surface.nav.try_borrow_mut()
         {
-            crate::surface::quiet(|| nav.default_back(&surface, &surface.root));
+            crate::surface::quiet(|| nav.default_back(&surface, &root));
         }
     });
 }
@@ -1601,11 +1649,28 @@ fn focused_field(root: &NshView) -> bool {
 }
 
 /// A focused field normally keeps Escape from navigating away from a form.
-/// Windows opting into `closeOnEscape` instead dismiss on the first unused
-/// Escape, with their inner modals/stacks taking priority over the window.
+/// A field in the newest modal hands its first unused Escape to that modal,
+/// as native dialogs do, and windows opting into `closeOnEscape` dismiss on
+/// it, with their inner modals/stacks taking priority over the window.
 pub(crate) fn escape_focused(surface: &Rc<Surface>, root: &NshView) -> bool {
-    crate::window::closes_on_escape(surface, root)
+    (focus_in_modal(surface, root) || crate::window::closes_on_escape(surface, root))
         && (go_back_in(surface, root) || crate::window::escape(surface, root))
+}
+
+/// Whether the keyboard focus of `root`'s window is inside the newest modal
+/// presented over `root` (not in a popup over it).
+fn focus_in_modal(surface: &Surface, root: &NshView) -> bool {
+    let Some(focus) = root
+        .ns()
+        .window()
+        .and_then(|w| crate::popup::focus_window(&w).firstResponder())
+    else {
+        return false;
+    };
+    let Some(focus) = focus.downcast_ref::<NSView>() else {
+        return false;
+    };
+    modal_over(surface, root).is_some_and(|modal| focus.isDescendantOf(modal.ns()))
 }
 
 thread_local! {
@@ -1663,7 +1728,8 @@ pub(crate) fn current_bare_escape(mtm: MainThreadMarker) -> bool {
 
 /// A key nothing in the window used: Escape, Option+Left and Command+[ go
 /// back. Escape in a focused text field or web view only leaves it unless
-/// the window opts into `closeOnEscape`; the other back keys still go back.
+/// it is in a modal or the window opts into `closeOnEscape`
+/// ([`escape_focused`]); the other back keys still go back.
 pub(crate) fn key_pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     const LEFT: u16 = 123;
     let mods = event.modifierFlags()
@@ -1707,13 +1773,18 @@ pub(crate) fn stack_changed(surface: &Rc<Surface>, stack: &NshView, added: Optio
         image: None,
     });
     // The top screen just left: keep what it shows before the rest of the
-    // batch takes its content apart.
-    if added.is_none()
-        && st.image.is_none()
-        && let Some(top) = st.top.clone()
-        && !top.has_parent()
+    // batch takes its content apart, unless it goes at once.
+    let left = st
+        .top
+        .clone()
+        .filter(|top| added.is_none() && st.image.is_none() && !top.has_parent());
+    if let Some(top) = left
+        && nav.screen_moves(surface, top.id())
     {
-        st.image = shot(surface, &top).map(|image| (top.id(), image));
+        let image = shot(surface, &top).map(|image| (top.id(), image));
+        if let Some(st) = nav.stacks.get_mut(&id) {
+            st.image = image;
+        }
     }
     if let Some(screen) = added.filter(|v| v.kind() == ViewKind::Screen) {
         nav.screen(surface, screen);
@@ -1842,10 +1913,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
     }
     view.insert_before(&host, None);
     nav.order.push(id);
+    // Window.open can still claim this root. Set its frame now and let
+    // the batch finish before reporting the host's size.
+    nav.presenting.push(id);
     nav.size_modal(surface, id);
     nav.raise_modals(surface);
-    // Animated in at the end of the batch, with the options it brings.
-    nav.presenting.push(id);
 }
 
 /// Modal `id` is shown in a window of its own (`Window.open`) instead:
@@ -1992,14 +2064,8 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
 pub(crate) fn end_batch(surface: &Rc<Surface>) {
     let mut nav = surface.nav.borrow_mut();
     nav.follow_appearance(surface);
-    let dirty = std::mem::take(&mut nav.dirty);
-    for &stack in &dirty {
+    for stack in std::mem::take(&mut nav.dirty) {
         nav.reconcile(surface, stack);
-    }
-    for stack in dirty {
-        if let Some(top) = nav.stacks.get(&stack).and_then(|st| st.top.as_ref()) {
-            crate::text_input::cover_screen(top, false);
-        }
     }
     for id in std::mem::take(&mut nav.presenting) {
         nav.size_modal(surface, id);

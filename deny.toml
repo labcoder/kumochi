@@ -61,18 +61,12 @@ deny = ["net", "updater", "js-core"]
 crate = "nsh-base"
 deny = ["math", "emoji-picker", "highlight"]
 reason = "each embeds third-party fonts, emoji data or syntax sets the notices don't cover; review the license first"
-[[bans.features]]
-crate = "nsh-core"
-deny = ["svg"]
-reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
+# OSC-1731: only shipped SVGs are decoded in the shell. Answers use the
+# supervised picture worker. The macOS tray is the only NativeShell SVG caller.
 [[bans.features]]
 crate = "nsh-platform-windows"
 deny = ["svg"]
-reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
-[[bans.features]]
-crate = "nsh-platform-macos"
-deny = ["svg"]
-reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
+reason = "OSC-1731: Windows has no shipped artwork that needs NativeShell's SVG decoder"
 
 [sources]
 unknown-registry = "deny"

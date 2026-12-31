@@ -6,6 +6,7 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, AdaptiveColor, AnyElement, FontWeight, IntoElement,
     IntoReactive, ParentElement, SharedString, Styled, font_scale, px, text, view,
 };
+use nsh_core::geometry::relative;
 
 use super::theme::{Size, length};
 
@@ -24,15 +25,21 @@ pub(crate) fn link_menu(strings: &Strings) -> [TextViewMenuItem; 2] {
     .map(|(id, label)| TextViewMenuItem::new(id).with_label(strings.get(label)))
 }
 
+/// `words` no wider than what holds them: a word longer than that breaks between its characters,
+/// where a text sized by its content would keep the word whole and run out of its column.
+fn within(words: nsh_core::element::Text) -> nsh_core::element::Text {
+    words.max_w(relative(1.0))
+}
+
 pub(crate) fn body(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
-    text(content)
+    within(text(content))
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().foreground)
 }
 
 pub(crate) fn muted(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
-    text(content)
+    within(text(content))
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().muted_foreground)
@@ -51,7 +58,7 @@ pub(crate) fn heading(
     size: Size,
     leading: Size,
 ) -> nsh_core::element::Text {
-    text(content)
+    within(text(content))
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(move || px(length(size, 20.0)))
@@ -78,7 +85,7 @@ pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
 
 /// A Settings description, status or note: muted, at Paper's caption size.
 pub(crate) fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
-    text(content)
+    within(text(content))
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
         .text_color(|| theme().muted_foreground)

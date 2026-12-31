@@ -5,20 +5,28 @@
 //!
 //! The surface keeps one [`GpuViews`] (made with the first GPU view, which
 //! starts the render thread). Its frames go to IOSurfaces
-//! ([`GpuViews::show_on_surfaces`]): while any view wants a frame, a draw
-//! callback of the surface's display link (the shaders' frame clock) asks
-//! for the frames due on every display frame, at each view's size and
-//! backing scale, and sets each new frame's IOSurface as its view's layer
-//! contents, which the window server shows without a copy. Where a frame
-//! has no surface it is read back and shown as a CGImage. The layer is
+//! ([`GpuViews::show_on_surfaces`]). An isolated change on an idle surface
+//! asks for a frame on the main queue. Changes within a frame of the last
+//! pass share the display link's next frame. The render thread sets the
+//! resulting surface as the layer's contents.
+//! Frames without a surface are read back and shown as CGImages. The layer is
 //! shaped as a shader's fill ([`crate::decor`]: under the children, inside
 //! the rounded corners). A view out of sight (a list row scrolled away, a
 //! screen under another) renders nothing until it shows again ([`shown`],
 //! from [`crate::mount::Mounter::revisit`]). The renderers' events reach
 //! the app as the views' `NativeEvent`s.
 
-use std::{rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
+use dispatch2::DispatchQueue;
 use nsh_core::{
     EventKind, EventPayload, JsonValue, NodeId, animation::AnimatedPropValue, canvas::Damage,
     gpu::GpuSource,
@@ -43,20 +51,53 @@ impl GpuState {
     }
 }
 
+/// What drives the views. As for shaders, starting the display link for
+/// one frame wakes the process about as often as keeping it running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Drive {
+    /// Nothing left for the main thread.
+    #[default]
+    Idle,
+    /// The main queue, once the batch that changed the views is done.
+    Soon,
+    /// The display link: continuing work, a burst, or a link running anyway.
+    Link,
+}
+
 /// The surface's GPU views, and whether its draw callback runs.
 #[derive(Default)]
 pub(crate) struct SurfaceGpu {
     views: Option<GpuViews>,
     /// The GPU views, to size them and tell those out of sight.
     shown: Vec<NshView>,
-    ticking: bool,
+    drive: Drive,
+    /// Last pass on either driver. A wake just after the link stops must
+    /// wait for the next display frame too.
+    last_frame: Option<Instant>,
+    /// While a pass is due or the clock runs, it picks up the render
+    /// thread's events and wakes itself ([`finish`]).
+    ticking: Arc<AtomicBool>,
 }
 
 impl SurfaceGpu {
-    fn views(&mut self) -> &mut GpuViews {
+    fn drive(&mut self, drive: Drive) {
+        self.drive = drive;
+        self.ticking.store(drive != Drive::Idle, Ordering::SeqCst);
+    }
+
+    fn views(&mut self, surface_key: u64) -> &mut GpuViews {
+        let ticking = &self.ticking;
         // RGBA, as the shaders' frames ([`crate::shader`]).
-        self.views
-            .get_or_insert_with(|| GpuViews::new(PixelFormat::Rgba))
+        self.views.get_or_insert_with(|| {
+            let views = GpuViews::new(PixelFormat::Rgba);
+            let ticking = Arc::clone(ticking);
+            views.on_ready(move || {
+                if !ticking.load(Ordering::SeqCst) {
+                    ready(surface_key, ticking.clone());
+                }
+            });
+            views
+        })
     }
 }
 
@@ -81,15 +122,55 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, source: Option<GpuSourc
             gpu.shown.push(view.clone());
         }
         let on = source.is_some();
-        let views = gpu.views();
+        let layer = view.state().gpu.as_ref().map(|g| g.layer.clone());
+        let views = gpu.views(surface.key());
         views.set(view.id(), source);
         if on {
             views.show_on_surfaces(view.id(), true);
+            if let Some(layer) = layer {
+                views.present_on_render_thread(view.id(), Some(presenter(layer)));
+            }
         }
     }
     // The decoration shapes the layer and adds it to the view's.
     view.restyle();
     start(surface);
+}
+
+/// A layer the render thread sets the contents of.
+struct RenderLayer(Retained<CALayer>);
+
+// SAFETY: only `contents` is set from the render thread, inside an explicit
+// `CATransaction` of its own (Core Animation's layer properties are thread
+// safe within a transaction); the main thread lays the layer out.
+unsafe impl Send for RenderLayer {}
+
+impl RenderLayer {
+    /// The layer (a method, so closures capture the whole `Send` wrapper).
+    fn get(&self) -> &CALayer {
+        &self.0
+    }
+}
+
+/// Shows a view's frames from the render thread, as soon as each is
+/// scheduled on the GPU, in a transaction of its own: committed about a
+/// millisecond after the main thread's (which laid the view out on the same
+/// display frame), so both reach the same composite without the main thread
+/// waiting.
+fn presenter(layer: Retained<CALayer>) -> nsh_engine::gpu::Presenter {
+    let layer = RenderLayer(layer);
+    Box::new(move |surface| {
+        // The render thread has no pool of its own: what Core Animation
+        // autoreleases goes with each commit.
+        objc2::rc::autoreleasepool(|_| {
+            let contents = surface.map(crate::shader::surface_object);
+            objc2_quartz_core::CATransaction::begin();
+            objc2_quartz_core::CATransaction::setDisableActions(true);
+            // SAFETY: an IOSurface is a valid `contents` object (none clears it).
+            unsafe { layer.get().setContents(contents.as_deref()) };
+            objc2_quartz_core::CATransaction::commit();
+        });
+    })
 }
 
 /// Whether view `id` is a GPU view.
@@ -111,7 +192,11 @@ pub(crate) fn props(
     if view.state().gpu.is_none() {
         return false;
     }
-    surface.gpu.borrow_mut().views().set_props(view.id(), props);
+    surface
+        .gpu
+        .borrow_mut()
+        .views(surface.key())
+        .set_props(view.id(), props);
     start(surface);
     true
 }
@@ -172,20 +257,20 @@ pub(crate) fn shown(view: &NshView) {
 /// The app stopped: its views render no more.
 pub(crate) fn clear(surface: &Surface) {
     let mut gpu = surface.gpu.borrow_mut();
-    gpu.shown.clear();
-    gpu.views = None;
+    gpu.drive(Drive::Idle);
+    // A queued pass or draw callback belongs to the old views.
+    *gpu = SurfaceGpu::default();
 }
 
 /// Sizes the views and, with `sight`, tells those out of sight (shown
-/// again through [`shown`]); `true` when one wants a frame. Sight is only
-/// decided on a display frame, as shaders do: while mounting, AppKit has
-/// not placed the views yet and every one would look out of sight.
-fn sync(surface: &Surface, sight: bool) -> bool {
+/// again through [`shown`]). While mounting, AppKit has not placed them
+/// yet and every one would look out of sight.
+fn sync(surface: &Surface, sight: bool) {
     let hidden = {
         let mut gpu = surface.gpu.borrow_mut();
         let SurfaceGpu { views, shown, .. } = &mut *gpu;
         let Some(views) = views.as_mut() else {
-            return false;
+            return;
         };
         let mut hidden = Vec::new();
         for view in shown.iter() {
@@ -210,41 +295,224 @@ fn sync(surface: &Surface, sight: bool) -> bool {
             mounter.draw_when_shown(view, Damage::All);
         }
     }
-    surface
-        .gpu
-        .borrow()
-        .views
-        .as_ref()
-        .is_some_and(GpuViews::wants_frame)
 }
 
-/// Starts the display link's draw callback while a view wants a frame.
-fn start(surface: &Rc<Surface>) {
-    if surface.gpu.borrow().ticking || !sync(surface, false) {
-        return;
-    }
-    surface.gpu.borrow_mut().ticking = true;
-    surface.add_draw_callback(|surface, _| {
-        let go_on = frame(surface);
-        if !go_on {
-            surface.gpu.borrow_mut().ticking = false;
+/// The render thread or an external waker found the views idle.
+fn ready(key: u64, ticking: Arc<AtomicBool>) {
+    DispatchQueue::main().exec_async(move || {
+        let Some(surface) = Surface::with_key(key) else {
+            return;
+        };
+        let Ok(mut gpu) = surface.gpu.try_borrow_mut() else {
+            // A nested run loop still holds the views.
+            ready(key, ticking);
+            return;
+        };
+        if !Arc::ptr_eq(&gpu.ticking, &ticking) {
+            return;
         }
-        go_on
+        let events = gpu
+            .views
+            .as_mut()
+            .map(GpuViews::take_view_events)
+            .unwrap_or_default();
+        drop(gpu);
+        send_events(&surface, events);
+        start(&surface);
     });
 }
 
-/// One frame of the clock: asks for the frames due, shows those done,
-/// reports the events; whether to tick again.
-fn frame(surface: &Rc<Surface>) -> bool {
+fn send_events(surface: &Surface, events: Vec<(NodeId, EventKind, EventPayload)>) {
+    for (id, kind, payload) in events {
+        surface.event(id, kind, payload);
+    }
+}
+
+/// An isolated change can render once its batch is done. The display
+/// link paces bursts and continuing work.
+fn start(surface: &Rc<Surface>) {
+    if surface.gpu.borrow().drive == Drive::Link {
+        return;
+    }
+    sync(surface, false);
+    let mut gpu = surface.gpu.borrow_mut();
+    if gpu.drive == Drive::Soon {
+        // The pass picks up the change and checks the clock again.
+        return;
+    }
+    let next = next_drive(&gpu, surface);
+    gpu.drive(next);
+    drop(gpu);
+    schedule(surface, next);
+}
+
+fn next_drive(gpu: &SurfaceGpu, surface: &Surface) -> Drive {
+    let Some(views) = &gpu.views else {
+        return Drive::Idle;
+    };
+    let on_link = surface.wants_frames();
+    // Once on the link, keep it while the render thread takes the frame.
+    // In a burst the next change then joins the same callback instead of
+    // pausing and restarting the link on every frame.
+    let clock = views.needs_clock() || (gpu.drive == Drive::Link && views.wants_frame());
+    let changed = !clock && views.has_unscheduled_change();
+    // Only a candidate for the main queue needs to look up the screen.
+    let interval = if changed && !on_link && gpu.last_frame.is_some() {
+        surface.display_frame_interval()
+    } else {
+        Duration::ZERO
+    };
+    drive(
+        on_link,
+        clock,
+        changed,
+        gpu.last_frame,
+        Instant::now(),
+        interval,
+    )
+}
+
+fn drive(
+    on_link: bool,
+    clock: bool,
+    changed: bool,
+    last_frame: Option<Instant>,
+    now: Instant,
+    frame_interval: Duration,
+) -> Drive {
+    if !clock && !changed {
+        Drive::Idle
+    } else if clock
+        || on_link
+        || last_frame.is_some_and(|last| now.saturating_duration_since(last) < frame_interval)
+    {
+        Drive::Link
+    } else {
+        Drive::Soon
+    }
+}
+
+fn schedule(surface: &Rc<Surface>, next: Drive) {
+    match next {
+        Drive::Idle => {}
+        Drive::Soon => soon(surface.key(), surface.gpu.borrow().ticking.clone()),
+        Drive::Link => drive_on_link(surface),
+    }
+}
+
+fn soon(key: u64, ticking: Arc<AtomicBool>) {
+    DispatchQueue::main().exec_async(move || {
+        let Some(surface) = Surface::with_key(key) else {
+            return;
+        };
+        let Ok(gpu) = surface.gpu.try_borrow_mut() else {
+            soon(key, ticking);
+            return;
+        };
+        if gpu.drive != Drive::Soon || !Arc::ptr_eq(&gpu.ticking, &ticking) {
+            return;
+        }
+        drop(gpu);
+        pass(&surface, &ticking);
+    });
+}
+
+/// One pass off the display link. The render thread shows the frame and
+/// tells us if it needs another, however long the frame takes.
+fn pass(surface: &Rc<Surface>, ticking: &Arc<AtomicBool>) {
+    frame(surface);
+    finish_or_continue(surface, ticking, Drive::Soon);
+}
+
+/// Renders on every display frame until the views need it no more.
+fn drive_on_link(surface: &Rc<Surface>) {
+    let ticking = surface.gpu.borrow().ticking.clone();
+    surface.add_draw_callback(move |surface, _| {
+        let Ok(gpu) = surface.gpu.try_borrow_mut() else {
+            return true;
+        };
+        if gpu.drive != Drive::Link || !Arc::ptr_eq(&gpu.ticking, &ticking) {
+            return false;
+        }
+        drop(gpu);
+        frame(surface);
+        finish_or_continue(surface, &ticking, Drive::Link)
+    });
+}
+
+fn finish_or_continue(surface: &Rc<Surface>, ticking: &Arc<AtomicBool>, drive: Drive) -> bool {
+    {
+        let gpu = surface.gpu.borrow();
+        // Delivering a frame's events may have stopped the app.
+        if !Arc::ptr_eq(&gpu.ticking, ticking) {
+            return false;
+        }
+        if drive == Drive::Link && next_drive(&gpu, surface) != Drive::Idle {
+            return true;
+        }
+    }
+    let next = finish(
+        &surface.gpu,
+        |gpu| {
+            let events = gpu
+                .views
+                .as_mut()
+                .map(GpuViews::take_view_events)
+                .unwrap_or_default();
+            (events, next_drive(gpu, surface))
+        },
+        |next, events| {
+            if drive != Drive::Link || next != Drive::Link {
+                schedule(surface, next);
+            }
+            send_events(surface, events);
+        },
+    );
+    drive == Drive::Link && next == Drive::Link
+}
+
+/// Publish idle before looking for work: a racing wake either sees the
+/// cleared flag or leaves work for this check. Settle who drives the views
+/// before delivering events, which may themselves start another pass.
+fn finish<T>(
+    gpu: &RefCell<SurfaceGpu>,
+    check: impl FnOnce(&mut SurfaceGpu) -> (T, Drive),
+    send: impl FnOnce(Drive, T),
+) -> Drive {
+    let (events, next) = {
+        let mut gpu = gpu.borrow_mut();
+        gpu.drive(Drive::Idle);
+        let (events, next) = check(&mut gpu);
+        if next != Drive::Idle {
+            gpu.drive(next);
+        }
+        (events, next)
+    };
+    send(next, events);
+    next
+}
+
+/// Asks for the frames due, shows those done and reports the events.
+fn frame(surface: &Rc<Surface>) {
     sync(surface, true);
     let mut new = Vec::new();
     let events = {
         let mut gpu = surface.gpu.borrow_mut();
-        let SurfaceGpu { views, shown, .. } = &mut *gpu;
+        let SurfaceGpu {
+            views,
+            shown,
+            last_frame,
+            ..
+        } = &mut *gpu;
         let Some(views) = views.as_mut() else {
-            return false;
+            return;
         };
-        views.tick(|id| new.push(id));
+        // A final callback can find that the render thread took the last
+        // frame. Only date a pass with work, after syncing size and sight.
+        if views.needs_clock() || views.has_unscheduled_change() || views.wants_frame() {
+            views.tick(|id| new.push(id));
+            *last_frame = Some(Instant::now());
+        }
         for id in &new {
             let Some(view) = shown.iter().find(|v| v.id() == *id) else {
                 continue;
@@ -261,19 +529,193 @@ fn frame(surface: &Rc<Surface>) -> bool {
                 views.with_frame(*id, |f| crate::shader::show_pixels(layer, f));
             }
         }
-        views.take_events()
+        views.take_view_events()
     };
-    for (id, name, data) in events {
-        surface.event(
-            id,
-            EventKind::NativeEvent,
-            EventPayload::Native { name, data },
-        );
+    send_events(surface, events);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_drive(gpu: &RefCell<SurfaceGpu>, expected: Drive) {
+        let gpu = gpu.borrow();
+        assert_eq!(gpu.drive, expected);
+        assert_eq!(gpu.ticking.load(Ordering::SeqCst), expected != Drive::Idle);
     }
-    surface
-        .gpu
-        .borrow()
-        .views
-        .as_ref()
-        .is_some_and(GpuViews::wants_frame)
+
+    const INTERVAL: Duration = Duration::from_nanos(16_666_667);
+
+    #[test]
+    fn only_changes_at_least_a_frame_apart_can_skip_the_link() {
+        let first = Instant::now();
+        for hz in [60.0, 120.0] {
+            let interval = Duration::from_secs_f64(1.0 / hz);
+            let change = |last, now| drive(false, false, true, last, now, interval);
+            assert_eq!(change(None, first), Drive::Soon);
+            assert_eq!(
+                change(Some(first), first + interval - Duration::from_nanos(1)),
+                Drive::Link
+            );
+            assert_eq!(change(Some(first), first + interval), Drive::Soon);
+            assert_eq!(
+                change(Some(first), first + Duration::from_millis(33)),
+                Drive::Soon
+            );
+
+            // The link just drew and stopped. At 1000 wakes/s the next
+            // wake is a frame past the first pass, but only 1 ms past this one.
+            let linked = first + interval;
+            assert_eq!(
+                change(Some(linked), linked + Duration::from_millis(1)),
+                Drive::Link
+            );
+        }
+    }
+
+    #[test]
+    fn a_discrete_change_needs_no_display_link() {
+        let gpu = RefCell::new(SurfaceGpu::default());
+        assert_drive(&gpu, Drive::Idle);
+        let now = Instant::now();
+        let change = |changed| drive(false, false, changed, None, now, INTERVAL);
+        gpu.borrow_mut().drive(change(true));
+        assert_drive(&gpu, Drive::Soon);
+        // The render thread may still be drawing it.
+        finish(
+            &gpu,
+            |_| ((), change(false)),
+            |next, ()| assert_eq!(next, Drive::Idle),
+        );
+        assert_drive(&gpu, Drive::Idle);
+    }
+
+    #[test]
+    fn a_view_needing_the_clock_or_a_running_link_takes_the_link() {
+        let now = Instant::now();
+        let next = |on_link, clock, changed| drive(on_link, clock, changed, None, now, INTERVAL);
+        assert_eq!(next(false, false, false), Drive::Idle);
+        assert_eq!(next(true, false, false), Drive::Idle);
+        assert_eq!(next(true, false, true), Drive::Link);
+        for changed in [false, true] {
+            assert_eq!(next(false, true, changed), Drive::Link);
+            assert_eq!(next(true, true, changed), Drive::Link);
+        }
+    }
+
+    #[test]
+    fn a_wake_racing_the_stop_is_seen_by_the_final_check() {
+        for from in [Drive::Soon, Drive::Link] {
+            for next in [Drive::Soon, Drive::Link] {
+                let gpu = RefCell::new(SurfaceGpu::default());
+                gpu.borrow_mut().drive(from);
+                let now = Instant::now();
+                gpu.borrow_mut().last_frame = (next == Drive::Link).then_some(now);
+                let ticking = gpu.borrow().ticking.clone();
+                finish(
+                    &gpu,
+                    |gpu| {
+                        assert_eq!(gpu.drive, Drive::Idle);
+                        // Force the wake between publishing idle and reading
+                        // the change or clock request it left.
+                        let work = AtomicBool::new(false);
+                        std::thread::scope(|s| {
+                            s.spawn(|| {
+                                work.store(true, Ordering::SeqCst);
+                                assert!(!ticking.load(Ordering::SeqCst));
+                            });
+                        });
+                        let work = work.load(Ordering::SeqCst);
+                        ((), drive(false, false, work, gpu.last_frame, now, INTERVAL))
+                    },
+                    |scheduled, ()| assert_eq!(scheduled, next),
+                );
+                assert_drive(&gpu, next);
+            }
+        }
+    }
+
+    #[cfg(feature = "shader")]
+    #[test]
+    fn both_drivers_record_the_last_pass_with_work() {
+        use nsh_core::{Points, Size};
+
+        // SAFETY: a detached surface opens no window or application and
+        // its views stay on this thread.
+        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        let surface = Surface::detached_for_tests(mtm, nsh_engine::Environment::default());
+        frame(&surface);
+        assert_eq!(surface.gpu.borrow().last_frame, None);
+        surface.gpu.borrow_mut().views(surface.key());
+        frame(&surface);
+        assert_eq!(surface.gpu.borrow().last_frame, None);
+
+        let view = &surface.root;
+        view.set_test_top_shown(true);
+        {
+            let mut gpu = surface.gpu.borrow_mut();
+            gpu.shown.push(view.clone());
+            gpu.views(surface.key()).set(view.id(), None);
+        }
+        for (driver, width) in [(Drive::Soon, 2.0), (Drive::Link, 3.0)] {
+            view.state_mut().frame.size = Size::new(Points(width), Points(2.0));
+            view.place();
+            let before = Instant::now();
+            surface.gpu.borrow_mut().drive(driver);
+            frame(&surface);
+            let last = surface.gpu.borrow().last_frame.unwrap();
+            assert!(last >= before);
+            assert_eq!(
+                drive(false, false, true, Some(last), last, INTERVAL),
+                Drive::Link
+            );
+        }
+        let last = surface.gpu.borrow().last_frame;
+        surface
+            .gpu
+            .borrow_mut()
+            .views(surface.key())
+            .remove(view.id());
+        surface.gpu.borrow_mut().shown.clear();
+        frame(&surface);
+        assert_eq!(surface.gpu.borrow().last_frame, last);
+    }
+
+    #[test]
+    fn clearing_the_views_stops_either_driver() {
+        // SAFETY: a detached surface opens no window or application and
+        // its views stay on this thread.
+        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        let surface = Surface::detached_for_tests(mtm, nsh_engine::Environment::default());
+        for from in [Drive::Soon, Drive::Link] {
+            surface.gpu.borrow_mut().drive(from);
+            let now = Instant::now();
+            surface.gpu.borrow_mut().last_frame = Some(now);
+            let ticking = surface.gpu.borrow().ticking.clone();
+            clear(&surface);
+            assert_drive(&surface.gpu, Drive::Idle);
+            let last = surface.gpu.borrow().last_frame;
+            assert_eq!(last, None);
+            assert_eq!(drive(false, false, true, last, now, INTERVAL), Drive::Soon);
+            assert!(!ticking.load(Ordering::SeqCst));
+            assert!(!finish_or_continue(&surface, &ticking, from));
+            assert!(!Arc::ptr_eq(&surface.gpu.borrow().ticking, &ticking));
+        }
+    }
+
+    #[test]
+    fn delivering_a_trailing_event_can_start_another_pass() {
+        let gpu = RefCell::new(SurfaceGpu::default());
+        gpu.borrow_mut().drive(Drive::Link);
+        finish(
+            &gpu,
+            |_| (Drive::Soon, Drive::Idle),
+            |next, change| {
+                assert_eq!(next, Drive::Idle);
+                assert_drive(&gpu, Drive::Idle);
+                gpu.borrow_mut().drive(change);
+            },
+        );
+        assert_drive(&gpu, Drive::Soon);
+    }
 }

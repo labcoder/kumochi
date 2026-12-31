@@ -26,7 +26,7 @@ use nsh_core::element::{
     Styled, View, cleanup, computed, effect, element_ref, on_key, pick_paths_for, provide_context,
     px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog, PickControl};
+use nsh_core::file_dialog::{FileDialog, FileFilter, PickControl};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
@@ -195,11 +195,8 @@ impl ViewState {
             } else {
                 Text::AttachWindowTitle
             };
-            let dialog = OpenDialog::files()
-                .multiple(several)
-                .title(words.get(title))
-                .filter(images);
-            pick_paths_for(&window, dialog)
+            let dialog = FileDialog::new().title(words.get(title)).filter(images);
+            pick_paths_for(&window, dialog, several)
         });
         let cancel = picked.as_ref().map(nsh_core::element::OwnedPaths::control);
         drop(spawn(async move {

@@ -40,7 +40,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let answer = match request {
         FileRequest::OwnedOpen(ticket) => return pick_owned(surface, ticket),
         FileRequest::OpenDialog(dialog) => return pick_paths(surface, id, dialog),
-        FileRequest::SaveDialog(dialog) => return pick_save_path(surface, id, dialog),
+        FileRequest::SaveDialog(dialog) => return save_file(surface, id, dialog),
         FileRequest::OpenPath(path) => {
             if NSWorkspace::sharedWorkspace().openURL(&file_url(path)) {
                 EventPayload::file_answer(id, Vec::new())
@@ -173,17 +173,28 @@ pub(crate) unsafe fn begin(
 unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize) + 'static) {
     let handler = RcBlock::new(handler);
     crate::panels::track(surface, panel, None);
-    // SAFETY: AppKit's documented NSSavePanel API, as the caller promises.
-    unsafe {
-        match crate::window::panel_window(surface) {
-            Some(window) => {
-                let _: () = msg_send![panel, beginSheetModalForWindow: &*window, completionHandler: &*handler];
-            }
-            None => {
-                let _: () = msg_send![panel, beginWithCompletionHandler: &*handler];
+    let key = surface.key();
+    let panel = panel.retain();
+    crate::surface::after_batch(move || {
+        // Closed with the app before it began: ended, as if cancelled
+        // (`NSModalResponseCancel`), for a handler that hears every end.
+        let surface = Surface::with_key(key).filter(|_| crate::panels::tracked(&panel));
+        let Some(surface) = surface else {
+            handler.call((0,));
+            return;
+        };
+        // SAFETY: AppKit's documented NSSavePanel API, as the caller promises.
+        unsafe {
+            match crate::window::panel_window(&surface) {
+                Some(window) => {
+                    let _: () = msg_send![&*panel, beginSheetModalForWindow: &*window, completionHandler: &*handler];
+                }
+                None => {
+                    let _: () = msg_send![&*panel, beginWithCompletionHandler: &*handler];
+                }
             }
         }
-    }
+    });
 }
 
 fn pick_owned(surface: &Surface, ticket: &PickTicket) {
@@ -320,9 +331,10 @@ fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
     }
 }
 
-/// `Picker.pickFiles`: the open panel for `request`; the files picked are
-/// read on a thread of their own and answer pick `id` as a root `Pick`
-/// event.
+/// `Picker.pickFiles`: the open panel for `request`
+/// ([`FilePickRequest::dialog`]); the files picked are read on a thread of
+/// their own and answer pick
+/// `id` as a root `Pick` event.
 pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickRequest) {
     let Some(control) = control(surface) else {
         return;
@@ -376,17 +388,14 @@ fn open_panel(
 
 fn configured_open_panel(request: &OpenDialog) -> Option<Retained<AnyObject>> {
     let class = AnyClass::get(c"NSOpenPanel")?;
-    let filters: &[FileFilter] = if request.picks_files() {
-        &request.filters
-    } else {
-        &[]
-    };
+    let folders = request.kind == nsh_core::file_dialog::OpenDialogKind::Folders;
+    let filters: &[FileFilter] = if folders { &[] } else { &request.filters };
     // SAFETY: AppKit's documented NSOpenPanel API, on the main thread.
     unsafe {
         let panel: Retained<AnyObject> = msg_send![class, openPanel];
-        let _: () = msg_send![&panel, setCanChooseFiles: request.picks_files()];
-        let _: () = msg_send![&panel, setCanChooseDirectories: request.picks_folders()];
-        let _: () = msg_send![&panel, setCanCreateDirectories: request.picks_folders()];
+        let _: () = msg_send![&panel, setCanChooseFiles: !folders];
+        let _: () = msg_send![&panel, setCanChooseDirectories: folders];
+        let _: () = msg_send![&panel, setCanCreateDirectories: folders];
         let _: () = msg_send![&panel, setAllowsMultipleSelection: request.multiple];
         configure(
             &panel,
@@ -399,7 +408,7 @@ fn configured_open_panel(request: &OpenDialog) -> Option<Retained<AnyObject>> {
     }
 }
 
-fn pick_save_path(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
+fn save_file(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
     let Some(control) = control(surface) else {
         return;
     };

@@ -147,7 +147,9 @@ cannot inherit an old window's snapshot. A failed restore retains debt; it is no
 destruction. Destruction is witnessed by WM_NCDESTROY
 or a successful native-owner DestroyWindow, not by pointer-capture loss or owner Drop.
 The snapshot and the witness checks are shell-core's `Affinity`
-(`platform/windows/presence/capture.rs`), with no UI framework. It compares witnesses, not
+(`platform/windows/presence/capture.rs`), with no UI framework. It covers the tips a window
+owns and every menu with it, and each one that opens until the restore; one that can't be covered
+doesn't open during a capture ([shell-nsh.md](shell-nsh.md#capture-exclusion)). It compares witnesses, not
 windows, so the recycled-handle refusal also rests on the adapter, which reads each
 handle and its witness from the same owner; shell-core's `Proxy` sets the proxy's.
 

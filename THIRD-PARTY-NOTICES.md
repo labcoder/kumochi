@@ -22,10 +22,10 @@ Their terms are in the `nsis` notice.
 
 ## NativeShell
 
-`kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
-under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.9.0/LICENSE-APACHE). Its layout dependency
-[Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
-`nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` 0.9.0 are vendored under `vendor/`, each with
+`kumochi-shell-nsh` links [NativeShell v0.12.0](https://github.com/longbridge/nsh/tree/v0.12.0)
+under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.12.0/LICENSE-APACHE). Its layout dependency
+[Taffy 0.17.0](https://crates.io/crates/taffy/0.17.0) is available under MIT.
+`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` 0.12.0 are vendored under `vendor/`, each with
 its Apache-2.0 license and a `patch.diff` of Kumochi's changes (docs/development/shell-nsh.md).
 shell-core adapts one more file (below), and the optional updater isn't linked.
 
@@ -184,22 +184,22 @@ Copyright 2026 Longbridge <https://longbridge.com>
   unchanged `Cargo.lock` from the published package. No model weights or native audio runtime
   are vendored.
 
-## wgpu-core 29.0.4 (`vendor/wgpu-core/`)
+## wgpu-core 30.0.2 (`vendor/wgpu-core/`)
 
-- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-core` 29.0.4
-  package (SHA-256 `2f519832254e56965a9940c4af57dcb75f702b6f6fa4a0b172f685395843a4d7`), a
-  snapshot of wgpu@e99f5305ded96ff7006f0714d043a7f735bd45c2.
+- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-core` 30.0.2
+  package (SHA-256 `ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a`), a
+  snapshot of wgpu@2b38d994b38dd001157d31fd3321111103a8dd80.
 - License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-core/`.
 - Changes: a device lost when the queue's pending writes begin recording is reported as lost
   instead of panicking. `src/device/queue.rs` and `src/resource.rs` say so in their first line;
   the whole change is `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
-## wgpu-hal 29.0.4 (`vendor/wgpu-hal/`)
+## wgpu-hal 30.0.2 (`vendor/wgpu-hal/`)
 
-- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-hal` 29.0.4
-  package (SHA-256 `97ace1c17727311c22a46e4e3faf56ea6de81af99dcc839bdfb54857b94d448d`), a
-  snapshot of wgpu@e99f5305ded96ff7006f0714d043a7f735bd45c2.
+- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-hal` 30.0.2
+  package (SHA-256 `a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff`), a
+  snapshot of wgpu@2b38d994b38dd001157d31fd3321111103a8dd80.
 - License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-hal/`.
 - Changes: the Direct3D 12 backend lets a pipeline worker supply a cache for FXC bytecode.
   The complete change is in `vendor/wgpu-hal/patch.diff`, described in

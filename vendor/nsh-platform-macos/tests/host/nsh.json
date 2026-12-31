@@ -2,6 +2,9 @@
   "name": "macOS Host Input",
   "id": "com.example.macos-host-input",
   "capabilities": {
+    "application": true,
+    "audio": true,
+    "clipboard": true,
     "windows": true,
     "webview": {
       "hosts": ["example.com"],

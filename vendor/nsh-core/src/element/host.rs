@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; retained scroll content (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -9,11 +9,11 @@
 use std::sync::Arc;
 
 use super::{
-    Accessible, AnyElement, Interactive, IntoReactive,
-    builder::{ElNode, Element, IntoElement, IntoListener, Listener, ParentElement},
+    Accessible, AnyElement, Interactive, IntoReactive, Reactive,
+    builder::{BoundAttrs, ElNode, Element, IntoElement, IntoListener, Listener, ParentElement},
     events::{
-        self, CaretEvent, Composition, HintReason, NativeEvent, OverlayPosition, Selection,
-        ShaderErrorEvent, VideoInfo, VideoProgress, WebNavigation,
+        self, CaretEvent, Composition, GpuViewErrorEvent, HintReason, NativeEvent, OverlayPosition,
+        Selection, ShaderErrorEvent, VideoInfo, VideoProgress, WebNavigation,
     },
 };
 use crate::{
@@ -59,6 +59,7 @@ pub(crate) fn set(node: &mut ElNode, prop: Prop) {
 }
 
 crate::static_reactive!(Color: Color);
+crate::static_reactive!(crate::drag::DragValue: crate::drag::DragValue);
 crate::static_reactive!(Hsla: Hsla, Rgba, Color);
 crate::static_reactive!(crate::AccessibilityRole: crate::AccessibilityRole);
 crate::static_reactive!(AutoCapitalize: AutoCapitalize);
@@ -69,6 +70,7 @@ crate::static_reactive!(Vec<crate::HeaderItem>: Vec<crate::HeaderItem>);
 crate::static_reactive!(super::header::HeaderItem: super::header::HeaderItem);
 crate::static_reactive!(Vec<super::header::HeaderItem>: Vec<super::header::HeaderItem>);
 crate::static_reactive!(Vec<super::desktop::MenuItem>: Vec<super::desktop::MenuItem>);
+crate::static_reactive!(Option<Vec<super::desktop::MenuItem>>: Vec<super::desktop::MenuItem>);
 crate::static_reactive!(SheetDetent: SheetDetent);
 crate::static_reactive!(Vec<SheetDetent>: Vec<SheetDetent>);
 crate::static_reactive!(KeyboardAppearance: KeyboardAppearance);
@@ -84,28 +86,14 @@ crate::static_reactive!(JsonValue: JsonValue);
 crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyle);
 crate::static_reactive!(Placement: Placement);
 crate::static_reactive!(Align: Align);
+crate::static_reactive!(crate::SharedResize: crate::SharedResize);
 
-/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
-/// whichever the builder set first ([`crate::sensitive`]).
+/// Sets `prop` among `props`, replacing one of its kind.
 pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
-    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
-        return;
-    }
-    if prop == Prop::Sensitive(true) {
-        props.retain(|p| !is_text_value(p));
-    }
     match props.iter_mut().find(|p| same_kind(p, &prop)) {
         Some(p) => *p = prop,
         None => props.push(prop),
     }
-}
-
-/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
-pub(crate) fn is_text_value(prop: &Prop) -> bool {
-    matches!(
-        prop,
-        Prop::Value(_) | Prop::StampedValue(_) | Prop::DefaultValue(_)
-    )
 }
 
 /// Sets the prop `prop` makes of `value`: now when it is static, else as a
@@ -401,6 +389,16 @@ pub fn canvas(painter: impl IntoReactive<Painter>) -> CanvasView {
 
 crate::static_reactive!(Painter: Painter, Drawing);
 
+impl CanvasView {
+    /// Scales a fitted drawing's natural size by the canvas's resolved
+    /// font size (and its enclosing text's font scale) over `base`.
+    #[doc(hidden)]
+    pub fn scale_by_font_size(mut self, base: Points) -> Self {
+        set(&mut self.0, Prop::CanvasFontSize(base));
+        self
+    }
+}
+
 /// An SVG image drawn as authored, in its own colors, as an `<svg>` written
 /// inline in a web page draws: `svg(asset!("logo.svg"))`, a URL, a file or
 /// the markup itself (`svg(ImageSrc::svg_markup(include_str!("logo.svg")))`).
@@ -486,9 +484,21 @@ fn svg_drawing(
                 lease.replace(crate::image::Lease::none());
                 return;
             };
-            if let Some((drawing, held)) = crate::svg::drawings::now(&location) {
+            if let Some((drawing, source_key, held)) =
+                crate::svg::drawings::now_keyed(&location, &context)
+            {
                 shown.set(Some(drawing));
                 lease.replace(held);
+                if let Some(refresh) =
+                    crate::svg::drawings::revalidate(location, context, source_key)
+                {
+                    task.replace(Some(super::spawn(async move {
+                        if let Some((drawing, held)) = refresh.await {
+                            shown.set(Some(drawing));
+                            lease.replace(held);
+                        }
+                    })));
+                }
                 return;
             }
             let load = crate::svg::drawings::load(location, context);
@@ -528,6 +538,8 @@ pub fn shader_effect() -> ShaderView {
 /// drew, `sample_to` what they draw now, `nsh.progress` how far it is.
 /// Without a program it cross-fades ([`ShaderView::fallback`]).
 pub fn shader_transition() -> ShaderView {
+    // The default cross-fade compiles in the core.
+    crate::shader::link_compiler();
     shader_view(Tag::ShaderTransition)
 }
 
@@ -541,6 +553,8 @@ pub fn screen_effect() -> ShaderView {
 /// [`ShaderView::value`] changes, as [`shader_transition`] does for its
 /// children. It takes no space and has no children.
 pub fn screen_transition() -> ShaderView {
+    // The default cross-fade compiles in the core.
+    crate::shader::link_compiler();
     shader_view(Tag::ScreenTransition)
 }
 
@@ -703,27 +717,35 @@ impl ShaderView {
         self.bind_prop(scale, Prop::ShaderRenderScale)
     }
 
+    /// Caps how often a time-driven shader redraws, in frames per second.
+    /// A nonpositive or nonfinite rate restores the display rate.
+    /// Changes to the size, uniforms and pictures still draw immediately.
+    pub fn frame_rate(self, hz: impl IntoReactive<f32>) -> Self {
+        self.bind_prop(hz, Prop::ShaderFrameRate)
+    }
+
     /// A transition's value: when it changes, the transition runs (not for
     /// the first one).
     pub fn value(self, value: impl IntoReactive<crate::shader::TransitionKey>) -> Self {
         self.bind_prop(value, |v| Prop::TransitionValue(Some(v)))
     }
 
-    /// How long a transition runs (300 ms by default).
-    pub fn duration(self, duration: std::time::Duration) -> Self {
-        self.set(Prop::TransitionDuration(Some(
-            duration.as_secs_f32() * 1000.0,
-        )))
+    /// How long a transition runs (300 ms by default; a bound one updates when it changes).
+    pub fn duration(self, duration: impl IntoReactive<std::time::Duration>) -> Self {
+        self.bind_prop(duration, |d| {
+            Prop::TransitionDuration(Some(d.as_secs_f32() * 1000.0))
+        })
     }
 
     /// What a transition without a program runs: a cross-fade (the
-    /// default) or nothing.
-    pub fn fallback(self, fallback: crate::TransitionFallback) -> Self {
-        self.set(Prop::TransitionFallback(fallback))
+    /// default) or nothing (a bound one updates when it changes).
+    pub fn fallback(self, fallback: impl IntoReactive<crate::TransitionFallback>) -> Self {
+        self.bind_prop(fallback, Prop::TransitionFallback)
     }
 }
 
 crate::static_reactive!(crate::shader::TransitionKey: crate::shader::TransitionKey);
+crate::static_reactive!(crate::TransitionFallback: crate::TransitionFallback);
 
 /// A web view loading `url` (a bound one loads again when it changes).
 pub fn web_view(url: impl IntoReactive<String>) -> WebView {
@@ -746,11 +768,6 @@ pub fn video(url: impl IntoReactive<String>) -> Video {
     })
 }
 
-/// A video playing `file`, which the app already opened: no URL, so no capability decides on it.
-pub fn video_file(file: crate::VideoFile) -> Video {
-    Video(ElNode::new(Tag::Video)).set(Prop::Native(NativeProp::File(file)))
-}
-
 /// A view whose box a renderer of the app's own draws with the GPU, under
 /// its children: give it the renderer with `nsh-gpu`'s `GpuViewExt::renderer`
 /// (or one a UI set registered, [`GpuView::renderer_named`]) and its props
@@ -767,8 +784,12 @@ pub fn native(name: &str) -> NativeView {
 impl Input {
     /// The text, when the component controls it (update it from
     /// [`Self::on_change`]).
-    pub fn value(self, text: impl IntoReactive<String>) -> Self {
-        self.bind_prop(text, |text: String| Prop::Value(text))
+    pub fn value(mut self, text: impl IntoReactive<String>) -> Self {
+        match text.into_reactive() {
+            Reactive::Static(text) => set_in(&mut self.0.attrs.props, Prop::Value(text)),
+            Reactive::Bound(text) => self.0.bound_attrs.push(BoundAttrs::Value(text)),
+        }
+        self
     }
 
     /// The text, when the component controls it and writes it: as [`Self::value`], and each
@@ -844,10 +865,24 @@ impl Input {
         self.bind_prop(mode, |mode: AutoCapitalize| Prop::AutoCapitalize(mode))
     }
 
-    /// The system's corrections (default on): spelling and, on iOS and
-    /// macOS, smart quotes, dashes and text replacement.
+    /// The system's autocorrection and, on iOS and macOS, smart quotes, dashes
+    /// and text replacement (default on). Spelling is `spell_check`'s.
     pub fn auto_correct(self, on: impl IntoReactive<bool>) -> Self {
         self.bind_prop(on, |on: bool| Prop::AutoCorrect(on))
+    }
+
+    /// Whether misspelled words are underlined, with the system's suggestions
+    /// (TS: `spellCheck`). Unset follows `autoCorrect` on Android, Windows, the
+    /// web and macOS multiline fields, leaves the choice to the system on iOS
+    /// (which underlines nothing while `autoCorrect` is off), and keeps
+    /// AppKit's own state on macOS single-line fields. Linux ignores it and
+    /// draws no underline. Passwords and read-only Windows fields never check.
+    /// On Android, spelling off asks the keyboard for no suggestions and
+    /// `autoCorrect` off does not ask it for autocorrection; the keyboard
+    /// decides, and Gboard may correct words in either case. On Windows,
+    /// spelling off also stops autocorrection.
+    pub fn spell_check(self, on: impl IntoReactive<bool>) -> Self {
+        self.bind_prop(on, |on: bool| Prop::SpellCheck(Some(on)))
     }
 
     /// What it holds, for autofill and suggestions.
@@ -889,34 +924,6 @@ impl Input {
         self.bind_prop(behavior, |behavior: SubmitBehavior| {
             Prop::SubmitBehavior(Some(behavior))
         })
-    }
-
-    /// Makes the input hold a secret ([`crate::sensitive`]), for as long as it is mounted: hidden
-    /// until [`crate::sensitive::show`], no undo, and no text in any value, event or command. Only
-    /// set it where [`crate::sensitive::supported`] holds.
-    pub fn sensitive(self) -> Self {
-        self.bind_prop(true, Prop::Sensitive)
-    }
-
-    /// A sensitive input's state changed: whether it holds text, shows it, and its epoch.
-    pub fn on_sensitive_change<M>(
-        self,
-        listener: impl IntoListener<crate::sensitive::SensitiveState, M>,
-    ) -> Self {
-        self.listen(
-            EventKind::SensitiveChange,
-            listener.into_listener(),
-            events::sensitive_state,
-        )
-    }
-
-    /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
-    pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
-        self.listen(
-            EventKind::PasteRequest,
-            listener.into_listener(),
-            events::unit,
-        )
     }
 
     /// What a paste does (`pasteBehavior`; default: insert its text).
@@ -1133,6 +1140,15 @@ impl NavPage {
         })
     }
 
+    /// The scope of the shared element keys on the page (TS:
+    /// `sharedScope`), as [`super::View::shared_scope`] sets it: with
+    /// `animation="shared"` its heroes grow out of the views of their keys
+    /// in that scope on the page below, and a zoom transition zooms from
+    /// the view of its key in it.
+    pub fn shared_scope(self, scope: impl IntoReactive<Option<Arc<str>>>) -> Self {
+        self.bind_prop(scope, Prop::SharedScope)
+    }
+
     /// Whether the header shows (default true).
     pub fn header_visible(self, shown: impl IntoReactive<bool>) -> Self {
         self.bind_prop(shown, |v| Prop::Screen(ScreenProp::HeaderVisible(v)))
@@ -1195,9 +1211,9 @@ impl NavPage {
     }
 
     /// With [`Self::header_transparent`], the header stays clear while the
-    /// content rests at its top and shows its background (UIKit's default,
-    /// or [`Self::header_style_with`]'s color) once the content scrolls
-    /// under it, as UIKit's own bars do (iOS; off by default; TS:
+    /// content rests at its top and shows its background (the platform's
+    /// default, or [`Self::header_style_with`]'s color) once the content
+    /// scrolls under it (iOS and Android; off by default; TS:
     /// `headerBackgroundOnScroll`).
     pub fn header_background_on_scroll(self, on: impl IntoReactive<bool>) -> Self {
         self.bind_prop(on, |v| {
@@ -1350,7 +1366,9 @@ impl NavPage {
         self.bind_prop(pop, |v| Prop::Screen(ScreenProp::PopOnBack(v)))
     }
 
-    /// How the screen enters and leaves.
+    /// How the screen enters and leaves (default
+    /// [`ScreenAnimation::Default`]: the system's transition on mobile, no
+    /// animation on desktop).
     pub fn animation(self, animation: impl IntoReactive<ScreenAnimation>) -> Self {
         self.bind_prop(animation, |a| Prop::Screen(ScreenProp::Animation(a)))
     }
@@ -1410,6 +1428,36 @@ impl NavPage {
             EventKind::BackRequest,
             listener.into_listener(),
             events::unit,
+        )
+    }
+
+    /// The screen started to come in or go (TS: `onTransitionStart`); the
+    /// listener gets `closing`: true when it goes (popped, or a back
+    /// gesture began).
+    pub fn on_transition_start<M>(self, listener: impl IntoListener<bool, M>) -> Self {
+        self.listen(
+            EventKind::TransitionStart,
+            listener.into_listener(),
+            events::transition_closing,
+        )
+    }
+
+    /// The screen's motion ended (TS: `onTransitionEnd`), with `closing`.
+    pub fn on_transition_end<M>(self, listener: impl IntoListener<bool, M>) -> Self {
+        self.listen(
+            EventKind::TransitionEnd,
+            listener.into_listener(),
+            events::transition_closing,
+        )
+    }
+
+    /// The user let a back gesture go without popping the screen, which
+    /// stays (TS: `onGestureCancel`), with `closing` (true).
+    pub fn on_gesture_cancel<M>(self, listener: impl IntoListener<bool, M>) -> Self {
+        self.listen(
+            EventKind::GestureCancel,
+            listener.into_listener(),
+            events::transition_closing,
         )
     }
 }
@@ -1557,18 +1605,17 @@ impl Overlay {
     }
 
     /// Internal (components): [`Self::on_press_outside`] leaves it open
-    /// (a `Popover` with `closeOnPressOutside={false}`), so a secondary
-    /// click outside it still opens the menu it asks for.
+    /// (a `Popover` or `Menu` with `closeOnPressOutside={false}`), so a
+    /// secondary click outside it still opens the menu it asks for.
     #[doc(hidden)]
-    pub fn stays_open_on_press_outside(self, stays: impl IntoReactive<bool>) -> Self {
-        self.bind_prop(stays, |s| Prop::Overlay(OverlayProp::StaysOpen(s)))
+    pub fn pass_secondary_press(self, pass: impl IntoReactive<bool>) -> Self {
+        self.bind_prop(pass, |p| Prop::Overlay(OverlayProp::PassSecondaryPress(p)))
     }
 
-    /// Internal (components): while `closing` (a popup on its way out),
+    /// While `closing` (kept mounted while its exit animation runs),
     /// [`Self::on_cancel`] hears no Escape or back and
     /// [`Self::on_press_outside`] hears no presses outside: they go to
-    /// what is under it, as if it were gone.
-    #[doc(hidden)]
+    /// what is under it, as if it were gone. Default `false`.
     pub fn closing(self, closing: impl IntoReactive<bool>) -> Self {
         self.bind_prop(closing, |c| Prop::Overlay(OverlayProp::Closing(c)))
     }
@@ -1583,8 +1630,9 @@ impl Overlay {
     }
 
     /// Escape or the Android back button, while it is the top overlay
-    /// listening (it takes them from those below, the pages and
-    /// [`super::on_back_press`]). A dialog shown above it takes them first:
+    /// listening in its window (it takes them from those below, the pages
+    /// and [`super::on_back_press`]; Escape pressed in another window goes
+    /// to that window's). A dialog shown above it takes them first:
     /// it hears them once no dialog is above.
     pub fn on_cancel<M>(self, listener: impl IntoListener<(), M>) -> Self {
         self.listen(EventKind::Cancel, listener.into_listener(), events::unit)
@@ -1713,6 +1761,14 @@ impl Dialog {
     /// Swiping a sheet down closes it natively (default true).
     pub fn close_on_swipe(self, close: impl IntoReactive<bool>) -> Self {
         self.bind_prop(close, |v: bool| Prop::Modal(ModalProp::CloseOnSwipe(v)))
+    }
+
+    /// Internal (components): it is on its way out, kept mounted while its
+    /// component's own exit motion runs (`nsh-base`'s `Sheet`): the web
+    /// player keeps no history entry for it from then on.
+    #[doc(hidden)]
+    pub fn closing(self, closing: impl IntoReactive<bool>) -> Self {
+        self.bind_prop(closing, |v: bool| Prop::Modal(ModalProp::Closing(v)))
     }
 
     /// Opening it gives the keyboard focus to its first control (default
@@ -1867,8 +1923,9 @@ impl WebView {
     /// `webview.hosts`: the same host patterns (`*`, `*.example.com`, a host
     /// name); an empty list refuses every web page
     /// ([`crate::access::WebHosts`]). The platform refuses any other `http`
-    /// or `https` page before its request is made and reports `on_error`
-    /// with `ERR_ACCESS_DENIED`. It never widens the app's grant.
+    /// or `https` page before its request is made (on Windows its `GET` may
+    /// still be sent) and reports `on_error` with `ERR_ACCESS_DENIED`. It
+    /// never widens the app's grant.
     pub fn allow_navigation<S: Into<Arc<str>>>(self, hosts: impl IntoIterator<Item = S>) -> Self {
         let hosts = hosts.into_iter().map(Into::into).collect();
         self.set(Prop::Native(NativeProp::AllowNavigation(Some(hosts))))
@@ -1911,8 +1968,11 @@ impl WebView {
 
     /// Keeps the page's website data (cookies, storage, the cache) only
     /// as long as the web view, apart from the app's other web views
-    /// (default no; Android: no HTTP cache and no saved form data). Read
-    /// when the web view is made, so it takes a value, not a signal.
+    /// (default no). On Windows the incognito web views open at the same
+    /// time share theirs, until the last of them closes. On Android every
+    /// web view shares the app's cookies and storage: an incognito one only
+    /// loads without the HTTP cache and saves no form data. Read when the
+    /// web view is made, so it takes a value, not a signal.
     pub fn incognito(self, incognito: bool) -> Self {
         self.set(Prop::Native(NativeProp::Incognito(incognito)))
     }
@@ -1932,7 +1992,9 @@ impl WebView {
     /// ([`WebResourceRequest::respond`](crate::web_resource::WebResourceRequest::respond)),
     /// now or later and from any thread, and the web engine loads them as
     /// it loads any subresource, with no `data:` URL or script in between
-    /// (iOS and macOS, Linux, Windows). The platform calls `handler` on its main
+    /// (iOS and macOS, Linux, Windows). A page of the scheme that the app
+    /// itself shows (`web_view("app-assets://app/")`, or as a base URL)
+    /// needs no `webview.hosts` entry. The platform calls `handler` on its main
     /// thread, so it returns at once and leaves slow work to a thread of
     /// its own. Several schemes are several calls; one called again
     /// replaces its handler. `scheme` is a letter followed by letters,
@@ -2243,6 +2305,19 @@ impl GpuView {
         self
     }
 
+    /// No renderer is registered under this name, the GPU could not start,
+    /// or the renderer panicked on a native platform. Losing a running
+    /// device does not trigger this callback. GPUI does not draw GPU views
+    /// or report rendering errors. Renderer-defined events still go to
+    /// [`Self::on_native_event`].
+    pub fn on_error<M>(self, listener: impl IntoListener<GpuViewErrorEvent, M>) -> Self {
+        self.listen(
+            EventKind::Error,
+            listener.into_listener(),
+            events::gpu_view_error,
+        )
+    }
+
     /// Its renderer emitted an event.
     pub fn on_native_event<M>(self, listener: impl IntoListener<NativeEvent, M>) -> Self {
         self.listen(
@@ -2364,8 +2439,14 @@ impl<A: super::Animated> From<&A> for CanvasPaint {
 #[derive(Debug, Clone, Default)]
 pub struct Painter {
     drawing: Drawing,
-    /// The nodes of the animated values the drawing reads, held with it.
+    /// Finds the slots of the animated values it reads.
+    slots: crate::canvas::SlotIndex,
+    /// The nodes of the animated values the drawing reads, held with it
+    /// (one per slot).
     nodes: Vec<super::LiveNode>,
+    /// Of the slots of the drawing it started from ([`From<Drawing>`]),
+    /// which ones' nodes it holds: it holds each once it reads it.
+    inherited: Vec<bool>,
 }
 
 impl Painter {
@@ -2404,28 +2485,43 @@ impl Painter {
 
     /// `value` as a number of this drawing, for an operation built by hand
     /// ([`Self::op`]): an animated value becomes a slot the canvas reads while
-    /// it draws, kept alive with the drawing.
+    /// it draws, kept alive with the drawing. A drawing reads up to 65 536
+    /// animated values; the ones past that are 0, as a value whose owner is
+    /// gone.
     pub fn num(&mut self, value: impl Into<CanvasArg>) -> Num {
         match value.into().0 {
             CanvasArgKind::Const(n) => Num::Const(n),
-            CanvasArgKind::Node(node) => Num::Slot(self.slot(node)),
+            CanvasArgKind::Node(node) => self.slot(node).map_or(Num::Const(0.0), Num::Slot),
         }
     }
 
     /// `paint` as a paint of this drawing, for an operation built by hand
-    /// ([`Self::op`]).
+    /// ([`Self::op`]). An animated value past the 65 536 a drawing reads is
+    /// transparent, as one whose owner is gone.
     pub fn paint(&mut self, paint: impl Into<CanvasPaint>) -> Paint {
         match paint.into().0 {
             CanvasPaintKind::Color(color) => Paint::Color(color),
             CanvasPaintKind::Gradient(gradient) => Paint::Gradient(gradient),
-            CanvasPaintKind::Node(node) => Paint::Slot(self.slot(node)),
+            CanvasPaintKind::Node(node) => self
+                .slot(node)
+                .map_or(Paint::Color(Color::TRANSPARENT), Paint::Slot),
         }
     }
 
-    fn slot(&mut self, node: super::LiveNode) -> u16 {
-        let slot = self.drawing.slot(node.id());
-        self.nodes.push(node);
-        slot
+    fn slot(&mut self, node: super::LiveNode) -> Option<u16> {
+        let slots = self.drawing.slots.len();
+        let slot = self.slots.slot(&mut self.drawing.slots, node.id())?;
+        // A value read again is held already (its slot's node is this
+        // one), except the first time for a slot of the drawing it started
+        // from.
+        let held = match self.inherited.get_mut(slot as usize) {
+            Some(held) => std::mem::replace(held, true),
+            None => (slot as usize) < slots,
+        };
+        if !held {
+            self.nodes.push(node);
+        }
+        Some(slot)
     }
 
     /// Adds `node`: a part of the drawing that assistive technologies and
@@ -2833,6 +2929,23 @@ impl Painter {
         )
     }
 
+    /// Fits `view_box` into the canvas's laid-out box ([`ViewPaint::Fit`]),
+    /// centered with its aspect ratio kept, and lays the canvas out at
+    /// `view_box.size` where its style sets no size. Record it before the
+    /// operations drawn in `view_box`'s coordinates.
+    #[doc(hidden)]
+    pub fn fit_view_box(self, view_box: Bounds<Points>) -> Self {
+        self.view_paint(
+            ViewPaint::Fit(crate::canvas::ViewBoxFit {
+                view_box,
+                align: Some((Percentage(0.5), Percentage(0.5))),
+                slice: false,
+                size: view_box.size,
+            }),
+            CanvasOp::Transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(Num::Const)),
+        )
+    }
+
     fn view_paint(mut self, view: ViewPaint, placeholder: CanvasOp) -> Self {
         let at = self.drawing.ops.len() as u32;
         self.drawing.view_paints.push((at, view));
@@ -3019,7 +3132,9 @@ fn nums(rect: Bounds<Points>) -> [Num; 4] {
 impl From<Drawing> for Painter {
     fn from(drawing: Drawing) -> Self {
         Self {
+            inherited: vec![false; drawing.slots.len()],
             drawing,
+            slots: Default::default(),
             nodes: Vec::new(),
         }
     }
@@ -3046,6 +3161,80 @@ impl IntoReactive<Option<crate::MacOsBackdrop>> for crate::MacOsBackdrop {
 impl IntoReactive<Option<crate::WindowsBackdrop>> for crate::WindowsBackdrop {
     fn into_reactive(self) -> super::Reactive<Option<crate::WindowsBackdrop>> {
         super::Reactive::Static(Some(self))
+    }
+}
+
+/// A platform's view props as a JS object: each key it knows decoded as a
+/// view's own prop of that name is (`HostValue`, whose warnings are
+/// logged), other keys left out; `undefined` and `null` none.
+fn platform_view_props<T>(
+    value: super::JsIn<'_>,
+    what: &str,
+    read: impl FnOnce(&crate::element::animated::JsonInput<'_>, &mut crate::js::host::HostCx) -> T,
+) -> Result<T, super::PropError>
+where
+    T: Default,
+{
+    if value.is_nullish() {
+        return Ok(T::default());
+    }
+    if value.kind() != super::JsKind::Object {
+        return Err(value.expected(what));
+    }
+    let json = value.to_json()?;
+    let mut cx = crate::js::host::HostCx::default();
+    let props = read(&crate::element::animated::JsonInput(Some(&json)), &mut cx);
+    for warning in cx.warnings {
+        log::warn!(target: "js", "{warning}");
+    }
+    Ok(props)
+}
+
+/// `popupMacos={{ backdrop }}`: a view's `macos={{…}}` (`MacOSProps`), for
+/// a component to pass on to a view it builds.
+impl super::JsValue for crate::MacOsViewProps {
+    fn ts_type(_types: &mut super::TsTypes) -> String {
+        "MacOSProps".into()
+    }
+
+    fn from_js(value: super::JsIn<'_>) -> Result<Self, super::PropError> {
+        platform_view_props(value, "macOS view props", |input, cx| Self {
+            backdrop: crate::js::host::field(input, "backdrop", cx),
+        })
+    }
+
+    /// Props are JS's to give, not to get back.
+    fn to_js<'a>(
+        &self,
+        _host: &'a dyn super::JsHost,
+    ) -> Result<super::JsOwned<'a>, super::PropError> {
+        Err(super::PropError(
+            "macOS view props do not convert back to JS".to_owned(),
+        ))
+    }
+}
+
+/// `popupWindows={{ backdrop }}`: a view's `windows={{…}}`
+/// (`WindowsProps`), for a component to pass on to a view it builds.
+impl super::JsValue for crate::WindowsViewProps {
+    fn ts_type(_types: &mut super::TsTypes) -> String {
+        "WindowsProps".into()
+    }
+
+    fn from_js(value: super::JsIn<'_>) -> Result<Self, super::PropError> {
+        platform_view_props(value, "Windows view props", |input, cx| Self {
+            backdrop: crate::js::host::field(input, "backdrop", cx),
+        })
+    }
+
+    /// Props are JS's to give, not to get back.
+    fn to_js<'a>(
+        &self,
+        _host: &'a dyn super::JsHost,
+    ) -> Result<super::JsOwned<'a>, super::PropError> {
+        Err(super::PropError(
+            "Windows view props do not convert back to JS".to_owned(),
+        ))
     }
 }
 
@@ -3124,6 +3313,115 @@ mod tests {
                 ])),
             ]
         );
+    }
+
+    /// Past the slots a scan finds (a plot's marks, each with values of its
+    /// own), a value read again keeps its slot and is held once.
+    #[test]
+    fn repeated_animated_values_reuse_their_slot_and_are_held_once() {
+        use Num::Slot;
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let executor = std::rc::Rc::new(super::super::task::Executor::default());
+        let (_owner, values) = create_root(|| {
+            (0..100)
+                .map(|i| AnimatedValue::new(&executor, i as f32))
+                .collect::<Vec<_>>()
+        });
+        let mut painter = Painter::new();
+        let mut read = Vec::new();
+        for pass in 0..3 {
+            for (i, v) in values.iter().enumerate() {
+                // In a different order each pass.
+                let v = if pass == 1 { &values[99 - i] } else { v };
+                read.push(painter.num(v));
+            }
+        }
+        assert_eq!(painter.paint(&values[70]), Paint::Slot(70));
+        assert_eq!(painter.nodes.len(), 100, "one held node per slot");
+        let drawing = painter.finish();
+        let ids: Vec<_> = values.iter().map(|v| v.node().id()).collect();
+        assert_eq!(drawing.slots, ids);
+        let first: Vec<_> = (0..100).map(Slot).collect();
+        let reversed: Vec<_> = (0..100).rev().map(Slot).collect();
+        assert_eq!(read[..100], first);
+        assert_eq!(read[100..200], reversed);
+        assert_eq!(read[200..], first);
+    }
+
+    /// A painter made from a drawing holds the nodes of that drawing's
+    /// slots it reads (once each), as it holds the ones it adds.
+    #[test]
+    fn a_painter_from_a_drawing_holds_the_values_of_its_slots_it_reads() {
+        use Num::Slot;
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let executor = std::rc::Rc::new(super::super::task::Executor::default());
+        let (_owner, values) = create_root(|| {
+            (0..3)
+                .map(|i| AnimatedValue::new(&executor, i as f32))
+                .collect::<Vec<_>>()
+        });
+        let (x, y, z) = (&values[0], &values[1], &values[2]);
+        let mut first = Painter::new();
+        first.num(x);
+        first.num(y);
+        let mut painter = Painter::from(first.finish());
+        assert!(painter.nodes.is_empty());
+
+        assert_eq!(
+            [
+                painter.num(y),
+                painter.num(z),
+                painter.num(y),
+                painter.num(z)
+            ],
+            [Slot(1), Slot(2), Slot(1), Slot(2)]
+        );
+        let held = |p: &Painter| p.nodes.iter().map(|n| n.id()).collect::<Vec<_>>();
+        assert_eq!(held(&painter), [y.node().id(), z.node().id()]);
+        assert_eq!(painter.paint(x), Paint::Slot(0));
+        assert_eq!(painter.num(x), Slot(0));
+        assert_eq!(
+            held(&painter),
+            [y.node().id(), z.node().id(), x.node().id()]
+        );
+    }
+
+    /// `n` animated values, each read by a painter (a plot's marks, each
+    /// with values of its own), then read again: what finding their slots
+    /// costs as the drawing grows.
+    #[test]
+    #[ignore]
+    fn bench_painter_animated_slots() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let executor = std::rc::Rc::new(super::super::task::Executor::default());
+        for n in [1_000, 10_000, 40_000] {
+            let (_owner, values) = create_root(|| {
+                (0..n)
+                    .map(|i| AnimatedValue::new(&executor, i as f32))
+                    .collect::<Vec<_>>()
+            });
+            let runs = if n > 10_000 { 3 } else { 10 };
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..runs {
+                let t = std::time::Instant::now();
+                let mut painter = Painter::new();
+                for _pass in 0..2 {
+                    for v in &values {
+                        std::hint::black_box(painter.num(v));
+                    }
+                }
+                let drawing = painter.finish();
+                assert_eq!(drawing.slots.len(), n);
+                std::hint::black_box(drawing);
+                best = best.min(t.elapsed());
+            }
+            eprintln!("painter: {n} animated values, read twice: best {best:?}");
+        }
     }
 
     fn uniforms(attrs: &super::super::builder::Attrs) -> ShaderUniforms {

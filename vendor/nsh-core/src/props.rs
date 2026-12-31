@@ -60,6 +60,9 @@ pub enum AccessibilityRole {
     Summary,
     /// An alert.
     Alert,
+    /// A status message: advisory information that is not urgent enough
+    /// to be an [`Alert`](Self::Alert).
+    Status,
     /// A checkbox.
     Checkbox,
     /// A combo box.
@@ -148,6 +151,9 @@ pub enum AccessibilityRole {
     /// `accessibilityControls`.
     #[prop(rename = "tabpanel")]
     TabPanel,
+    /// A movable divider between two resizable panes (ARIA's focusable
+    /// `separator`, AppKit's `AXSplitter`, AccessKit's `Splitter`).
+    Splitter,
 }
 
 impl AccessibilityRole {
@@ -175,6 +181,7 @@ impl AccessibilityRole {
                 | Self::Adjustable
                 | Self::Spinbutton
                 | Self::Scrollbar
+                | Self::Splitter
         )
     }
 }
@@ -250,6 +257,23 @@ pub struct AccessibilityValue {
     pub now: Option<f32>,
     /// A textual description of the value; wins over the range.
     pub text: Option<Arc<str>>,
+    /// The selection in [`AccessibilityValue::text`], as UTF-16 offsets
+    /// (start, end), of an input that stands for text it does not hold:
+    /// an editor's keyboard sink, whose own text and selection are the
+    /// keyboard's context, not the document. With it the platform reports
+    /// the element as the text box its parent view is (its frame), this
+    /// selection, and [`AccessibilityValue::text_selection_rects`] as the
+    /// bounds of the selected range (nsh#5292).
+    ///
+    /// The editors' channel to the platform inputs, not app API.
+    #[doc(hidden)]
+    pub text_selection: Option<(u32, u32)>,
+    /// Where [`AccessibilityValue::text_selection`] is drawn, relative to
+    /// the element's own origin: the caret's rect for an empty selection,
+    /// else one rect per selected line. When the sink is held at a viewport
+    /// edge, scrolling moves these rects relative to it.
+    #[doc(hidden)]
+    pub text_selection_rects: Arc<[crate::geometry::Bounds<crate::geometry::Points>]>,
 }
 
 /// How changes of an element are announced (Android `accessibilityLiveRegion`).
@@ -460,6 +484,19 @@ pub struct Ripple {
     pub foreground: bool,
 }
 
+/// The view a shown overlay follows in the Tab order
+/// ([`ViewProps::tab_after`]). Only the core makes one, for the backends.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TabAfter {
+    /// Right after this view and before its children.
+    View(crate::NodeId),
+    /// After this list and all in it. The core names no row: a list
+    /// recycles its cells, so another shows its last row with each one a
+    /// scroll brings, and some show none.
+    List(crate::NodeId),
+}
+
 /// Non-style properties of a view that only the platform needs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ViewProps {
@@ -473,18 +510,27 @@ pub struct ViewProps {
     /// tree for focus, keys, hit testing and accessibility.
     #[doc(hidden)]
     pub beyond_root: bool,
-    /// A shown overlay's place in the Tab order: right after this view
-    /// and before its children, where the app put the overlay (a popover's
-    /// content follows its trigger), not at the end of the root view its
-    /// native view is in. Set by the core; platforms that order Tab
-    /// themselves walk with [`crate::input::tab_order`].
-    pub tab_after: Option<crate::NodeId>,
+    /// A shown overlay's place in the Tab order: where the app put the
+    /// overlay (a popover's content follows its trigger), not at the end of
+    /// the root view its native view is in. Set by the core; platforms that
+    /// order Tab themselves walk with [`crate::input::tab_order`].
+    pub tab_after: Option<TabAfter>,
     /// Tab and screen readers go through the view's children as they are
     /// on screen, along this axis and then across it, instead of in tree
     /// order. The core sets it on a list in its parent's viewport: a list
     /// recycles its cells, so in the tree they are not in their rows'
     /// order. Scroll views read their content so without it.
     pub screen_order: Option<crate::geometry::Axis>,
+    /// A horizontal scroll view laid out right to left: its content is read
+    /// from the right. Its children's frames count from the left either way
+    /// (a list's from its start). Set by the core.
+    #[doc(hidden)]
+    pub right_to_left: bool,
+    /// The `disabled` prop. `accessibility.state.disabled` says it too, but
+    /// also what the app only tells assistive technologies
+    /// (`accessibilityState`). Set by the core.
+    #[doc(hidden)]
+    pub disabled: bool,
     /// Which touches the view and its subtree receive.
     pub pointer_events: PointerEvents,
     /// Extends the touch area beyond the view's bounds.
@@ -559,18 +605,36 @@ pub struct ViewProps {
     /// selection, from text to text ([`crate::selection`]); an area inside
     /// another is part of the outer one. Texts outside areas select alone.
     pub selectable_view: bool,
-    /// The app's items of a selectable view's selection menu, after the
-    /// system's (`selectionMenu`): plain items and separators, each
-    /// action's `id` reported as the root's `Menu` event when chosen. The
-    /// selection's menu takes the items of the outermost selectable view
-    /// around it ([`crate::desktop::MenuItem::selection_menu`]).
-    pub selection_menu: Arc<[crate::desktop::MenuItem]>,
+    /// The app's menu of a selectable view's selection menu (`contextMenu`):
+    /// plain items and separators, plus Copy / Select All roles with the
+    /// system's labels and actions on the selection. Each app action's `id`
+    /// is reported as the root's `Menu` event when chosen. `None` keeps the
+    /// platform's own menu; `Some`
+    /// replaces it entirely (an empty list shows no menu). The selection's
+    /// menu takes the value of the outermost selectable view around it
+    /// ([`crate::desktop::MenuItem::context_menu`]).
+    pub context_menu: Option<Arc<[crate::desktop::MenuItem]>>,
     /// The text continues the text before it in document order, as a long
     /// line's next wrapped part (`Element::continues_text`): in a
     /// selectable view a copy joins the two with nothing between them,
     /// and a double or triple click selects across them
     /// ([`crate::selection::SelectionTexts::continues`]).
     pub continues_text: bool,
+    /// Horizontal auto margins `(left, right)` placing a text box inside its
+    /// container, in the view's points: expands the text's hit box for
+    /// selection without stretching its drawn frame
+    /// ([`crate::selection::SelectionTexts::hit_frame`]).
+    #[doc(hidden)]
+    pub selection_margins: (Points, Points),
+    /// Every line of the code a selectable view shows, when it mounts only
+    /// those in view (`Element::__selection_document`): what a selection
+    /// and its copy cover. Hidden: only components set it.
+    #[doc(hidden)]
+    pub selection_document: Option<crate::selection::SelectionDocument>,
+    /// The line of its area's `selection_document` the text shows
+    /// ([`crate::selection::DocumentLine::id`]).
+    #[doc(hidden)]
+    pub document_line: Option<u32>,
     /// `ios={{ scrollEdgeElement }}`: the scroll view the view floats
     /// over and the edge of it the view sits at. Resolved by the core from
     /// the element the app names; `None` when it names none or that element
@@ -916,9 +980,10 @@ pub enum LayoutCurve {
     /// A spring's physics ([`LayoutTransition::spring`]): it times itself,
     /// lasting until it settles ([`Spring::settle_ms`]), and moves the same
     /// on every platform. The transition's `duration_ms` is not used. Its
-    /// `velocity` and `frame_rate` are not either: a layout moves from rest
-    /// at the screen's rate. JS names it with a `type: "spring"` phase's
-    /// `stiffness`, `damping` or `mass`.
+    /// `velocity` and `frame_rate` are not either: a layout moves from rest,
+    /// or at the speed of a spring it interrupts, at the screen's rate. JS
+    /// names it with a `type: "spring"` phase's `stiffness`, `damping` or
+    /// `mass`.
     ///
     /// [`Spring::settle_ms`]: crate::element::Spring::settle_ms
     Spring(crate::element::Spring),
@@ -975,7 +1040,8 @@ pub struct LayoutTransition {
 }
 
 /// Animates the layout changes of the next commit
-/// (`LayoutAnimation.configureNext`).
+/// (`LayoutAnimation.configureNext`). With reduced motion they happen at
+/// once, unless they follow the software keyboard ([`LayoutCurve::Keyboard`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutAnimation {
     /// Views inserted by the commit.

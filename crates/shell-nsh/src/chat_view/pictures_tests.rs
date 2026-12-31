@@ -1026,7 +1026,7 @@ fn erase_keeps_drawings_paused_through_the_restart_screen() {
     use kumochi_shell_core::runs::EraseStatus;
     use nsh_core::element::desktop::{open_window, window};
     use nsh_core::element::{Environment, pick_paths_for};
-    use nsh_core::file_dialog::OpenDialog;
+    use nsh_core::file_dialog::FileDialog;
 
     let mut m = Mounted::new(&[&fenced(SVG)]);
     m.core.set_environment(Environment {
@@ -1038,7 +1038,7 @@ fn erase_keeps_drawings_paused_through_the_restart_screen() {
     let host = m.ask(|_| open_window(window().content(view)).unwrap());
     let out = m.next();
     m.tell(move |conversation, _| {
-        let pick = pick_paths_for(&host, OpenDialog::files());
+        let pick = pick_paths_for(&host, FileDialog::new(), false);
         let control = pick.control();
         assert!(!control.retired());
         let requesting = Screen {

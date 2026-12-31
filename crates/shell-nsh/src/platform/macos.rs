@@ -38,7 +38,7 @@ use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPo
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
 use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
 
-use super::shell::{NativeEvent, Pick};
+use super::shell::NativeEvent;
 use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
@@ -187,10 +187,6 @@ impl Host for Mac {
         QuitRequestOptions::default().system(true)
     }
 
-    fn quit_declined() {
-        nsh_platform_macos::decline_user_quit();
-    }
-
     fn watch_normal_windows(
         windows: impl Fn() -> NormalWindows + Clone + 'static,
         ignore: impl Fn() -> bool + 'static,
@@ -208,7 +204,9 @@ impl Host for Mac {
                 .flatten()
                 .min_by_key(|(state, _)| (!state.focused, state.minimized));
             match target {
-                Some((state, window)) if !state.focused => window.reopen(),
+                // `show`, not `focus`: it only asks for activation, so a late one can't take the
+                // keyboard back after a switch away.
+                Some((state, window)) if !state.focused => window.show(),
                 Some(_) => {}
                 None => open_app(),
             }
@@ -252,7 +250,7 @@ impl Host for Mac {
     }
 }
 
-pub(super) fn app_options() -> AppOptions {
+fn app_options() -> AppOptions {
     let product = support_dir()
         .ok()
         .map(|support| support.join(constants::DATA_DIR));
@@ -261,7 +259,6 @@ pub(super) fn app_options() -> AppOptions {
         data_dir: product.map(|product| super::window_state_dir(&product)),
         title: constants::DISPLAY_NAME.to_owned(),
         activation_policy: ActivationPolicy::Accessory,
-        on_user_quit: Some(|| binding::tell(NativeEvent::Picked(Pick::Quit))),
         cache: CacheOptions::off(),
         ..AppOptions::default()
     }
@@ -612,7 +609,6 @@ impl<T> Slot<T> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::rc::Rc;
 
     use nsh_platform_macos::objc2::AllocAnyThread as _;
     use nsh_platform_macos::objc2_foundation::NSString;
@@ -974,7 +970,7 @@ mod tests {
         assert!(erase.contains("the brain exited 80"), "{erase}");
     }
 
-    /// A root that hears quits as the app's does, counting each ask of the one quit.
+    /// A root that hears quits as the app's does, with `HEARD` for its pump.
     struct Listening;
 
     impl Component for Listening {
@@ -982,18 +978,20 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let asked = LISTENING.with(Rc::clone);
-            super::super::app::hear_quits(move || asked.set(asked.get() + 1));
+            let route = HEARD.with(|(route, _)| route.clone());
+            super::super::app::hear_quits(route, || panic!("the pump is there to decide"));
             view()
         }
     }
 
     thread_local! {
-        static LISTENING: Rc<Cell<u32>> = Rc::default();
+        static HEARD: (Sender<NativeEvent>, async_channel::Receiver<NativeEvent>) =
+            async_channel::unbounded();
     }
 
+    /// Mutation: leave `system` out of `quit_requests`, or let the listener quit without the pump.
     #[test]
-    fn a_logout_reaches_the_roots_one_quit() {
+    fn a_logout_reaches_the_pump_as_the_trays_quit_does() {
         let mut core = Core::new(
             super::super::TextEngine::default(),
             Size::new(Points(100.0), Points(100.0)),
@@ -1021,10 +1019,14 @@ mod tests {
             EventKind::Window,
             &EventPayload::Window(Box::new(WindowEvent::QuitRequest)),
         );
-        assert_eq!(
-            LISTENING.with(|asked| asked.get()),
-            1,
-            "the one quit was asked"
+        let heard = HEARD
+            .with(|(_, heard)| std::iter::from_fn(|| heard.try_recv().ok()).collect::<Vec<_>>());
+        assert!(
+            matches!(
+                heard[..],
+                [NativeEvent::Picked(crate::platform::shell::Pick::Quit)]
+            ),
+            "the pump decides it once, as it does the tray's Quit"
         );
     }
 

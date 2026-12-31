@@ -11,7 +11,8 @@
 //!
 //! Drawing allocates nothing of its own on repeated frames: stops are
 //! resolved into thread-local buffers, stop collections are kept by their
-//! content (the brush that holds one is cheap to make).
+//! content while recent passes use them ([`Kept`]; the brush that holds one
+//! is cheap to make).
 
 use std::{
     cell::RefCell,
@@ -19,8 +20,8 @@ use std::{
 };
 
 use nsh_core::{
-    Color, Gradient, GradientKind, GradientSize,
-    geometry::{Percentage, Points, Radians, Size, deg},
+    Color, Gradient, GradientKind,
+    geometry::{Percentage, Points, Radians, Size, deg, point},
 };
 use rustc_hash::{FxHashMap, FxHasher};
 use windows::{
@@ -56,11 +57,58 @@ struct Stops {
 /// Stop collections by content, made again when the device is.
 struct Collections {
     generation: u64,
-    map: FxHashMap<u64, ID2D1GradientStopCollection1>,
+    kept: Kept<ID2D1GradientStopCollection1>,
 }
 
-/// Most stop collections kept: a screen shows a few dozen gradients.
-const MAX_COLLECTIONS: usize = 256;
+/// What recent drawing passes used, by key.
+///
+/// Every stop collection holds a texture of its own (1024 x 1), which a
+/// driver rounds up to its allocation size, and a gradient whose colors
+/// change (a slider's track) needs a new one each frame. So what no recent
+/// pass used is dropped every few insertions; what the screen shows stays,
+/// up to [`Kept::MAX`].
+struct Kept<T> {
+    /// The value, and the last pass that used it.
+    map: FxHashMap<u64, (T, u64)>,
+    /// The length at which the next insertion sweeps.
+    sweep_at: usize,
+}
+
+impl<T: Clone> Kept<T> {
+    /// Insertions between two sweeps.
+    const SLACK: usize = 32;
+    /// How many passes ago a value may have been used last to stay: more
+    /// than one, since every window and popup draws passes of its own.
+    const PASSES: u64 = 8;
+    /// Most values kept, even when a single pass uses more.
+    const MAX: usize = 256;
+
+    fn new() -> Self {
+        Kept {
+            map: FxHashMap::default(),
+            sweep_at: Self::SLACK,
+        }
+    }
+
+    fn get(&mut self, key: u64, pass: u64) -> Option<T> {
+        self.map.get_mut(&key).map(|(value, used)| {
+            *used = pass;
+            value.clone()
+        })
+    }
+
+    fn insert(&mut self, key: u64, value: T, pass: u64) {
+        if self.map.len() >= self.sweep_at {
+            self.map
+                .retain(|_, (_, used)| pass.wrapping_sub(*used) < Self::PASSES);
+            if self.map.len() >= Self::MAX {
+                self.map.clear();
+            }
+            self.sweep_at = (self.map.len() + Self::SLACK).min(Self::MAX);
+        }
+        self.map.insert(key, (value, pass));
+    }
+}
 
 thread_local! {
     static STOPS: RefCell<Stops> = const {
@@ -118,7 +166,8 @@ pub(crate) fn paint(cx: &DrawCx<'_>, g: &Gradient, w: f32, h: f32) -> Option<Pai
                 y,
             } => {
                 let (cx0, cy0) = (x.0 * w, y.0 * h);
-                let (rx, ry) = radial_radii(circle, shape, cx0, cy0, w, h);
+                let r = shape.radii(circle, point(x, y), size);
+                let (rx, ry) = (r.width.0, r.height.0);
                 let (rx, ry, extend) = if repeating {
                     // One period (`first..last` of the radii) becomes the
                     // brush's `0..1`, the stops tiled into it so that its
@@ -183,7 +232,33 @@ pub(crate) fn paint(cx: &DrawCx<'_>, g: &Gradient, w: f32, h: f32) -> Option<Pai
     })
 }
 
-/// The stop collection of `stops` (fitted to `0..=1`), kept by content.
+/// A linear gradient brush from `from` to `to` (current coordinates)
+/// through `stops` (in `0..=1`, in order), clamped beyond its ends: an
+/// opacity mask the platform draws itself (a scroll view's fading edges).
+pub(crate) fn linear_brush(
+    cx: &DrawCx<'_>,
+    from: (f32, f32),
+    to: (f32, f32),
+    stops: &[(Color, f32)],
+) -> Option<ID2D1Brush> {
+    STOPS.with(|buffers| {
+        let d2d = &mut buffers.borrow_mut().d2d;
+        let collection = collection(cx, stops, D2D1_EXTEND_MODE_CLAMP, d2d)?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 {
+                X: from.0,
+                Y: from.1,
+            },
+            endPoint: Vector2 { X: to.0, Y: to.1 },
+        };
+        // SAFETY: a COM call on the live context with a live collection.
+        let brush = unsafe { cx.dc.CreateLinearGradientBrush(&props, None, &collection) };
+        brush.ok()?.cast().ok()
+    })
+}
+
+/// The stop collection of `stops` (fitted to `0..=1`), kept by content
+/// while passes use it ([`Kept`]).
 fn collection(
     cx: &DrawCx<'_>,
     stops: &[(Color, f32)],
@@ -202,14 +277,17 @@ fn collection(
         let mut cell = cell.borrow_mut();
         let cols = cell.get_or_insert_with(|| Collections {
             generation,
-            map: FxHashMap::default(),
+            kept: Kept::new(),
         });
         if cols.generation != generation {
-            cols.map.clear();
-            cols.generation = generation;
+            *cols = Collections {
+                generation,
+                kept: Kept::new(),
+            };
         }
-        if let Some(c) = cols.map.get(&key) {
-            return Some(c.clone());
+        let pass = cache::frame();
+        if let Some(c) = cols.kept.get(key, pass) {
+            return Some(c);
         }
         d2d.clear();
         d2d.extend(stops.iter().map(|&(c, p)| D2D1_GRADIENT_STOP {
@@ -229,10 +307,7 @@ fn collection(
         }
         .map_err(|err| log::debug!("decor: gradient stops not made: {err}"))
         .ok()?;
-        if cols.map.len() >= MAX_COLLECTIONS {
-            cols.map.clear();
-        }
-        cols.map.insert(key, made.clone());
+        cols.kept.insert(key, made.clone(), pass);
         Some(made)
     })
 }
@@ -472,37 +547,6 @@ pub(super) fn linear_line(angle: Radians, w: f32, h: f32) -> ((f32, f32), (f32, 
     ((cx - dx, cy - dy), (cx + dx, cy + dy))
 }
 
-/// The horizontal and vertical radii of a radial gradient's ending shape
-/// centered at `(cx, cy)` in a `w` x `h` box.
-pub(super) fn radial_radii(
-    circle: bool,
-    size: GradientSize,
-    cx: f32,
-    cy: f32,
-    w: f32,
-    h: f32,
-) -> (f32, f32) {
-    let near = (cx.min(w - cx).abs(), cy.min(h - cy).abs());
-    let far = (cx.max(w - cx).abs(), cy.max(h - cy).abs());
-    if circle {
-        let r = match size {
-            GradientSize::ClosestSide => near.0.min(near.1),
-            GradientSize::FarthestSide => far.0.max(far.1),
-            GradientSize::ClosestCorner => near.0.hypot(near.1),
-            GradientSize::FarthestCorner => far.0.hypot(far.1),
-        };
-        return (r, r);
-    }
-    // An ellipse to a corner keeps the side ellipse's aspect ratio.
-    let s = std::f32::consts::SQRT_2;
-    match size {
-        GradientSize::ClosestSide => near,
-        GradientSize::FarthestSide => far,
-        GradientSize::ClosestCorner => (near.0 * s, near.1 * s),
-        GradientSize::FarthestCorner => (far.0 * s, far.1 * s),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +556,48 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn colors_that_change_every_pass_do_not_pile_up() {
+        let mut kept = Kept::new();
+        let mut most = 0;
+        for pass in 0..1000 {
+            // Two tracks change with the color, three gradients do not.
+            for key in [pass * 2 + 100, pass * 2 + 101, 0, 1, 2] {
+                if kept.get(key, pass).is_none() {
+                    assert!(key >= 100 || pass == 0, "{key} was dropped while in use");
+                    kept.insert(key, (), pass);
+                }
+            }
+            most = most.max(kept.map.len());
+        }
+        assert!(most <= 2 * Kept::<()>::SLACK, "{most} kept");
+    }
+
+    #[test]
+    fn a_screen_of_gradients_stays_kept() {
+        let mut kept = Kept::new();
+        let mut made = 0;
+        for pass in 0..100 {
+            // More than a sweep's slack, by two windows in turn.
+            for key in (pass % 2 * 1000)..(pass % 2 * 1000 + 100) {
+                if kept.get(key, pass).is_none() {
+                    made += 1;
+                    kept.insert(key, (), pass);
+                }
+            }
+        }
+        assert_eq!(made, 200);
+    }
+
+    #[test]
+    fn one_pass_keeps_no_more_than_the_most() {
+        let mut kept = Kept::new();
+        for key in 0..5000 {
+            kept.insert(key, (), 1);
+            assert!(kept.map.len() <= Kept::<()>::MAX);
+        }
     }
 
     #[test]
@@ -532,7 +618,8 @@ mod tests {
 
     #[test]
     fn corner_angles_follow_the_box() {
-        // `to top right` of a square is 45°, of a wide box steeper.
+        // `to top right` of a square is 45°, of a wide box flatter: the line
+        // is perpendicular to the diagonal between the other two corners.
         let k = GradientKind::LinearCorner {
             right: true,
             bottom: false,
@@ -543,17 +630,7 @@ mod tests {
                 .to_degrees()
         };
         assert!(close(angle(100.0, 100.0), 45.0));
-        assert!(angle(200.0, 100.0) > 45.0);
-    }
-
-    #[test]
-    fn radial_sizes() {
-        let (rx, ry) = radial_radii(true, GradientSize::FarthestCorner, 50.0, 50.0, 100.0, 100.0);
-        assert!(close(rx, 50.0 * std::f32::consts::SQRT_2) && close(rx, ry));
-        let (rx, ry) = radial_radii(false, GradientSize::FarthestSide, 25.0, 50.0, 200.0, 100.0);
-        assert!(close(rx, 175.0) && close(ry, 50.0));
-        let (rx, _) = radial_radii(true, GradientSize::ClosestSide, 25.0, 50.0, 200.0, 100.0);
-        assert!(close(rx, 25.0));
+        assert!(angle(200.0, 100.0) < 45.0);
     }
 
     #[test]

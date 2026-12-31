@@ -22,6 +22,12 @@
 //! cancels the request ([`WebResourceRequest::is_cancelled`]), and an
 //! answer given after that is dropped.
 //!
+//! A scheme also serves whole pages: the app opens one with `src`,
+//! `baseUrl` or `load`, needing no `webview.hosts` entry, and its pages
+//! link to each other. Only the scheme of the page the app itself opened
+//! last is open to navigations ([`AppPage`]); a remote page cannot send the
+//! web view to a scheme that serves only subresources.
+//!
 //! The schemes are read when the platform makes the web view, as
 //! `incognito` is: a web view serves the schemes of its first props.
 //!
@@ -93,6 +99,91 @@ impl PartialEq for WebUrlScheme {
 impl fmt::Debug for WebUrlScheme {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("WebUrlScheme").field(&self.scheme).finish()
+    }
+}
+
+/// The scheme of `url`, when it is one of `schemes`; a `blob:` URL's is
+/// that of the page that made the blob. Platform plumbing, not for apps.
+#[doc(hidden)]
+pub fn served_scheme<'a>(url: &str, schemes: &'a [WebUrlScheme]) -> Option<&'a Arc<str>> {
+    let scheme = page_scheme(url)?;
+    schemes
+        .iter()
+        .map(|s| &s.scheme)
+        .find(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// The scheme of the page `url` is of: its own, or for a `blob:` URL that
+/// of the origin it embeds.
+fn page_scheme(url: &str) -> Option<&str> {
+    let url = crate::access::blob_origin(url).unwrap_or(url);
+    url.split_once(':').map(|(scheme, _)| scheme)
+}
+
+/// The origin whose scripts may read what a scheme serves
+/// (`Access-Control-Allow-Origin`): that of the page at `page`, the web
+/// view's own (its top document), as a request's `Origin` header names it.
+/// A frame of another site is refused by the engine, which still shows it
+/// the images it embeds. `null` for a page of no origin (HTML without a
+/// base URL, a file). Platform plumbing, not for apps.
+#[doc(hidden)]
+pub fn reader_origin(page: &str) -> String {
+    let page = crate::access::blob_origin(page).unwrap_or(page);
+    let Ok(url) = crate::url_host::ParsedUrl::parse(page) else {
+        return "null".into();
+    };
+    let scheme = url.scheme();
+    if matches!(scheme, "about" | "data" | "file" | "javascript") {
+        return "null".into();
+    }
+    // Engines write the host of an app's scheme in lower case too, and an
+    // origin without one as `scheme://`.
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    // `port` leaves out the scheme's default one, as an origin does.
+    match url.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    }
+}
+
+/// The scheme a web view's navigations may stay within besides what
+/// `webview.hosts` grants: that of the page the app itself opened last in
+/// it (`src`, `baseUrl` or `load`), when the web view serves that scheme.
+/// None after the app opened any other page, so a page the app did not open
+/// never leads the web view to a scheme meant for subresources. The
+/// `file://` folder rule of macOS and Windows, for schemes. Platform
+/// plumbing, not for apps.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppPage(Option<Arc<str>>);
+
+impl AppPage {
+    /// After the app opened `url` in a web view that serves `schemes`.
+    pub fn opened(url: &str, schemes: &[WebUrlScheme]) -> Self {
+        Self(served_scheme(url, schemes).cloned())
+    }
+
+    /// After the app showed `source` in a web view that serves `schemes`:
+    /// inline HTML is a page of its base URL. (Not for a `None` source
+    /// where it leaves the page as it is.)
+    pub fn shown(source: &crate::WebSource, schemes: &[WebUrlScheme]) -> Self {
+        match source {
+            crate::WebSource::Uri(url)
+            | crate::WebSource::Html {
+                base_url: Some(url),
+                ..
+            } => Self::opened(url, schemes),
+            _ => Self::default(),
+        }
+    }
+
+    /// Whether the web view may navigate to `url` as one of these pages;
+    /// `access` is the app's (`None` when unknown), which must grant web
+    /// views.
+    pub fn allows(&self, access: Option<&crate::access::Access>, url: &str) -> bool {
+        self.0.as_deref().is_some_and(|own| {
+            page_scheme(url).is_some_and(|scheme| scheme.eq_ignore_ascii_case(own))
+        }) && access.is_none_or(crate::access::Access::allows_webviews)
     }
 }
 
@@ -254,6 +345,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_page_reads_a_scheme() {
+        for (page, origin) in [
+            ("https://app.example/a?b#c", "https://app.example"),
+            ("https://app.example:443/", "https://app.example"),
+            ("http://LOCALHOST:8080/", "http://localhost:8080"),
+            ("http://[::1]:8080/", "http://[::1]:8080"),
+            ("https://ada:pw@app.example/", "https://app.example"),
+            ("app-assets://app/index.html", "app-assets://app"),
+            ("app-assets://App:81/index.html", "app-assets://app:81"),
+            ("app-assets:///index.html", "app-assets://"),
+            ("blob:https://app.example/1-2", "https://app.example"),
+            ("about:blank", "null"),
+            ("data:text/html,hi", "null"),
+            ("file:///home/ada/index.html", "null"),
+            ("", "null"),
+        ] {
+            assert_eq!(reader_origin(page), origin, "{page}");
+        }
+    }
+
+    #[test]
     fn checks_schemes() {
         let scheme = WebUrlScheme::new("App-Image", |_| {}).unwrap();
         assert_eq!(scheme.scheme(), "app-image");
@@ -263,6 +375,72 @@ mod tests {
         assert!(WebUrlScheme::new("app image", |_| {}).is_err());
         assert_eq!(scheme, scheme.clone());
         assert_ne!(scheme, WebUrlScheme::new("app-image", |_| {}).unwrap());
+    }
+
+    #[test]
+    fn the_page_the_app_opened_opens_its_scheme() {
+        use crate::WebSource;
+        use crate::access::{Access, Capabilities};
+        let schemes = ["app-assets", "app-image"]
+            .map(|s| WebUrlScheme::new(s, |request| request.fail()).unwrap());
+        let html = |base: Option<&str>| WebSource::Html {
+            html: "<p>".into(),
+            base_url: base.map(Into::into),
+        };
+        for page in [
+            AppPage::opened("app-assets://app/index.html", &schemes),
+            AppPage::opened("App-Assets://app/index.html", &schemes),
+            AppPage::shown(&WebSource::Uri("app-assets://app/".into()), &schemes),
+            AppPage::shown(&html(Some("app-assets://app/")), &schemes),
+        ] {
+            for url in [
+                "app-assets://app/other.html?q#f",
+                "APP-ASSETS://app/",
+                "app-assets://elsewhere/",
+                "blob:app-assets://app/0b5c",
+            ] {
+                assert!(page.allows(None, url), "{url}");
+            }
+            for url in [
+                "app-image://img/1",
+                "app-assets2://app/",
+                " app-assets://app/",
+                "blob:app-image://img/0b5c",
+                "blob:blob:app-assets://app/0b5c",
+                "blob:null/0b5c",
+                "https://app-assets/",
+                "https://app-assets:443/",
+                "file:///app-assets:/x",
+                "app-assets",
+                "",
+            ] {
+                assert!(!page.allows(None, url), "{url}");
+            }
+            // Web views must be granted, their hosts need not name it.
+            let access = |caps: serde_json::Value| Access {
+                declared: Capabilities::from_json(&caps).unwrap(),
+                granted: None,
+            };
+            let url = "app-assets://app/";
+            assert!(page.allows(
+                Some(&access(serde_json::json!({ "webview": { "hosts": [] } }))),
+                url
+            ));
+            assert!(!page.allows(Some(&access(serde_json::json!({}))), url));
+        }
+        // Any other page the app opens, and a scheme it does not serve,
+        // open none.
+        for page in [
+            AppPage::default(),
+            AppPage::opened("https://example.com/", &schemes),
+            AppPage::opened("app-other://app/", &schemes),
+            AppPage::opened("app-assets://app/", &[]),
+            AppPage::shown(&html(None), &schemes),
+            AppPage::shown(&WebSource::None, &schemes),
+        ] {
+            assert_eq!(page, AppPage::default());
+            assert!(!page.allows(None, "app-assets://app/"));
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Modified for Kumochi: window animation, reopen, activation, state and owned sheet teardown (docs/development/shell-nsh.md).
+// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -26,6 +26,12 @@
 //!   (`EventKind::Window`). The main window's close press waits for the
 //!   engine's turn at most [`CLOSE_GRACE_MS`], so the app's handler sees
 //!   the window before it goes.
+//! - **Requests** apply in the batch that asks for them, with the content
+//!   it changes, except those whose AppKit call resizes the window within
+//!   it (a mode, a placement, an animated `setBounds`): they wait for the
+//!   main queue's next turn, where each step of the resize can wait for
+//!   the layout at its size, and the requests asked for after them wait
+//!   behind them ([`request`]).
 //! - **State** is reported per window when it changes
 //!   ([`crate::window_state`]); the main window's goes into the
 //!   environment.
@@ -58,10 +64,10 @@ use objc2_app_kit::{
     NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
-    NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSRunningApplication, NSScreen, NSScreenSaverWindowLevel, NSStatusWindowLevel, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_graphics::kCGDesktopIconWindowLevel;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -135,10 +141,10 @@ define_class!(
     /// there a press on the app's own views was lost. The key window hands such a press on to
     /// the content under it, so this window does too: what the title bar
     /// would only take to make the window key goes to the content's view at
-    /// that point, as do its drags and release. From macOS 27 the strip of
-    /// a hidden title bar over the content (the frame above its content
-    /// layout rectangle) needs it too, where AppKit hits the app's own view
-    /// and still gives the press only to a view that is a key stop.
+    /// that point, as do its drags and release. Hits inside the content (in a
+    /// hidden title bar's strip on macOS 27+) need no special hand-on here
+    /// because every window root accepts first responder (`NshView::acceptsFirstResponder`)
+    /// and answers `false` to `mouseDownCanMoveWindow`.
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = WindowIvars]
@@ -218,11 +224,8 @@ impl NshWindow {
     }
 
     /// The content's view under left press `event` when, in this window
-    /// that is not key, AppKit would not give it to the app's own view:
-    /// either a view outside the content that does not accept the first
-    /// mouse (a toolbar the title bar has), or, from macOS 27, the title
-    /// bar's strip over the content (a hidden title bar's), where AppKit
-    /// takes a press for the title bar's own unless its view is a key stop.
+    /// that is not key, AppKit would give it to a view outside the content
+    /// that does not accept the first mouse (a toolbar the title bar has).
     fn title_bar_press_target(&self, event: &NSEvent) -> Option<Retained<NSView>> {
         if self.isKeyWindow() {
             return None;
@@ -233,13 +236,7 @@ impl NshWindow {
         let at = event.locationInWindow();
         // The frame view's superview is none: it takes window points.
         let hit = frame.hitTest(at)?;
-        if hit.isDescendantOf(&content) {
-            // The title bar is the frame above the content layout rectangle.
-            let layout = self.contentLayoutRect();
-            if at.y < layout.origin.y + layout.size.height {
-                return None;
-            }
-        } else if hit.acceptsFirstMouse(Some(event)) {
+        if hit.isDescendantOf(&content) || hit.acceptsFirstMouse(Some(event)) {
             return None;
         }
         content.hitTest(frame.convertPoint_fromView(at, None))
@@ -248,7 +245,8 @@ impl NshWindow {
 
 define_class!(
     /// A panel, popup or overlay of NSH's: an `NSPanel`, with its key status
-    /// set by `focusable` (a borderless panel cannot be key by default).
+    /// set by `focusable` (a borderless panel cannot be key by default). An
+    /// app run in the background never has it key ([`run_in_background`]).
     #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = WindowIvars]
@@ -260,7 +258,7 @@ define_class!(
     impl NshPanel {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            self.ivars().focusable.get()
+            self.ivars().focusable.get() && !run_in_background()
         }
 
         #[unsafe(method(canBecomeMainWindow))]
@@ -284,12 +282,14 @@ define_class!(
 );
 
 /// A new window of NSH's class for `kind`, of content size `size`.
+/// `keep_size`: see [`crate::AppOptions::keep_size`].
 fn make_window(
     mtm: MainThreadMarker,
     kind: WindowKind,
     style: NSWindowStyleMask,
     size: NSSize,
     focusable: bool,
+    keep_size: bool,
 ) -> Retained<NSWindow> {
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
     let window: Retained<NSWindow> = if is_panel(kind) {
@@ -308,7 +308,15 @@ fn make_window(
         own_ordering(&panel);
         panel
     } else {
-        new_window(mtm, rect, style, focusable, false, in_background(mtm))
+        new_window(
+            mtm,
+            rect,
+            style,
+            focusable,
+            keep_size,
+            in_background(mtm),
+            false,
+        )
     };
     // SAFETY: the window is kept in `Surface::windows` until it goes.
     unsafe { window.setReleasedWhenClosed(false) };
@@ -325,6 +333,7 @@ pub(crate) fn new_window(
     focusable: bool,
     keep_size: bool,
     background: bool,
+    defer: bool,
 ) -> Retained<NSWindow> {
     let this =
         NshWindow::alloc(mtm).set_ivars(WindowIvars::new(focusable, true, keep_size, background));
@@ -335,7 +344,7 @@ pub(crate) fn new_window(
             initWithContentRect: rect,
             styleMask: style,
             backing: NSBackingStoreType::Buffered,
-            defer: false
+            defer: defer
         ]
     };
     let window: Retained<NSWindow> = Retained::into_super(window);
@@ -389,9 +398,11 @@ pub(crate) struct Held {
     resizable: Cell<bool>,
     minimizable: Cell<bool>,
     closable: Cell<bool>,
-    /// The window shows through (`transparent`, or a `backdrop`): nothing
-    /// is painted behind the root.
+    /// Whether the app asked for a transparent window (`transparent`).
     transparent: Cell<bool>,
+    /// Whether it shows in screen captures, once the app has set it
+    /// (`capture`).
+    capture: Cell<Option<bool>>,
     /// Its backdrop under the root.
     backdrop: RefCell<Option<Retained<NSVisualEffectView>>>,
     /// Its title bar.
@@ -402,6 +413,13 @@ pub(crate) struct Held {
     serial: Cell<u64>,
     /// Whether it was focused when last seen (the main window's blur).
     focused: Cell<bool>,
+    /// The standalone app's unshown host window was created borderless and
+    /// deferred to avoid allocating `NSThemeFrame` / titlebar chrome for apps
+    /// that only open their own `<Window>` roots; upgraded before showing.
+    pub(crate) deferred_chrome: Cell<bool>,
+    /// Whether the standalone app's host window has shown. Its chrome alone
+    /// does not say so: the app may configure the chrome of an unshown host.
+    pub(crate) shown: Cell<bool>,
 }
 
 impl Default for Held {
@@ -420,11 +438,14 @@ impl Default for Held {
             minimizable: Cell::new(true),
             closable: Cell::new(true),
             transparent: Cell::new(false),
+            capture: Cell::new(None),
             backdrop: RefCell::new(None),
             title_bar: TitleBar::default(),
             pending_close: Cell::new(None),
             serial: Cell::new(0),
             focused: Cell::new(false),
+            deferred_chrome: Cell::new(false),
+            shown: Cell::new(false),
         }
     }
 }
@@ -441,9 +462,15 @@ impl Held {
         // `serial` stays: a queued reply may belong to the old app.
     }
 
-    /// Whether nothing is painted behind the root.
-    pub(crate) fn transparent(&self) -> bool {
-        self.transparent.get()
+    /// Whether a backdrop view sits under the root.
+    pub(crate) fn has_backdrop(&self) -> bool {
+        self.backdrop.borrow().is_some()
+    }
+
+    /// Whether nothing is painted behind the root on its container layer
+    /// (`transparent`, or a `backdrop` view sits there instead).
+    pub(crate) fn shows_through(&self) -> bool {
+        self.transparent.get() || self.has_backdrop()
     }
 }
 
@@ -538,6 +565,49 @@ pub(crate) fn visible_container(surface: &Surface) -> Option<Retained<NSView>> {
         .map(|w| w.container.clone())
 }
 
+/// How far a hidden title bar reaches down window `id`'s root (`ROOT_ID`
+/// for the main window), in points: the strip where an unclaimed press
+/// drags the window (`input::window_drag`). Zero under the system's title
+/// bar.
+pub(crate) fn hidden_title_bar_top(surface: &Surface, id: NodeId) -> f32 {
+    if id == ROOT_ID {
+        return surface.environment.get().title_bar.top.0;
+    }
+    surface
+        .windows
+        .try_borrow()
+        .ok()
+        .and_then(|windows| {
+            let w = windows.get(&id)?;
+            Some(
+                crate::chrome::title_bar_area(&w.held.title_bar, &w.window)
+                    .top
+                    .0,
+            )
+        })
+        .unwrap_or(0.0)
+}
+
+/// How far a hidden title bar reaches down `container` (a container of
+/// [`visible_container`] or the main window's), in points: the strip where
+/// a press drags the window (`input::window_drag`). Zero under the
+/// system's title bar.
+#[cfg(feature = "dev")]
+pub(crate) fn title_bar_top(surface: &Surface, container: &NSView) -> f64 {
+    if let Ok(windows) = surface.windows.try_borrow()
+        && let Some(w) = windows
+            .values()
+            .find(|w| std::ptr::eq(&*w.container, container))
+    {
+        return f64::from(
+            crate::chrome::title_bar_area(&w.held.title_bar, &w.window)
+                .top
+                .0,
+        );
+    }
+    f64::from(surface.environment.get().title_bar.top.0)
+}
+
 /// The state of window `id` (the main window's for the root) as it is now;
 /// `None` when no such window is open.
 #[cfg(feature = "dev")]
@@ -588,16 +658,16 @@ pub(crate) fn sheet_window(surface: &Surface) -> Option<Retained<NSWindow>> {
 /// (`None`), the app activated first as `focus()` activates it: a panel of
 /// an inactive app opens behind the front app's windows.
 pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
-    let window = sheet_window(surface);
     let app = NSApplication::sharedApplication(surface.mtm);
+    if keyboard_in_inactive_panel(&app) && !in_background(surface.mtm) {
+        // Asked from a popup over another app: the sheet's window may be
+        // behind that app or on another space, so the app comes front
+        // first.
+        Activation::Take.apply(&app);
+    }
+    let window = sheet_window(surface);
     let sight = window.as_deref().map(|w| Sight::of(w, &app));
-    let active = app.isActive();
-    match panel_placement(
-        sight,
-        active,
-        active && frontmost(),
-        in_background(surface.mtm),
-    ) {
+    match panel_placement(sight, app.isActive(), in_background(surface.mtm)) {
         PanelPlacement::Sheet => window,
         PanelPlacement::Alone(activation) => {
             activation.apply(&app);
@@ -648,10 +718,6 @@ impl Sight {
     /// it is covered; a hidden window's never does.
     fn placed(self) -> bool {
         self.shown && !self.minimized && self.on_screen
-    }
-
-    fn can_reopen(self, active: bool, has_key: bool, hidden: Option<bool>) -> bool {
-        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
     }
 }
 
@@ -751,15 +817,10 @@ enum PanelPlacement {
 /// slide down from (`None`: the surface is in no window) and whether the
 /// app is active and runs in the background: alone, it takes the keyboard
 /// as `focus()` does, since the user asked for it.
-fn panel_placement(
-    sight: Option<Sight>,
-    active: bool,
-    frontmost: bool,
-    background: bool,
-) -> PanelPlacement {
+fn panel_placement(sight: Option<Sight>, active: bool, background: bool) -> PanelPlacement {
     match sight {
         Some(s) if s.shown && !s.minimized && s.on_screen => PanelPlacement::Sheet,
-        _ => PanelPlacement::Alone(activation(active, frontmost, background, true, true)),
+        _ => PanelPlacement::Alone(activation(active, background, true, true)),
     }
 }
 
@@ -776,7 +837,6 @@ pub(crate) fn root_view(surface: &Surface, id: NodeId) -> Option<NshView> {
 /// The surface's window that has the keyboard: its key window, else (an
 /// app in the background has none) the frontmost of its windows on the
 /// screen, else the main window.
-#[cfg(feature = "dev")]
 pub(crate) fn key_window(surface: &Surface) -> Option<Retained<NSWindow>> {
     let main = surface.root.ns().window();
     let own: Vec<Retained<NSWindow>> = surface
@@ -883,6 +943,14 @@ fn id_of(surface: &Surface, window: &NSWindow) -> Option<NodeId> {
         .map(|(id, _)| *id)
 }
 
+pub(crate) fn awaiting_first_frame(surface: &Surface, window: &NSWindow) -> bool {
+    surface
+        .windows
+        .borrow()
+        .values()
+        .any(|w| &*w.window == window && matches!(w.showing.get(), Showing::Waiting(_)))
+}
+
 /// The window of root view `root` as a root node id.
 fn window_id(surface: &Surface, root: &NshView) -> NodeId {
     if root.ns() == surface.root.ns() {
@@ -975,9 +1043,20 @@ fn apply(
         held.activate.set(activate);
         style |= is_panel(kind);
     }
+    // Configuring titlebar or zoom button chrome on the deferred host window
+    // materializes its real style mask first so AppKit has the titlebar views.
+    if id == ROOT_ID
+        && held.deferred_chrome.get()
+        && (style || a.title_bar.is_some() || a.maximizable.is_some())
+    {
+        style = true;
+    }
     if style {
+        let was_deferred = id == ROOT_ID && held.deferred_chrome.replace(false);
+        let content_size =
+            was_deferred.then(|| window.contentRectForFrameRect(window.frame()).size);
         let hidden = held.title_bar.style.get() == TitleBarStyle::Hidden;
-        window.setStyleMask(style_mask(&StyleInputs {
+        let mask = style_mask(&StyleInputs {
             kind,
             frame: held.frame.get(),
             title_bar_hidden: hidden,
@@ -985,7 +1064,12 @@ fn apply(
             minimizable: held.minimizable.get(),
             closable: held.closable.get(),
             activate: held.activate.get(),
-        }));
+        });
+        // Only AppKit may change FullScreen, during a full screen transition.
+        window.setStyleMask(mask | (window.styleMask() & NSWindowStyleMask::FullScreen));
+        if let Some(size) = content_size {
+            window.setContentSize(size);
+        }
     }
     if let Some(title_bar) = &a.title_bar {
         crate::chrome::set_title_bar(surface, id, &held.title_bar, window, title_bar);
@@ -1064,6 +1148,11 @@ fn apply(
     if let Some(shadow) = a.shadow {
         window.setHasShadow(shadow);
     }
+    if let Some(capture) = a.capture {
+        held.capture.set(Some(capture));
+        window.setSharingType(sharing_type(capture));
+        crate::popup::set_sharing_type(window, sharing_type(capture));
+    }
     if a.transparent.is_some() || a.backdrop.is_some() {
         let transparent = a.transparent.unwrap_or(held.transparent.get());
         let backdrop = match a.backdrop {
@@ -1078,6 +1167,31 @@ fn apply(
     }
     if let Some(progress) = a.progress {
         dock::set(surface.key(), id, progress);
+    }
+}
+
+/// The sharing type the panels of `window`'s overlays open with, `id` its
+/// root view's node: what the app set (`capture`), else what the host gave
+/// its own window. The getter does not tell the first: on macOS 27.2 it may
+/// stay at `.none` once the window is back in captures.
+pub(crate) fn overlay_sharing_type(
+    surface: &Surface,
+    id: NodeId,
+    window: &NSWindow,
+) -> NSWindowSharingType {
+    with_held(surface, id, |held| held.capture.get())
+        .flatten()
+        .map_or_else(|| window.sharingType(), sharing_type)
+}
+
+/// The sharing type of a window that does (`capture`) or does not show in
+/// screen captures and recordings: `.none` leaves it out of what other
+/// processes read of the screen (screenshots, recordings, screen sharing).
+fn sharing_type(capture: bool) -> NSWindowSharingType {
+    if capture {
+        NSWindowSharingType::ReadOnly
+    } else {
+        NSWindowSharingType::None
     }
 }
 
@@ -1117,20 +1231,52 @@ fn style_mask(s: &StyleInputs) -> NSWindowStyleMask {
     if s.resizable {
         mask |= NSWindowStyleMask::Resizable;
     }
-    if is_panel(s.kind) && !s.activate {
+    if non_activating(s.kind, s.activate) {
         mask |= NSWindowStyleMask::NonactivatingPanel;
     }
     mask
 }
 
+/// Whether a window of `kind` is a non-activating panel: a panel that does
+/// not activate the app, and every popup. A popup is a launcher, a tray
+/// popover or a command palette: like Spotlight it takes the keyboard
+/// without bringing the app front, so it shows over another app's full
+/// screen space and that app stays the active one. A window that activates
+/// the app would show on the app's own space instead.
+fn non_activating(kind: WindowKind, activate: bool) -> bool {
+    kind == WindowKind::Popup || (is_panel(kind) && !activate)
+}
+
+/// Whether the keyboard is in a non-activating panel of an app that is not
+/// active (a launcher the user is typing in over another app): a window
+/// that needs the app in front (a new window, a sheet) then takes the
+/// activation as `focus()` does: the popup did not bring the app front,
+/// and macOS may turn a mere request down.
+fn keyboard_in_inactive_panel(app: &NSApplication) -> bool {
+    !in_front(app)
+        && app.keyWindow().is_some_and(|w| {
+            w.styleMask()
+                .contains(NSWindowStyleMask::NonactivatingPanel)
+        })
+}
+
+/// Whether the app is the one in front. `NSApp.isActive` alone does not
+/// say: while a non-activating panel of the app is key, AppKit reports the
+/// app active though another app stays frontmost (its menu bar, its full
+/// screen space).
+fn in_front(app: &NSApplication) -> bool {
+    app.isActive() && NSRunningApplication::currentApplication().isActive()
+}
+
 /// The AppKit level of `level`.
 fn ns_level(level: WindowLevel) -> isize {
     match level {
-        WindowLevel::Normal => NSNormalWindowLevel,
         WindowLevel::Floating => NSFloatingWindowLevel,
         // Above the Dock and the menu bar.
         WindowLevel::AboveDock => NSStatusWindowLevel,
         WindowLevel::DesktopIcon => kCGDesktopIconWindowLevel as isize,
+        WindowLevel::ScreenSaver => NSScreenSaverWindowLevel,
+        _ => NSNormalWindowLevel,
     }
 }
 
@@ -1195,6 +1341,46 @@ fn backdrop_of(material: NSVisualEffectMaterial) -> Backdrop {
     }
 }
 
+/// What a window's `transparent` and `backdrop` attributes ask of its
+/// `NSWindow` and the root container's layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowLook {
+    /// `NSWindow.isOpaque`: false only when the window itself is
+    /// `transparent`. `NSVisualEffectView` with `BehindWindow` blends
+    /// through an opaque window on its own, whereas clearing the window
+    /// for a backdrop makes a standard title bar transparent behind the
+    /// traffic lights and title.
+    window_opaque: bool,
+    /// Clear `NSWindow.backgroundColor` to `clearColor` (else keep or
+    /// restore an opaque window background).
+    clear_window_background: bool,
+    /// Paint `surface.background` on the root container's layer behind the
+    /// root (skipped when transparent or covered by a backdrop view).
+    paint_container_background: bool,
+}
+
+fn window_look(transparent: bool, backdrop: Backdrop) -> WindowLook {
+    let has_backdrop = backdrop != Backdrop::None;
+    WindowLook {
+        window_opaque: !transparent,
+        clear_window_background: transparent,
+        paint_container_background: !transparent && !has_backdrop,
+    }
+}
+
+/// Keeps `color` only when it is fully opaque: an embedded surface's
+/// transparent fallback (`rgba(0, 0, 0, 0)`) must never clear an opaque
+/// `NSWindow`'s background color.
+fn opaque_surface_color(color: Option<nsh_core::Color>) -> Option<nsh_core::Color> {
+    color.filter(|c| c.0 & 0xff == 0xff)
+}
+
+/// The opaque `NSWindow` background color for `surface`: its opaque surface
+/// background when it has one, else AppKit's standard window background.
+fn window_background(color: Option<nsh_core::Color>) -> Retained<NSColor> {
+    opaque_surface_color(color).map_or_else(NSColor::windowBackgroundColor, ns_color)
+}
+
 /// The window's background: transparent and its backdrop.
 fn set_look(
     surface: &Surface,
@@ -1204,9 +1390,10 @@ fn set_look(
     transparent: bool,
     backdrop: Backdrop,
 ) {
-    let see_through = transparent || backdrop != Backdrop::None;
-    held.transparent.set(see_through);
-    window.setOpaque(!see_through);
+    let look = window_look(transparent, backdrop);
+    let was_opaque = window.isOpaque();
+    held.transparent.set(transparent);
+    window.setOpaque(look.window_opaque);
     // The root's container: the view the root and the backdrop are in.
     let root = if id == ROOT_ID {
         Some(surface.root.clone())
@@ -1218,16 +1405,17 @@ fn set_look(
             .and_then(|w| w.get(&id).map(|w| w.view.clone()))
     };
     let container = root.as_ref().and_then(|r| crate::view::superview(r.ns()));
-    if see_through {
+    if look.clear_window_background {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        if let Some(layer) = container.as_ref().and_then(|c| c.layer()) {
-            crate::surface::quiet(|| layer.setBackgroundColor(None));
-        }
-    } else if let Some(color) = surface.background.get() {
-        window.setBackgroundColor(Some(&ns_color(color)));
-        if let Some(layer) = container.as_ref().and_then(|c| c.layer()) {
-            crate::surface::quiet(|| layer.setBackgroundColor(Some(&crate::text::cg_color(color))));
-        }
+    } else {
+        window.setBackgroundColor(Some(&window_background(surface.background.get())));
+    }
+    if let Some(layer) = container.as_ref().and_then(|c| c.layer()) {
+        let cg = look
+            .paint_container_background
+            .then(|| opaque_surface_color(surface.background.get()).map(crate::text::cg_color))
+            .flatten();
+        crate::surface::quiet(|| layer.setBackgroundColor(cg.as_deref()));
     }
     let mut effect = held.backdrop.borrow_mut();
     match (material(backdrop), container) {
@@ -1264,34 +1452,173 @@ fn set_look(
             }
         }
     }
+    if was_opaque != look.window_opaque && window.isVisible() {
+        window.invalidateShadow();
+    }
 }
 
-fn outside_mount(request: &WindowRequest) -> bool {
-    matches!(
-        request,
-        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) | WindowRequest::Reopen
+/// A request to window `id`. One whose AppKit call resizes the window
+/// within it ([`leaves_batch`]), asked for by a batch, which holds the
+/// mounter, waits for the main queue's next turn, and every request asked
+/// for after it waits behind it, so they still apply in the order asked.
+/// The others apply in the batch, with the content it changes.
+fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+    {
+        let mut waiting = surface.window_requests.borrow_mut();
+        if !waiting.is_empty()
+            || (leaves_batch(request) && surface.mounter.try_borrow_mut().is_err())
+        {
+            let first = waiting.is_empty();
+            waiting.push_back((id, request.clone()));
+            drop(waiting);
+            if first {
+                schedule_requests(surface);
+            }
+            return;
+        }
+    }
+    apply_request(surface, id, request);
+}
+
+/// Whether `request` must apply outside the batch that asked for it: AppKit
+/// resizes the window within the call, and only outside the batch can that
+/// resize wait for the layout at each new size (`Surface::await_layout`)
+/// and its frames reach the screen (a batch is applied in one Core
+/// Animation transaction, and frames are not drawn while it applies).
+/// Leaving full screen, `toggleFullScreen:` resizes the window, and the
+/// shrink animation showed the full screen content (#3494); a zoom runs
+/// its animation's run loop within `zoom:` (#3175), as does an animated
+/// `setFrame:display:animate:`, which otherwise jumped to its end (#5213).
+fn leaves_batch(request: &WindowRequest) -> bool {
+    match request {
+        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) => true,
+        WindowRequest::SetBounds(frame) => frame.animated == Some(true),
+        _ => false,
+    }
+}
+
+/// Applies the waiting requests ([`request`]) on the main queue's next
+/// turn.
+fn schedule_requests(surface: &Surface) {
+    let key = surface.key();
+    DispatchQueue::main().exec_async(move || {
+        if let Some(surface) = Surface::with_key(key) {
+            apply_waiting(&surface);
+        }
+    });
+}
+
+/// Applies the waiting requests in order. Each stays first in line while it
+/// applies, so a request asked for meanwhile (a batch applied in its
+/// animation's run loop) waits behind it.
+fn apply_waiting(surface: &Rc<Surface>) {
+    loop {
+        // Run from a batch's nested run loop: the next turn.
+        if surface.mounter.try_borrow_mut().is_err() {
+            return schedule_requests(surface);
+        }
+        let Some((id, request)) = surface.window_requests.borrow().front().cloned() else {
+            return;
+        };
+        apply_request(surface, id, &request);
+        surface.window_requests.borrow_mut().pop_front();
+    }
+}
+
+/// Computes the resized frame for `WindowRequest::SetContentSize`.
+///
+/// Only axes explicitly requested (`Some`) are resized and clamped. When height
+/// is requested and a screen `area` is supplied (`visibleFrame` for normal
+/// windows, full screen minus safe-area insets for overlay levels above the
+/// Dock/menu bar, or `None` when `keep_size` opts out of screen constraints),
+/// the height is clamped to `[min_h, max_h]` and to `area.size.height` (without
+/// violating `min_h` on very short screens). The top-left corner stays anchored
+/// unless the window's bottom was already inside `area` and this resize would
+/// push it below `area.origin.y`, in which case `origin.y` shifts up to
+/// `area.origin.y`; edges already outside `area` are never pulled back in.
+fn clamp_content_resize_frame(
+    current: NSRect,
+    requested_width: Option<f64>,
+    requested_height: Option<f64>,
+    min_size: NSSize,
+    max_size: NSSize,
+    visible: Option<NSRect>,
+) -> NSRect {
+    let min_w = if min_size.width.is_finite() && min_size.width > 0.0 {
+        min_size.width
+    } else {
+        0.0
+    };
+    let min_h = if min_size.height.is_finite() && min_size.height > 0.0 {
+        min_size.height
+    } else {
+        0.0
+    };
+    let max_w = if max_size.width.is_finite() && max_size.width > 0.0 {
+        max_size.width.max(min_w)
+    } else {
+        f64::INFINITY
+    };
+    let max_h = if max_size.height.is_finite() && max_size.height > 0.0 {
+        max_size.height.max(min_h)
+    } else {
+        f64::INFINITY
+    };
+
+    let width = match requested_width {
+        Some(req_w) => {
+            let safe_w = if req_w.is_finite() && req_w >= 0.0 {
+                req_w
+            } else {
+                current.size.width.max(0.0)
+            };
+            safe_w.clamp(min_w, max_w)
+        }
+        None => current.size.width,
+    };
+
+    let (height, origin_y) = match requested_height {
+        Some(req_h) => {
+            let safe_h = if req_h.is_finite() && req_h >= 0.0 {
+                req_h
+            } else {
+                current.size.height.max(0.0)
+            };
+            let mut height = safe_h.clamp(min_h, max_h);
+            let top = current.origin.y + current.size.height;
+            let origin_y = if let Some(visible) = visible
+                && visible.origin.y.is_finite()
+                && visible.size.height.is_finite()
+                && visible.size.height > 0.0
+            {
+                if visible.size.height >= min_h {
+                    height = height.min(visible.size.height);
+                } else {
+                    height = min_h;
+                }
+                let desired_y = top - height;
+                if current.origin.y >= visible.origin.y && desired_y < visible.origin.y {
+                    visible.origin.y
+                } else {
+                    desired_y
+                }
+            } else {
+                // Cocoa's origin is the bottom left corner: the top left stays anchored.
+                top - height
+            };
+            (height, origin_y)
+        }
+        None => (current.size.height, current.origin.y),
+    };
+
+    NSRect::new(
+        NSPoint::new(current.origin.x, origin_y),
+        NSSize::new(width, height),
     )
 }
 
-/// A request to window `id`.
-fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
-    // A mode, placement or reopen asked for by a batch, which holds the mounter,
-    // waits for the main queue's next turn. Leaving full screen, AppKit
-    // resizes the window within `toggleFullScreen:`: in the batch, that
-    // resize could not wait for the layout at the windowed size
-    // (`Surface::await_layout`), and the shrink animation showed the full
-    // screen content (#3494). A zoom runs its animation's run loop within
-    // `zoom:` (#3175).
-    if outside_mount(request) && surface.mounter.try_borrow_mut().is_err() {
-        let key = surface.key();
-        let request = request.clone();
-        DispatchQueue::main().exec_async(move || {
-            if let Some(surface) = Surface::with_key(key) {
-                self::request(&surface, id, &request);
-            }
-        });
-        return;
-    }
+/// Carries out `request` to window `id`.
+fn apply_request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
     let Some(window) = window_of(surface, id) else {
         return log::debug!("window: no window for {id}");
     };
@@ -1300,27 +1627,6 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         WindowRequest::Show => show(surface, id, &window, false),
         WindowRequest::Hide => hide(surface, id, &window),
         WindowRequest::Focus => show(surface, id, &window, true),
-        WindowRequest::Reopen => {
-            let app = NSApplication::sharedApplication(mtm);
-            let current = || {
-                let hidden = with_watch(surface, id, |watch| {
-                    crate::window_state::hidden(watch, &window)
-                });
-                Sight::of(&window, &app).can_reopen(
-                    app.isActive() && !app.isHidden(),
-                    app.keyWindow().is_some(),
-                    hidden,
-                )
-            };
-            if current() {
-                crate::panels::shown(&window);
-                let direct =
-                    direct_restore(window.isMiniaturized(), true, window.canBecomeKeyWindow());
-                make_key(&window, direct, || {
-                    window_of(surface, id).as_deref() == Some(&*window) && current()
-                });
-            }
-        }
         WindowRequest::Close => close_request(surface, id, &window),
         WindowRequest::Minimize => {
             window.miniaturize(None);
@@ -1346,13 +1652,49 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
             if let Some(height) = height {
                 content.size.height = f64::from(height.0);
             }
-            let size = window.frameRectForContentRect(content).size;
-            // Cocoa's origin is the bottom left corner: the top left stays.
-            let origin = NSPoint::new(
-                frame.origin.x,
-                frame.origin.y + frame.size.height - size.height,
+            let requested = window.frameRectForContentRect(content).size;
+            let frame_limit = |size: NSSize| {
+                window
+                    .frameRectForContentRect(NSRect::new(NSPoint::new(0.0, 0.0), size))
+                    .size
+            };
+            let min_size = frame_limit(window.contentMinSize());
+            let max_content = window.contentMaxSize();
+            let max_width =
+                if max_content.width.is_finite() && max_content.width < f64::from(f32::MAX) {
+                    frame_limit(NSSize::new(max_content.width, 0.0)).width
+                } else {
+                    f64::INFINITY
+                };
+            let max_height =
+                if max_content.height.is_finite() && max_content.height < f64::from(f32::MAX) {
+                    frame_limit(NSSize::new(0.0, max_content.height)).height
+                } else {
+                    f64::INFINITY
+                };
+            let keep_size = window
+                .downcast_ref::<NshWindow>()
+                .is_some_and(|w| w.ivars().keep_size.get());
+            let visible = (!keep_size)
+                .then(|| window.screen())
+                .flatten()
+                .map(|screen| {
+                    crate::popup::overlay_area(
+                        screen.frame(),
+                        screen.visibleFrame(),
+                        screen.safeAreaInsets(),
+                        nsh_platform_apple::headless::shown_level(window.level()),
+                    )
+                });
+            let target = clamp_content_resize_frame(
+                frame,
+                width.map(|_| requested.width),
+                height.map(|_| requested.height),
+                min_size,
+                NSSize::new(max_width, max_height),
+                visible,
             );
-            window.setFrame_display(NSRect::new(origin, size), true);
+            window.setFrame_display(target, true);
         }
         WindowRequest::SetPlacement(placement) => {
             with_target_watch(surface, id, |watch| {
@@ -1426,9 +1768,36 @@ fn with_target_watch(surface: &Surface, id: NodeId, f: impl FnOnce(&Watch)) {
     }
 }
 
+/// Materializes the standalone host window's standard chrome before it is
+/// shown (or configured with titlebar chrome), when [`crate::run_app`] created
+/// it borderless and deferred because it does not show at launch. Call it only
+/// right before the host shows: it records that ([`Held::shown`]).
+pub(crate) fn ensure_main_chrome(surface: &Surface, window: &NSWindow) {
+    let held = &surface.main_window;
+    held.shown.set(true);
+    if !held.deferred_chrome.replace(false) {
+        return;
+    }
+    let content_size = window.contentRectForFrameRect(window.frame()).size;
+    let hidden = held.title_bar.style.get() == TitleBarStyle::Hidden;
+    window.setStyleMask(style_mask(&StyleInputs {
+        kind: WindowKind::Normal,
+        frame: held.frame.get(),
+        title_bar_hidden: hidden,
+        resizable: held.resizable.get(),
+        minimizable: held.minimizable.get(),
+        closable: held.closable.get(),
+        activate: held.activate.get(),
+    }));
+    window.setContentSize(content_size);
+}
+
 /// Shows window `id` (`focus`: and makes it key); a new window waiting for
 /// its first frame shows with it.
 fn show(surface: &Surface, id: NodeId, window: &NSWindow, focus: bool) {
+    if id == ROOT_ID {
+        ensure_main_chrome(surface, window);
+    }
     if let Some(w) = surface.windows.borrow().get(&id)
         && let Showing::Waiting(_) = w.showing.get()
     {
@@ -1439,7 +1808,7 @@ fn show(surface: &Surface, id: NodeId, window: &NSWindow, focus: bool) {
         return;
     }
     let (activate, focusable) = with_held(surface, id, |h| h.activate.get())
-        .map(|activate| (activate, window.canBecomeKeyWindow()))
+        .map(|activate| (activate, takes_keyboard(window)))
         .unwrap_or((true, true));
     // A window that does not activate (a panel) shows without taking the
     // keyboard, unless the app focuses it.
@@ -1464,17 +1833,6 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
     minimized && key && can_become_key
 }
 
-fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
-    if direct {
-        window.deminiaturize(None);
-        if after_restore() {
-            window.makeKeyWindow();
-        }
-    } else {
-        window.makeKeyAndOrderFront(None);
-    }
-}
-
 /// Orders `window` front: the app activates first when it may (ordering a
 /// window front in an inactive app leaves it behind the front app's), the
 /// window becomes key when it may.
@@ -1482,22 +1840,37 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
     crate::panels::shown(window);
     let app = NSApplication::sharedApplication(surface.mtm);
     let minimized = window.isMiniaturized();
-    let can_become_key = window.canBecomeKeyWindow();
+    let can_become_key = takes_keyboard(window);
     let direct = direct_restore(minimized, key, can_become_key);
     if focus && minimized && !direct {
         window.deminiaturize(None);
     }
-    let active = app.isActive();
+    // A non-activating panel takes the keyboard without the app coming
+    // front (AppKit lets it be key in an inactive app).
+    let activates = activate
+        && !window
+            .styleMask()
+            .contains(NSWindowStyleMask::NonactivatingPanel);
+    let take = focus || (activates && keyboard_in_inactive_panel(&app));
+    let active = in_front(&app);
+    // A window shown during a launch Launch Services owns does not ask;
+    // `focus()` still takes the keyboard.
+    let launching = launch_left_to_system(active) && !take;
     activation(
         active,
-        active && frontmost(),
-        in_background(surface.mtm),
-        activate,
-        focus,
+        in_background(surface.mtm) || launching,
+        activates,
+        take,
     )
     .apply(&app);
+    end_launch();
     if key && can_become_key {
-        make_key(window, direct, || true);
+        if direct {
+            window.deminiaturize(None);
+            window.makeKeyWindow();
+        } else {
+            window.makeKeyAndOrderFront(None);
+        }
         became_key(surface, window);
     } else {
         window.orderFront(None);
@@ -1508,14 +1881,15 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
         window.orderFrontRegardless();
     }
     crate::box_none::shown(window);
+    crate::shader::window_shown(surface);
 }
 
 /// How [`order_front`] activates the app (and [`panel_window`], for an
 /// open or save panel or an alert shown alone).
 #[derive(Debug, PartialEq, Eq)]
 enum Activation {
-    /// Not at all: it is active and in front, the window does not activate
-    /// it (a panel), or it runs in the background and never does.
+    /// Not at all: it is active, the window does not activate it (a panel),
+    /// or it runs in the background and never does.
     None,
     /// It asks macOS, which may turn it down: a window shown (`show()`, a
     /// new window) stays out of the way of the app the user is in.
@@ -1544,30 +1918,17 @@ impl Activation {
     }
 }
 
-/// `active` alone is not in front: it is also true while a panel that does
-/// not activate the app has the keyboard and another app is in front
-/// (`frontmost`), which a window the app focuses must still take from it.
-fn activation(
-    active: bool,
-    frontmost: bool,
-    background: bool,
-    activates: bool,
-    focus: bool,
-) -> Activation {
-    if (active && frontmost) || background || !activates {
+/// `background`: the app never activates, or (a window shown, not focused)
+/// Launch Services still owns whether it comes front
+/// ([`launch_left_to_system`]).
+fn activation(active: bool, background: bool, activates: bool, focus: bool) -> Activation {
+    if active || background || !activates {
         Activation::None
     } else if focus {
         Activation::Take
     } else {
         Activation::Ask
     }
-}
-
-/// Whether the app is the one macOS has in front.
-fn frontmost() -> bool {
-    NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .is_some_and(|front| front == NSRunningApplication::currentApplication())
 }
 
 /// `close()`: closes window `id` whatever `closeOnPress` says.
@@ -1630,7 +1991,14 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         activate: held.activate.get(),
     });
     let content = options.default_size.map_or(DEFAULT_SIZE, ns_size);
-    let window = make_window(mtm, kind, style, content, a.focusable.unwrap_or(true));
+    let window = make_window(
+        mtm,
+        kind,
+        style,
+        content,
+        a.focusable.unwrap_or(true),
+        surface.keep_size.get(),
+    );
     if let Some(panel) = window.downcast_ref::<NSPanel>() {
         // A panel stays when the app is not in front: a test's app never
         // is, and an inspector next to another app's window is common.
@@ -1653,7 +2021,6 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         unsafe { msg_send![super(d), init] }
     };
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    crate::system::open_window(&window, surface.appearance.get());
     // The root sits in a container, the backdrop under it.
     let container = NSView::initWithFrame(
         NSView::alloc(mtm),
@@ -1746,12 +2113,26 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
         // SAFETY: both windows are AppKit's, alive while this runs.
         unsafe { parent.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
     }
+    // The size Core already laid this window's content out at in this batch,
+    // before we overwrite `view.state().frame` with the AppKit window's size.
+    let core_size = view.state().frame.size;
     // The view's own place is the window's: the core only sizes it.
     let size = window.contentRectForFrameRect(window.frame()).size;
-    view.state_mut().frame = Bounds::new(
-        point(Points(0.0), Points(0.0)),
-        Size::new(Points(size.width as f32), Points(size.height as f32)),
-    );
+    let actual_size = Size::new(Points(size.width as f32), Points(size.height as f32));
+    view.state_mut().frame = Bounds::new(point(Points(0.0), Points(0.0)), actual_size);
+    // When Core already laid out this window's Batch 1 content at the exact
+    // content size AppKit gave the window (common when opening with
+    // `defaultSize` or restored bounds), the current batch already has the
+    // first frame: mark it ready so `batch_applied` shows the window at the
+    // end of this batch instead of waiting for a second engine round-trip.
+    if core_size.width.0 > 0.0
+        && core_size.height.0 > 0.0
+        && (core_size.width.0 - actual_size.width.0).abs() < 0.5
+        && (core_size.height.0 - actual_size.height.0).abs() < 0.5
+        && let Some(w) = surface.windows.borrow().get(&id)
+    {
+        w.showing.set(Showing::Waiting(1));
+    }
     view.set_window_of(Rc::downgrade(surface));
     if let Some(appearance) = surface.root.ns().appearance() {
         view.ns().setAppearance(Some(&appearance));
@@ -1759,6 +2140,8 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     if crate::file_drop::accepting(surface) {
         crate::file_drop::register(view.ns());
     }
+    // Screen shaders of its first render were mounted on the root it was under.
+    crate::shader::window_opened(surface, view);
     resized(surface, view);
     crate::fps::attach_for_surface(surface);
     // Shown with its first frame, or late.
@@ -1772,7 +2155,9 @@ fn open_window(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
 }
 
 /// Places a new window: at `position`, on `display`, by its `kind` and
-/// over its parent.
+/// over its parent. Without a parent it goes by the app's window in front:
+/// the main window is the hidden host of an app that opens its own, and
+/// stays where the app started.
 fn place(
     surface: &Surface,
     window: &NSWindow,
@@ -1785,19 +2170,27 @@ fn place(
     let screen = display
         .and_then(|d| crate::window_state::screen(mtm, d))
         .or_else(|| parent.and_then(|p| p.screen()))
-        .or_else(|| surface.root.ns().window().and_then(|w| w.screen()))
+        .or_else(|| key_window(surface).and_then(|w| w.screen()))
         .or_else(|| NSScreen::mainScreen(mtm));
     let Some(position) = opening_position(position, kind, parent.is_some(), display.is_some())
     else {
-        // Cascaded from the parent's (or the main window's) top left.
+        // Cascaded from the parent's (or the front window's) top left.
         let step = CASCADE * (surface.windows.borrow().len() % 8 + 1) as f64;
         let from = parent
             .map(|p| p.frame())
-            .or_else(|| surface.root.ns().window().map(|w| w.frame()));
+            .or_else(|| key_window(surface).map(|w| w.frame()));
         let top_left = from.map_or(NSPoint::new(step, step), |f| {
             NSPoint::new(f.origin.x + step, f.origin.y + f.size.height - step)
         });
         window.setFrameTopLeftPoint(top_left);
+        // The window it goes by may be at an edge, and AppKit keeps only a
+        // window with a title bar on the screen.
+        if let Some(screen) = screen {
+            window.setFrameOrigin(crate::window_state::within(
+                window.frame(),
+                screen.visibleFrame(),
+            ));
+        }
         return;
     };
     match position {
@@ -1819,7 +2212,7 @@ fn place(
 
 /// Where a window opens: the app's `position` (`WindowOptions`'
 /// `default_position`) when it gives one, else its kind's default; `None`
-/// cascades it from its parent's (or the main window's) top left. Kept
+/// cascades it from its parent's (or the front window's) top left. Kept
 /// apart from placing the window, so a default is never chosen, and
 /// applied, over the app's position.
 fn opening_position(
@@ -1902,7 +2295,7 @@ fn first_frame(surface: &Surface, id: NodeId) {
     };
     // A window that does not activate (a panel) shows without taking the
     // keyboard, unless the app focused it.
-    let key = focus || (window.canBecomeKeyWindow() && activate);
+    let key = focus || (takes_keyboard(&window) && activate);
     // The root has held the keyboard since the window was made (a field
     // the app focused meanwhile keeps it).
     order_front(surface, &window, activate, key, focus);
@@ -1989,9 +2382,23 @@ pub(crate) fn main_shown(surface: &Surface) {
     if let Some(window) = surface.root.ns().window() {
         crate::window_state::shown(&surface.window, &window);
     }
+    crate::shader::window_shown(surface);
 }
 
 // --- Reports ------------------------------------------------------------------------------
+
+/// Each AppView in the same host window observes its state independently.
+/// Look up the current views: one can move or close during a key transfer.
+pub(crate) fn report_owner(owner: &NSWindow, settled: bool) {
+    for surface in crate::system::surfaces() {
+        if let Some(id) = id_of(&surface, owner) {
+            if settled {
+                with_target_watch(&surface, id, Watch::settle_resign);
+            }
+            report(&surface, id);
+        }
+    }
+}
 
 /// Reads window `id`'s state again and tells the app (the main window's
 /// goes into the environment).
@@ -2026,7 +2433,7 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
         send(surface, id, WindowEvent::TitleBar(area));
     }
     if let Some(state) = state {
-        report_state(surface, id, state);
+        send(surface, id, WindowEvent::State(Box::new(state)));
     }
 }
 
@@ -2042,15 +2449,6 @@ pub(crate) fn states_changed(surface: &Surface) {
     for id in ids {
         state_changed(surface, id);
     }
-}
-
-pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
-    if (!state.visible || state.minimized)
-        && let Some(root) = root_view(surface, id)
-    {
-        crate::text_input::retire_hidden(&root);
-    }
-    send(surface, id, WindowEvent::State(Box::new(state)));
 }
 
 /// The main window's state was read: its controls go back where the app
@@ -2167,6 +2565,9 @@ thread_local! {
     /// Whether the app runs in the background ([`in_background`]), once
     /// known: told by [`set_activation_policy`] or asked of AppKit once.
     static BACKGROUND: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Whether [`crate::run_app`] runs the app in the background
+    /// ([`run_in_background`]).
+    static RUN_IN_BACKGROUND: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the app runs in the background: it never activates, and AppKit
@@ -2185,14 +2586,121 @@ fn in_background(mtm: MainThreadMarker) -> bool {
     })
 }
 
-/// The app was given an activation policy: it runs in the background when
-/// that is `Prohibited` ([`in_background`]).
-pub(crate) fn set_activation_policy(policy: objc2_app_kit::NSApplicationActivationPolicy) {
-    BACKGROUND.with(|b| {
-        b.set(Some(
-            policy == objc2_app_kit::NSApplicationActivationPolicy::Prohibited,
-        ))
+thread_local! {
+    /// Whether Launch Services launched the app and its launch is still
+    /// going ([`launch_left_to_system`]), once known.
+    static LAUNCH_PENDING: Cell<Option<bool>> = const { Cell::new(None) };
+    /// When the app noted its launch ([`note_launch`]).
+    static LAUNCHED_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// How long a launch lasts at most ([`launch_left_to_system`]): an app
+/// whose launch shows its first window within it, a TSX app's included.
+const LAUNCH_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a window shown now leaves it to Launch Services whether the app
+/// comes front (`active`: it is in front now). Launch Services brings an app
+/// it launches front itself, unless the launch asked it not to (`open -g`,
+/// a background relaunch after an update): asking to activate as the first
+/// window shows would override that whenever macOS grants it (#5491). The
+/// windows the launch shows do not ask. An app run straight from a process
+/// (`nsh run`, `cargo run`, a test) is not launched by Launch Services:
+/// nothing brings it front but its own ask.
+///
+/// The launch ends once the app is in front, after the run loop turn its
+/// first window showed in ([`end_launch`]), or [`LAUNCH_WINDOW`] after it
+/// started: a window shown later (`show()` from a tray press hours on)
+/// asks as before.
+pub(crate) fn launch_left_to_system(active: bool) -> bool {
+    // An embedded `AppView` never ran `run_app`: its launch starts now.
+    note_launch();
+    LAUNCH_PENDING.with(|pending| {
+        let launched = pending.get().unwrap_or(false);
+        let elapsed = LAUNCHED_AT.with(|at| at.get().map(|at| at.elapsed()));
+        let left = launch_still_pending(launched, active, elapsed.unwrap_or_default());
+        pending.set(Some(left));
+        left
+    })
+}
+
+/// Notes how the app was launched, before anything can reparent it (a
+/// runner that exits leaves the app to launchd).
+pub(crate) fn note_launch() {
+    LAUNCH_PENDING.with(|pending| {
+        if pending.get().is_none() {
+            pending.set(Some(launched_by_launch_services()));
+            LAUNCHED_AT.with(|at| at.set(Some(std::time::Instant::now())));
+        }
     });
+}
+
+/// The launch's windows showed: it ends after this run loop turn, so the
+/// other windows of the same batch show as the first did.
+pub(crate) fn end_launch() {
+    if LAUNCH_PENDING.with(|pending| pending.get() == Some(true)) {
+        DispatchQueue::main()
+            .exec_async(|| LAUNCH_PENDING.with(|pending| pending.set(Some(false))));
+    }
+}
+
+/// The app became active (or resigned): a launch it came front from is
+/// over ([`launch_left_to_system`]).
+pub(crate) fn activity_changed(mtm: MainThreadMarker) {
+    if LAUNCH_PENDING.with(|pending| pending.get() == Some(true)) {
+        // `isActive` alone: AppKit's panel caveat ([`in_front`]) does not
+        // matter to whether the app has been active.
+        launch_left_to_system(NSApplication::sharedApplication(mtm).isActive());
+    }
+}
+
+/// A launch stays pending while the app was launched by Launch Services,
+/// has not been in front, and started less than [`LAUNCH_WINDOW`] ago.
+fn launch_still_pending(launched: bool, active: bool, elapsed: std::time::Duration) -> bool {
+    launched && !active && elapsed < LAUNCH_WINDOW
+}
+
+/// Whether Launch Services launched the app (Finder, the Dock, `open`, a
+/// login item): launchd is its parent. A process that starts the app itself
+/// is its parent instead.
+fn launched_by_launch_services() -> bool {
+    // SAFETY: getppid has no preconditions.
+    unsafe { libc::getppid() == 1 }
+}
+
+/// Whether [`crate::run_app`] runs the app in the background
+/// (`AppOptions::background`). AppKit gives the keyboard to one kind of
+/// window of such an app: a panel that does not activate it becomes key over
+/// the app in front as a field in it is pressed, and takes what the user
+/// types there. So NSH's panels ([`NshPanel`], an overlay's in `popup.rs`)
+/// say that they cannot become key.
+///
+/// Not for every app [`in_background`]: one that embeds NSH's views chose
+/// its policy itself, and may give its panels the keyboard.
+pub(crate) fn run_in_background() -> bool {
+    RUN_IN_BACKGROUND.get()
+}
+
+/// [`crate::run_app`] gave the app an activation policy: it runs in the
+/// background when that is `Prohibited` ([`in_background`],
+/// [`run_in_background`]).
+pub(crate) fn set_activation_policy(policy: objc2_app_kit::NSApplicationActivationPolicy) {
+    let background = policy == objc2_app_kit::NSApplicationActivationPolicy::Prohibited;
+    BACKGROUND.set(Some(background));
+    RUN_IN_BACKGROUND.set(background);
+}
+
+/// Whether `window` is a `panel`, `popup` or `overlay` window of the app's.
+pub(crate) fn is_nsh_panel(window: &NSWindow) -> bool {
+    window.downcast_ref::<NshPanel>().is_some()
+}
+
+/// Whether `window` takes the keyboard when it is shown, focused or pressed
+/// (`focusable`); in an app run in the background, whether it would.
+fn takes_keyboard(window: &NSWindow) -> bool {
+    match window.downcast_ref::<NshPanel>() {
+        Some(panel) => panel.ivars().focusable.get(),
+        None => window.canBecomeKeyWindow(),
+    }
 }
 
 fn background_key() -> Option<Retained<NSWindow>> {
@@ -2201,7 +2709,7 @@ fn background_key() -> Option<Retained<NSWindow>> {
 
 /// The app's window that has the keyboard: AppKit's key window, or the one
 /// that would be in a background app.
-fn app_key_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+pub(crate) fn app_key_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(mtm)
         .keyWindow()
         // An overlay's panel holds the keyboard for its window.
@@ -2223,7 +2731,9 @@ pub(crate) fn is_key(window: &NSWindow) -> bool {
 /// and both it and the one that was report their state, as AppKit's key
 /// changes do; the one that was hears that it lost the keyboard.
 pub(crate) fn became_key(surface: &Surface, window: &NSWindow) {
-    if !in_background(surface.mtm) || !window.canBecomeKeyWindow() {
+    // An overlay's panel holds the keyboard for its window.
+    let window = &*crate::popup::key_window(objc2::Message::retain(window));
+    if !in_background(surface.mtm) || !takes_keyboard(window) {
         return;
     }
     let old = background_key();
@@ -2340,6 +2850,18 @@ fn close_press(surface: &Rc<Surface>, id: NodeId, window: &NSWindow) -> bool {
 fn main_close_press(surface: &Surface, reason: CloseReason) -> bool {
     let held = &surface.main_window;
     if held.pending_close.get().is_some() {
+        return false;
+    }
+    // The engine thread is gone, so it cannot emit Quit or answer a confirm.
+    // Close on the main thread anyway: a last window must end the process
+    // here, including when close would only have hidden a live engine.
+    if !surface.engine_running() {
+        let key = surface.key();
+        held.pending_close.set(Some((held.serial.get(), true)));
+        DispatchQueue::main().exec_async(move || {
+            let _ = crate::app::close_main_window(key);
+            crate::app::engine_thread_lost();
+        });
         return false;
     }
     if crate::app::ask_main_window_quit(surface.key(), held.close_on_press.get()) {
@@ -2649,14 +3171,17 @@ pub(crate) fn set_appearance(surface: &Surface, appearance: Option<&objc2_app_ki
 /// root, as the main window does behind its root, but for those that show
 /// through.
 pub(crate) fn set_background(surface: &Surface, color: nsh_core::Color) {
-    let ns = ns_color(color);
+    let ns = window_background(Some(color));
+    let cg = opaque_surface_color(Some(color)).map(crate::text::cg_color);
     let Ok(windows) = surface.windows.try_borrow() else {
         return;
     };
     for w in windows.values().filter(|w| !w.held.transparent.get()) {
         w.window.setBackgroundColor(Some(&ns));
-        if let Some(layer) = w.container.layer() {
-            crate::surface::quiet(|| layer.setBackgroundColor(Some(&crate::text::cg_color(color))));
+        if !w.held.has_backdrop()
+            && let Some(layer) = w.container.layer()
+        {
+            crate::surface::quiet(|| layer.setBackgroundColor(cg.as_deref()));
         }
     }
 }
@@ -2792,8 +3317,10 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: &objc2_foundation::NSNotification) {
             let (key, id) = *self.ivars();
-            let Some(blur) = Surface::with_key(key).and_then(|surface| pending_blur(&surface, id))
-            else {
+            let Some(surface) = Surface::with_key(key) else {
+                return;
+            };
+            let Some(blur) = pending_blur(&surface, id) else {
                 return;
             };
             // After AppKit picked the next key window.
@@ -3035,6 +3562,17 @@ mod tests {
             ..inputs(WindowKind::Popup)
         });
         assert_eq!(popup, NSWindowStyleMask::NonactivatingPanel);
+        // A popup never activates the app, whatever `activate` says: it
+        // takes the keyboard without bringing the app front.
+        let launcher = style_mask(&StyleInputs {
+            frame: WindowFrameStyle::None,
+            resizable: false,
+            ..inputs(WindowKind::Popup)
+        });
+        assert_eq!(launcher, NSWindowStyleMask::NonactivatingPanel);
+        // A panel that activates the app is an ordinary one.
+        let inspector = style_mask(&inputs(WindowKind::Panel));
+        assert!(!inspector.contains(NSWindowStyleMask::NonactivatingPanel));
         // Only panels are non-activating.
         let normal = style_mask(&StyleInputs {
             activate: false,
@@ -3060,11 +3598,17 @@ mod tests {
     }
 
     #[test]
-    fn levels_rise_from_normal_to_above_the_dock() {
-        assert!(ns_level(WindowLevel::Floating) > ns_level(WindowLevel::Normal));
+    fn window_levels_order_desktop_icons_normal_windows_and_overlays() {
+        use objc2_app_kit::NSPopUpMenuWindowLevel;
+
+        assert!(ns_level(WindowLevel::DesktopIcon) < ns_level(WindowLevel::Normal));
+        assert!(ns_level(WindowLevel::Normal) < ns_level(WindowLevel::Floating));
+        assert!(ns_level(WindowLevel::Floating) < ns_level(WindowLevel::AboveDock));
         // The Dock is level 20, the menu bar 24.
         assert!(ns_level(WindowLevel::AboveDock) > 24);
-        assert!(ns_level(WindowLevel::DesktopIcon) < ns_level(WindowLevel::Normal));
+        assert!(ns_level(WindowLevel::AboveDock) < NSPopUpMenuWindowLevel);
+        assert!(NSPopUpMenuWindowLevel < ns_level(WindowLevel::ScreenSaver));
+        assert_eq!(ns_level(WindowLevel::ScreenSaver), NSScreenSaverWindowLevel);
     }
 
     #[test]
@@ -3089,43 +3633,93 @@ mod tests {
     }
 
     #[test]
+    fn window_look_keeps_backdrop_windows_opaque_and_clears_only_the_container() {
+        assert_eq!(
+            window_look(false, Backdrop::None),
+            WindowLook {
+                window_opaque: true,
+                clear_window_background: false,
+                paint_container_background: true,
+            }
+        );
+        for backdrop in [
+            Backdrop::Window,
+            Backdrop::Sidebar,
+            Backdrop::Popover,
+            Backdrop::Hud,
+        ] {
+            assert_eq!(
+                window_look(false, backdrop),
+                WindowLook {
+                    window_opaque: true,
+                    clear_window_background: false,
+                    paint_container_background: false,
+                },
+                "{backdrop:?} without transparent"
+            );
+            assert_eq!(
+                window_look(true, backdrop),
+                WindowLook {
+                    window_opaque: false,
+                    clear_window_background: true,
+                    paint_container_background: false,
+                },
+                "{backdrop:?} with transparent"
+            );
+        }
+        assert_eq!(
+            window_look(true, Backdrop::None),
+            WindowLook {
+                window_opaque: false,
+                clear_window_background: true,
+                paint_container_background: false,
+            }
+        );
+    }
+
+    #[test]
+    fn opaque_surface_color_rejects_transparent_fallbacks() {
+        assert_eq!(opaque_surface_color(None), None);
+        assert_eq!(
+            opaque_surface_color(Some(nsh_core::Color::rgba(0, 0, 0, 0))),
+            None
+        );
+        assert_eq!(
+            opaque_surface_color(Some(nsh_core::Color::rgba(255, 255, 255, 128))),
+            None
+        );
+        let solid = nsh_core::Color::rgba(10, 10, 10, 255);
+        assert_eq!(opaque_surface_color(Some(solid)), Some(solid));
+    }
+
+    #[test]
     fn focus_takes_the_keyboard_where_show_asks_for_it() {
         // An inactive app, in front of the user, the window one that
         // activates it: `focus()` takes the keyboard, `show()` asks.
-        assert_eq!(
-            activation(false, false, false, true, true),
-            Activation::Take
-        );
-        assert_eq!(
-            activation(false, false, false, true, false),
-            Activation::Ask
-        );
-        // Active through a panel that does not activate it, with another app
-        // in front (a click in the dock card), or in front but not active
-        // yet: the same.
-        assert_eq!(activation(true, false, false, true, true), Activation::Take);
-        assert_eq!(activation(true, false, false, true, false), Activation::Ask);
-        assert_eq!(activation(false, true, false, true, true), Activation::Take);
-        assert_eq!(activation(false, true, false, true, false), Activation::Ask);
-        // A window that does not activate the app (a panel) leaves it as it
-        // is there too.
-        assert_eq!(
-            activation(true, false, false, false, true),
-            Activation::None
-        );
-        // Nothing to do for an app in front, a background one (a test's,
+        assert_eq!(activation(false, false, true, true), Activation::Take);
+        assert_eq!(activation(false, false, true, false), Activation::Ask);
+        // Nothing to do for an active app, a background one (a test's,
         // which never activates) or a panel, focused or not.
         for focus in [true, false] {
-            assert_eq!(activation(true, true, false, true, focus), Activation::None);
-            assert_eq!(
-                activation(false, false, true, true, focus),
-                Activation::None
-            );
-            assert_eq!(
-                activation(false, false, false, false, focus),
-                Activation::None
-            );
+            assert_eq!(activation(true, false, true, focus), Activation::None);
+            assert_eq!(activation(false, true, true, focus), Activation::None);
+            assert_eq!(activation(false, false, false, focus), Activation::None);
         }
+    }
+
+    #[test]
+    fn a_launch_services_launch_is_pending_until_the_app_is_in_front_or_later() {
+        // Launched by Launch Services (`open -g` included), not in front
+        // yet: a window shown leaves activating to Launch Services.
+        let now = std::time::Duration::ZERO;
+        assert!(launch_still_pending(true, false, now));
+        // In front once: windows ask as before.
+        assert!(!launch_still_pending(true, true, now));
+        // Long after the launch (a tray press's `show()`): it asks.
+        assert!(!launch_still_pending(true, false, LAUNCH_WINDOW));
+        // Started by another process (`nsh run`, a test): nothing brings
+        // it front but its own ask.
+        assert!(!launch_still_pending(false, false, now));
     }
 
     #[test]
@@ -3134,36 +3728,6 @@ mod tests {
         assert!(!direct_restore(false, true, true));
         assert!(!direct_restore(true, false, true));
         assert!(!direct_restore(true, true, false));
-    }
-
-    #[test]
-    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
-        assert!(outside_mount(&WindowRequest::Reopen));
-        assert!(!outside_mount(&WindowRequest::Focus));
-    }
-
-    #[test]
-    fn a_delayed_reopen_cannot_reclaim_activation_or_displace_a_key_window() {
-        let mut target = Sight {
-            shown: false,
-            minimized: false,
-            on_screen: true,
-            occluded: true,
-        };
-        assert!(!target.can_reopen(true, false, Some(false)));
-        target.minimized = true;
-        assert!(target.can_reopen(true, false, Some(false)));
-        assert!(!target.can_reopen(false, false, Some(false)));
-        assert!(!target.can_reopen(true, true, Some(false)));
-        target.shown = true;
-        target.minimized = false;
-        assert!(target.can_reopen(true, false, Some(false)));
-        assert!(!target.can_reopen(false, false, Some(false)));
-        assert!(
-            !target.can_reopen(true, false, Some(true)),
-            "full-screen hide pending"
-        );
-        assert!(!target.can_reopen(true, false, None), "no watch");
     }
 
     #[test]
@@ -3178,7 +3742,7 @@ mod tests {
         // not, as it always did.
         for (active, background) in [(true, false), (false, false), (false, true)] {
             assert_eq!(
-                panel_placement(Some(seen), active, active, background),
+                panel_placement(Some(seen), active, background),
                 PanelPlacement::Sheet
             );
         }
@@ -3204,19 +3768,15 @@ mod tests {
         ];
         for sight in out_of_sight {
             assert_eq!(
-                panel_placement(sight, false, false, false),
+                panel_placement(sight, false, false),
                 PanelPlacement::Alone(Activation::Take)
             );
             assert_eq!(
-                panel_placement(sight, true, false, false),
-                PanelPlacement::Alone(Activation::Take)
-            );
-            assert_eq!(
-                panel_placement(sight, true, true, false),
+                panel_placement(sight, true, false),
                 PanelPlacement::Alone(Activation::None)
             );
             assert_eq!(
-                panel_placement(sight, false, false, true),
+                panel_placement(sight, false, true),
                 PanelPlacement::Alone(Activation::None)
             );
         }
@@ -3410,5 +3970,301 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_leaves_unrequested_axes_untouched() {
+        let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 835.0));
+        // Even if the window currently extends below visible.origin.y, a width-only
+        // resize (height = None) must never alter height or origin.y.
+        let current = NSRect::new(NSPoint::new(380.0, 10.0), NSSize::new(680.0, 400.0));
+        let width_only = clamp_content_resize_frame(
+            current,
+            Some(520.0),
+            None,
+            NSSize::new(200.0, 100.0),
+            NSSize::new(680.0, 560.0),
+            Some(visible),
+        );
+        assert_eq!(width_only.origin.x, 380.0);
+        assert_eq!(width_only.origin.y, 10.0);
+        assert_eq!(width_only.size.width, 520.0);
+        assert_eq!(width_only.size.height, 400.0);
+
+        // Height-only resize (width = None) must preserve current width.
+        let height_only = clamp_content_resize_frame(
+            NSRect::new(NSPoint::new(380.0, 400.0), NSSize::new(720.0, 300.0)),
+            None,
+            Some(420.0),
+            NSSize::new(200.0, 100.0),
+            NSSize::new(680.0, 560.0),
+            Some(visible),
+        );
+        assert_eq!(height_only.size.width, 720.0);
+        assert_eq!(height_only.size.height, 420.0);
+        assert_eq!(height_only.origin.y, 280.0);
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_keeps_top_anchored_when_space_is_ample() {
+        let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 835.0));
+        let current = NSRect::new(NSPoint::new(380.0, 400.0), NSSize::new(680.0, 300.0));
+        // top = 700, visible = [40, 875] -> 480 fits cleanly below top.
+        let result = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(480.0),
+            NSSize::new(200.0, 100.0),
+            NSSize::new(680.0, 560.0),
+            Some(visible),
+        );
+        assert_eq!(result.origin.x, 380.0);
+        assert_eq!(result.size.width, 680.0);
+        assert_eq!(result.size.height, 480.0);
+        assert_eq!(result.origin.y + result.size.height, 700.0);
+        assert_eq!(result.origin.y, 220.0);
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_shifts_up_smoothly_at_bottom_to_preserve_full_height() {
+        let visible = NSRect::new(NSPoint::new(0.0, 48.0), NSSize::new(1440.0, 820.0));
+        let current = NSRect::new(NSPoint::new(380.0, 240.0), NSSize::new(680.0, 260.0));
+        // top = 500, requested height = 560 -> keeping top would put bottom at -60 (< 48).
+        // Shifting origin.y up to visible.origin.y (48) preserves the full 560pt height
+        // while staying inside visible_top (868).
+        let result = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(560.0),
+            NSSize::new(0.0, 100.0),
+            NSSize::new(680.0, 560.0),
+            Some(visible),
+        );
+        assert_eq!(result.size.height, 560.0);
+        assert_eq!(result.origin.y, 48.0);
+        assert!(result.origin.y + result.size.height <= visible.origin.y + visible.size.height);
+
+        // When requested height exceeds the entire visible screen height, clamp to visible height.
+        let capped = clamp_content_resize_frame(
+            current,
+            None,
+            Some(1400.0),
+            NSSize::new(0.0, 100.0),
+            NSSize::new(f64::INFINITY, f64::INFINITY),
+            Some(visible),
+        );
+        assert_eq!(capped.size.height, 820.0);
+        assert_eq!(capped.origin.y, 48.0);
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_preserves_min_height_on_screen_shorter_than_min() {
+        // Screen visible height (150) is smaller than min_h (220): must keep min_h
+        // without jumping or collapsing below min_h, and never panic on clamp bounds.
+        let short_visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1280.0, 150.0));
+        let current = NSRect::new(NSPoint::new(300.0, 50.0), NSSize::new(680.0, 140.0));
+        let result = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(400.0),
+            NSSize::new(200.0, 220.0),
+            NSSize::new(680.0, 560.0),
+            Some(short_visible),
+        );
+        assert_eq!(result.size.height, 220.0);
+        assert_eq!(result.origin.y, 40.0);
+
+        // NaN / negative inputs must remain finite and respect min_h.
+        let safe = clamp_content_resize_frame(
+            current,
+            Some(f64::NAN),
+            Some(-50.0),
+            NSSize::new(200.0, 220.0),
+            NSSize::new(680.0, 560.0),
+            Some(short_visible),
+        );
+        assert!(safe.size.width.is_finite() && safe.size.width >= 200.0);
+        assert_eq!(safe.size.height, 220.0);
+        assert!(safe.origin.y.is_finite());
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_supports_negative_secondary_display_coordinates() {
+        // Secondary display positioned below/left of primary display in Cocoa coordinates.
+        let secondary = NSRect::new(NSPoint::new(-1440.0, -900.0), NSSize::new(1440.0, 860.0));
+        let current = NSRect::new(NSPoint::new(-1060.0, -650.0), NSSize::new(680.0, 250.0));
+        // top = -400, requested height = 560 -> desired_y = -960 (< -900), shifts up to -900.
+        let result = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(560.0),
+            NSSize::new(200.0, 100.0),
+            NSSize::new(680.0, 560.0),
+            Some(secondary),
+        );
+        assert_eq!(result.origin.x, -1060.0);
+        assert_eq!(result.size.height, 560.0);
+        assert_eq!(result.origin.y, -900.0);
+        assert_eq!(result.origin.y + result.size.height, -340.0);
+        assert!(result.origin.y + result.size.height <= secondary.origin.y + secondary.size.height);
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_honors_keep_size_and_overlay_level_areas() {
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0));
+        let visible = NSRect::new(NSPoint::new(0.0, 64.0), NSSize::new(1440.0, 812.0));
+        let zero_safe = objc2_foundation::NSEdgeInsets {
+            top: 0.0,
+            left: 0.0,
+            bottom: 0.0,
+            right: 0.0,
+        };
+        let current = NSRect::new(NSPoint::new(300.0, 120.0), NSSize::new(680.0, 200.0));
+
+        // keep_size opts out of screen clamping (area = None): height taller than the screen
+        // stays intact and keeps the top-left corner anchored.
+        let keep = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(1200.0),
+            NSSize::new(200.0, 100.0),
+            NSSize::new(f64::INFINITY, f64::INFINITY),
+            None,
+        );
+        assert_eq!(keep.size.height, 1200.0);
+        assert_eq!(
+            keep.origin.y + keep.size.height,
+            current.origin.y + current.size.height
+        );
+
+        // Normal level uses visibleFrame (stops above the 64pt Dock).
+        let normal_area =
+            crate::popup::overlay_area(frame, visible, zero_safe, ns_level(WindowLevel::Normal));
+        let normal = clamp_content_resize_frame(
+            current,
+            Some(680.0),
+            Some(300.0),
+            NSSize::new(200.0, 100.0),
+            NSSize::new(f64::INFINITY, f64::INFINITY),
+            Some(normal_area),
+        );
+        assert_eq!(normal.origin.y, 64.0);
+        assert_eq!(normal.size.height, 300.0);
+
+        // AboveDock and ScreenSaver overlays can extend over the Dock / full display.
+        for level in [WindowLevel::AboveDock, WindowLevel::ScreenSaver] {
+            let overlay_area =
+                crate::popup::overlay_area(frame, visible, zero_safe, ns_level(level));
+            let overlay = clamp_content_resize_frame(
+                current,
+                Some(680.0),
+                Some(300.0),
+                NSSize::new(200.0, 100.0),
+                NSSize::new(f64::INFINITY, f64::INFINITY),
+                Some(overlay_area),
+            );
+            // top = 320, height = 300 -> desired_y = 20 (>= 0.0 full display bottom).
+            assert_eq!(overlay.origin.y, 20.0, "{level:?}");
+            assert_eq!(overlay.size.height, 300.0, "{level:?}");
+            let capped = clamp_content_resize_frame(
+                current,
+                None,
+                Some(1200.0),
+                NSSize::new(200.0, 100.0),
+                NSSize::new(f64::INFINITY, f64::INFINITY),
+                Some(overlay_area),
+            );
+            assert_eq!(capped.size.height, 900.0, "{level:?}");
+            assert_eq!(capped.origin.y, 0.0, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn clamp_content_resize_frame_never_pulls_in_edges_already_outside_area() {
+        // 1440x900 screen with 25pt menu bar and 70pt Dock -> visibleFrame y in [70, 875].
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0));
+        let visible = NSRect::new(NSPoint::new(0.0, 70.0), NSSize::new(1440.0, 805.0));
+        let min_s = NSSize::new(200.0, 40.0);
+        let max_s = NSSize::new(f64::INFINITY, f64::INFINITY);
+
+        // Normal window dragged half below screen (top=150, 300pt tall, bottom=-150):
+        // shrinking 300 -> 200, growing 300 -> 301, or same size keeps top anchored at 150.
+        let half_below = NSRect::new(NSPoint::new(100.0, -150.0), NSSize::new(400.0, 300.0));
+        for req_h in [200.0, 300.0, 301.0] {
+            let next = clamp_content_resize_frame(
+                half_below,
+                None,
+                Some(req_h),
+                min_s,
+                max_s,
+                Some(visible),
+            );
+            assert_eq!(next.origin.y + next.size.height, 150.0, "req_h={req_h}");
+            assert_eq!(next.size.height, req_h);
+        }
+
+        // Normal window kept fully off-screen at y=-10000 (top=-9700, 300pt tall), same size asked.
+        let off_screen = NSRect::new(NSPoint::new(100.0, -10000.0), NSSize::new(400.0, 300.0));
+        let next = clamp_content_resize_frame(
+            off_screen,
+            Some(400.0),
+            Some(300.0),
+            min_s,
+            max_s,
+            Some(visible),
+        );
+        assert_eq!(next.origin.y + next.size.height, -9700.0);
+        assert_eq!(next.origin.y, -10000.0);
+
+        // AboveDock overlay at the very top of a screen with a 38pt camera housing (top=900, 40pt tall).
+        let notch_safe = objc2_foundation::NSEdgeInsets {
+            top: 38.0,
+            left: 0.0,
+            bottom: 0.0,
+            right: 0.0,
+        };
+        let notch_area = crate::popup::overlay_area(
+            frame,
+            visible,
+            notch_safe,
+            ns_level(WindowLevel::AboveDock),
+        );
+        let top_overlay = NSRect::new(NSPoint::new(100.0, 860.0), NSSize::new(400.0, 40.0));
+        let next = clamp_content_resize_frame(
+            top_overlay,
+            Some(400.0),
+            Some(40.0),
+            min_s,
+            max_s,
+            Some(notch_area),
+        );
+        assert_eq!(next.origin.y + next.size.height, 900.0);
+        assert_eq!(next.size.height, 40.0);
+
+        // Desktop-icon widget at the bottom behind the Dock (top=58, 48pt tall, bottom=10).
+        let dock_widget = NSRect::new(NSPoint::new(100.0, 10.0), NSSize::new(400.0, 48.0));
+        let next = clamp_content_resize_frame(
+            dock_widget,
+            Some(400.0),
+            Some(48.0),
+            min_s,
+            max_s,
+            Some(visible),
+        );
+        assert_eq!(next.origin.y + next.size.height, 58.0);
+        assert_eq!(next.size.height, 48.0);
+
+        // Window placed above the screen (top=1200, 200pt tall) shrinking to 150 stays at top=1200.
+        let above_screen = NSRect::new(NSPoint::new(100.0, 1000.0), NSSize::new(400.0, 200.0));
+        let next = clamp_content_resize_frame(
+            above_screen,
+            None,
+            Some(150.0),
+            min_s,
+            max_s,
+            Some(visible),
+        );
+        assert_eq!(next.origin.y + next.size.height, 1200.0);
+        assert_eq!(next.size.height, 150.0);
     }
 }

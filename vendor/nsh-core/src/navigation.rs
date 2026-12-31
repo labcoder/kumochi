@@ -32,15 +32,24 @@ pub fn ease(t: f64) -> f32 {
     (1.0 - u * u * u) as f32
 }
 
-/// How a screen comes and goes: the duration and whether it fades;
-/// `None`: at once.
+/// How a screen comes and goes on the desktops: the duration and whether it
+/// fades; `None`: at once, as pages do there unless they ask for a motion.
 pub fn screen_motion(animation: ScreenAnimation, reduce_motion: bool) -> Option<(Duration, bool)> {
     match animation {
-        ScreenAnimation::None => None,
-        ScreenAnimation::Fade => Some((FADE, true)),
-        ScreenAnimation::Default if reduce_motion => Some((FADE, true)),
-        ScreenAnimation::Default => Some((SLIDE, false)),
+        ScreenAnimation::Default | ScreenAnimation::None => None,
+        // A page fades around its shared elements.
+        ScreenAnimation::Fade | ScreenAnimation::Shared => Some((FADE, true)),
+        ScreenAnimation::Slide if reduce_motion => Some((FADE, true)),
+        ScreenAnimation::Slide => Some((SLIDE, false)),
     }
+}
+
+/// The payload of `onTransitionStart`, `onTransitionEnd` and
+/// `onGestureCancel`: `closing`, the page is going (popped) rather than
+/// coming in (pushed).
+#[doc(hidden)]
+pub fn transition_payload(closing: bool) -> EventPayload {
+    EventPayload::Map(vec![("closing", PayloadValue::Bool(closing))])
 }
 
 /// How a modal comes and goes: the duration and whether it fades;
@@ -456,13 +465,19 @@ mod tests {
     #[test]
     fn motions_follow_the_animation_and_reduce_motion() {
         assert_eq!(screen_motion(ScreenAnimation::None, false), None);
+        assert_eq!(screen_motion(ScreenAnimation::Default, false), None);
+        assert_eq!(screen_motion(ScreenAnimation::Default, true), None);
         assert_eq!(
-            screen_motion(ScreenAnimation::Default, false),
+            screen_motion(ScreenAnimation::Slide, false),
             Some((SLIDE, false))
         );
         assert_eq!(
-            screen_motion(ScreenAnimation::Default, true),
+            screen_motion(ScreenAnimation::Slide, true),
             Some((FADE, true))
+        );
+        assert_eq!(
+            screen_motion(ScreenAnimation::Shared, false),
+            screen_motion(ScreenAnimation::Fade, false)
         );
         assert_eq!(
             screen_motion(ScreenAnimation::Fade, false),

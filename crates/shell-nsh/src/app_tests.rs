@@ -119,7 +119,7 @@ mod mac_switcher {
                     DesktopCommand::Request(WindowRequest::Focus),
                     "a delayed reopen must never force activation"
                 );
-                (command == DesktopCommand::Request(WindowRequest::Reopen)).then_some(id)
+                (command == DesktopCommand::Request(WindowRequest::Show)).then_some(id)
             })
             .collect()
     }

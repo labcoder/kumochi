@@ -186,7 +186,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
 - **Compiler.** Every instance comes from `instance_descriptor`, which pins Direct3D 12's shader
   compiler to Windows' FXC. wgpu's default takes DXC whenever a `dxcompiler.dll` is on the DLL
-  search path, so the machine would choose; NativeShell's shader renderer pins FXC too
+  search path, so the machine would choose, as it does for NativeShell's shader renderer
   ([shell-nsh.md](shell-nsh.md)). Metal ignores the setting.
 - **Memory blocks.** The device asks wgpu for its small memory blocks
   (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
@@ -1402,11 +1402,11 @@ in.
   stay on the page until then too: a build's beginning wipes them.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
-  on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
-  hand-over allocates nothing. Neither count covers the wake and the wait (`Signal`, `wait`,
-  `Timer::arm`), system calls on stack arguments by inspection. wgpu allocates inside every
-  present, so the frame path isn't allocation-free: a known limit, marked `shortcut:` in
-  `present`.
+  on the software adapter with wgpu 29.0.4, not recounted on 30.0.2; recount on each wgpu
+  upgrade), and a host-less hand-over allocates nothing. Neither count covers the wake and the
+  wait (`Signal`, `wait`, `Timer::arm`), system calls on stack arguments by inspection. wgpu
+  allocates inside every present, so the frame path isn't allocation-free: a known limit, marked
+  `shortcut:` in `present`.
 - **A dropped frame.** A frame for a host that ended or isn't held, and every frame a barrier
   drains: each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
@@ -1431,7 +1431,7 @@ in.
 
 ## The carried wgpu-core
 
-wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
+wgpu-core 30.0.2 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
 builds wgpu from it. Upstream, the first queue write after a submission, or the unmap of a buffer
 mapped at creation, whose unmap queues its staging copy, begins the queue's pending-writes command
 list with an `unwrap`, so a device removed under an open write panicked inside wgpu. The copy
@@ -1522,7 +1522,7 @@ device check, not a new render, a presentation, or whole-frame latency.
 ## The carried wgpu-hal
 
 Only wgpu-hal sees both the exact HLSL and arguments passed to `D3DCompile` and the bytecode
-it returns. Its Direct3D 12 pipeline cache does not persist that work. The patch to 29.0.4 in
+it returns. Its Direct3D 12 pipeline cache does not persist that work. The patch to 30.0.2 in
 `vendor/wgpu-hal/patch.diff` lets NativeShell's pipeline worker supply a cache for one job.
 That job bypasses the device's bytecode map; other threads, including the drawing renderer,
 keep the normal path. WGSL validation, translation and the driver's pipeline creation still run.

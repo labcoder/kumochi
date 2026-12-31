@@ -69,6 +69,11 @@ mod timers;
 pub(crate) use timers::held as fine_held;
 #[expect(
     unsafe_code,
+    reason = "gives this thread's title bars the system's material through DWM"
+)]
+mod title_bar;
+#[expect(
+    unsafe_code,
     reason = "loads the icon and defers its menu on the owned proxy"
 )]
 mod tray;
@@ -158,6 +163,12 @@ impl super::Host for Windows {
     /// A system request would veto `WM_QUERYENDSESSION`, even if the user cancels shutdown.
     fn quit_requests() -> QuitRequestOptions {
         QuitRequestOptions::default()
+    }
+
+    fn opened() {
+        drop(nsh_core::element::run_on_main_thread(
+            title_bar::follow_system,
+        ));
     }
 
     fn watch_normal_windows(
@@ -351,7 +362,9 @@ mod tests {
                     |_| {},
                 )
                 .expect("backstop");
-                app::hear_quits(|| panic!("a session end isn't a quit request"));
+                // With no pump to take it, a quit request would reach the panic.
+                let (route, _) = async_channel::bounded(1);
+                app::hear_quits(route, || panic!("a session end isn't a quit request"));
                 Windows::on_session_end(Rc::new(Quit::new(
                     backstop,
                     Some(LINK.with(Clone::clone)),

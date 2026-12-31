@@ -168,6 +168,7 @@ impl Gpu {
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: LATENCY,
             alpha_mode: platform::ALPHA,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: Vec::new(),
         };
         let made = scoped(&self.device, || {
@@ -442,7 +443,7 @@ impl Image<'_> {
     /// presented before it calls core.
     fn present(mut self) {
         if let Some(texture) = self.texture.take() {
-            texture.present();
+            self.surface.pin.queue.present(texture);
         }
         self.armed = false;
     }

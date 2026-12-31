@@ -1,6 +1,6 @@
 use super::{Core, Key, NO_KEY, NodeId, TextContext, TextEngine, dirty};
 use crate::{AttributedText, style::TextTransform, text::ResolvedTextStyle};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 const CARET: char = '\u{fffc}';
 const SLOTS: usize = 3;
@@ -78,8 +78,9 @@ impl<M: TextEngine> Core<M> {
         }
         let Ok(key) = self.key(id) else { return false };
         let node = &mut self.nodes[key as usize];
-        let old = std::mem::replace(&mut node.retain_text, retain);
+        let old = node.rare().retain_text;
         if old != retain {
+            node.set_rare(retain, |r| &mut r.retain_text);
             self.mark_text_block(key);
         }
         old
@@ -93,7 +94,7 @@ impl<M: TextEngine> Core<M> {
     ) -> bool {
         let Ok(key) = self.key(id) else { return false };
         let raw = &mut self.nodes[key as usize];
-        if raw.kind != super::Kind::RawText || !raw.retain_text || raw.text.len() != expected_len {
+        if raw.kind != super::Kind::RawText || !raw.rare().retain_text || raw.text.len() != expected_len {
             return false;
         }
         if !suffix.is_empty() {
@@ -132,13 +133,16 @@ impl<M: TextEngine> Core<M> {
         let unchanged = retained.body;
         cx.text = retained.publish(&cx.text, raw_text);
         let engine = &self.text_engine;
-        cx.prepared = Some(engine.prepare_append(
-            cx.prepared.take(),
+        // Held by this text alone (`prepared_of` shares no append chain), unless a layout still
+        // shows it: then the chain starts again.
+        let previous = cx.prepared.take().and_then(Rc::into_inner);
+        cx.prepared = Some(Rc::new(engine.prepare_append(
+            previous,
             &cx.text,
             &cx.alignments,
             &cx.options,
             unchanged,
-        ));
+        )));
         cx.invalidate_text_layout();
         self.layout.mark_dirty(layout);
         self.needs_layout = true;
@@ -147,14 +151,9 @@ impl<M: TextEngine> Core<M> {
 }
 
 impl<P> TextContext<P> {
-    pub(super) fn prepare<M: TextEngine<Prepared = P>>(&mut self, engine: &M) -> &P {
-        self.prepared.get_or_insert_with(|| {
-            if self.retained.is_some() {
-                engine.prepare_append(None, &self.text, &self.alignments, &self.options, 0)
-            } else {
-                engine.prepare_with(&self.text, &self.alignments, &self.options)
-            }
-        })
+    /// The key of its sizes in the measure cache: none while appends leave its hash behind.
+    pub(super) fn cache_key(&self) -> Option<u64> {
+        self.retained.is_none().then_some(self.layout_hash)
     }
 
     pub(super) fn invalidate_text_layout(&mut self) {

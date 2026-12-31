@@ -2,9 +2,6 @@
 //! their text (`"mod+k"`, `"ctrl+shift+p"`, `"escape"`, `"f5"`) and the
 //! table of a surface's bindings.
 //!
-//! The syntax is the one `nsh_core::desktop::Shortcut` (menus, `nsh/desktop`)
-//! is moving to; the two will share this parser ([`Keystroke::parse`]).
-//!
 //! The main thread never waits for JS: JS sends the whole table to the
 //! platform ([`crate::Prop::Keymap`] on the root, mounted as
 //! [`crate::MountItem::Keymap`]), the platform matches each key against it
@@ -38,6 +35,21 @@ pub struct Modifiers {
     /// held to type text rather than for a shortcut. Only key events set
     /// it; shortcuts never name or match it.
     pub alt_graph: bool,
+}
+
+impl Modifiers {
+    /// Whether a key pressed with these modifiers is a shortcut rather
+    /// than the keyboard navigating or typing: Command (Super), Control or
+    /// Alt (Option) is held, and the key does not type from the layout's
+    /// AltGr level. Such a key does not report
+    /// [`crate::platform::InputModality::Keyboard`], so a shortcut (Copy, a
+    /// command palette's binding) leaves `focus-visible:` as the last
+    /// pointer or key decided, as CSS's `:focus-visible` does in
+    /// browsers. Shift alone is navigation (Shift+Tab, a selection's
+    /// Shift+arrows).
+    pub fn holds_shortcut(&self) -> bool {
+        (self.cmd || self.ctrl || self.alt) && !self.alt_graph
+    }
 }
 
 /// A key, by what it is on the US layout.
@@ -431,22 +443,8 @@ impl Keystroke {
     /// (`mod` is Command) or not: a browser decides by the platform it runs
     /// on ([`apple_keys`]).
     pub fn parse_with(text: &str, apple: bool) -> Result<Keystroke, KeystrokeError> {
-        // Case does not matter (lowercase is the style); messages quote
-        // the text as written and suggest lowercase.
-        let lower = text.to_ascii_lowercase();
-        let (mods, key) = split(text, &lower)?;
-        let mut modifiers = Modifiers::default();
-        for name in mods {
-            let flag = modifier(&mut modifiers, name, apple).map_err(|why| error(text, why))?;
-            if *flag {
-                return Err(error(text, format_args!("{name:?} twice")));
-            }
-            *flag = true;
-        }
-        Ok(Keystroke {
-            modifiers,
-            key: parse_key(text, key)?,
-        })
+        let (modifiers, key) = parse_keystroke(text, apple, parse_key)?;
+        Ok(Keystroke { modifiers, key })
     }
 
     /// Why the platform keeps this keystroke for itself on `os` (quitting,
@@ -500,7 +498,14 @@ impl Keystroke {
 }
 
 /// The modifiers and the key of `text` (`"mod+shift+k"`).
-fn split<'a>(text: &str, lower: &'a str) -> Result<(Vec<&'a str>, &'a str), KeystrokeError> {
+pub(crate) fn parse_keystroke<K>(
+    text: &str,
+    apple: bool,
+    parse_key: impl FnOnce(&str, &str) -> Result<K, KeystrokeError>,
+) -> Result<(Modifiers, K), KeystrokeError> {
+    // Case does not matter (lowercase is the style); messages quote
+    // the text as written and suggest lowercase.
+    let lower = text.to_ascii_lowercase();
     if text.is_empty() {
         return Err(error(text, "empty"));
     }
@@ -522,14 +527,19 @@ fn split<'a>(text: &str, lower: &'a str) -> Result<(Vec<&'a str>, &'a str), Keys
             format_args!("write the plus key as \"plus\": {plus:?}"),
         ));
     }
-    let (mods, key) = match lower.rsplit_once('+') {
-        Some((mods, key)) => (mods.split('+').collect(), key),
-        None => (Vec::new(), lower),
-    };
-    if key.is_empty() {
+    let mut parts = lower.split('+');
+    let Some(key) = parts.next_back().filter(|key| !key.is_empty()) else {
         return Err(error(text, "no key after the modifiers"));
+    };
+    let mut modifiers = Modifiers::default();
+    for name in parts {
+        let flag = modifier(&mut modifiers, name, apple).map_err(|why| error(text, why))?;
+        if *flag {
+            return Err(error(text, format_args!("{name:?} twice")));
+        }
+        *flag = true;
     }
-    Ok((mods, key))
+    Ok((modifiers, parse_key(text, key)?))
 }
 
 /// The flag of modifier `name` in `modifiers`, or why it is none.
@@ -554,7 +564,7 @@ fn modifier<'a>(
     })
 }
 
-fn parse_key(text: &str, key: &str) -> Result<Key, KeystrokeError> {
+pub(crate) fn parse_key(text: &str, key: &str) -> Result<Key, KeystrokeError> {
     if let Some(&(_, named)) = NAMED.iter().find(|(name, _)| *name == key) {
         return Ok(named);
     }
@@ -763,6 +773,12 @@ impl From<bool> for OverFocused {
     }
 }
 
+/// The id of the main window's Escape binding while an overlay listens to
+/// `onCancel`, which a platform looks for to tell it from the app's own.
+/// Only the Escape of a drag and drop is above it.
+#[doc(hidden)]
+pub const OVERLAY_ESCAPE: u32 = u32::MAX - 1;
+
 /// One binding of a [`Keymap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyBinding {
@@ -784,7 +800,9 @@ pub struct KeyBinding {
     /// The window it belongs to, as its root node (a dialog root for a
     /// window of the app's own): it fires only for keys pressed there.
     /// `None`: in any window. [`crate::ROOT_ID`] is the app root, which is
-    /// app-wide in window model v2 (it is not a user window).
+    /// app-wide in window model v2 (it is not a user window): its bindings
+    /// carry `None`, except the keys of its focus ([`Self::for_focus`]) on a
+    /// desktop, which carry its id and fire only in the main window.
     pub window: Option<crate::NodeId>,
     /// It is the keys of the view with the keyboard focus (a component's,
     /// bound while its part has the focus or its popup is open): Return
@@ -952,13 +970,15 @@ impl Keymap {
     /// key types on the layout in use, in their case (the DOM's `key` of a
     /// printable key, AppKit's `characters`, `WM_CHAR`, the GDK keyval's
     /// character), with `modifiers` held. The newest binding of typed
-    /// characters of `window` (or of no window) takes it while no text
-    /// input edits, when it is text: printable characters, not Space
-    /// alone (it presses the focused control, and its bindings are keys'),
-    /// typed without Command, and without Control or Alt unless AltGr typed
-    /// it ([`Modifiers::alt_graph`]) or `apple` (Option types characters
-    /// on Apple platforms). Keys an input method composes are never text
-    /// here: the platform does not ask while one composes.
+    /// characters of `window` (or of no window) takes it when it is text:
+    /// printable characters, not Space alone (it presses the focused
+    /// control, and its bindings are keys'), typed without Command, and
+    /// without Control or Alt unless AltGr typed it
+    /// ([`Modifiers::alt_graph`]) or `apple` (Option types characters on
+    /// Apple platforms). While a text input edits, only a binding that
+    /// fires in text ([`KeyBinding::in_text`]: [`When::Always`]) takes it,
+    /// as [`Self::find_with`] matches keys. Keys an input method composes
+    /// are never text here: the platform does not ask while one composes.
     #[doc(hidden)]
     pub fn find_typed(
         &self,
@@ -969,14 +989,14 @@ impl Keymap {
         repeat: bool,
         apple: bool,
     ) -> KeyMatch {
-        if self.typed.is_empty() || focus.editing || !is_typed_text(text, modifiers, apple) {
+        if self.typed.is_empty() || !is_typed_text(text, modifiers, apple) {
             return KeyMatch::None;
         }
         let found = self
             .typed
             .iter()
             .rev()
-            .find(|b| b.window.is_none_or(|w| w == window));
+            .find(|b| b.window.is_none_or(|w| w == window) && (b.in_text || !focus.editing));
         match found {
             None => KeyMatch::None,
             Some(b) if repeat && !b.repeat => KeyMatch::Held,
@@ -1040,7 +1060,7 @@ impl Keymap {
 
     /// No bindings: the platform need not look at keys.
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.typed.is_empty()
     }
 
     /// The bindings, oldest first.
@@ -1111,6 +1131,31 @@ impl Keymap {
         focus: KeyFocus,
         repeat: bool,
     ) -> KeyMatch {
+        self.find_among(&self.bindings, window, keystroke, focus, repeat)
+    }
+
+    /// [`Self::find_with`] among the bindings older than binding `id`: what a
+    /// key it passes on does. Nothing for an unknown id.
+    pub(crate) fn find_below(
+        &self,
+        id: u32,
+        window: crate::NodeId,
+        keystroke: Keystroke,
+        focus: KeyFocus,
+        repeat: bool,
+    ) -> KeyMatch {
+        let end = self.bindings.iter().position(|b| b.id == id).unwrap_or(0);
+        self.find_among(&self.bindings[..end], window, keystroke, focus, repeat)
+    }
+
+    fn find_among(
+        &self,
+        bindings: &[KeyBinding],
+        window: crate::NodeId,
+        keystroke: Keystroke,
+        focus: KeyFocus,
+        repeat: bool,
+    ) -> KeyMatch {
         let KeyFocus {
             editing,
             control,
@@ -1120,7 +1165,7 @@ impl Keymap {
             && !editing
             && crate::input::presses_focused_control(keystroke.key, keystroke.modifiers);
         let mut found = None;
-        for binding in self.bindings.iter().rev() {
+        for binding in bindings.iter().rev() {
             if binding.keystroke != keystroke
                 || (editing && !binding.in_text)
                 || binding.window.is_some_and(|w| w != window)
@@ -1220,6 +1265,58 @@ mod tests {
             Keymap::new(vec![]).find_typed(7, "a", none, focus, false, false),
             KeyMatch::None
         );
+    }
+
+    #[test]
+    fn typed_text_reaches_a_binding_that_fires_in_text_while_an_input_edits() {
+        let any = Keystroke::parse_with("a", false).unwrap();
+        // The newest binding does not fire in text; an older one does.
+        let table = Keymap::new(vec![]).with_typed(vec![
+            KeyBinding::new(1, any, When::Always, false),
+            KeyBinding::new(2, any, When::NotEditing, false),
+        ]);
+        let none = Modifiers::default();
+        let editing = KeyFocus {
+            editing: true,
+            ..KeyFocus::default()
+        };
+        assert_eq!(
+            table.find_typed(7, "s", none, editing, false, false),
+            KeyMatch::Fire(1)
+        );
+        assert_eq!(
+            table.find_typed(7, "s", none, KeyFocus::default(), false, false),
+            KeyMatch::Fire(2)
+        );
+        assert_eq!(
+            table.find_typed(7, "s", none, editing, true, false),
+            KeyMatch::Held
+        );
+    }
+
+    #[test]
+    fn is_empty_includes_typed_bindings() {
+        let key = Keystroke::parse_with("a", false).unwrap();
+        let binding = KeyBinding::new(1, key, When::NotEditing, false);
+        let typed = KeyBinding::new(2, key, When::NotEditing, false);
+
+        let empty = Keymap::new(vec![]);
+        assert!(empty.is_empty());
+        assert!(!empty.takes_typed());
+        assert!(Keymap::default().is_empty());
+        assert!(Keymap::new(vec![]).with_typed(vec![]).is_empty());
+
+        let typed_only = Keymap::new(vec![]).with_typed(vec![typed]);
+        assert!(!typed_only.is_empty());
+        assert!(typed_only.takes_typed());
+
+        let keystroke_only = Keymap::new(vec![binding]);
+        assert!(!keystroke_only.is_empty());
+        assert!(!keystroke_only.takes_typed());
+
+        let both = Keymap::new(vec![binding]).with_typed(vec![typed]);
+        assert!(!both.is_empty());
+        assert!(both.takes_typed());
     }
 
     #[test]

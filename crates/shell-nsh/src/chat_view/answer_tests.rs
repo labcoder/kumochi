@@ -438,7 +438,6 @@ fn a_linked_picture_has_one_named_stop_not_an_empty_span_too() {
     let mut m = Mounted::new("See [![cat](https://img.example/c)](https://example.org/page) here.");
     let picture = m.named(AccessibilityRole::Link, "cat");
     assert!(m.props[&picture].focus_stop(true));
-    assert!(m.text.values().all(|t| t.focus_links().is_empty()));
     m.press(picture, 0);
     assert_eq!(m.opened(), ["https://example.org/page"]);
 }
@@ -802,7 +801,7 @@ fn inline_code_sits_on_its_own_chip_with_room_at_each_side() {
     let room: Vec<(u32, Points)> = t.attachments.iter().map(|a| (a.index, a.width)).collect();
     assert_eq!(
         room,
-        [(at - 1, Points(4.0)), (at + 4, Points(4.0))],
-        "four points of room on each side of the code"
+        [(at - 2, Points(4.0)), (at + 5, Points(4.0))],
+        "four points of room on each side of the code, a word joiner between"
     );
 }

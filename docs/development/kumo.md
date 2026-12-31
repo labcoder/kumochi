@@ -309,12 +309,10 @@ His own window moves with him, so it can't hold what he leaves behind. The puffs
 transparent window, the size of the display he is on, which passes every click through, never takes
 focus and sits directly under his (`Dock::place_puffs`).
 
-- **Its size.** It opens at the display's own bounds, so it is drawn whole once, and moving it under
-  his window only sets its order. NativeShell fits an opening window to the work area, so the
-  vendored Windows backend excepts a frameless one asked for over a whole display. shortcut: with
-  displays of different scales its place in points can differ from NativeShell's, so it can open
-  fitted to the work area, or on the wrong display, until that move; upgrade if a pull there drops
-  a frame.
+- **Its size.** It asks for the display's own bounds. NativeShell fits an opening window to the work
+  area, so on Windows it opens short of the taskbar and is drawn whole again once it is moved under
+  his window. shortcut: that second drawing can drop a frame, and with displays of different scales
+  it can first open on the wrong one; upgrade when pulling returns.
 - **When it is there.** It opens the frame after his own window first shows him, so opening two
   windows isn't one frame's work, and the first puff is earned from then on. Taken again while the
   sheet is still up, he earns none until his new window has shown him for a frame, and what is out
@@ -647,7 +645,7 @@ flowchart LR
   the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026),
-  measured while wgpu took DXC there. Under the FXC pin ([shell-nsh.md](shell-nsh.md)) a peek
+  measured while wgpu took DXC there. Under FXC ([shell-nsh.md](shell-nsh.md)) a peek
   mounted on a cold device took 331 to 392 ms from the cloud's mount to its first shaded frame
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
   December 2026), so the chord's head start no longer covers it all. A pointer opening has no
@@ -775,18 +773,22 @@ it as `Told.then`.
 ## Out of sight
 
 NativeShell drives all of a Mac app's windows from one display link, which runs while any of them
-shows, so the dock's bar alone would keep a covered Chat drawing. `ui::kumo::view::out_of_sight`
-therefore asks about the mount's own window: hidden, minimized or, on the Mac, wholly covered
-(`WindowState::covered`). Chat's, Welcome's and About's Kumo hold the still pose of the current
+shows, so the dock's bar alone would keep a hidden Chat drawing. `ui::kumo::view::out_of_sight`
+therefore asks about the mount's own window: hidden or minimized (`WindowState::visible`). Chat's,
+Welcome's and About's Kumo hold the still pose of the current
 state then and ask for no frame. A change of state is still drawn once, so he is right as soon as
 his window shows, and he moves on from that pose without a jump: a hop, glow or rain already under
 way keeps its own time and he eases into it, and a voice is followed from quiet. Loading spinners
-rest by the same rule. The peek's Kumo doesn't: the dock's window stays above ordinary ones, so it
-is almost never covered.
+rest by the same rule. The peek's Kumo doesn't rest by it.
 
-macOS says that a window shows only after it is ordered in, and of some windows never, so one counts
-as covered only once it has been seen since. Windows doesn't say when a window is covered, so there
-he still draws under other windows.
+NativeShell's window state doesn't say when other windows cover one whole. The Mac's pop-out
+learns it from AppKit: its marker view watches the window's occlusion notice (`ShowingWatch`) and
+reports whether any of the window shows, which the pop-out's content provides as `Showing`.
+`out_of_sight` counts the window as covered only once AppKit has said some of it shows since it
+was last hidden or minimized, because AppKit says so late after a window is ordered in, and of
+some windows never. Until then, and whenever that report is missing, he moves. Welcome's window
+has no such report, so its Kumo still moves under a window that covers it, and Windows reports
+no cover at all.
 
 ## About's Kumo
 

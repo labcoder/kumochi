@@ -182,7 +182,8 @@ fn idle_and_ordinary_chat_quit_without_the_working_question() {
 /// installs, and quits with the act that lets a Mac's shell install once its brain has gone;
 /// Later tells no one and quits nothing, and a Quit asked after it is a plain one. Without the
 /// telling in `accept_tray_quit` Kumochi would quit and not open again; without the reset in
-/// `ask_tray_quit` a later Quit would restart.
+/// `ask_tray_quit` a later Quit would restart. A Restart that can't tell the brain declines the
+/// Quit that joined its question; without that the system waits on it and hears no later Quit.
 #[test]
 fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     use super::erase_tests::sent;
@@ -252,9 +253,17 @@ fn restart_to_update_asks_first_then_tells_the_brain_and_quits() {
     let [.., Ask::UpdateQuestion(ticket, false)] = asks(&mut shell)[..] else {
         panic!("asked");
     };
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    assert_eq!(asks(&mut shell), [], "a Quit meanwhile joins the question");
     answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
     assert!(!shell.quit, "no brain to tell, so nothing quits");
     assert_eq!(sent(&heard), []);
+    let declined = [Ask::Dismiss(ticket), Ask::Declined];
+    assert_eq!(asks(&mut shell), declined, "and the joined Quit hears no");
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    assert_eq!(asks(&mut shell), [], "once");
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    assert!(shell.quit, "a fresh Quit is heard, and is a plain one");
 }
 
 /// The tray's menu offers Restart to update while a newer version can be installed, and a pick
@@ -364,22 +373,16 @@ fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     );
 }
 
-#[cfg(target_os = "macos")]
+/// A quit `NativeShell` hears (the app menu's, Command-Q, the Dock's, a logout) is the pump's Quit:
+/// `hear_quits` sends this event.
 #[test]
-fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
-    use crate::platform::{Os, Surfaces, macos};
-
+fn a_heard_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     let now = Instant::now();
     let (mut shell, _) = connected(now);
     working(&mut shell);
-    let (route, events) = async_channel::unbounded();
-    <Os as Surfaces>::watch(route);
-    let native = macos::app_options()
-        .on_user_quit
-        .expect("a native user quit route");
+    let heard = || NativeEvent::Picked(Pick::Quit);
     let ask = |shell: &mut Shell| {
-        native();
-        shell.native(events.try_recv().expect("the native request"), now);
+        shell.native(heard(), now);
         let [Ask::Question(ticket)] = asks(shell)[..] else {
             panic!("the working task needs confirmation");
         };
@@ -395,8 +398,7 @@ fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     let second = ask(&mut shell);
     assert_ne!(first, second);
     answer(&mut shell, second, Decision::Quit { suppress: false }, now);
-    native();
-    shell.native(events.try_recv().expect("another native request"), now);
+    shell.native(heard(), now);
     assert!(shell.quit);
     assert_eq!(
         shell

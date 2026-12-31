@@ -1,6 +1,6 @@
 // Modified for Kumochi: close revoked owned sheets on the main thread (docs/development/shell-nsh.md).
-//! The open and save panels an app has up (`file_requests.rs`: `pick_paths`,
-//! `pick_save_path`, `Picker.pickFiles`; `picker.rs`: `Picker.pickImages`),
+//! The open and save panels an app has up (`file_requests.rs`: `FileDialog`,
+//! `Picker.pickFiles`; `picker.rs`: `Picker.pickImages`),
 //! by surface. The user closes a panel by answering it. If the app stops or
 //! its surface drops first, the panel would stay on the host's window and
 //! block it, and its answer would go to an engine that is gone. [`close`]
@@ -117,6 +117,12 @@ pub(crate) fn track(
     let _ = OPEN.try_with(|o| o.borrow_mut().push(open));
 }
 
+/// Whether `panel` still shows, or is about to, for its surface.
+pub(crate) fn tracked(panel: &AnyObject) -> bool {
+    OPEN.try_with(|o| o.borrow().iter().any(|p| std::ptr::eq(&*p.panel, panel)))
+        .unwrap_or(false)
+}
+
 /// `panel` was answered by the user: it is no longer tracked. `false` when
 /// [`close`] took it before, so its answer is not for the app any more.
 /// `true` when the list is gone with the thread: nothing closed the panel,
@@ -230,6 +236,8 @@ pub(crate) fn presented(panel: &AnyObject) {
 }
 
 /// The app stopped, or the surface went: close its panels and discard their choices.
+/// One that has not begun yet has no handler: `file_requests` calls it as it
+/// finds the panel untracked ([`tracked`]).
 pub(crate) fn close(surface: &Surface) {
     close_where(|p| p.surface == surface.key());
 }

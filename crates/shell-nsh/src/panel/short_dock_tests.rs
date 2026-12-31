@@ -774,12 +774,8 @@ fn a_tasks_heading_and_card_stay_by_a_draft_in_a_dock_of_full_height() {
         let mut dock = Dock::open(display, 1, text, Some(("Focus check task", true)));
         dock.type_in(FIVE);
         assert!(dock.card_shows(&case), "{case}: the card stays");
-        // Rounded lines always left one point to scroll at 107% on Windows.
-        let rounded = if cfg!(windows) && text > 1.0 {
-            1.0
-        } else {
-            0.0
-        };
+        // Lines that are not whole points high leave one point to scroll at 107%.
+        let rounded = if text > 1.0 { 1.0 } else { 0.0 };
         assert_eq!(
             dock.parts().page.1,
             px(rounded),

@@ -77,7 +77,6 @@ const RECORDED: &[&str] = &[
     "wgpu-hal",
     "nsh-core",
     "nsh-engine",
-    "nsh-gpu",
     "nsh-platform-windows",
     "nsh-platform-macos",
 ];

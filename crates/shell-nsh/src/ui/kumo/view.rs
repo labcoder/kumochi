@@ -21,7 +21,7 @@ use nsh_core::element::{
     IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
     cleanup, color, computed, dark, dynamic, effect, element_ref, font_scale, idiom, layout_rtl,
     lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal, spawn, timer,
-    timer_until, untracked, view, when,
+    timer_until, untracked, use_context, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::platform::Lifecycle;
@@ -695,10 +695,33 @@ fn window_on_screen() -> Memo<bool> {
     })
 }
 
-/// Nobody can see the mount's own window: hidden, minimized or wholly covered. Other windows of ours
-/// may still show and keep frames coming, so what moves here rests by this.
+/// Whether the system says any of the mount's own window shows, for a window that reports it: the
+/// Mac's pop-out.
+#[derive(Clone, Copy)]
+pub(crate) struct Showing(pub(crate) Signal<bool>);
+
+/// Nobody can see the mount's own window: hidden, minimized or, where it reports [`Showing`],
+/// covered whole by other windows. Other windows of ours may still show and keep frames coming,
+/// so what moves here rests by this.
 pub(in crate::ui) fn out_of_sight() -> Memo<bool> {
-    computed(|| window_state().is_some_and(|state| !state.visible || state.covered))
+    let showing = use_context::<Showing>();
+    let seen = Cell::new(false);
+    computed(move || {
+        let visible = window_state().is_none_or(|state| state.visible);
+        let showing = showing.is_none_or(|Showing(said)| said.get());
+        // Asked while hidden too, which is what forgets that the window was seen.
+        let covered = covered(&seen, visible.then_some(showing));
+        !visible || covered
+    })
+}
+
+/// Whether other windows cover all of a window: `showing` is whether the system says some of it
+/// shows, or `None` while it is hidden or minimized. The system says so late after a window is
+/// ordered in, and of some never, so only a window `seen` since then counts as covered: without
+/// its word, what moves keeps moving.
+pub(super) fn covered(seen: &Cell<bool>, showing: Option<bool>) -> bool {
+    seen.set(showing.is_some_and(|showing| showing || seen.get()));
+    seen.get() && showing == Some(false)
 }
 
 /// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.

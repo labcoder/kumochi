@@ -24,8 +24,8 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use super::{
-    AnyElement, CallbackHandle, ElNode, Element, Interactive, IntoElement, JsHost, JsOwned,
-    JsValue, PropError, SharedString,
+    AnyElement, Attrs, CallbackHandle, ElNode, Element, Interactive, IntoElement, JsHost, JsIn,
+    JsOwned, JsValue, PropError, SharedString, TsTypes, builder::BoundAttrs,
 };
 use crate::{NodeId, Tag};
 
@@ -51,9 +51,20 @@ enum Kind<T> {
         host: NodeId,
         func: Rc<dyn CallbackHandle>,
     },
+    /// The app's JS function given in a prop's data (a table column's
+    /// `renderCell`), for the component on node `host`: called as a prop's
+    /// function is, again for each value that differs.
+    JsData {
+        host: NodeId,
+        func: Rc<dyn CallbackHandle>,
+    },
     /// A Rust view's closure, with what it rendered per key.
     Rust(Rc<RustFn<T>>),
 }
+
+/// The name JS's holders of [`Kind::JsData`] renders go by, in place of a
+/// prop's (no prop has a `$`).
+const DATA_PROP: &str = "$data";
 
 /// A Rust renderer's closure and the content it made, by key: content
 /// stays while a placeholder of its key is placed with an equal value, and
@@ -103,7 +114,7 @@ impl<T: 'static> Release for RustFn<T> {
     }
 }
 
-thread_local! {
+crate::pooled_thread_local! {
     /// Keys whose last placement went: released after the commit unless
     /// placed again by then ([`release_unplaced`]). Held strongly: the
     /// renderer often goes with its last placement (a list's prop), and
@@ -135,6 +146,10 @@ impl<T> Clone for Renderer<T> {
                     host: *host,
                     func: func.clone(),
                 },
+                Kind::JsData { host, func } => Kind::JsData {
+                    host: *host,
+                    func: func.clone(),
+                },
                 Kind::Rust(f) => Kind::Rust(f.clone()),
             },
         }
@@ -157,6 +172,9 @@ impl<T> PartialEq for Renderer<T> {
                     func: g,
                 },
             ) => a == b && h == k && Rc::ptr_eq(f, g),
+            (Kind::JsData { host: h, func: f }, Kind::JsData { host: k, func: g }) => {
+                h == k && Rc::ptr_eq(f, g)
+            }
             (Kind::Rust(a), Kind::Rust(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -169,12 +187,13 @@ impl<T> fmt::Debug for Renderer<T> {
             Kind::Js { prop, host } | Kind::JsFn { prop, host, .. } => {
                 write!(f, "Renderer({prop} of {host})")
             }
+            Kind::JsData { host, .. } => write!(f, "Renderer(<function> of {host})"),
             Kind::Rust(_) => write!(f, "Renderer(<closure>)"),
         }
     }
 }
 
-thread_local! {
+crate::pooled_thread_local! {
     /// The host whose props JS is decoding ([`__decoding_props_of`]).
     static DECODING: Cell<NodeId> = const { Cell::new(0) };
 }
@@ -243,7 +262,27 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
     /// of the key is placed, and moved to a placeholder of the key placed
     /// in the same commit as the last one went.
     pub fn render(&self, key: impl Into<SharedString>, value: T) -> Rendered {
-        let mut node = ElNode::new(Tag::View);
+        self.render_with_tag(Tag::View, false, key, value)
+    }
+
+    /// The content rendered for `value`, under `key` (unique among the
+    /// component's renders of this renderer), inside an inline text span
+    /// (`Tag::Text`) rather than a view: when the app renders `<Text>`, its
+    /// characters flow and wrap seamlessly inside an enclosing `<Text>` block;
+    /// a `<View>` or `<Image>` inside still sits as an inline attachment.
+    #[doc(hidden)]
+    pub fn __render_inline(&self, key: impl Into<SharedString>, value: T) -> Rendered {
+        self.render_with_tag(Tag::Text, true, key, value)
+    }
+
+    fn render_with_tag(
+        &self,
+        tag: Tag,
+        inline: bool,
+        key: impl Into<SharedString>,
+        value: T,
+    ) -> Rendered {
+        let mut node = ElNode::new(tag);
         match &self.kind {
             Kind::Rust(r) => node
                 .children
@@ -254,7 +293,9 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
                     prop,
                     key: key.into(),
                     value: Rc::new(value),
+                    inline,
                     func: None,
+                    call: true,
                 })));
             }
             Kind::JsFn { prop, host, func } => {
@@ -263,7 +304,20 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
                     prop,
                     key: key.into(),
                     value: Rc::new(value),
+                    inline,
                     func: Some(func.clone()),
+                    call: false,
+                })));
+            }
+            Kind::JsData { host, func } => {
+                node.attrs.rare_mut().render = Some(RenderAt(Rc::new(RenderPlace {
+                    host: *host,
+                    prop: DATA_PROP,
+                    key: key.into(),
+                    value: Rc::new(value),
+                    inline,
+                    func: Some(func.clone()),
+                    call: true,
                 })));
             }
         }
@@ -355,13 +409,14 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
         place: impl Fn() -> Option<(Self, SharedString, T, u64)> + 'static,
     ) -> E {
         let place = crate::element::computed(place);
-        el.node().bound_attrs.push(Rc::new(move |attrs| {
+        let set = Rc::new(move |attrs: &mut Attrs| {
             let at = place.with(|place| {
                 let (renderer, key, value, rev) = place.as_ref()?;
-                let (prop, host, func) = match &renderer.kind {
+                let (prop, host, func, call) = match &renderer.kind {
                     Kind::Rust(_) => return None,
-                    Kind::Js { prop, host } => (*prop, *host, None),
-                    Kind::JsFn { prop, host, func } => (*prop, *host, Some(func.clone())),
+                    Kind::Js { prop, host } => (*prop, *host, None, true),
+                    Kind::JsFn { prop, host, func } => (*prop, *host, Some(func.clone()), false),
+                    Kind::JsData { host, func } => (DATA_PROP, *host, Some(func.clone()), true),
                 };
                 Some(RenderAt(Rc::new(RenderPlace {
                     host,
@@ -371,13 +426,16 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
                         value: value.clone(),
                         rev: *rev,
                     }),
+                    inline: false,
                     func,
+                    call,
                 })))
             });
             if at.is_some() || attrs.rare.is_some() {
                 attrs.rare_mut().render = at;
             }
-        }));
+        });
+        el.node().bound_attrs.push(BoundAttrs::Set(set));
         let content = super::dynamic(move || {
             place.with(|place| match place {
                 Some((
@@ -393,6 +451,40 @@ impl<T: JsValue + Clone + PartialEq + 'static> Renderer<T> {
         });
         el.node().children.push(content.0);
         el
+    }
+}
+
+/// A renderer in a prop's data (a field of an object a prop holds, as a
+/// table column's `renderCell`): in JS the app's function, made for the
+/// component whose props are being decoded. It is called as a prop's
+/// function is; a function decoded again is a renderer that differs, so
+/// what it placed renders again.
+impl<T: JsValue + Clone + PartialEq + 'static> JsValue for Renderer<T> {
+    fn ts_type(types: &mut TsTypes) -> String {
+        format!("({}) => JSX.Element", T::render_params(types))
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        let func = value
+            .host()
+            .callback(value.raw())
+            .ok_or_else(|| value.expected("a function"))?;
+        // Only a component's props have a host to render into.
+        let host = DECODING.with(Cell::get);
+        if host == 0 {
+            return Err(value.expected("a function in a component's props"));
+        }
+        Ok(Self {
+            kind: Kind::JsData { host, func },
+        })
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let func = match &self.kind {
+            Kind::JsFn { func, .. } | Kind::JsData { func, .. } => func.value(host),
+            Kind::Js { .. } | Kind::Rust(_) => None,
+        };
+        Ok(JsOwned::new(host, func.unwrap_or_else(|| host.undefined())))
     }
 }
 
@@ -484,9 +576,16 @@ pub(crate) struct RenderPlace {
     pub(crate) prop: &'static str,
     pub(crate) key: SharedString,
     pub(crate) value: Rc<dyn RenderValue>,
+    /// Whether the placeholder and JS's holder are inline `Tag::Text` spans
+    /// (`Renderer::__render_inline`) rather than `Tag::View` containers.
+    pub(crate) inline: bool,
     /// The function to render with, held by the component
-    /// ([`Renderer::__js_fn`]); `None`: the prop's.
+    /// ([`Renderer::__js_fn`]) or given in data; `None`: the prop's.
     pub(crate) func: Option<Rc<dyn CallbackHandle>>,
+    /// Whether JS calls the function again for each value that differs,
+    /// as a prop's; else once per key, with props reading the latest value
+    /// ([`Renderer::__js_fn`]).
+    pub(crate) call: bool,
 }
 
 impl RenderPlace {
@@ -506,7 +605,18 @@ impl PartialEq for RenderAt {
     fn eq(&self, other: &Self) -> bool {
         let (a, b) = (&*self.0, &*other.0);
         Rc::ptr_eq(&self.0, &other.0)
-            || (a.host == b.host && a.prop == b.prop && a.key == b.key && a.value.same(&*b.value))
+            || (a.host == b.host
+                && a.prop == b.prop
+                && a.key == b.key
+                && a.inline == b.inline
+                && a.call == b.call
+                && (!a.call
+                    || match (&a.func, &b.func) {
+                        (Some(f), Some(g)) => Rc::ptr_eq(f, g),
+                        (None, None) => true,
+                        _ => false,
+                    })
+                && a.value.same(&*b.value))
     }
 }
 

@@ -133,7 +133,7 @@ fn Fixture() -> impl IntoElement {
         .child(view().test_id("host").focusable(true).h(px(50.0)).w_full())
 }
 
-fn pump(ms: u64) {
+pub(super) fn pump(ms: u64) {
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
     let deadline = Instant::now() + Duration::from_millis(ms);
     // SAFETY: AppKit's immutable default run-loop mode.
@@ -165,7 +165,7 @@ fn find(view: &NSView) -> Option<Retained<NSView>> {
     view.subviews().iter().find_map(|child| find(&child))
 }
 
-fn press(app: &NSApplication, window: &NSWindow, code: u16, chars: &str) {
+pub(super) fn press(app: &NSApplication, window: &NSWindow, code: u16, chars: &str) {
     let text = NSString::from_str(chars);
     for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(

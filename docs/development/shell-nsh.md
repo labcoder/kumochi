@@ -144,35 +144,28 @@ turn, only while still current; a second refusal logs a warning without blocking
 NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
 switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
-normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
-NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
-window before raising or restoring its target. It runs outside the mount batch so a resize on
-restore can apply its layout. A minimized window deminiaturizes first; the adapter checks the
-window and keyboard again before making it key. Both checks require a live window watch and
-reject a hide still waiting for full screen to end. Unlike explicit `Focus`, this never activates
-the app, so a delayed request can't take back the keyboard after a switch away.
+normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog, and
+shows it with NativeShell's `WindowRef::show`, which restores a minimized window and makes it key.
+Unlike `focus`, `show` only asks macOS for activation, so a delayed request can't take back the
+keyboard after a switch away.
 
-The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
-same pump decision as tray Quit, including the working-task warning and Cancel. NativeShell checks the
-`aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
-logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
-with the system reply pending. Quit All, missing and unknown reasons remain user quits.
-The app menu's Quit and Command-Q come with no Apple event, so AppKit's termination is
-cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
-System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
-So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
-a [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:)).
-The shell's quit approves it. The pump's decline refuses it at once and makes a later Quit the
-app's own. That decline is `Ask::Declined`, sent through `Host::quit_declined`, and the pump
-sends it when it accepts a Cancel (the question's or General's), when a question closes before
-anyone answers it, and when a quit is asked for while a cancelled question closes. A Cancel the
-pump ignores, because Quit already won, declines nothing. Answering Cancel and then quitting
-anyway closed Kumochi without Settings reopening it (OSC-1741). A user decision has no
-deadline: it lasts as long as the question, so the question never outlives the request. A
-repeat request gets Cancel and adds no second promise. A logout, restart or shutdown during
-the decision still reaches the system listener, and the decision's Cancel no longer refuses
-it. Only a session end can add a second wait, since refusing it would stop the logout. Its
-110-second expiry refuses each wait, and an approval's one reply ends the process.
+NativeShell's quit request listener (`hear_quits`) sends every quit it hears to the same pump
+decision as tray Quit, including the working-task warning and Cancel: the app menu's Quit,
+Command-Q, the Dock's Quit, a script's and, because the Mac asks for the system's requests too
+(`QuitRequestOptions::system`), a logout, restart or shutdown. So a session end while a task works
+shows the quit question and waits for its answer, as other Mac apps ask before a logout.
+NativeShell holds whoever waits for the outcome: AppKit's termination
+[reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:))
+for a session end, and the quit Apple event of another process, such as the Dock's Quit or System
+Settings' Quit & Reopen after a privacy grant. The shell's quit approves them. The pump's decline
+is `Ask::Declined`, which calls `cancel_quit_request`: it refuses them at once and makes a later
+Quit a new request. The pump sends it when it accepts a Cancel (the question's or General's), when
+a question closes before anyone answers it, when a quit is asked for while a cancelled
+question closes, and when Restart to update can't tell the brain, so nothing quits. A Cancel the pump ignores, because Quit already won, declines nothing. Answering
+Cancel and then quitting anyway closed Kumochi without Settings reopening it (OSC-1741). Requests
+that arrive during the decision share it. NativeShell refuses a session end or another process's
+request left unanswered for 110 seconds, before AppKit's own logout timeout; the question stays
+open, and its Quit then quits as the app's own.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -183,7 +176,7 @@ first, from the link's `Refusal`: a brain whose custody refused the data folder 
 folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
 after READY also get a line, without changing the shell's exit code: preserve and move the folder
 aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
-with a build that can complete it (80). After a quit Apple event's quit, logout's included,
+with a build that can complete it (80). After a session end's quit
 `AppKit` ends the process itself, with status 0 and no stderr line. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
@@ -377,9 +370,9 @@ A question whose window was never found stays unproved, which keeps
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
-- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
-  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
-  decoder. Ordinary color icons and the application icon are unchanged.
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray.svg` and gives it to
+  NativeShell's tray. NativeShell rasterizes at the display scale; AppKit tints the template
+  for the menu bar at 18 points. Ordinary color icons and the application icon are unchanged.
 - **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
   binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
@@ -645,10 +638,10 @@ Code names a token and never writes a raw colour, length or timing:
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
 - Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
-  on the opaque `selection`: at least 4.5:1 in both looks. Unset, RichEdit tints the system
-  highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
-  is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
-  instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
+  on `selection`: at least 4.5:1 in both looks. It is one step under opaque, because NativeShell
+  draws a fully opaque selection as a 30% tint. Unset, RichEdit tints the system
+  highlight for a light window, and Dusk's light ink fades on it. A Windows contrast
+  theme doesn't change it, as it doesn't the app's surfaces. The Mac keeps AppKit's selection
   (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
 - The window's spring is `ui::motion::window`, a response (how long one swing would take
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
@@ -1126,8 +1119,7 @@ NativeShell then drops the brush, and nothing in the panel-sized overlay is blur
 
 While the ground shows Blurred, NativeShell redraws the whole overlay each frame instead of only
 what changed, since it finds the backdrop's place by drawing the views. It places the blur after
-the swap chain presents. The vendored Windows backend carries upstream's reuse of the placement
-list (longbridge/nsh#5540, merged after 0.9.0): the surface keeps one list for all its windows,
+the swap chain presents. NativeShell reuses the placement list: the surface keeps one for all its windows,
 and each see-through frame takes it, fills it and gives it back emptied, so a see-through frame
 with no backdrop views keeps its capacity. A present that never took the list, such as an opaque
 sibling window's, replaces it with an empty one, and a draw or present that fails after taking
@@ -1738,7 +1730,7 @@ proxy's window destroyed from outside is told to the pump as the surface's `Dest
 placement answers `Gone`.
 
 On Windows, NativeShell's `WindowPointerEvents::BoxNone` samples the cursor and switches
-transparency for the entire window. This was measured on 0.8.0; 0.9.0's code for it is unchanged.
+transparency for the entire window. This was measured on 0.8.0; 0.12.0's code for it is unchanged.
 In a native point-ownership check, the clipped corner and clear margin belonged to the overlay
 while the cursor was over its child; with the cursor over the corner, even that child belonged
 to the window underneath. This is why the visual window
@@ -1919,8 +1911,8 @@ a shown window without focus: a UIA notification (three processing modes), a pol
 change and a tooltip opening all reached a UI Automation client and none was spoken; the system
 alert was spoken on each of three peek openings; a notification was spoken once its window was
 made foreground. NativeShell's `announce_for_accessibility` raises its notification from the
-app's hidden host window, which was silent too when measured on 0.8 (0.9.0's code for it is
-unchanged), so it isn't used. An event raised on a window's
+app's hidden host window, which was silent too when measured on 0.8 (0.12.0 still raises it
+there), so it isn't used. An event raised on a window's
 host provider reached no UI Automation client, so the alert has its own provider, written by hand
 because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
 isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
@@ -2233,7 +2225,8 @@ reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Built-in line glyphs paint on `ui::glyph`'s canvases. The compact header icons and the
 18-point show/hide glyph inside the Anthropic key's 34-point toggle stroke path data, not
-SVG images: both native builds leave the SVG image decoder off. Settings and Welcome share
+SVG images: the Mac enables NativeShell's image decoder only for the shipped tray icon.
+Windows leaves it off. Settings and Welcome share
 the same toggle. Its input, accessible label and interaction are independent of the glyph.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
@@ -2273,6 +2266,9 @@ is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done
 or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
 the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+On Windows, `title_bar::follow_system` gives each window with a system title bar the system's default
+material behind it as it opens, the wallpaper tint other apps' title bars have on Windows 11 22H2 and
+later: NativeShell turns it off and has no option for it (`Host::opened`).
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
 refresh or fewer, near 30 frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
@@ -2540,7 +2536,7 @@ the list stays within one point of the newest end. Page Up and Page Down request
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. Latest has a slot of its own below the list that keeps its height while Latest
-comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
+comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
@@ -2728,25 +2724,19 @@ scroll. Chat and the Tasks detail share it. A tint over the rows would stack on 
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
-elements. A link inside the text is a span. Both desktops stop Tab at pressable spans in text
-order (`AttributedText::focus_links`). A linked picture has its own named stop, not another
-on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
-Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. If scrolling then
-hides every stretch of the link, Return (or on Windows, Menu or Shift+F10) only brings it back
-(`input::link_ready`). Any part in sight is enough to act. The visible area excludes bars like
-Latest, using the same insets as reveal (`scroll::clear_of_bars`). Return uses the same opener
-and scheme check as a click. Space scrolls the page on a text link, but works like Return on a
-linked picture. A screen reader's own press doesn't need a reveal.
+elements. A link inside the text is a span. The keyboard reaches it as NativeShell has it on each
+system. On Windows Tab stops at each pressable span in text order, scrolls it into view and gives
+the span `focus:`, `Focus` and `Blur`, and Return, Space and the menu keys act at once, wherever
+the link is. On the Mac Tab moves between controls and passes the links of a text, as in other
+Mac apps: the pointer opens one, and so does VoiceOver. A linked picture is a control of its own
+and a Tab stop on both. Return uses the same opener and scheme check as a click.
 In UI Automation each link is a Hyperlink element under the text's element, named by its
-words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
-focus to views only, so the text's view holds it and remembers which link it is on. A text with such
-links must then be a view, not just a layer in its parent's, and its sibling texts under the same
-parent become views with it. `cargo test -p nsh-platform-macos --test link_focus` checks it in a
-window that never shows. The answer's `TextViewClasses` link class fills a focused link with
+words; on macOS each is a link element VoiceOver reaches and presses. The answer's
+`TextViewClasses` link class fills a focused link with
 `info`. Inline code follows its link's focus group so its own tint can't cover that fill.
 A modal that closes gives the focus back to the link it took it from. A batch that removes
-the focused link, or makes it or a focused view no stop, clears that focus and reports its
-`Blur` in the same batch, before anything reads the focus.
+the focused link, or makes it no stop, clears that focus and reports its `Blur` in the same
+batch, before anything reads the focus.
 
 #### Diagram pictures
 
@@ -3122,10 +3112,9 @@ answer), or with `TYPED_SCREEN` off.
   panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
   since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. A
-  field reports only a plain Esc: upstream's Windows field also took one with Shift or the Windows
-  key held, which our patch leaves alone, as the Mac's does (OSC-2017). An
-  Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
-  it on Esc.
+  Windows field also reports an Esc with Shift or the Windows key held; the Mac's reports only a
+  plain one. An Esc from the field that stops or clears takes the focus back too, since the pin's
+  navigation takes it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
   from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
   permits, and the hold that may own the run. The mounted route (`ChatMount::composing`) checks the
@@ -4145,6 +4134,16 @@ and goes on, so that one picture doesn't go; the words still do.
   the button off.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- On Windows a window's open menus and tips are windows of their own, and Windows doesn't cover
+  them with it. NativeShell opens such a tip by itself for a cut-off text. So each slot's exclude
+  and restore take in every window of the UI thread that its window owns, at any depth, and every
+  menu of that thread, since Windows doesn't say which window a menu opened over. An exclude
+  answers done only once Windows reads every one back as excluded, one that closed meanwhile is no
+  failure, and a restore puts each back as it was. From the exclude to the restore a hook on the UI
+  thread covers each window that opens over a covered one as it is created, and each menu then and
+  again before it shows, and destroys one that Windows won't cover. An owner whose setting can't be
+  read counts as covered. A press in Kumochi's own window doesn't end the screen watch, so a menu
+  can open under the lease.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
   that fails inside the lease, such as a drawing host that ended before its own exclude landed)
@@ -4888,7 +4887,7 @@ line under the row until the next press or Settings visit.
 - The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
   connections help each show a labelled link below the help text (`erase::Guide`). The controls
   expose the Link accessibility role and keep the shared button's Enter and Space activation.
-  If a focused guide link scrolls out of sight, the first Enter or Space reveals it
+  On the Mac, if a focused guide link scrolls out of sight, the first Enter or Space reveals it
   without opening it. Press again to open it.
   A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
   `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
@@ -5135,7 +5134,7 @@ resources it opens, and can keep playing after Chat closes.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Five of its packages are carried
+NativeShell v0.12.0, `7b4d3a743925613d6b709ed111032741c7f49383`. Four of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -5156,14 +5155,21 @@ features off and `shader` on. It's a macOS dependency: the Mac backend runs its 
 Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
 tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
-`webview`, `video` or `media` features: its URL-loading, web view and media code is always compiled. A
+`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
 network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
 runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
-An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+An ordinary build with `shader` alone does not opt into replacement.
+A device the Direct3D 12 watcher doesn't follow, such as one on Vulkan, isn't replaced either. Its
+loss sets NativeShell's generic flag (`track_device_loss`); at the next batch, frame or paint the
+surface lets go of it, drops it on a thread of its own and tells the app that shaders are
+unavailable, so Kumo shows his plain picture until the app restarts. This spends nothing of the
+Direct3D 12 replacement's one attempt. On any backend, the poll that reports a loss has already
+destroyed the buffers of the frames it brought back, so a view asks for the loss right after it
+polls, and reads and submits nothing more.
 Direct3D 12 opened no new device on an adapter while the process's own removed device on it
 lived, and a driver reset removes that one. So a replacement opens only after every view has let
 go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
@@ -5181,18 +5187,14 @@ fence reads the maximum at once. The worker holds the lost device's instance, an
 DLL loaded, and the set's raw fence, released after them, calls into it. Without the instance
 the release faults in `D3D12Core.dll`.
 
-The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
-(`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
-the GPU views' (which Kumochi doesn't mount), comes from one descriptor (`shader_instance_descriptor`). wgpu's default, `Auto`, takes DXC
-whenever a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds one),
-so the machine chose the compiler, and one that loaded but failed stopped Direct3D 12 from
-starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
-ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
-
-`nsh-core` validates each shader with Naga and reads its uniform layout, inputs and use of time
-before returning it. The patch keeps Naga's module and validation data only with the `glsl`
-feature: the GLSL writer needs both later. Windows and macOS build pipelines from the saved WGSL,
-including after device loss. Neither needs the compiler's copy of the program.
+The shader renderer keeps NativeShell's choice of Direct3D 12 compiler, which is wgpu's default,
+`Auto`: DXC when a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds
+one), otherwise Windows' FXC (`d3dcompiler_47.dll`). With DXC the saved FXC output below isn't used.
+If that `dxcompiler.dll` loads but then fails, Direct3D 12 doesn't start for shaders, and
+NativeShell's next back end gets its turn. The shell doesn't take PATH out of its DLL search with
+`SetDefaultDllDirectories`: the file dialogs run other apps' shell extensions in the shell's
+process, and one registered by file name alone would stop loading. The drawing renderer asks for FXC
+itself ([render.md](render.md#drawing-with-the-gpu)).
 
 The engine's patch also makes the shader device's request smaller on Direct3D 12
 (`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
@@ -5223,30 +5225,25 @@ with the peek open and 170 MB with Chat open, over the shell, the brain and both
 (OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
 nothing by them.
 
-On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
-alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
-one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
-12 adapter is WARP (Haswell's integrated GPUs, many virtual machines) can still draw on its GPU
-when its OpenGL driver works. Nothing retries another adapter after that pick, and a device it
-refuses leaves shaders unavailable. Vulkan is left out to keep the download small (OSC-1695).
-The trade-off: a machine where Vulkan used to be chosen and work, with no hardware Direct3D 12
-adapter, now gets OpenGL if its device opens, else Kumo's plain pose; WARP draws only when it
-is the adapter picked. The
-engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
-published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
-turn Vulkan back on. Other systems keep it.
+On Windows the shader renderer asks Direct3D 12 alone first (`backend_order`), so a computer whose
+first adapter runs it never loads Vulkan. When that adapter is software (WARP: Haswell's integrated
+GPUs, many virtual machines) or opens no device, NativeShell asks once more for Direct3D 12, Vulkan
+and OpenGL together. That second request picks one adapter, a hardware one ahead of WARP. Nothing
+retries another adapter after it, and a device it refuses leaves shaders unavailable, with Kumo's
+plain pose.
 
 On the Direct3D 12 path the pipeline worker can [reuse FXC output](render.md#the-carried-wgpu-hal)
 from an earlier device or run. It opens a cache job only on that worker, never on the inline
 fallback. The shell admits the profile on an ordinary settings snapshot and revokes it before
 asking for an erase. A scoped Gate run uses its own launch folder and skips this cache.
 
-The Windows backend's patch reports the system's color scheme in the environment while the app
+The Windows backend reports the system's color scheme in the environment while the app
 forces Day or Dusk, as the field's contract says, and resolves the app's appearance only for what it
-draws itself (`system::dark`: the title bar, menus, the root's background, web views). Upstream
-reported the forced scheme, so the core and `colorScheme()`, which resolve the app's over it,
-took it for the system's. Returning to Match system then committed in the old look until the
-backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
+draws itself (`system::dark`: the title bar, menus, the root's background, web views). NativeShell
+does this itself since 0.12.0. Earlier versions reported the forced scheme, so the core and
+`colorScheme()`, which resolve the app's over it, took it for the system's. Returning to
+Match system then committed in the old look until the backend's next report, a round trip through the
+engine thread that a `WM_PAINT` can beat (OSC-924).
 An appearance change alone now leaves the environment as it is and re-themes the backend's own
 parts (`environment_applied`). The macOS backend's patch keeps the same contract (OSC-1758): its
 environment reads the application's effective appearance, not the root view's, which the app's
@@ -5274,30 +5271,15 @@ queue finished. A device removed in the few milliseconds between the UI-thread c
 release thread's fence read therefore spends the process's one recovery with no renderer left to
 replace, and Kumo stays plain for the rest of the session.
 
-The engine's patch also reuses a shader view's staging memory. Upstream writes a frame's
-built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a staging buffer and frees
-it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
-buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
-that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
-core (median of six interleaved pairs); at 72 frames, 0.86 to 0.81 ms per frame. A
-frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
-again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
-frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,
-and the frame then copies nothing, so the next frame tries again. Only what changed
-since the last frame is copied, and a program that reads no clock (`Shader::animated`, which sees
-only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
-size or scale changes.
-
-The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
-graph needs a frame and all its drivers request a frame rate, the surface samples the graph
-at the highest requested rate instead of stepping and writing it on every compositor tick.
-A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
-so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
-short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
-Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
-test agent still take every tick; engine batches and deadline timers bypass the gate.
-Windows treats every native frame client as uncapped. The macOS display link can also honor
-rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+The Windows compositor supplies ticks via `DwmFlush`. When everything that needs a frame asks
+for a frame rate, NativeShell's ticker posts ticks at the highest requested rate
+(`Surface::frame_rate`, `window::Cadence`). The Windows patch lets it take a slot up to 3 ms
+early, or half a period if that is shorter (`Cadence::paced`), so dispatch jitter does not turn
+a 24 Hz float on a 144 Hz display into alternating short and long gaps. A slot taken early keeps
+the phase, and late ticks do not trigger catch-up frames. Uncapped drivers, frame clients that
+ask for no rate, explicit frame requests and FPS diagnostics still take every tick. The macOS
+display link can also honor rate requests from keyframe frame callbacks and treats queued batches
+as uncapped.
 A compositor tick still takes a graph deadline that is due rather than making completion
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
@@ -5336,19 +5318,15 @@ backends refuse to focus a view that isn't a Tab stop yet: the question on a tas
 of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
 out first.
 
-`nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
-`vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
-five packages are
-identical to the `24aaed6c` tag. Each `patch.diff` records the
-changes from that package, including restoring its NativeShell sibling dependencies to the
+`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
+`vendor/`. Their published 0.12.0 packages name the pinned revision as their source. Each
+`patch.diff` records the changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
-The Windows UI dispatcher carries Apache-2.0 code from
-[NativeShell #8146](https://github.com/longbridge/nsh/pull/8146), commit
-`692120a6a4797e39db77914f115ef2df8d175f1a`. Work stays in an owned FIFO for each
-dispatcher window; its messages carry only a wake, and callbacks run after the queue lock is released.
+The Windows UI dispatcher keeps work in an owned FIFO for each dispatcher window. Its messages
+carry only a wake, and callbacks run after the queue lock is released.
 
 The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
 one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
@@ -5367,19 +5345,15 @@ Welcome, both Settings columns, confirmation and erase recovery, and the drawing
 use the Rust-only `Scroll::keep_content_mounted`. The Settings section tabs scroll independently
 of the form so the selected tab and its focus ring can be revealed even at large text sizes.
 Confirmation bodies take a keyboard stop only while their copy overflows; Cancel still takes
-initial focus and both buttons stay outside the scroll. On Windows, a focused scroll view gets
-its scroll keys on its own axis before the pointer fallback; native text fields keep their keys.
+initial focus and both buttons stay outside the scroll. On Windows, scroll keys
+move the scroll view around the focus while it can move that way, then the one under the pointer;
+native text fields keep their keys.
 The scroll window still clips painting and hit testing, and hidden or disabled controls still
 take no Tab stop. The setting applies to one viewport: an outer culling walk doesn't enter
 a newly mounted retained scroll, and retaining an outer form doesn't keep an ordinary inner list.
 Chat history, Tasks and the model picker list keep their existing culling or virtualization.
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
-
-`WindowState::covered` is Kumochi's addition to `nsh-core`, set by `nsh-platform-macos` from the
-window's own `occlusionState`; [Kumo](kumo.md) and the loading spinners rest by it. AppKit reports
-some windows visible late or never, so one counts as covered only once it has been seen since it was
-last ordered in. The Windows backend leaves it `false`.
 
 A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
 control, so the surface shows between them and the ring reads whatever the control's fill. The
@@ -5402,12 +5376,9 @@ scrolls, so the title and both buttons stay in view.
 
 A dialog that closes gives the focus back to the control it took it from. Escape closes one while
 its own window handles the key, but a button has the app remove it, in the main window's turn.
-Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
-gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
-window and gives the focus back there once that window is the active one, no other dialog covers the
-control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
-one focus for all the windows, so a dialog that closes behind another window neither moves the
-keyboard nor reports a focus until the person is back in its window.
+NativeShell's Windows backend does this itself, by the control's own window. For a button or a
+link in a window that isn't active it records the focus and leaves the keyboard where it is until
+that window has it again (`keyboard::restore_stop`).
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
@@ -5487,6 +5458,10 @@ whose content isn't here.
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
+Two of NativeShell 0.12.0's own core tests take Unix paths for granted and fail on Windows
+(`bytes_in_memory_decode_at_another_size_without_a_download_slot` and
+`an_asset_program_resolves_within_the_asset_directories`); CI skips them by name until the next
+upgrade.
 The source tree supplies the gallery and compatibility fonts, engine example apps, and the
 Android `Native.java` event table. This checks the real Java codes against every Rust kind
 without building Android. To also run the engine integration target, use the commands below.
@@ -5495,7 +5470,7 @@ against the published packages, not the source tree. With `nsh_src` set to the a
 of the clean pinned tree, run from Kumochi's root:
 
 ```sh
-for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+for crate in nsh-core nsh-engine nsh-platform-macos nsh-platform-windows; do
     git -C "$nsh_src" apply --directory="crates/$crate" \
         --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$PWD/vendor/$crate/patch.diff" || exit 1
 done
@@ -5506,13 +5481,12 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
 ```
 
 The macOS backend activates the app before one of its windows comes front, unless the app is
-already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
-`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
-app (the dock card) has the keyboard and another app is in front. So Open as window from the card
-made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
-as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
-workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
-and to an open or save panel or alert shown alone.
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. `NSApp.isActive`
+is also true while a panel that does not activate the app (the dock card) has the keyboard and
+another app is in front, so NativeShell asks the workspace too (`in_front`), and a window shown in
+that state takes the activation as `focus()` does (`keyboard_in_inactive_panel`). So Open as window
+from the card comes front with the keyboard (OSC-1868). This is NativeShell's own rule since 0.12;
+the copy changes nothing here.
 
 The macOS backend focuses an `autoFocus` input mounted by a batch at the end of that batch, in the
 same main-thread turn. Upstream waited for the next draw. That left the old field first responder
@@ -5630,257 +5604,25 @@ seconds: `cargo test -p nsh-platform-macos --test hidden_window_popups`, which t
 runs. The typing cases need the app in front, which a hosted runner refuses, so they run only
 when named, on a Mac nobody is using: add `-- typing_hidden typing_minimized`.
 
-The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
-main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
-whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
-ordinary input pad. AppKit's shared field editor can keep undo, handle Services and read the
-pasteboard before notifying a delegate; swapping a secure field for an ordinary field on reveal
-would also expose the text to accessibility. This responder has no field editor, text input
-client, drag source or undo history. It accepts keyboard characters directly and uses the core's
-text boundaries for selection. Only an initial, unmodified Return or keypad Enter submits.
-Opening and validating the menu never inspects the pasteboard. A bound editor emits the bare
-Paste request only after the caller accepts the receipt. The context menu retains a one-use target, not the field:
-changing the selection or leaving and returning to the editor invalidates its request. A fill replaces
-the selected range only if the result fits `maxLength` in Unicode scalar values, then shows
-bullets. UTF-16 offsets address the native selection, never the limit. Selection, word deletion
-and the caret after a splice keep whole clusters. Lowering the limit does not truncate a draft
-or prevent deleting from it.
+On the Mac a held Return also submits once, and never in a field the focus moves to under it
+(`text_input::on_return`, which asks `navigation::current_repeat`). The macOS workflow runs
+`text_input::held_return`. Android's `Native.java` stops at `READY`, so
+`androids_event_codes_follow_the_kinds` leaves out the appended `InputWrite`; upstreaming it needs
+one line there.
 
-The optional `bind_sensitive` associates a disabled field's observed ticket with its eye and
-Submit buttons on the same surface and window, before editing is enabled. Both stay mounted
-behind nonfocusable wrappers even when hidden. A click keeps the field's focus; the enabled
-buttons themselves remain keyboard and accessibility stops. Disabling clears the draft; a field
-already disabled keeps its empty ticket across presentation updates, so the first public
-observation can be used for binding. The window, button and reverse
-association are weak. The caller supplies the live window policy. Once bound, an unguarded
-take, fill or reveal is refused. The adapter checks the actual visible key window, current
-authority, epoch and operation permit. Insertion needs the field as first responder; Show needs
-the field or its eye, never Submit. Show requires the pressed direction and exact acknowledged
-epoch at the gesture and at completion, then the guarded reply path. A completed Hide on the
-same bound eye masks and cancels a read locally even when selection advanced the epoch or the
-caller refuses the intent. A stale Hide cannot become Show.
-
-Submit checks availability before any pointer focus change and again on release. A rejected
-down creates no press. A successful one keeps the field ticket from down; keyboard and
-accessibility activation take it at acceptance. The button and the field's own Return or
-Confirm publish that exact ticket to one private slot per binding before sending their usual
-event. The event alone authorizes nothing. The slot's lease excludes another submission or
-paste until the request finishes; a paste excludes submission from stamp capture through
-queued delivery and the read. A later draft cannot be substituted. Taking checks the host,
-not field focus, so the button can be reached by Tab. A scripted event or a connected test
-agent (including attach) cannot invoke the bound clipboard stamp.
-Leaving the eye also masks and retires the ticket, even without a blur listener. App resignation
-and hiding mask independently of the key-window notification.
-
-The binding's lifetime is distinct from key-window and responder checks. Before applying a
-mount batch or running a main-thread request, the surface wipes and hides each revoked pad
-and retires overlays that sampled it. Thus panel fade and consent coverage do not depend on
-a later blur, successful guarded edit or node removal. Placement cannot unhide a revoked pad;
-the drawing path checks lifetime and epoch again before drawing the line.
-
-The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
-dictation or give accessibility a value in this stage. The element stays a secure text field.
-The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
-we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
-empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
-is animating out or the input pad is hosted above that ancestor. When a stack changes its top,
-the outgoing screen can still move, but its sensitive pads and their layers hide before motion.
-Any navigation shader that could have pictured the retiring field loses its output layer and
-stops sampling or collecting frames. Navigation settles that motion immediately so a popped
-page cannot obscure the new top. A returning page publishes its fresh empty, hidden draft
-only after all changed stacks agree on their tops. Reattaching also starts a new epoch. This follows
-mounted ancestry, not a portal hosted elsewhere. A sensitive input never becomes an ordinary
-editor again.
-
-The field accepts the first mouse click like its pad, then checks editing eligibility before
-moving focus or the caret. Blur, keyboard dismissal or a newer accepted focus in the same
-window cancels pending sensitive autofocus. An explicit focus request for a returning page
-waits for stack reconciliation.
-A held key belongs to one uninterrupted responder visit, independent of draft edits. After
-responder, window or app focus loss, the monitor suppresses its repeats until release or a
-fresh press. Run `cargo test -p nsh-platform-macos
---lib sensitive` with the pinned gallery font available under `examples/gallery/fonts/`. The
-detached tests cover mounted transitions, focus intent, key routing and the paste selector,
-not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
-
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`).
-Kumochi mounts none: the Anthropic key field is the ordinary secure input, described under
-Connections. Windows and macOS install `sensitive::Editors`; until then,
-`sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
-the input secure and clears any value it had. From then on the core keeps no value for it and
-refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
-input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
-it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
-binding's later runs (`Core::seal_attrs`), and an input turned sensitive after it was bound loses
-the values the views kept for it. Every event passes `Core::seal_sensitive` before any listener hears
-it: the engine asks for every native event, and `Core::component_event` asks for hosts that
-dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
-compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
-or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
-a repeat, whose modifiers can come after the letter) and no code, and any other event
-passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
-`shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
-focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
-guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
-(`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
-input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
-permit on that thread and passes it to the backend to check again at mutation, including the
-deadline for a fill. A backend without the guarded method refuses the request; it never falls
-back to an ordinary edit. Losing the permit must not prevent native masking or clearing.
-A backend refuses any operation as `Stale` when the input's epoch moved on
-since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
-another input or incarnation. With no editors installed, every operation answers `Unsupported`.
-`take_into` writes untrimmed UTF-8 directly into the caller's storage. On Windows the
-existing wiped UTF-16 read rejects unmatched surrogates; an open composition refuses the take.
-On Mac the draft is UTF-8 and this responder doesn't support composition. Both recheck the
-permit before emptying. Overflow consumes the draft with zero output. Failure before writing
-leaves the destination alone; any failure after writing zeroes it. The caller wipes the
-whole allocation on drop, including abandoned requests and late replies. Deleting the last
-character remasks the next draft. An empty field refuses Show, including over saved dots.
-The placeholder is accessibility help on Windows and a placeholder on Mac, never a value.
-`SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
-hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
-can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
-to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
-its own bounded reader. The backends adopt it with their editors; until then they treat it as
-`report`, whose text the seal drops. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
-with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
-`cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
-`READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
-them needs two lines there.
-
-On Windows, creating a surface installs the sensitive editors on its UI thread. The field starts
-empty and masked. A promotion discards any old composition and pending ordinary values. It also
-replaces a GDI editor with DirectWrite, using a fallback face for GDI-only fonts. RichEdit
-has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
-ordinary text reads. UI Automation reports a password even when revealed. Its Value pattern
-returns `UIA_E_NOTSUPPORTED` for password reads, not a successful empty string. Sensitive fields
-refuse replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
-
-The draft belongs to one visible native window root, not to the listener. Routed editing uses
-the receiving root even when another window retains logical focus. First focus and autofocus
-wait for admission; later focus, blur and removal supersede a pending request. Waiting inputs
-do not reserve focus against an eligible sibling. Immediate and deferred autofocus both require
-a shown root. The first live mount, a new listener and each
-reattachment report fresh state
-through `SensitiveChange`. Reordering within a root preserves the draft; moving to another clears it.
-Edits, selection changes and blur invalidate tickets. `Submit` keeps focus; `BlurAndSubmit`
-blurs first. Both publish a fresh masked ticket before the empty submit event. Neither sends an extra
-Enter key press. Deactivating a window masks and invalidates all its fields, even unfocused
-and already masked ones.
-The first Escape leaves the field even if clearing fails; it does not dismiss the dialog.
-Removal of the field or any ancestor, modal dismissal, a change of stack top, and window hide,
-minimize or close retire the field synchronously, before any exit animation. A focused field
-retained for a stack transition reports one blur after retirement; node removal stays quiet.
-Navigation skips transition images of sensitive subtrees. A ticket requires a live editor and
-no outstanding change or selection notification.
-Promotion and clearing empty the undo buffer. If clearing fails, the editor and its cached
-drawing are discarded, reporting an empty new visit to the admitted listener before losing
-admission. The native buffer is then freed without a successful wipe. No draft is handed out
-twice. Wiping app storage cannot erase OS input events, clipboard history, native glyphs,
-revealed pixels, swap or process dumps.
-
-Typing belongs to the backend alone. The contract is C1–C6 in `nsh_core::sensitive`, and
-`sensitive::key_action` says what a key can be on each OS. On Windows, a key's removal decides
-whose it is and its dispatch decides what it means:
-
-```mermaid
-sequenceDiagram
-    participant Q as Thread queue
-    participant H as WH_GETMESSAGE hook
-    participant L as Message loop
-    participant W as Window procedure
-    Q->>H: WM_KEYDOWN removed
-    H->>H: turn::claim stores one turn, id n
-    H->>L: WM_NSH_FIELDKEY(n)
-    L->>L: TranslateMessage ignores it
-    L->>W: DispatchMessage
-    W->>W: turn::take(n), translate, type or command
-```
-
-`turn::claim` runs before `TranslateMessage`. A held field key comes first, on any window of
-the thread. Then a new key is the loop's while a menu or move/size loop runs. Otherwise only a
-sensitive field focused in the receiving root, with no dialog over it, owns keys, and modifiers
-and lock keys stay the system's. An owned key becomes `WM_NSH_FIELDKEY` with a fresh turn id, so
-no character of it is ever queued. With no sensitive input on the thread, it leaves every key as
-it was. One turn is stored at a time. The next key-down removal, a protected release's removal,
-each focus change, a take or clear of the draft, a dialog and a loop's entry empty it, so a key
-acts only in the dispatch right after its own removal. A press ends at its release's removal,
-so a late release can't end a newer press of the same key; until then its repeats are the field's
-and do nothing once its focus interval ends.
-
-At dispatch the key's text comes from one `ToUnicodeEx` that changes no state, checked clean by
-translating the layout's own Space with no keys held. Only when a dead key from elsewhere is
-pending does a stateful Space with an empty key state spend it, twice at most, before the key is
-translated again; if it won't clear, the key types nothing. Those Spaces are the only stateful
-translation the backend makes. A dead key pressed in the field types nothing (D12, the owner's
-call, reversible in `turn::dead_key_in_field`). Paste carries any character, including those a
-layout reaches only through a dead key, such as `'` on US-International or `_` on Greek
-Polytonic. Printable text with Ctrl held goes first, by virtual key, to the window's shortcuts,
-the app's bindings, the menu's shortcuts and the field's own commands, never to a raw key
-listener; AltGr text always types. A `VK_PACKET` unit is read at its removal, and a surrogate
-pair across two packets types one character. Text goes in through the splice `fill` uses, whole
-or not at all, while the field still owns the focus interval the key went down in, its input
-method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sensitive field.
-
-A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
-`WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
-the outer message loop, so a missed exit notification can't keep it open. Binding a field
-refuses on a thread without the hook. Copy and cut stay off even when shown.
 The inline row shows a refusal even before `ReadyToSubmit`. If the link drops before
 Commit, the row says it can't accept a key while offline. Once entry is usable again
 on that visit, it says “Couldn’t verify this key. Try again.” once, without resending.
 After Commit the saved state decides: an unknown save isn't a refusal, but the same
 attempt can still report one after the saved key is read back. Replaying a request
 doesn't restore a refusal that editing dismissed.
-An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
-Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
-(main or keypad) before application shortcuts. Modified Return never submits a sensitive field.
-Once the field or its covering alert or sheet consumes Paste or Return, even via a fallback
-like Ctrl+Shift+V, the held key cannot repeat as a second command or a shortcut after dismissal
-or modifier release. Paste on a sensitive or `pasteBehavior: request` field emits an empty
-request, never a native text insertion or a submit. Building its menu never probes the clipboard.
-Sensitive edit menus, including host commands for auxiliary windows, bind the field's root,
-focus generation and selection ticket before posting, then recheck before tracking and on choice.
-Only the posting window's matching wake can take the pending popup. An ordinary menu cannot
-follow a field promoted to sensitive.
 
-The Windows binding associates one empty read-only editor with distinct mounted eye
-and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
-requires a visible, enabled control. Submit is not a member of the reveal focus pair.
-The shell supplies the host check and a separate mount, visit and session lifetime. The panel
-also needs its confirmed opening. A bound draft refuses unguarded fill and show.
-`take_into` allows a submit button to own focus, fill requires the original focused selection,
-and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
-Revocation retires the editor before the next batch or main-thread request; redraw also checks
-the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an
-ancestor bitmap cannot replay a revoked reveal. Mask and erase don't depend on a request.
-
-Only a native key or menu choice can ask the caller to capture a paste stamp and deadline.
-Application menu commands and simulated keys carry no such authority. The editor
-owns the selection lease; the caller owns the pending operation. A second paste and Return wait
-for neither: they are ignored while it is pending. Edits, selection changes, cover, blur, Hide
-and retirement invalidate the selection. Pointer down records the actual press target and
-keeps the caret. Show requires the matching pressed state and acknowledged epoch before and
-after focus handoff. A visible Hide masks immediately even if a selection change is still
-awaiting acknowledgment. Accessibility reports a local Hide as handled without sending a
-duplicate press. A stale gesture never sends a new intent or reverses direction.
-
-Submit checks the host and pending work before the press can change focus. A refused down
-cannot become a press on release. An admitted down keeps focus and records the exact draft
-ticket and press generation. Only a completed press on that button at that ticket can submit.
-Keyboard and accessibility activation check the ticket at acceptance. Return and Submit on a
-shown draft mask synchronously, then publish the exact ticket from the mask notification.
-A late Hide cannot invalidate that ticket. Each path publishes to the same one-use slot
-before sending its usual event. A paste blocks submission from capture through the read;
-a queued submission blocks a fresh paste and Show.
-
-`Editor::with_text_wiped` reads UTF-16 into wiped scratch, never an ordinary text value.
-`fill` checks editability, representability, and the Unicode scalar limit after replacing the
-selection. Multiline fills accept LF, not CR, so the text round-trips. The adapter verifies
-the whole native write and restores the prior draft and selection on failure. Lowering the
-limit doesn't truncate a draft or block deletions. CI runs
-`text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+On Windows, a field with `autoFocus` takes the focus only once something shows it: its views aren't
+hidden and its window is open and not minimized. Upstream takes the focus as soon as the field is
+attached, so a field in a hidden window took the typing meant for a visible one. It waits up to 30
+frames. An explicit focus elsewhere, a blur or its removal ends the wait. A held Return submits
+once, and never in a field the focus moves to under it. CI runs `text_input::focus_tests` and
+focused ordinary RichEdit checks with the pinned gallery fonts.
 
 On Windows, deleting the last text marked with a language can leave its colour at RichEdit's
 insertion point. Changing the host's default colour then misses the next letter. When the text
@@ -5891,21 +5633,18 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
-After reflow, the field restores the scroll offset. If the insertion point was in view, the
-field scrolls just enough to reveal its line. This uses the character's position because
-RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
-The field then limits the offset to where the last line meets the bottom of the box, because
-RichEdit itself accepts any offset up to the text's height. It does both again when the layout
-changes the box's size, which comes after the new text size.
-Typing and moving the caret get the same limit: RichEdit follows the caret by whole lines, which
-left part of a line empty under the draft in a box that doesn't hold a whole number of them.
-On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
-do. A field with several lines, such as the message box, keeps its caret and selection, so the next
-letter doesn't replace the draft.
+After reflow, the field restores the scroll offset, no farther than the text's end. If the
+insertion point was in view, the field scrolls just enough to reveal its line. This uses the
+character's position because RichEdit can ignore a request to reveal the caret while Windows
+Settings has focus.
+It reveals the line again when the layout changes the box's size, which comes after the new text
+size. Typing scrolls as RichEdit does, by whole lines, so a box that doesn't hold a whole number of
+them can show part of an empty line under the draft.
+On Windows, Tab and Shift+Tab select all the text of a field they reach, as Windows' dialogs do.
+Letters typed over a draft in the message box replace it, and one Ctrl+Z brings it back.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft, a box filled to its last line after text or the
-box changes size or as lines are typed, the final metrics after a simulated composition, and the
-caret and selection after Tab leaves and returns.
+switch, the typing position in a scrolled draft as text grows or shrinks, and the final metrics
+after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
@@ -5919,13 +5658,12 @@ they drop as stale (the user typed since the engine saw the field, or an input m
 changed the text) leaves it. A stale drop on
 Windows no longer makes the field report its text again. So the message box can tell an edit made on
 its newest write from one made on older text, and merge the older one (custody.md, "The write
-handshake"). Plain values,
-JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
+handshake"). Plain values and
+JS carry stamp 0. The Debug of
 both types prints the length, the stamp and an edit's range, never the text, as does that of
 `EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
-(custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
-input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
+(custody.md, "What an edit replaced"). It is `None` wherever a field can't say. `InputSplice::then` joins two edits into the one range
 that covers both. The Windows backend reports a range only when it is sure of it: for typing, a
 paste, Backspace, Delete, a cut and a value set through UI Automation. RichEdit's selection
 before the edit message, its caret after and the text's change in length say it
@@ -5978,18 +5716,22 @@ view can still read the view's signals (OSC-1732); after it returns they are gon
 that starts while nothing runs holds until its cleanups have run, so a cleanup reads the signals and
 memos its owner made wherever the disposal started: a window the OS closed, a recycled list cell
 (OSC-1750). They are freed before the owner itself, so its slot is still the next one taken, and a
-value's `Drop` run as they are freed finds no hold. The same
-abort makes the component-failure display test-only in release: any other panic in a component
-still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
-untrusted SVG today. In an abort build, `guarded` now fails closed with `Error::Panicked`,
-and the `svg` ban in `deny.toml` stays.
+value's `Drop` run as they are freed finds no hold. The same abort makes the component-failure
+display test-only in release: any other panic in a component still ends the shell, and so would
+one inside NativeShell's SVG guards. Only SVGs shipped with the app may reach those guards
+(OSC-1731); the Mac tray icon is the only caller. Markdown images show as text links even while
+streaming, and answer diagrams go through the checked picture worker and return as RGBA pixels,
+never as SVG image sources.
 
-The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
-`None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
-time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
-Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
-when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
-end and stays a line short. And a reported offset at either end of the range is taken as it is:
+NativeShell's `ListLayout::follow_end` is a bound setting that `None` turns off, so Chat keeps one
+list as the reader arrives at the end or leaves it, with the tasks that list's scope owns, such as
+Page Up's measurement (OSC-1735). The core's patch makes following start from the end a laid-out
+list has when it is turned on, so a row growing in that commit is followed; upstream anchors at the
+grown end and stays a line short. A followed list also stays at its end when rows above the
+viewport shrink while rows in view grow by as much, and goes back to the end when its last row
+shrinks below its estimate. The first comparison allows `PIN_SLACK`, because the new end and the
+old one moved by the kept shift round separately: without it a reader resting a little short of
+the end was pulled there when only a row above shrank. And a reported offset at either end of the range is taken as it is:
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
@@ -6011,16 +5753,11 @@ good and never showed its failure line. Of the vendored tests, CI runs this back
 startup (`gfx::startup_tests` and `app_window::tests::startup_`, including software device
 handoff, first show and missed paints), reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
-(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
-(`a_closed_windows_`), its backdrop placement reuse
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
-
-A window of the app's own draws areas that lie close together as one box, when that adds at most
-256 × 256 pixels (`BOXED` in `render.rs`). Direct2D clips to several areas through a layer, which
-costs more time than it saves in a nearly empty window such as Kumo's puffs'.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as

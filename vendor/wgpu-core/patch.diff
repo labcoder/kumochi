@@ -1,13 +1,13 @@
 diff --git a/src/device/global.rs b/src/device/global.rs
-index 4c76fa6..c0cf12e 100644
+index b5516e0..e2d86af 100644
 --- a/src/device/global.rs
 +++ b/src/device/global.rs
 @@ -1,3 +1,4 @@
 +// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
- use alloc::{borrow::Cow, boxed::Box, string::String, sync::Arc, vec::Vec};
+ use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
  use core::{ptr::NonNull, sync::atomic::Ordering};
  
-@@ -1865,12 +1866,21 @@ impl Global {
+@@ -1801,12 +1802,21 @@ impl Global {
          api_log!("Device::poll {poll_type:?}");
  
          let device = self.hub.devices.get(device_id);
@@ -31,7 +31,7 @@ index 4c76fa6..c0cf12e 100644
  
      /// Poll all devices belonging to the specified backend.
 diff --git a/src/device/life.rs b/src/device/life.rs
-index aef5801..afba341 100644
+index 322c855..83bf6bc 100644
 --- a/src/device/life.rs
 +++ b/src/device/life.rs
 @@ -1,3 +1,4 @@
@@ -39,7 +39,7 @@ index aef5801..afba341 100644
  use alloc::{sync::Arc, vec::Vec};
  
  use smallvec::SmallVec;
-@@ -208,6 +209,36 @@ impl LifetimeTracker {
+@@ -218,6 +219,36 @@ impl LifetimeTracker {
          self.active.is_empty()
      }
  
@@ -76,20 +76,24 @@ index aef5801..afba341 100644
      /// Start tracking resources associated with a new queue submission.
      pub fn track_submission(&mut self, index: SubmissionIndex, encoders: Vec<EncoderInFlight>) {
          self.active.push(ActiveSubmission {
-@@ -219,7 +250,11 @@ impl LifetimeTracker {
-         });
-     }
+@@ -231,35 +262,48 @@ impl LifetimeTracker {
  
+     /// Schedule a buffer for mapping.
+     ///
+-    /// The buffer will be added either to a pending submission, or to `self.ready_to_map`.
+-    /// If it is added to a pending submission, returns the index of that submission.
 -    pub(crate) fn map(&mut self, buffer: &Arc<Buffer>) -> Option<SubmissionIndex> {
++    /// The buffer will be added either to a pending submission, or, when `defer_idle`, to
++    /// `self.ready_to_map`. If it is added to a pending submission, returns the index of that
++    /// submission.
 +    pub(crate) fn map(
 +        &mut self,
 +        buffer: &Arc<Buffer>,
 +        defer_idle: bool,
 +    ) -> Option<SubmissionIndex> {
-         // Determine which buffers are ready to map, and which must wait for the GPU.
          let submission = self
              .active
-@@ -227,26 +262,34 @@ impl LifetimeTracker {
+             .iter_mut()
              .rev()
              .find(|a| a.contains_buffer(buffer));
  
@@ -140,7 +144,7 @@ index aef5801..afba341 100644
  
      /// Returns the submission index of the most recent submission that uses the
 diff --git a/src/device/queue.rs b/src/device/queue.rs
-index 3000835..891fa0b 100644
+index 1c0ac26..c39b45a 100644
 --- a/src/device/queue.rs
 +++ b/src/device/queue.rs
 @@ -1,3 +1,4 @@
@@ -148,7 +152,7 @@ index 3000835..891fa0b 100644
  use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
  use core::{
      iter,
-@@ -47,11 +48,14 @@ use crate::{
+@@ -48,11 +49,14 @@ use crate::{
  use crate::{device::resource::CommandIndices, resource::RawResourceAccess};
  
  pub struct Queue {
@@ -166,7 +170,7 @@ index 3000835..891fa0b 100644
  }
  
  impl Queue {
-@@ -75,7 +79,7 @@ impl Queue {
+@@ -76,7 +80,7 @@ impl Queue {
          let mut pending_writes = PendingWrites::new(pending_encoder, instance_flags);
  
          let zero_buffer = device.zero_buffer.as_ref();
@@ -175,7 +179,7 @@ index 3000835..891fa0b 100644
          unsafe {
              pending_writes
                  .command_encoder
-@@ -101,22 +105,26 @@ impl Queue {
+@@ -102,20 +106,22 @@ impl Queue {
          }
  
          Ok(Queue {
@@ -201,13 +205,48 @@ index 3000835..891fa0b 100644
 -        self.life_tracker.lock()
 +        self.resources.life_tracker.lock()
      }
+ 
+     /// Ensure the surface texture is in the PRESENT state, clearing it if it was never rendered to.
+@@ -141,12 +147,14 @@ impl Queue {
+                 .is_some_and(|mip| mip.check(0..1).is_some())
+         };
+ 
+-        let mut pending_writes = self.pending_writes.lock();
++        let mut pending_writes = self.resources.pending_writes.lock();
+ 
+         if needs_clear {
+             // After encoding the clear operation, we must not return without
+             // adding the texture to `pending_writes`.
+-            let encoder = pending_writes.activate();
++            let encoder = pending_writes
++                .activate()
++                .map_err(|e| device.handle_hal_error(e))?;
+             let mut trackers = device.trackers.lock();
+             crate::command::clear_texture(
+                 texture,
+@@ -206,7 +214,10 @@ impl Queue {
+                 .map(|pt| pt.into_hal(raw_texture))
+                 .collect();
+ 
+-            let encoder = pending_writes.activate();
++            // After a clear the encoder is already recording, so only an unused one can fail here.
++            let encoder = pending_writes
++                .activate()
++                .map_err(|e| device.handle_hal_error(e))?;
+             // SAFETY:
+             // - The encoder is in the recording state after `activate()`
+             // - The texture is kept alive by adding it to `PendingWrites` below
+@@ -227,7 +238,9 @@ impl Queue {
+ 
+         Ok(())
+     }
 +}
  
 +impl QueueResources {
-     pub(crate) fn maintain(
-         &self,
-         submission_index: u64,
-@@ -127,7 +135,7 @@ impl Queue {
+     /// Maintains the queue's list of finished command buffers.
+     ///
+     /// Command buffers submitted before `submission_index` was submitted
+@@ -245,7 +258,7 @@ impl Queue {
          Vec<BlasCompactReadyPendingClosure>,
          bool,
      ) {
@@ -216,39 +255,51 @@ index 3000835..891fa0b 100644
          let submission_closures = life_tracker.triage_submissions(submission_index);
  
          let mapping_closures = life_tracker.handle_mapping(snatch_guard);
-@@ -164,6 +172,8 @@ impl Drop for Queue {
+@@ -276,9 +289,16 @@ impl Drop for Queue {
+     fn drop(&mut self) {
+         resource_log!("Drop {}", self.error_ident());
+ 
+-        // On Vulkan, pending presents are not tracked by fences.
+-        // wait_for_idle covers both fence-tracked submissions and pending presents.
+-        match unsafe { self.raw.wait_for_idle() } {
++        // Direct3D 12 waits on its fence below instead: there this wait has no deadline.
++        let dx12 = self.device.backend() == wgt::Backend::Dx12;
++        let idle = if dx12 {
++            Ok(())
++        } else {
++            // On Vulkan, pending presents are not tracked by fences.
++            // wait_for_idle covers both fence-tracked submissions and pending presents.
++            unsafe { self.raw().wait_for_idle() }
++        };
++        match idle {
+             Ok(()) => {}
+             Err(hal::DeviceError::Lost) => {
+                 self.device.handle_hal_error(hal::DeviceError::Lost);
+@@ -293,9 +313,43 @@ impl Drop for Queue {
+             .last_successful_submission_index
              .load(Ordering::Acquire);
  
-         let fence = self.device.fence.read();
-+        let dx12 = self.device.backend() == wgt::Backend::Dx12;
-+        let mut wait_failed = false;
- 
-         // Try waiting on the last submission using the following sequence of timeouts
-         let timeouts_in_ms = [100, 200, 400, 800, 1600, 3200];
-@@ -191,6 +201,11 @@ impl Drop for Queue {
-             // Note: If we don't panic below we are in UB land (destroying resources while they are still in use by the GPU).
-             match wait_res {
-                 Ok(true) => break,
-+                Err(hal::DeviceError::Lost | hal::DeviceError::Unexpected) if dx12 => {
-+                    wait_failed = true;
-+                    break;
-+                }
-+                _ if dx12 && is_last_iter => break,
-                 Ok(false) => {
-                     // It's fine that we timed out on WebGL; GL objects can be deleted early as they
-                     // will be kept around by the driver if GPU work hasn't finished.
-@@ -231,11 +246,31 @@ impl Drop for Queue {
-                 },
-             }
-         }
-+        let finished = !dx12
-+            || (!wait_failed
-+                && self
-+                    .device
-+                    .completed_submission(fence.as_ref())
-+                    .is_ok_and(|value| value >= last_successful_submission_index));
-         drop(fence);
- 
++        // Direct3D 12 proves completion with a finite fence reading covering the last successful
++        // submission: a removed device ends every wait, and a hung one must not hold the drop.
++        let finished = !dx12 || {
++            let fence = self.device.fence.as_ref();
++            // As long as upstream's 100 to 3,200 ms tries before 30 were together.
++            let waited = unsafe {
++                self.device.raw().wait(
++                    fence,
++                    last_successful_submission_index,
++                    Some(core::time::Duration::from_millis(6300)),
++                )
++            };
++            !matches!(
++                waited,
++                Err(hal::DeviceError::Lost | hal::DeviceError::Unexpected)
++            ) && self
++                .device
++                .completed_submission(fence)
++                .is_ok_and(|value| value >= last_successful_submission_index)
++        };
++
 +        if !finished || (dx12 && self.lock_life().has_unfenced_submission()) {
 +            if !self.lock_life().queue_empty() {
 +                // Keep the raw queue and its destruction lists reachable to later buffer/texture destroys.
@@ -262,7 +313,6 @@ index 3000835..891fa0b 100644
 +            closures.fire();
 +            return;
 +        }
-+
          let snatch_guard = self.device.snatchable_lock.read();
          let (submission_closures, mapping_closures, blas_compact_ready_closures, queue_empty) =
 -            self.maintain(last_successful_submission_index, &snatch_guard);
@@ -270,7 +320,7 @@ index 3000835..891fa0b 100644
          drop(snatch_guard);
  
          assert!(queue_empty);
-@@ -427,19 +462,18 @@ impl PendingWrites {
+@@ -492,19 +546,18 @@ impl PendingWrites {
          }
      }
  
@@ -293,7 +343,7 @@ index 3000835..891fa0b 100644
      }
  }
  
-@@ -551,7 +585,7 @@ impl Queue {
+@@ -668,7 +721,7 @@ impl Queue {
          };
  
          let snatch_guard = self.device.snatchable_lock.read();
@@ -302,7 +352,7 @@ index 3000835..891fa0b 100644
  
          let result = self.write_staging_buffer_impl(
              &snatch_guard,
-@@ -604,7 +638,7 @@ impl Queue {
+@@ -721,7 +774,7 @@ impl Queue {
          let staging_buffer = staging_buffer.flush();
  
          let snatch_guard = self.device.snatchable_lock.read();
@@ -311,7 +361,7 @@ index 3000835..891fa0b 100644
  
          let result = self.write_staging_buffer_impl(
              &snatch_guard,
-@@ -713,7 +747,9 @@ impl Queue {
+@@ -830,7 +883,9 @@ impl Queue {
          })
          .chain(transition.map(|pending| pending.into_hal(&buffer, snatch_guard)))
          .collect::<Vec<_>>();
@@ -322,7 +372,7 @@ index 3000835..891fa0b 100644
          unsafe {
              encoder.transition_buffers(&barriers);
              encoder.copy_buffer_to_buffer(staging_buffer.raw(), dst_raw, &[region]);
-@@ -804,8 +840,10 @@ impl Queue {
+@@ -921,8 +976,10 @@ impl Queue {
              return Ok(());
          }
  
@@ -335,7 +385,7 @@ index 3000835..891fa0b 100644
  
          // If the copy does not fully cover the layers, we need to initialize to
          // zero *first* as we don't keep track of partial texture layer inits.
-@@ -1061,8 +1099,10 @@ impl Queue {
+@@ -1183,8 +1240,10 @@ impl Queue {
              return Ok(());
          }
  
@@ -348,47 +398,42 @@ index 3000835..891fa0b 100644
  
          // If the copy does not fully cover the layers, we need to initialize to
          // zero *first* as we don't keep track of partial texture layer inits.
-@@ -1194,6 +1234,7 @@ impl Queue {
-         api_log!("Queue::submit");
+@@ -1293,7 +1352,7 @@ impl Queue {
+             .allocate_submission(snatch_guard)
+             .map_err(|(_index, e)| e)?;
  
-         let submit_index;
+-        let pending_writes = self.pending_writes.lock();
++        let pending_writes = self.resources.pending_writes.lock();
+         if !pending_writes.contains_buffer(buffer) {
+             return Ok(());
+         }
+@@ -1309,7 +1368,7 @@ impl Queue {
+             .allocate_submission(snatch_guard)
+             .map_err(|(_index, e)| e)?;
+         let submit_index = submission.index;
+-        let pending_writes = self.pending_writes.lock();
++        let pending_writes = self.resources.pending_writes.lock();
+         if pending_writes.is_recording {
+             submission.submit(pending_writes)?;
+             Ok(Some(submit_index))
+@@ -1357,6 +1416,7 @@ impl Queue {
+             .allocate_submission(snatch_guard)
+             .map_err(|(index, e)| (index, e.into()))?;
+         let submit_index = submission.index;
 +        let mut lost_closures = crate::device::UserClosures::default();
  
          let res = 'error: {
-             let snatch_guard = self.device.snatchable_lock.read();
-@@ -1372,7 +1413,7 @@ impl Queue {
+             let mut used_surface_textures = track::TextureUsageScope::default();
+@@ -1526,7 +1586,7 @@ impl Queue {
                  }
              }
  
--            let mut pending_writes = self.pending_writes.lock();
-+            let mut pending_writes = self.resources.pending_writes.lock();
+-            let pending_writes = self.pending_writes.lock();
++            let pending_writes = self.resources.pending_writes.lock();
  
-             {
-                 used_surface_textures.set_size(self.device.tracker_indices.textures.size());
-@@ -1448,10 +1489,18 @@ impl Queue {
-                         &submit_surface_textures,
-                         (fence.as_mut(), submit_index),
-                     )
--                }
--                .map_err(|e| self.device.handle_hal_error(e))
--                {
--                    break 'error Err(e.into());
-+                } {
-+                    // Execute precedes Signal on DX12. Keep even this tail searchable by destroy,
-+                    // at the reserved removal value which no finite completion can retire.
-+                    if self.device.backend() == wgt::Backend::Dx12 {
-+                        drop(command_index_guard);
-+                        self.lock_life()
-+                            .track_submission(hal::FenceValue::MAX, active_executions);
-+                        self.device
-+                            .lose_deferred(&mut lost_closures, &e.to_string());
-+                        break 'error Err(DeviceError::from_hal(e).into());
-+                    }
-+                    break 'error Err(self.device.handle_hal_error(e).into());
-                 }
- 
-                 drop(command_index_guard);
-@@ -1482,7 +1531,10 @@ impl Queue {
+             let SubmissionResult { snatch_guard } = match submission.submit(pending_writes) {
+                 Ok(result) => result,
+@@ -1546,7 +1606,10 @@ impl Queue {
                          wgt::PollStatus::QueueEmpty | wgt::PollStatus::Poll
                      ));
                  }
@@ -400,7 +445,7 @@ index 3000835..891fa0b 100644
                  Err(WaitIdleError::WrongSubmissionIndex(..)) => {
                      unreachable!("Cannot get WrongSubmissionIndex from Poll")
                  }
-@@ -1494,7 +1546,10 @@ impl Queue {
+@@ -1558,7 +1621,10 @@ impl Queue {
  
          let callbacks = match res {
              Ok(ok) => ok,
@@ -412,7 +457,40 @@ index 3000835..891fa0b 100644
          };
  
          // the closures should execute with nothing locked!
-@@ -1541,8 +1596,10 @@ impl Queue {
+@@ -1709,14 +1775,30 @@ impl Queue {
+                 submit_surface_textures.push(raw);
+             }
+ 
+-            unsafe {
++            if let Err(e) = unsafe {
+                 self.raw().submit(
+                     &hal_command_buffers,
+                     &submit_surface_textures,
+                     (self.device.fence.as_ref(), submit_index),
+                 )
++            } {
++                if self.device.backend() != wgt::Backend::Dx12 {
++                    return Err(self.device.handle_hal_error(e));
++                }
++                // Execute precedes Signal on DX12. Keep even this tail searchable by destroy,
++                // at the reserved removal value which no finite completion can retire.
++                drop(submit_surface_textures);
++                drop(pending_writes);
++                self.lock_life()
++                    .track_submission(hal::FenceValue::MAX, executions);
++                drop(command_index_guard);
++                drop(snatch_guard);
++                // The loss callback runs with none of this submission's locks held.
++                let mut closures = crate::device::UserClosures::default();
++                self.device.lose_deferred(&mut closures, &e.to_string());
++                closures.fire();
++                return Err(DeviceError::from_hal(e));
+             }
+-            .map_err(|e| self.device.handle_hal_error(e))?;
+ 
+             // Submissions must have strictly increasing indices, so we must hold the
+             // command index guard until we have submitted, to prevent another submission
+@@ -1781,8 +1863,10 @@ impl Queue {
          let mut size_info = blas.size_info;
          size_info.acceleration_structure_size = size;
  
@@ -426,7 +504,7 @@ index 3000835..891fa0b 100644
          let raw = unsafe {
              device
 diff --git a/src/device/resource.rs b/src/device/resource.rs
-index 73043f2..9718111 100644
+index dc4de79..470825d 100644
 --- a/src/device/resource.rs
 +++ b/src/device/resource.rs
 @@ -1,3 +1,4 @@
@@ -434,19 +512,20 @@ index 73043f2..9718111 100644
  use alloc::{
      borrow::Cow,
      boxed::Box,
-@@ -60,8 +61,9 @@ use crate::{
+@@ -61,8 +62,10 @@ use crate::{
  };
  
  use super::{
--    queue::Queue, DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures,
--    ENTRYPOINT_FAILURE_ERROR, ZERO_BUFFER_SIZE,
+-    queue::Queue, surface_config::validate_surface_configuration, DeviceDescriptor, DeviceError,
+-    DeviceLostClosure, UserClosures, ENTRYPOINT_FAILURE_ERROR, ZERO_BUFFER_SIZE,
 +    queue::{Queue, QueueResources},
++    surface_config::validate_surface_configuration,
 +    DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures, ENTRYPOINT_FAILURE_ERROR,
 +    ZERO_BUFFER_SIZE,
  };
  
  #[cfg(supports_64bit_atomics)]
-@@ -208,7 +210,7 @@ impl ExternalTextureParams {
+@@ -209,7 +212,7 @@ impl ExternalTextureParams {
  pub struct Device {
      raw: Box<dyn hal::DynDevice>,
      pub(crate) adapter: Arc<Adapter>,
@@ -455,7 +534,7 @@ index 73043f2..9718111 100644
      pub(crate) zero_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,
      pub(crate) empty_bgl: ManuallyDrop<Box<dyn hal::DynBindGroupLayout>>,
      /// The `label` from the descriptor used to create the resource.
-@@ -339,6 +341,17 @@ impl Device {
+@@ -338,6 +341,17 @@ impl Device {
      pub(crate) fn raw(&self) -> &dyn hal::DynDevice {
          self.raw.as_ref()
      }
@@ -473,7 +552,7 @@ index 73043f2..9718111 100644
      pub(crate) fn require_features(&self, feature: wgt::Features) -> Result<(), MissingFeatures> {
          if self.features.contains(feature) {
              Ok(())
-@@ -608,7 +621,7 @@ impl Device {
+@@ -607,7 +621,7 @@ impl Device {
  
          let params_buffer = self.default_external_texture_params_buffer.as_ref();
          let queue = self.get_queue().unwrap();
@@ -482,7 +561,7 @@ index 73043f2..9718111 100644
  
          unsafe {
              pending_writes
-@@ -768,11 +781,35 @@ impl Device {
+@@ -768,11 +782,35 @@ impl Device {
      }
  
      pub fn get_queue(&self) -> Option<Arc<Queue>> {
@@ -520,7 +599,7 @@ index 73043f2..9718111 100644
      }
  
      pub fn poll(
-@@ -866,7 +903,7 @@ impl Device {
+@@ -864,7 +902,7 @@ impl Device {
          };
  
          // Wait for the submission index if requested.
@@ -529,14 +608,14 @@ index 73043f2..9718111 100644
              log::trace!("Device::maintain: waiting for submission index {target_submission_index}");
  
              let wait_timeout = match poll_type {
-@@ -876,29 +913,25 @@ impl Device {
+@@ -874,29 +912,25 @@ impl Device {
                  ),
              };
  
 -            let wait_result = unsafe {
 +            unsafe {
                  self.raw()
-                     .wait(fence.as_ref(), target_submission_index, wait_timeout)
+                     .wait(self.fence.as_ref(), target_submission_index, wait_timeout)
 -            };
 -
 -            // This error match is only about `DeviceErrors`. At this stage we do not care if
@@ -553,7 +632,7 @@ index 73043f2..9718111 100644
  
          // Get the currently finished submission index. This may be higher than the requested
          // wait, or it may be less than the requested wait if the wait failed.
--        let fence_value_result = unsafe { self.raw().get_fence_value(fence.as_ref()) };
+-        let fence_value_result = unsafe { self.raw().get_fence_value(self.fence.as_ref()) };
 -        let current_finished_submission = match fence_value_result {
 -            Ok(fence_value) => fence_value,
 -            Err(e) => {
@@ -562,7 +641,7 @@ index 73043f2..9718111 100644
 -            }
 -        };
 +        let current_finished_submission =
-+            match waited.and_then(|()| self.completed_submission(fence.as_ref())) {
++            match waited.and_then(|()| self.completed_submission(self.fence.as_ref())) {
 +                Ok(fence_value) => fence_value,
 +                Err(e) => {
 +                    self.lose_deferred(&mut user_closures, &e.to_string());
@@ -570,9 +649,9 @@ index 73043f2..9718111 100644
 +                }
 +            };
  
-         // Maintain all finished submissions on the queue, updating the relevant user closures and
-         // collecting if the queue is empty.
-@@ -906,31 +939,16 @@ impl Device {
+         // Prevent new commands from being submitted as we want to act on `queue_empty`.
+         let command_indices = self.command_indices.read();
+@@ -913,31 +947,16 @@ impl Device {
          // We don't use the result of the wait here, as we want to progress forward as far as
          // possible and the wait could have been for submissions that finished long ago.
          let mut queue_empty = false;
@@ -608,7 +687,7 @@ index 73043f2..9718111 100644
  
          // Based on the queue empty status, and the current finished submission index, determine
          // the result of the poll.
-@@ -1190,9 +1208,12 @@ impl Device {
+@@ -1195,9 +1214,12 @@ impl Device {
          device.check_is_valid()?;
          buffer.check_usage(wgt::BufferUsages::MAP_WRITE)?;
  
@@ -624,31 +703,28 @@ index 73043f2..9718111 100644
  
          if let Some(last_submission) = last_submission {
              device.wait_for_submit(last_submission)?;
-@@ -4872,14 +4893,25 @@ impl Device {
+@@ -5189,13 +5211,23 @@ impl Device {
+         &self,
          submission_index: crate::SubmissionIndex,
      ) -> Result<(), DeviceError> {
-         let fence = self.fence.read();
--        let last_done_index = unsafe { self.raw().get_fence_value(fence.as_ref()) }
+-        let last_done_index = unsafe { self.raw().get_fence_value(self.fence.as_ref()) }
 -            .map_err(|e| self.handle_hal_error(e))?;
 -        if last_done_index < submission_index {
--            unsafe { self.raw().wait(fence.as_ref(), submission_index, None) }
+-            unsafe { self.raw().wait(self.fence.as_ref(), submission_index, None) }
 -                .map_err(|e| self.handle_hal_error(e))?;
--            drop(fence);
 -            if let Some(queue) = self.get_queue() {
 -                let closures = queue.lock_life().triage_submissions(submission_index);
-+        let progress = self
-+            .completed_submission(fence.as_ref())
-+            .and_then(|completed| {
-+                if completed >= submission_index {
-+                    return Ok(false);
-+                }
-+                unsafe { self.raw().wait(fence.as_ref(), submission_index, None) }?;
-+                if self.completed_submission(fence.as_ref())? < submission_index {
-+                    return Err(hal::DeviceError::Lost);
-+                }
-+                Ok(true)
-+            });
-+        drop(fence);
++        let fence = self.fence.as_ref();
++        let progress = self.completed_submission(fence).and_then(|completed| {
++            if completed >= submission_index {
++                return Ok(false);
++            }
++            unsafe { self.raw().wait(fence, submission_index, None) }?;
++            if self.completed_submission(fence)? < submission_index {
++                return Err(hal::DeviceError::Lost);
++            }
++            Ok(true)
++        });
 +        if progress.map_err(|error| self.handle_hal_error(error))? {
 +            if let Some(resources) = self.queue_resources() {
 +                let closures = resources
@@ -658,7 +734,7 @@ index 73043f2..9718111 100644
                  assert!(
                      closures.is_empty(),
                      "wait_for_submit is not expected to work with closures"
-@@ -5154,6 +5186,8 @@ impl Device {
+@@ -5362,6 +5394,8 @@ impl Device {
                          // https://github.com/gfx-rs/wgpu/issues/7363
                      }
                      Err(e) => {
@@ -667,7 +743,7 @@ index 73043f2..9718111 100644
                          break 'error e.into();
                      }
                  }
-@@ -5206,6 +5240,19 @@ impl Device {
+@@ -5414,6 +5448,19 @@ impl Device {
          Some(error)
      }
  
@@ -687,34 +763,8 @@ index 73043f2..9718111 100644
      fn lose(&self, message: &str) {
          // Follow the steps at https://gpuweb.github.io/gpuweb/#lose-the-device.
  
-diff --git a/src/present.rs b/src/present.rs
-index 524cc1f..4fa12b5 100644
---- a/src/present.rs
-+++ b/src/present.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: release the queue outside the presentation lock (docs/development/render.md).
- /*! Presentation.
- 
- ## Lifecycle
-@@ -276,6 +277,7 @@ impl Surface {
-     pub fn present(&self) -> Result<Status, SurfaceError> {
-         profiling::scope!("Surface::present");
- 
-+        let queue;
-         let mut presentation = self.presentation.lock();
-         let present = match presentation.as_mut() {
-             Some(present) => present,
-@@ -285,7 +287,7 @@ impl Surface {
-         let device = &present.device;
- 
-         device.check_is_valid()?;
--        let queue = device.get_queue().unwrap();
-+        queue = device.get_queue().unwrap();
- 
-         let texture = present
-             .acquired_texture
 diff --git a/src/resource.rs b/src/resource.rs
-index e609b96..984b9cc 100644
+index fc7150a..a13dad1 100644
 --- a/src/resource.rs
 +++ b/src/resource.rs
 @@ -1,3 +1,4 @@
@@ -722,19 +772,29 @@ index e609b96..984b9cc 100644
  use alloc::{borrow::Cow, borrow::ToOwned as _, boxed::Box, string::String, sync::Arc, vec::Vec};
  use core::{
      borrow::Borrow,
-@@ -686,11 +687,19 @@ impl Buffer {
-             .buffers
-             .set_single(self, internal_use);
+@@ -797,11 +798,12 @@ impl Buffer {
+                         // and could implement a special case to directly attach it to that
+                         // submission. However, the queue is searched in reverse, so finding
+                         // that the buffer is used by the latest submission will be fast.
+-                        Some(queue.lock_life().map(self).unwrap_or(0))
++                        Some(queue.lock_life().map(self, true).unwrap_or(0))
+                     }
+                 }
+             } else {
+-                None
++                // The last handle can be gone while its destructor still waits on this buffer.
++                device.schedule_readback(|life, defer_idle| life.map(self, defer_idle))
+             }
+         };
  
--        let submit_index = if let Some(queue) = device.get_queue() {
--            queue.lock_life().map(self).unwrap_or(0) // '0' means no wait is necessary
-+        let submit_index = if let Some(index) =
-+            device.schedule_readback(|life, defer_idle| life.map(self, defer_idle))
-+        {
-+            index
+@@ -821,9 +823,15 @@ impl Buffer {
+         if let Some(index) = submit_index {
+             Ok(index)
          } else {
+-            // We don't have a queue, so go ahead and map the buffer.
 -            // We can safely unwrap below since we just set the `map_state` to `BufferMapState::Waiting`.
 -            let (mut operation, status) = self.map(&device.snatchable_lock.read()).unwrap();
++            // No queue holds the map: answer it now, or cancel it on a lost device.
 +            let reply = if device.is_valid() {
 +                self.map(&device.snatchable_lock.read())
 +            } else {
@@ -746,7 +806,7 @@ index e609b96..984b9cc 100644
              if let Some(callback) = operation.callback.take() {
                  callback(status);
              }
-@@ -780,6 +789,18 @@ impl Buffer {
+@@ -911,6 +919,18 @@ impl Buffer {
              BufferMapState::Idle | BufferMapState::Waiting(_) => Err(BufferAccessError::NotMapped),
          }
      }
@@ -763,17 +823,17 @@ index e609b96..984b9cc 100644
 +    }
 +
      /// This function returns [`None`] only if [`Self::map_state`] is not [`BufferMapState::Waiting`].
+     /// Other errors are returned within `BufferMapPendingClosure`.
      #[must_use]
-     pub(crate) fn map(&self, snatch_guard: &SnatchGuard) -> Option<BufferMapPendingClosure> {
-@@ -846,6 +867,7 @@ impl Buffer {
+@@ -978,6 +998,7 @@ impl Buffer {
  
      fn unmap_inner(self: &Arc<Self>) -> Result<Option<BufferMapPendingClosure>, BufferAccessError> {
          let device = &self.device;
 +        let queue;
          let snatch_guard = device.snatchable_lock.read();
          let raw_buf = self.try_raw(&snatch_guard)?;
-         match mem::replace(&mut *self.map_state.lock(), BufferMapState::Idle) {
-@@ -867,7 +889,8 @@ impl Buffer {
+         let map_state = mem::replace(&mut *self.map_state.lock(), BufferMapState::Idle);
+@@ -1000,7 +1021,8 @@ impl Buffer {
  
                  let staging_buffer = staging_buffer.flush();
  
@@ -783,7 +843,7 @@ index e609b96..984b9cc 100644
                      let region = wgt::BufferSize::new(self.size).map(|size| hal::BufferCopy {
                          src_offset: 0,
                          dst_offset: 0,
-@@ -887,8 +910,10 @@ impl Buffer {
+@@ -1020,8 +1042,10 @@ impl Buffer {
                              to: wgt::BufferUses::COPY_DST,
                          },
                      };
@@ -796,39 +856,67 @@ index e609b96..984b9cc 100644
                      unsafe {
                          encoder.transition_buffers(&[transition_src, transition_dst]);
                          if self.size > 0 {
-@@ -980,12 +1005,12 @@ impl Buffer {
-             })
+@@ -1119,19 +1143,19 @@ impl Buffer {
+         }
+         let temp = queue::TempResource::DestroyedBuffer(destroyed);
+ 
+-        let Some(queue) = device.get_queue() else {
++        let Some(resources) = device.queue_resources() else {
+             return;
          };
  
--        if let Some(queue) = device.get_queue() {
+         {
 -            let mut pending_writes = queue.pending_writes.lock();
-+        if let Some(resources) = device.queue_resources() {
 +            let mut pending_writes = resources.pending_writes.lock();
              if pending_writes.contains_buffer(self) {
                  pending_writes.consume_temp(temp);
-             } else {
--                let mut life_lock = queue.lock_life();
-+                let mut life_lock = resources.life_tracker.lock();
-                 let last_submit_index = life_lock.get_buffer_latest_submission_index(self);
-                 if let Some(last_submit_index) = last_submit_index {
-                     life_lock.schedule_resource_destruction(temp, last_submit_index);
-@@ -1477,12 +1502,12 @@ impl Texture {
+                 return;
+             }
+         }
+ 
+-        let mut life_lock = queue.lock_life();
++        let mut life_lock = resources.life_tracker.lock();
+         let last_submit_index = life_lock.get_buffer_latest_submission_index(self);
+         if let Some(last_submit_index) = last_submit_index {
+             life_lock.schedule_resource_destruction(temp, last_submit_index);
+@@ -1677,19 +1701,19 @@ impl Texture {
              })
          };
  
--        if let Some(queue) = device.get_queue() {
+-        let Some(queue) = device.get_queue() else {
++        let Some(resources) = device.queue_resources() else {
+             return;
+         };
+ 
+         {
 -            let mut pending_writes = queue.pending_writes.lock();
-+        if let Some(resources) = device.queue_resources() {
 +            let mut pending_writes = resources.pending_writes.lock();
              if pending_writes.contains_texture(self) {
                  pending_writes.consume_temp(temp);
-             } else {
--                let mut life_lock = queue.lock_life();
-+                let mut life_lock = resources.life_tracker.lock();
-                 let last_submit_index = life_lock.get_texture_latest_submission_index(self);
-                 if let Some(last_submit_index) = last_submit_index {
-                     life_lock.schedule_resource_destruction(temp, last_submit_index);
-@@ -2313,12 +2338,21 @@ impl Blas {
+                 return;
+             }
+         }
+ 
+-        let mut life_lock = queue.lock_life();
++        let mut life_lock = resources.life_tracker.lock();
+         let last_submit_index = life_lock.get_texture_latest_submission_index(self);
+         if let Some(last_submit_index) = last_submit_index {
+             life_lock.schedule_resource_destruction(temp, last_submit_index);
+@@ -2435,11 +2459,11 @@ impl QuerySet {
+             })
+         };
+ 
+-        let Some(queue) = device.get_queue() else {
++        let Some(resources) = device.queue_resources() else {
+             return;
+         };
+ 
+-        let mut life_lock = queue.lock_life();
++        let mut life_lock = resources.life_tracker.lock();
+         let last_submit_index = life_lock.get_query_set_latest_submission_index(self);
+         if let Some(last_submit_index) = last_submit_index {
+             life_lock.schedule_resource_destruction(temp, last_submit_index);
+@@ -2613,12 +2637,21 @@ impl Blas {
                  _parent_blas: self.clone(),
              }),
          };
@@ -854,7 +942,7 @@ index e609b96..984b9cc 100644
              if let Some(callback) = callback.take() {
                  callback(status);
              }
-@@ -2328,6 +2362,18 @@ impl Blas {
+@@ -2628,6 +2661,18 @@ impl Blas {
          Ok(submit_index)
      }
  

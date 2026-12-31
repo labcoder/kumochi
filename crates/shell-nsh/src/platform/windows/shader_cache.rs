@@ -72,7 +72,7 @@ fn compiler() -> Option<(usize, Key)> {
 
 fn key(program: &Key, image: &Key, call: &Request<'_>) -> Key {
     let mut hash = Sha256::new();
-    hash.update(b"fxc-v1:wgpu-29.0.4:no-defines:no-includes:flags2=0");
+    hash.update(b"fxc-v1:wgpu-30.0.2:no-defines:no-includes:flags2=0");
     hash.update(program);
     hash.update(image);
     hash.update(call.flags.to_le_bytes());

@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! A Rust component's input on the engine: its bar over the keyboard is an
 //! input accessory holding its content, and the selection, keys and text
 //! the platform reports reach the listeners decoded. A rich editor's bar is
@@ -29,6 +29,7 @@ fn Field() -> impl IntoElement {
         .child(
             input()
                 .placeholder("Type")
+                .spell_check(true)
                 .input_accessory("counter")
                 .on_change(move |v: &str| content.set(v.to_owned()))
                 .on_selection_change(move |s: &Selection| {
@@ -96,6 +97,7 @@ struct Seen {
     texts: Vec<(NodeId, String)>,
     accessories: HashMap<NodeId, Option<NodeId>>,
     corrections: HashMap<NodeId, (bool, AutoCapitalize)>,
+    spell_checks: HashMap<NodeId, Option<bool>>,
     labels: HashMap<NodeId, String>,
 }
 
@@ -116,6 +118,7 @@ impl Seen {
                         self.accessories.insert(id, config.accessory);
                         self.corrections
                             .insert(id, (config.auto_correct, config.auto_capitalize));
+                        self.spell_checks.insert(id, config.spell_check);
                     }
                     MountItem::ViewProps { id, props } => {
                         if let Some(label) = &props.accessibility.label {
@@ -190,6 +193,7 @@ fn start_root(root: Root, os: nsh_core::platform::Os) -> (Engine, Receiver<Mount
     let mut config = EngineConfig::new(root);
     config.environment.os = os;
     let engine = Engine::start(config, || ApproxTextEngine, ChannelSink(tx)).unwrap();
+    crate::wait_until(|| !rx.is_empty());
     let mut seen = Seen::default();
     seen.drain(&rx);
     (engine, rx, seen)
@@ -201,6 +205,7 @@ fn a_rust_inputs_accessory_holds_its_content() {
     let input = seen.of(ViewKind::Input);
     let accessory = seen.of(ViewKind::InputAccessory);
     assert_eq!(seen.accessories.get(&input), Some(&Some(accessory)));
+    assert_eq!(seen.spell_checks.get(&input), Some(&Some(true)));
     assert!(seen.inside(seen.text("0 characters"), accessory));
 }
 
@@ -308,79 +313,4 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
     );
     assert!(!seen.shows("Bold"));
     assert_eq!(seen.accessories.get(&notes), Some(&None));
-}
-
-/// A sensitive input, and every change and key its listeners and its parent's heard.
-#[component]
-fn KeyField() -> impl IntoElement {
-    let heard = signal(Vec::<String>::new());
-    view()
-        .flex_1()
-        .on_key_down(move |key: &nsh_core::KeyEvent| {
-            heard.update(|h| h.push(format!("down {}", key.key)))
-        })
-        .child(
-            nsh_core::element::input()
-                .sensitive()
-                .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
-                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}"))))
-                .on_sensitive_change(move |s: &nsh_core::sensitive::SensitiveState| {
-                    heard.update(|h| {
-                        h.push(format!("state {} {} {} {}", s.filled, s.shown, s.epoch, s.visit))
-                    })
-                }),
-        )
-        .child(text(move || {
-            format!("heard: {}", heard.with(|h| h.join(", ")))
-        }))
-}
-
-#[test]
-fn a_sensitive_inputs_text_never_reaches_its_listeners() {
-    let (engine, rx, mut seen) =
-        start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
-    let input = seen.of(ViewKind::Input);
-    let control = engine.control();
-    // A typed key reaches the parent only as the engine sealed it at the input.
-    let mut typed = nsh_core::KeyEvent::default();
-    typed.key = nsh_core::element::SharedString::from("k".to_owned());
-    control.dispatch_event(input, EventKind::KeyDown, EventPayload::Key(typed));
-    for key in ["k", "Enter"] {
-        control.dispatch_event(
-            input,
-            EventKind::KeyPress,
-            EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]),
-        );
-    }
-    control.dispatch_event(
-        input,
-        EventKind::ChangeText,
-        EventPayload::Text {
-            text: "sk-secret".into(),
-            count: 1,
-            stamp: 0,
-            splice: None,
-        },
-    );
-    let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
-    let (filled, shown, epoch, visit) = (
-        ("filled", PayloadValue::Bool(true)),
-        ("shown", PayloadValue::Bool(false)),
-        ("epoch", PayloadValue::Number(7.0)),
-        ("visit", PayloadValue::Number(3.0)),
-    );
-    // A state missing `shown` or `visit` is no state.
-    for fields in [
-        vec![filled.clone(), epoch.clone(), visit.clone()],
-        vec![filled.clone(), shown.clone(), epoch.clone()],
-        vec![filled, shown, epoch, visit],
-    ] {
-        control.dispatch_event(input, EventKind::SensitiveChange, state(&fields));
-    }
-    seen.drain(&rx);
-    assert!(
-        seen.shows("heard: down Unidentified, key Enter, state true false 7 3"),
-        "{:?}",
-        seen.texts
-    );
 }

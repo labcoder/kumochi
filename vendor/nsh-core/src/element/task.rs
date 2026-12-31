@@ -11,7 +11,7 @@
 //! under.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     future::Future,
     pin::Pin,
@@ -63,7 +63,38 @@ impl Wake for TaskWaker {
 
 /// What a component or a task asks of the platform, applied by the core.
 pub(crate) enum Action {
+    /// About a frame of a drag and drop (its session): `core/drag.rs`.
+    DragTick(u64),
+    /// A drop destination's JS `canDrop` answered for a drag (its
+    /// session): whether it takes the value.
+    DropAnswer {
+        session: u64,
+        target: NodeId,
+        ask: u32,
+        takes: bool,
+    },
     Command(NodeId, Command),
+    /// A listener a ref adds to its element's node, or takes off it
+    /// ([`super::ElementRef::listen_mouse_move`]).
+    Listen {
+        id: NodeId,
+        kind: crate::EventKind,
+        listener: super::Listener<crate::EventPayload>,
+        on: bool,
+    },
+    /// The temporary file of a video's `blob:` or `data:` source is written,
+    /// or could not be.
+    #[cfg(not(target_arch = "wasm32"))]
+    VideoWritten(crate::core::VideoWritten),
+    /// The temporary file of a player's `blob:` or `data:` source is written,
+    /// or could not be.
+    #[cfg(not(target_arch = "wasm32"))]
+    AudioWritten(crate::core::AudioWritten),
+    /// The key that fired binding `binding` goes on to the bindings below it
+    /// ([`super::KeyBindingHandle::pass_on`]).
+    PassKey {
+        binding: u32,
+    },
     /// The keyboard focus back to node `to` as `from` closes, unless the
     /// commit it goes out with moves it anywhere out of `from`
     /// ([`super::ElementRef::focus_back`]). With `past`, to the stop after
@@ -158,7 +189,9 @@ pub(crate) enum Action {
         AnswerSlot<Result<Vec<u8>, super::JsError>>,
     ),
     /// A notification's request ([`crate::notifications`]).
-    Notification(NotificationAction),
+    Notification(NotificationRequest),
+    /// A media session update ([`crate::media_session`]).
+    MediaSession(MediaSessionRequest),
     /// Reads whether the app launches at login (`None`) or turns it on
     /// (`Some(true)`) or off; whether it is on after it, or why it could
     /// not be read or changed, resolves the slot.
@@ -188,6 +221,9 @@ pub(crate) enum Action {
     /// ([`crate::single_instance::SecondInstance`]) resolves the slot, those
     /// that came before first.
     NextSecondInstance(AnswerSlot<crate::single_instance::SecondInstance>),
+    /// The next text another app shared to the app ([`crate::share_text`])
+    /// resolves the slot, those that came before first.
+    NextOpenText(AnswerSlot<crate::share_text::SharedText>),
     /// The next address move the app did not make
     /// ([`crate::url_scheme::AppUrlChange`]) resolves the slot.
     NextAppUrlChange(AnswerSlot<crate::url_scheme::AppUrlChange>),
@@ -261,6 +297,9 @@ pub(crate) enum Action {
     /// Shows the app in a language whatever the user's (`None`: the
     /// user's again).
     Locale(Option<crate::platform::Locale>),
+    /// Shows the app's text at a size of its own whatever the user's
+    /// (`None`: the user's again).
+    FontScale(Option<f32>),
     /// Draws the scroll views' bars with the built-in bar the source makes
     /// of the theme, or (no theme) with the platform's indicator.
     BuiltInScrollbars(super::ScrollbarSource, Option<super::AnyValue>),
@@ -307,6 +346,8 @@ pub(crate) enum AudioAction {
     Open {
         command: crate::audio::AudioCommand,
         sink: crate::audio::AudioSink,
+        /// The media type and bytes of a player's `blob:` URL.
+        blob: Option<(String, crate::image::ImageData)>,
     },
     /// A command of an open sound or player; an unload or close ends it.
     Command(crate::audio::AudioCommand),
@@ -315,7 +356,7 @@ pub(crate) enum AudioAction {
 }
 
 /// What the app asks about notifications ([`Action::Notification`]).
-pub(crate) enum NotificationAction {
+pub(crate) enum NotificationRequest {
     /// The permission; with `ask`, the user is asked first when they were
     /// not yet. The answer resolves the slot.
     Permission {
@@ -333,8 +374,27 @@ pub(crate) enum NotificationAction {
     CloseAll,
     /// Sets the app's badge.
     SetBadge(u32),
-    /// The id of the next notification pressed resolves the slot.
-    NextPress(AnswerSlot<String>),
+    /// The next press resolves the slot.
+    NextPress(AnswerSlot<crate::notifications::NotificationPress>),
+}
+
+/// What the app asks of the system's media controls ([`Action::MediaSession`]).
+pub(crate) enum MediaSessionRequest {
+    /// Sets or clears track metadata.
+    SetMetadata(Option<crate::media_session::MediaMetadata>),
+    /// Sets the playback state.
+    SetPlaybackState(crate::media_session::MediaSessionPlaybackState),
+    /// Sets or clears a transport action handler.
+    SetAction {
+        action: crate::media_session::MediaSessionAction,
+        id: u64,
+        handler: Option<Rc<dyn Fn()>>,
+    },
+    /// Clears `action` only when its current registration id is `id`.
+    ClearActionIf {
+        action: crate::media_session::MediaSessionAction,
+        id: u64,
+    },
 }
 
 /// A request on local paths waiting for the platform's answer
@@ -345,10 +405,12 @@ pub(crate) enum FileAnswer {
         crate::file_dialog::PickControl,
         AnswerSlot<()>,
     ),
-    /// The paths picked in the open dialog, none when cancelled.
-    OpenDialog(AnswerSlot<Result<Option<Vec<std::path::PathBuf>>, String>>),
-    /// The path chosen in the save dialog, none when cancelled.
-    SaveDialog(AnswerSlot<Result<Option<std::path::PathBuf>, String>>),
+    /// One path picked in a dialog (`open_file`, `open_folder`, `save_file`),
+    /// `None` when cancelled.
+    SinglePath(AnswerSlot<Result<Option<std::path::PathBuf>, String>>),
+    /// Paths picked in a multi-select open dialog (`open_files`,
+    /// `open_folders`), empty when cancelled.
+    MultiplePaths(AnswerSlot<Result<Vec<std::path::PathBuf>, String>>),
     /// The path opened or showed in the file manager, or why not.
     Done(AnswerSlot<Result<(), String>>),
     /// Where the trashed item went, or why it was not.
@@ -369,13 +431,13 @@ impl FileAnswer {
                     waker.wake();
                 }
             }
-            FileAnswer::OpenDialog(slot) => slot.borrow_mut().deliver(match error {
-                Some(error) => Err(error),
-                None => Ok((!paths.is_empty()).then_some(paths)),
-            }),
-            FileAnswer::SaveDialog(slot) => slot.borrow_mut().deliver(match error {
+            FileAnswer::SinglePath(slot) => slot.borrow_mut().deliver(match error {
                 Some(error) => Err(error),
                 None => Ok((!paths.is_empty()).then(|| paths.swap_remove(0))),
+            }),
+            FileAnswer::MultiplePaths(slot) => slot.borrow_mut().deliver(match error {
+                Some(error) => Err(error),
+                None => Ok(paths),
             }),
             FileAnswer::Done(slot) => slot.borrow_mut().deliver(match error {
                 Some(error) => Err(error),
@@ -542,7 +604,7 @@ pub(crate) struct Executor {
     inner: RefCell<Inner>,
     ready: Arc<Ready>,
     /// The task being polled.
-    current: std::cell::Cell<Option<u64>>,
+    current: Cell<Option<u64>>,
     /// The runtime tasks are polled in the context of.
     runtime: RefCell<TaskRuntime>,
     /// Native animation nodes and animations made so far (their ids are
@@ -592,6 +654,8 @@ pub(crate) struct Executor {
     /// What waits for the views of the commit being made
     /// ([`super::after_render`]).
     rendered: RefCell<Vec<AfterAnswer>>,
+    /// How many rounds rendered ([`super::render_round`]).
+    pub(crate) rounds: std::cell::Cell<u64>,
     /// The engine's sounds ([`super::audio`]).
     pub(crate) sounds: RefCell<super::audio::Sounds>,
 }
@@ -1138,14 +1202,17 @@ pub(crate) fn act_after(
 ) -> Task<()> {
     let weak = Rc::downgrade(executor);
     let acting = weak.clone();
-    // From now, not from when the task is first polled.
-    let at = crate::time::now() + delay;
+    // From now, not from when the task is first polled. A duration no
+    // instant of this platform can hold never comes due.
+    let at = crate::time::now().checked_add(delay);
     let id = executor.spawn(
         host,
         Box::pin(async move {
-            super::timer_until(at).await;
-            if let Some(executor) = acting.upgrade() {
-                executor.act(action);
+            if let Some(at) = at {
+                super::timer_until(at).await;
+                if let Some(executor) = acting.upgrade() {
+                    executor.act(action);
+                }
             }
         }),
     );
@@ -1187,6 +1254,16 @@ pub(crate) fn spawn_future<R: 'static>(
         output,
         detached: true,
     }
+}
+
+/// [`spawn_future`], cancelled when the task is dropped.
+pub(crate) fn spawn_scoped(
+    executor: &Rc<Executor>,
+    future: impl Future<Output = ()> + 'static,
+) -> Task<()> {
+    let mut task = spawn_future(executor, future);
+    task.detached = false;
+    task
 }
 
 /// What cancels a task, apart from its handle.
@@ -1254,5 +1331,22 @@ mod tests {
         // Subsequent lookups reuse the cached handle.
         assert!(executor.runtime().is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn act_after_an_unrepresentable_deadline_does_not_panic_or_fire() {
+        let executor = Rc::new(Executor::default());
+        for delay in [
+            Duration::MAX,
+            Duration::try_from_secs_f64(1e22 / 1000.0).unwrap(),
+        ] {
+            let task = act_after(&executor, 0, delay, Action::SharedSettled(1));
+            assert!(executor.poll_ready(), "delay={delay:?}");
+            assert!(executor.take_actions().is_empty(), "delay={delay:?}");
+            if delay == Duration::MAX {
+                assert_eq!(executor.next_timer(), None);
+            }
+            drop(task);
+        }
     }
 }

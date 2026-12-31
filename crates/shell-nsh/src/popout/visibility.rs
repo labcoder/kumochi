@@ -1,6 +1,8 @@
 use nsh_core::JsonValue;
 
 pub(in crate::platform) const SAMPLE: &str = "popoutVisibility";
+/// The Mac marker's report of whether the system says any of its window shows.
+pub(in crate::platform) const SHOWING: &str = "popoutShowing";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::platform) enum Sight {

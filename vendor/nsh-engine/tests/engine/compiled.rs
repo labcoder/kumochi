@@ -90,10 +90,9 @@ fn start() -> (Engine, Receiver<MountBatch>) {
         login_item: None,
         data_dir: None,
     };
-    (
-        Engine::start(config, || ApproxTextEngine, ChannelSink(tx)).unwrap(),
-        rx,
-    )
+    let engine = Engine::start(config, || ApproxTextEngine, ChannelSink(tx)).unwrap();
+    crate::wait_until(|| !rx.is_empty());
+    (engine, rx)
 }
 
 fn texts(batch: &MountBatch) -> Vec<String> {
@@ -210,11 +209,11 @@ fn start_app_culling(
     header_heights: (Points, Points),
     content_culling: bool,
 ) -> (Engine, Receiver<MountBatch>) {
+    static APPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "nsh-compiled-nav-{}-{}-{}",
+        "nsh-compiled-nav-{}-{}",
         std::process::id(),
-        app.len(),
-        header_heights.0.0
+        APPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -270,10 +269,9 @@ fn start_app_culling(
         login_item: None,
         data_dir: None,
     };
-    (
-        Engine::start(config, || ApproxTextEngine, ChannelSink(tx)).unwrap(),
-        rx,
-    )
+    let engine = Engine::start(config, || ApproxTextEngine, ChannelSink(tx)).unwrap();
+    crate::wait_until(|| !rx.is_empty());
+    (engine, rx)
 }
 
 /// The next batch `wanted` accepts (releases of popped screens' views may
@@ -571,6 +569,70 @@ fn removed_modal_hears_its_dismissal() {
     control.dispatch_event(modal, EventKind::Dismiss, EventPayload::None);
     let batch = next(&rx, |b| text_id(b, "dismissed").is_some());
     assert!(text_id(&batch, "dismissed").is_some());
+}
+
+const CLOSING_DIALOG: &str = r#"import { mount, signal, Text } from "nsh";
+import { Button, Command, Dialog } from "nsh/base";
+
+const open = signal(true);
+
+mount(() => (
+  <Dialog open={open()} animation="fade" onOpenChange={(e) => open.set(e.open)}>
+    <Button>
+      <Text>child</Text>
+    </Button>
+    <Command
+      items={[{ id: "one", label: "One" }]}
+      searchPrefix={<Text>slot</Text>}
+      renderItem={() => <Text>row</Text>}
+    />
+  </Dialog>
+));
+"#;
+
+/// A dialog that closes leaves as one view: what the app gave the components
+/// in it (children, a slot, a row it draws) is deleted with them, never
+/// removed on its own, which would take it out while the rest fades.
+#[test]
+fn a_closing_dialog_keeps_what_its_components_were_given() {
+    let (engine, rx) = start_app(CLOSING_DIALOG);
+    let (mut modal, mut given) = (None, Vec::new());
+    while given.len() < 3 {
+        let batch = rx.recv_timeout(Duration::from_secs(5)).expect("a batch");
+        for item in &batch.items {
+            match item {
+                MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Modal,
+                } => modal = Some(*id),
+                MountItem::Text { id, text, .. }
+                    if ["child", "slot", "row"].contains(&&*text.text) && !given.contains(id) =>
+                {
+                    given.push(*id);
+                }
+                _ => {}
+            }
+        }
+    }
+    let modal = modal.expect("a modal");
+    engine
+        .control()
+        .dispatch_event(modal, EventKind::RequestClose, EventPayload::None);
+    let batch = next(&rx, |b| {
+        b.items
+            .iter()
+            .any(|i| matches!(i, MountItem::Remove { .. }))
+    });
+    let (mut removed, mut deleted) = (Vec::new(), Vec::new());
+    for item in &batch.items {
+        match item {
+            MountItem::Remove { id } => removed.push(*id),
+            MountItem::Delete { id } => deleted.push(*id),
+            _ => {}
+        }
+    }
+    assert_eq!(removed, [modal]);
+    assert!(given.iter().all(|id| deleted.contains(id)), "{deleted:?}");
 }
 
 const REPLACED_WITH_OPEN_DIALOG: &str = r#"import { mount, signal, Text, View } from "nsh";
@@ -1802,6 +1864,62 @@ fn pages_keep_or_pop_by_their_flags() {
     );
 }
 
+/// Native stacks choose a pop's animation from the page going away.
+/// A change in the same press must reach them before that page leaves.
+#[test]
+fn a_pop_uses_the_animation_set_in_the_same_turn() {
+    let (engine, rx) = start_app(
+        r#"import { effect, mount, signal, Text } from "nsh";
+import { NavPage, NavStack, createNavStack } from "nsh/base";
+
+const nav = createNavStack(["home", "detail"]);
+const animation = signal<"slide" | "fade">("slide");
+const status = signal("home");
+let observed = "";
+effect(() => { observed = status(); });
+
+function back() {
+  status.set("pending");
+  animation.set("fade");
+  nav.pop();
+  status.set(observed === "pending" ? "early" : "batched");
+}
+
+mount(() => (
+  <NavStack state={nav} style={{ flex: 1 }}>
+    {(route) => (
+      <NavPage title={route} animation={nav.routes().includes(route) ? animation() : "none"}>
+        <Text onPress={back}>{route === "home" ? status() : route}</Text>
+      </NavPage>
+    )}
+  </NavStack>
+));
+"#,
+    );
+    let first = next(&rx, |b| text_id(b, "detail").is_some());
+    let (detail, _) = titles(&first)
+        .into_iter()
+        .find(|(_, title)| title == "detail")
+        .unwrap();
+    engine.control().dispatch_event(
+        text_id(&first, "detail").unwrap(),
+        EventKind::Press,
+        EventPayload::None,
+    );
+    let leaves = |item: &MountItem| matches!(item, MountItem::Remove { id } | MountItem::Delete { id } if *id == detail);
+    let batch = next(&rx, |b| b.items.iter().any(leaves));
+    assert!(text_id(&batch, "batched").is_some(), "{:?}", texts(&batch));
+    let leaving = batch.items.iter().position(leaves).unwrap();
+    assert!(
+        batch.items[..leaving].iter().any(|item| {
+            matches!(item, MountItem::ScreenConfig { id, config }
+                if *id == detail && config.animation == nsh_core::ScreenAnimation::Fade)
+        }),
+        "page {detail}: {:?}",
+        batch.items
+    );
+}
+
 const PAGE_HEADER_ITEMS: &str = r##"import { mount, signal, Text, View } from "nsh";
 import { NavPage, NavStack, createNavStack } from "nsh/base";
 
@@ -1828,6 +1946,7 @@ mount(() => (
               {
                 key: "more",
                 symbol: "ellipsis.circle",
+                badge: "",
                 menu: [
                   {
                     label: suspended() ? "Reinstate" : "Suspend",
@@ -1846,7 +1965,12 @@ mount(() => (
                   },
                 ],
               },
-              { key: "add", systemItem: "add", onPress: () => log.update((l) => [...l, "press add"]) },
+              {
+                key: "add",
+                systemItem: "add",
+                badge: "99+",
+                onPress: () => log.update((l) => [...l, "press add"]),
+              },
             ],
           }}
         >
@@ -1862,7 +1986,7 @@ mount(() => (
 /// Trailing `ios.headerRightItems` reach the platform in the screen's
 /// config; presses and menu selections report the root's `Menu` event
 /// with the items' ids. Re-binding (same keys) assigns new ids; stale
-/// ones no longer run.
+/// press ids no longer run.
 #[test]
 fn pages_report_trailing_header_item_presses_and_menu_selections() {
     let (engine, rx) = start_app(PAGE_HEADER_ITEMS);
@@ -1889,6 +2013,10 @@ fn pages_report_trailing_header_item_presses_and_menu_selections() {
         config.right_items[1].content,
         nsh_core::HeaderItemContent::Symbol("ellipsis.circle".into())
     );
+    // No badge; `""`, a dot; a text, shown as given.
+    assert_eq!(config.right_items[0].badge, None);
+    assert_eq!(config.right_items[1].badge.as_deref(), Some(""));
+    assert_eq!(config.right_items[2].badge.as_deref(), Some("99+"));
     let menu = config.right_items[1].menu.as_ref().expect("more menu");
     assert_eq!(menu.len(), 2);
     let suspend_id = match &menu[0] {
@@ -1945,7 +2073,7 @@ fn pages_report_trailing_header_item_presses_and_menu_selections() {
     };
     assert_ne!(new_edit_id, edit_id);
     assert_ne!(reinstate_id, suspend_id);
-    // Stale ids from the previous binding do nothing.
+    // The previous press target is stale even while its menu is retained.
     control.dispatch_event(
         nsh_core::ROOT_ID,
         EventKind::Menu,
@@ -1983,7 +2111,60 @@ fn pages_report_trailing_header_item_presses_and_menu_selections() {
     );
 }
 
-const SELECTION_MENU: &str = r##"import { mount, signal, Text, View } from "nsh";
+#[test]
+fn presented_header_menu_survives_rebindings_only_through_delivery() {
+    let (engine, rx) = start_app(
+        r##"import { mount, signal, Text, View } from "nsh";
+import { NavPage, NavStack, createNavStack } from "nsh/base";
+const nav = createNavStack(["home"]);
+const log = signal("log ");
+const revision = signal(0);
+const items = (n: number) => [
+  { symbol: "plus", onPress: () => revision.set(n + 1) },
+  { symbol: "folder", menu: [{ label: String(n), onSelect: () => log.update(s => s + n) }] },
+];
+mount(() => <View style={{ flex: 1 }}>
+  <Text>{log()}</Text>
+  <NavStack state={nav} style={{ flex: 1 }}>
+    {() => <NavPage title="page" ios={{ headerLeftItems: items(revision()) }}><Text>page</Text></NavPage>}
+  </NavStack>
+</View>);
+"##,
+    );
+    let control = engine.control();
+    let header = || {
+        let batch = next(&rx, |b| {
+            b.items.iter().any(|i| matches!(i, MountItem::ScreenConfig { config, .. } if !config.left_items.is_empty()))
+        });
+        let items = batch
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                MountItem::ScreenConfig { config, .. } if !config.left_items.is_empty() => {
+                    Some(&config.left_items)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let nsh_core::desktop::MenuItem::Action(action) = &items[1].menu.as_ref().unwrap()[0]
+        else {
+            panic!("expected action")
+        };
+        (items[0].press_id, action.id, items[1].menu_lifetime.clone())
+    };
+    let (press, original, presented) = header();
+    control.dispatch_header_action(press, None);
+    control.dispatch_header_action(header().0, None);
+    let (_, current, live) = header();
+    control.dispatch_header_action(original, presented);
+    next(&rx, |b| log_of(b).as_deref() == Some("log 0"));
+    control.dispatch_header_action(original, None);
+    control.dispatch_header_action(current, live);
+    next(&rx, |b| log_of(b).as_deref() == Some("log 02"));
+}
+
+const CONTEXT_MENU: &str = r##"import { mount, signal, Text, View } from "nsh";
 
 const log = signal<string[]>([]);
 const label = signal("Highlight");
@@ -1993,7 +2174,7 @@ mount(() => (
     <Text>{`log ${log().join(",")}`}</Text>
     <View
       selectable
-      selectionMenu={[
+      contextMenu={[
         { label: label(), onSelect: () => { log.update((l) => [...l, label()]); label.set("Unhighlight"); } },
         { type: "separator" },
         { label: "Define", disabled: true },
@@ -2005,20 +2186,20 @@ mount(() => (
 ));
 "##;
 
-/// The items of a selectable view's `selectionMenu` reach its view props;
-/// a chosen item's `onSelect` runs when the platform reports its id as the
+/// The items of a selectable view's `contextMenu` reach its view props; a
+/// chosen item's `onSelect` runs when the platform reports its id as the
 /// root's `Menu` event, and items set again get new ids (stale ones do
 /// nothing).
 #[test]
-fn selection_menu_items_run_when_chosen() {
+fn context_menu_items_run_when_chosen() {
     use nsh_core::desktop::MenuItem;
 
-    let (engine, rx) = start_app(SELECTION_MENU);
+    let (engine, rx) = start_app(CONTEXT_MENU);
     let control = engine.control();
     let menu_of = |batch: &MountBatch| {
         batch.items.iter().rev().find_map(|i| match i {
             MountItem::ViewProps { props, .. } if props.selectable_view => {
-                Some(props.selection_menu.clone())
+                props.context_menu.clone()
             }
             _ => None,
         })
@@ -2066,6 +2247,77 @@ fn selection_menu_items_run_when_chosen() {
     next(&rx, |b| {
         log_of(b).as_deref() == Some("log Highlight,Unhighlight")
     });
+}
+
+const CONTEXT_MENU_ROLES: &str = r##"import { mount, Text, View } from "nsh";
+
+mount(() => (
+  <View selectable contextMenu={[{ role: "copy" }, { role: "selectAll" }, { role: "quit" }]}>
+    <Text>Some words</Text>
+  </View>
+));
+"##;
+
+/// Copy and Select All stay in a selectable view's custom menu even without
+/// app labels; unrelated application / window roles stay out.
+#[test]
+fn context_menu_keeps_the_selection_roles() {
+    use nsh_core::desktop::{MenuItem, MenuRole};
+
+    let (_engine, rx) = start_app(CONTEXT_MENU_ROLES);
+    let first = next(&rx, |b| {
+        b.items.iter().any(|i| {
+            matches!(i, MountItem::ViewProps { props, .. } if props.selectable_view && props.context_menu.is_some())
+        })
+    });
+    let menu = first
+        .items
+        .iter()
+        .rev()
+        .find_map(|i| match i {
+            MountItem::ViewProps { props, .. } if props.selectable_view => {
+                props.context_menu.clone()
+            }
+            _ => None,
+        })
+        .expect("the selectable view's menu");
+    let [MenuItem::Action(copy), MenuItem::Action(select_all)] = &menu[..] else {
+        panic!("only Copy and Select All remain: {menu:?}");
+    };
+    assert_eq!(copy.role, Some(MenuRole::Copy));
+    assert!(copy.label.is_empty());
+    assert_eq!(select_all.role, Some(MenuRole::SelectAll));
+    assert!(select_all.label.is_empty());
+}
+
+const CONTEXT_MENU_EMPTY: &str = r##"import { mount, Text, View } from "nsh";
+
+mount(() => (
+  <View selectable contextMenu={[]}>
+    <Text>Some words</Text>
+  </View>
+));
+"##;
+
+/// `contextMenu={[]}` reaches the selectable view's props as an empty
+/// menu, distinct from unset (`None`), so the app's empty menu replaces the
+/// system's.
+#[test]
+fn context_menu_empty_replaces_the_system_menu() {
+    let (_engine, rx) = start_app(CONTEXT_MENU_EMPTY);
+    let menu_of = |batch: &MountBatch| {
+        batch.items.iter().rev().find_map(|i| match i {
+            MountItem::ViewProps { props, .. } if props.selectable_view => {
+                Some(props.context_menu.clone())
+            }
+            _ => None,
+        })
+    };
+    let first = next(&rx, |b| menu_of(b).is_some());
+    let menu = menu_of(&first)
+        .expect("the selectable view's props")
+        .expect("its context menu");
+    assert!(menu.is_empty());
 }
 
 const PAGE_HEADER: &str = r#"import { mount, Text, View } from "nsh";
@@ -2336,6 +2588,49 @@ fn set_routes_keeps_the_pages_of_routes_of_every_kind() {
         last.map(String::as_str),
         Some("made a a 1 page NaN b 1 NaN"),
         "{all:?}"
+    );
+}
+
+const HEADER_ITEM_BADGES: &str = r#"
+import { mount, Text } from "nsh";
+import { NavPage } from "nsh/base";
+
+function attempt(badge: unknown) {
+  try {
+    <NavPage title="page" ios={{ headerRightItems: [{ symbol: "bell", badge: badge as never }] }} />;
+    return "rendered";
+  } catch (e) {
+    const error = e as Error;
+    return `${error.name}(${error.message})`;
+  }
+}
+const results = [
+  `text:${attempt("3")}`,
+  `dot:${attempt("")}`,
+  `none:${attempt(undefined)}`,
+  `number:${attempt(3)}`,
+  `object:${attempt({ count: 3 })}`,
+];
+mount(() => <Text>{results.join(" ")}</Text>);
+"#;
+
+/// A header item's `badge` is a string; any other value (a number, an
+/// object) throws a `TypeError` naming the prop.
+#[test]
+fn header_item_badges_other_than_strings_throw() {
+    let (_engine, rx) = start_app(HEADER_ITEM_BADGES);
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first frame");
+    let wrong = "TypeError(nsh: ios.headerRightItems: a header item's badge is a string \
+                 (`\"\"`: a dot))";
+    assert_eq!(
+        texts(&first),
+        [format!(
+            "text:rendered dot:rendered none:rendered number:{wrong} object:{wrong}"
+        )],
+        "{:?}",
+        texts(&first)
     );
 }
 

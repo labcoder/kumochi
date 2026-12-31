@@ -173,5 +173,6 @@ fn dropping_the_last_queue_observes_loss_and_a_resting_singleton_can_reopen() {
             timeout: Some(std::time::Duration::from_secs(10)),
         })
         .expect("the replacement finishes the copy");
-    assert_eq!(&*buffer.get_mapped_range(..), expected);
+    let mapped = buffer.get_mapped_range(..).expect("the mapped range");
+    assert_eq!(&*mapped, expected);
 }

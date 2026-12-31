@@ -11,6 +11,7 @@ use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::platform::host::HostId;
+use kumochi_shell_core::platform::macos::desktop::ShowingWatch;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
@@ -25,7 +26,7 @@ use objc2_quartz_core::CATransaction;
 
 use super::{dock, handle};
 use crate::platform::capture::{self, Held, Reply};
-use crate::platform::popout::visibility::{SAMPLE, Sight};
+use crate::platform::popout::visibility::{SAMPLE, SHOWING, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{
     DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
@@ -519,6 +520,8 @@ struct NamingMarker {
     named: &'static Named,
     owner: bool,
     context: Option<ComponentContext>,
+    /// Tells the pop-out's content whether the system says any of its window shows.
+    _showing: Option<ShowingWatch>,
 }
 
 impl NamingMarker {
@@ -536,11 +539,24 @@ impl NamingMarker {
                 });
             })
         });
+        let showing = context.clone().map(|context| {
+            let view = view.clone();
+            let tell = move |number, showing: bool| {
+                if view
+                    .window()
+                    .is_some_and(|own| own.windowNumber() == number)
+                {
+                    context.emit(SHOWING, showing.into());
+                }
+            };
+            ShowingWatch::new(tell, mtm)
+        });
         Self {
             view,
             named,
             owner: owner.is_some(),
             context,
+            _showing: showing,
         }
     }
 

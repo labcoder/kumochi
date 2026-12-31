@@ -35,7 +35,7 @@ use windows::{
 
 use super::ShaderState;
 use crate::{
-    compose::{Placement, Portal},
+    compose::{Placement, Portal, RoundedClip},
     render::DrawCx,
     surface::Surface,
     view::{Hosted, NshView, ViewState},
@@ -142,10 +142,10 @@ impl Hosted for HostedShader {
         Some(self.portal.visual().clone())
     }
 
-    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>) -> bool {
+    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>, clips: &[RoundedClip]) -> bool {
         match at {
             Some(at) => {
-                self.portal.place(at);
+                self.portal.place(at, clips);
                 true
             }
             None => {
@@ -203,7 +203,7 @@ pub(super) fn fill(
         offscreen(cx, state, shader, draw);
         return;
     }
-    let at = cx.placement(cx.transform, size, state.radii());
+    let at = cx.placement(cx.transform, size, state.radii(), false);
     let hostable = at.filter(|at| eligible(cx, view, state, shader, at));
     let serial = shader.view.frame().serial;
     let last = shader.settle.get();
@@ -520,6 +520,15 @@ pub(crate) fn serial_for_test(view: &NshView) -> u64 {
         .map_or(0, |s| s.view.frame().serial)
 }
 
+/// Whether a frame of `view`'s fill is on its way back (tests only).
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pending_for_test(view: &NshView) -> bool {
+    view.state()
+        .shader
+        .as_ref()
+        .is_some_and(|s| s.view.pending())
+}
+
 /// Whether the visual `view`'s fill is presented to shows a frame of it
 /// (tests only).
 #[cfg(test)]
@@ -583,6 +592,7 @@ mod tests {
             size: (32, 24),
             clip: Default::default(),
             radii: [0.0; 4],
+            continuous: false,
             alpha: 1.0,
         })
     }
@@ -647,7 +657,10 @@ mod tests {
         for blink in 0..9 {
             assert!(!draws(SETTLED * 3, 20), "blink {blink}: 190 ms of drawing");
         }
-        assert!(!draws(Duration::from_millis(90), 41), "400 ms: 100 is a pause");
+        assert!(
+            !draws(Duration::from_millis(90), 41),
+            "400 ms: 100 is a pause"
+        );
         assert!(draws(Duration::from_millis(89), 2), "509 ms: 99 is not");
     }
 }

@@ -1,4 +1,4 @@
-// Modified for Kumochi: the app's quit handling (docs/development/shell-nsh.md).
+// Modified for Kumochi: close the main window after its owned sheet (docs/development/shell-nsh.md).
 //! `AppView` (one surface as an AppKit view, for embedding) and the
 //! standalone app ([`run_app`]: one `AppView` filling a window).
 
@@ -15,18 +15,20 @@ use nsh_core::{
     platform::{Appearance, Locale},
 };
 use nsh_engine::{App, Bundle, ColorScheme, EngineConfig, Environment, Idiom, Limits, Os, Root};
+use nsh_platform_apple::http_store::EmbeddedApp;
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, ProtocolObject},
+    runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSScreen, NSView, NSWindow,
+    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSMenu, NSScreen, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSAppleEventDescriptor, NSAppleEventManager, NSAppleEventManagerSuspensionID, NSArray,
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 
 use crate::{
@@ -91,19 +93,36 @@ fn register_app_components(components: &crate::native::Components) {
 }
 
 /// The UI sets engines serve: [`set_ui_sets`]'s, else `nsh/base`'s core
-/// part only. A Rust app makes `nsh/base`'s components by type, so
-/// registering every part would link every component into its binary;
-/// hosts that run JS register the sets their code imports.
+/// part when JS is enabled (or empty for pure-Rust builds, where components
+/// are instantiated directly by Rust type so unused components dead-strip).
 pub(crate) fn ui_sets() -> Vec<nsh_core::element::Registry> {
     UI_SETS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_else(|| {
-            vec![nsh_base::registry_of([
-                nsh_base::parts::core as nsh_base::parts::Part
-            ])]
+            #[cfg(feature = "js")]
+            {
+                vec![nsh_base::registry_of([
+                    nsh_base::parts::core as nsh_base::parts::Part
+                ])]
+            }
+            #[cfg(not(feature = "js"))]
+            {
+                Vec::new()
+            }
         })
+}
+
+/// What this host offers the signed packages it runs: the host profile
+/// ([`nsh_engine::host_profile()`]) of the UI sets its engines serve
+/// ([`set_ui_sets`]). A launcher choosing a package
+/// (`nsh_engine::updates::launch`) or verifying one
+/// (`nsh_engine::load_package`) passes it, so a package needing a Rust
+/// nshm or a runtime part this build lacks is refused before it runs.
+#[cfg(feature = "js")]
+pub fn host_profile() -> nsh_engine::package::HostProfile {
+    nsh_engine::host_profile(&ui_sets())
 }
 
 /// What [`run_app`] runs.
@@ -171,11 +190,12 @@ pub struct AppOptions {
     /// --target macos` (a secondary display, unless `--display` names one),
     /// so a test run's windows keep off the screen in use.
     pub display: Option<WindowDisplay>,
-    /// Keeps [`run_app`]'s window at [`size`](Self::size) when it does not
-    /// fit on its display: AppKit shrinks a window taller than its screen
-    /// when it shows it (`constrainFrameRect:toScreen:`), and the app would
-    /// lay out in less room than asked. False by default (AppKit's
-    /// behavior); `nsh test --target macos` sets it (the development host's
+    /// Keeps [`run_app`]'s window at [`size`](Self::size), and the windows
+    /// and dialogs the app opens at theirs, when they do not fit on their
+    /// display: AppKit shrinks a window taller than its screen when it shows
+    /// it (`constrainFrameRect:toScreen:`), and the app would lay out in
+    /// less room than asked. False by default (AppKit's behavior);
+    /// `nsh test --target macos` sets it (the development host's
     /// `--keep-window-size`), so a test's window is the size it opens it at
     /// whichever display it is on.
     pub keep_size: bool,
@@ -186,6 +206,14 @@ pub struct AppOptions {
     /// macos` sets it (the development host's `--background`) unless told
     /// `--foreground`: the test agent's input goes to the window directly.
     pub background: bool,
+    /// Runs [`run_app`]'s app with nothing of it on the screen: its windows,
+    /// and those AppKit opens for it (alerts, menus, file panels), are
+    /// composited and drawn as shown ones, below the desktop picture, and
+    /// its tray item is not in the menu bar. It implies
+    /// [`background`](Self::background). False by default; `nsh test
+    /// --target macos --headless` sets it (the development host's
+    /// `--headless`).
+    pub headless: bool,
     /// How [`run_app`]'s app takes part in the system's UI: a Dock icon and
     /// the menu bar ([`Regular`](ActivationPolicy::Regular), the default)
     /// or neither ([`Accessory`](ActivationPolicy::Accessory), a menu bar
@@ -193,10 +221,6 @@ pub struct AppOptions {
     /// runs, so the Dock never shows an accessory app.
     /// [`background`](Self::background) takes precedence.
     pub activation_policy: ActivationPolicy,
-    /// Standalone handler for Quit from the app menu, keyboard or Dock.
-    /// When set, the app decides whether to quit. System termination still
-    /// follows the configured quit request listener.
-    pub on_user_quit: Option<fn()>,
     /// Hides the standalone window on close while retaining its engine. In
     /// window model v2 the host never shows; a Dock reopen reaches the app's
     /// `reopen` listeners, which open or focus the window they want (an
@@ -286,8 +310,8 @@ impl Default for AppOptions {
             display: None,
             keep_size: false,
             background: false,
+            headless: false,
             activation_policy: ActivationPolicy::Regular,
-            on_user_quit: None,
             keep_alive_on_close: false,
             components: Default::default(),
             appearance: Appearance::System,
@@ -397,7 +421,7 @@ impl AppView {
             NSPoint::new(0.0, 0.0),
             NSSize::new(options.size.0 as f64, options.size.1 as f64),
         );
-        let container = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        let container = Retained::into_super(crate::system::Container::new(&surface, frame));
         container.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -410,6 +434,9 @@ impl AppView {
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         container.addSubview(root);
+        // Its launch appearance, which the app's first `MountItem::Appearance`
+        // (the same) does not apply again.
+        crate::system::apply_appearance(&surface);
         register_app_components(&options.components);
         surface.native.set_components(options.components.clone());
         if options.notifications {
@@ -469,7 +496,7 @@ impl AppView {
     }
 
     /// Where the apps loaded from now on keep their caches (the images they
-    /// downloaded) and how much each keeps. The running app keeps the
+    /// downloaded and the HTTP cache of their `fetch`) and how much each keeps. The running app keeps the
     /// caches it was loaded with.
     pub fn set_cache(&self, cache: nsh_engine::CacheOptions) {
         self.options.borrow_mut().cache = cache;
@@ -478,12 +505,18 @@ impl AppView {
     /// Runs `app`, replacing what ran.
     pub fn load(&self, app: App) {
         let options = self.options.borrow();
+        let network = match &app {
+            App::Js(bundle) if !self.surface.standalone.get() => crate::net::embedded_network(
+                EmbeddedApp::new(bundle.app_id.as_deref(), &options.cache),
+            ),
+            _ => crate::net::network(),
+        };
         let config = EngineConfig {
             app,
             viewport: nsh_core::Size::new(px(0.0), px(0.0)),
             trace: options.trace,
             content_culling: true,
-            network: Some(crate::net::network()),
+            network: Some(network),
             websocket: None,
             refuse_connections: None,
             filesystem: None,
@@ -499,7 +532,7 @@ impl AppView {
             cache: options.cache.clone(),
             storage: options.storage.clone(),
             clock: Default::default(),
-            context: self.root_context(),
+            context: nsh_engine::desktop_context(self.surface.standalone.get()),
             pinned: Default::default(),
             clipboard: None,
             host: options.host.clone(),
@@ -519,20 +552,11 @@ impl AppView {
             .native
             .set_asset_base(options.asset_base.clone());
         self.surface.native.set_app(&config.app);
-        crate::native::warm_web_later(&self.surface);
-        self.surface.start(config);
-    }
-
-    /// An embedded view (not [`run_app`]'s) mounts a plain JS root in itself,
-    /// as it does a Rust app, rather than in an implicit `main` window of its
-    /// own (#3514). The app's `<Window>`s still open windows.
-    fn root_context(&self) -> nsh_core::element::EngineContext {
-        let context = nsh_core::element::EngineContext::default();
-        #[cfg(feature = "js")]
-        if !self.surface.standalone.get() {
-            return nsh_engine::with_inline_root(context);
+        // A Rust app loads WebKit with its first web view, not before.
+        if matches!(config.app, App::Js(_)) {
+            crate::native::warm_web_later(&self.surface);
         }
-        context
+        self.surface.start(config);
     }
 
     /// Where `asset:/` URIs resolve from now on.
@@ -609,6 +633,33 @@ impl AppView {
         self.fps.borrow().as_ref().map(|h| h.monitor().clone())
     }
 
+    /// The embedding app's appearance, which stands in for the system's:
+    /// [`Appearance::Light`] or [`Appearance::Dark`] (the host's own light
+    /// or dark mode), or [`Appearance::System`] to follow the system's
+    /// again, at once and for every app loaded later. An appearance the app
+    /// sets itself (`nsh.json` `"appearance"`, `setColorScheme`) still wins,
+    /// as it does over the system's.
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.surface.host_dark.set(match appearance {
+            Appearance::Light => Some(false),
+            Appearance::Dark => Some(true),
+            Appearance::System => None,
+        });
+        crate::system::host_appearance_changed(&self.surface);
+    }
+
+    /// Development: loads the app from a `nsh dev` server (`ws://host:port/ws`)
+    /// and loads it again on every rebuild (in place when it can: hot
+    /// updates), with the dev server's assets, and build and runtime errors
+    /// shown over the app (Cmd+R loads the latest build again). Its
+    /// logs reach the developer's terminal once the embedding app installed
+    /// [`crate::dev::init_logging`]. Connecting again replaces the session;
+    /// dropping the view ends it.
+    #[cfg(feature = "dev")]
+    pub fn connect_dev_server(self: &Rc<Self>, url: impl Into<String>) {
+        crate::dev::start(self, url.into());
+    }
+
     /// The embedding app's locale, which stands in for the user's: what
     /// `Intl` formats for by default and what `locale()` (`nsh/device`) and
     /// Rust components' `locale()` read, at once and for every app loaded
@@ -630,6 +681,24 @@ impl AppView {
     pub fn set_font_scale(&self, scale: Option<f32>) {
         let mut host = self.surface.host_environment.get();
         host.font_scale = scale;
+        self.surface.host_environment.set(host);
+        crate::system::host_environment_changed(&self.surface);
+    }
+
+    /// Draws the app `scale` times as large as the platform's points (1.0,
+    /// the default: as large), as an app's interface zoom does: text,
+    /// spacing, sizes, radii, borders, shadows, images and icons grow
+    /// together, on whole device pixels. The app keeps laying out in its
+    /// own points, in a window `scale` times smaller: `windowSize()` and
+    /// breakpoints follow, as a browser's do under its zoom, and with
+    /// [`AppView::set_font_scale`] text grows by both. Held to 0.5–3; a
+    /// value that is not finite and positive is 1.0. Views keep their
+    /// state, focus and scroll positions; it applies at once and to every
+    /// app loaded later. System UI (menus, alerts, pickers) keeps the
+    /// system's size.
+    pub fn set_ui_scale(&self, scale: f32) {
+        let mut host = self.surface.host_environment.get();
+        host.ui_scale = Some(scale);
         self.surface.host_environment.set(host);
         crate::system::host_environment_changed(&self.surface);
     }
@@ -682,7 +751,7 @@ fn initial_environment() -> Environment {
         webview_requests: true,
         reads_active_descendants: true,
         // wgpu, in builds with it, until it finds no GPU.
-        shaders: nsh_engine::shader::LINKED,
+        shaders: nsh_engine::shader::linked(),
         ..Environment::default()
     }
 }
@@ -694,7 +763,6 @@ struct Running {
     keep_alive_on_close: bool,
     quit_options: QuitRequestOptions,
     quit_requests: QuitRequests,
-    on_user_quit: Option<fn()>,
     /// It runs in the background ([`AppOptions::background`]).
     #[cfg(feature = "dev")]
     background: bool,
@@ -705,155 +773,39 @@ struct Running {
     held: Cell<bool>,
 }
 
-/// Who decides the pending quit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pending {
-    /// The root's listener, for the app's own Quit or its main window's close.
-    Local,
-    /// The app's quit hook ([`AppOptions::on_user_quit`]), for another process's quit Apple event.
-    User,
-    /// The root's listener, for logging out, restarting or shutting down.
-    System,
-}
-
-/// AppKit's answer to one termination request, and whom it goes to.
-#[derive(Debug, PartialEq, Eq)]
-struct Answer {
-    reply: NSApplicationTerminateReply,
-    /// Ask the app's quit hook.
-    hook: bool,
-    /// Tell the root's quit request listener.
-    listener: bool,
-}
-
-/// The root's quit request listener, as the runner has it.
-#[derive(Clone, Copy)]
-struct Listener {
-    mounted: bool,
-    options: QuitRequestOptions,
-}
-
 /// A confirmation is shared by all exit sources. A system request can
 /// join a confirmation already shown for Quit or the main window.
 #[derive(Default)]
 struct QuitRequests {
-    pending: Option<Pending>,
-    /// Changes with each decider, so a stale timeout or Cancel cannot answer a later one.
+    /// `Some(true)` also owes AppKit a termination reply.
+    pending: Option<bool>,
+    /// The quit events of other processes that wait for the same answer.
+    events: Vec<QuitEvent>,
     serial: u64,
-    /// `TerminateLater` answers still waiting for a reply (`replyToApplicationShouldTerminate:`).
-    /// Only a session end can add a second, since refusing it would stop the logout. A refusal
-    /// answers each; an approval's one reply ends the process.
-    owed: u32,
 }
 
 impl QuitRequests {
-    /// Answers `applicationShouldTerminate:` when `hook` or the listener decides; `None` leaves
-    /// the quit to the runner. A quit Apple event's sender gets AppKit's answer as its reply, so
-    /// it waits for the decision. The app's own Quit is cancelled while the app decides.
-    fn answer(&mut self, source: QuitSource, hook: bool, listener: Listener) -> Option<Answer> {
-        let system = source == QuitSource::SessionEnding;
-        if hook && !system {
-            if source == QuitSource::App {
-                return Some(Answer {
-                    reply: NSApplicationTerminateReply::TerminateCancel,
-                    hook: true,
-                    listener: false,
-                });
-            }
-            // A repeat makes no second promise: the decision already asked for answers the first.
-            if matches!(self.pending, Some(Pending::User | Pending::System)) {
-                return Some(Answer {
-                    reply: NSApplicationTerminateReply::TerminateCancel,
-                    hook: false,
-                    listener: false,
-                });
-            }
-            self.start(Pending::User);
-            return Some(self.later(true, false));
-        }
-        if !listener.mounted || (system && !listener.options.system) {
-            return None;
-        }
-        let extended = listener.options.system || listener.options.main_window_close;
-        let notify = !extended || self.request(system);
-        Some(if system {
-            self.later(false, notify)
-        } else {
-            Answer {
-                reply: NSApplicationTerminateReply::TerminateCancel,
-                hook: false,
-                listener: notify,
-            }
-        })
-    }
-
-    /// Whether the listener needs telling. A system request joins its confirmation, and takes
-    /// over a user decision, whose Cancel then no longer refuses it.
+    /// Whether a new confirmation is needed. Starting a system request
+    /// changes the serial so an old timeout cannot cancel a later one.
     fn request(&mut self, system: bool) -> bool {
-        let notify = match self.pending {
-            None => true,
-            Some(Pending::User) => system,
-            Some(Pending::Local | Pending::System) => false,
-        };
-        if notify || (system && self.pending == Some(Pending::Local)) {
-            self.start(if system {
-                Pending::System
-            } else {
-                Pending::Local
-            });
+        let notify = self.pending.is_none();
+        if notify || (system && self.pending != Some(true)) {
+            self.serial += 1;
+            self.pending = Some(system);
         }
         notify
     }
 
-    fn start(&mut self, pending: Pending) {
-        self.serial += 1;
-        self.pending = Some(pending);
-    }
-
-    fn later(&mut self, hook: bool, listener: bool) -> Answer {
-        self.owed += 1;
-        Answer {
-            reply: NSApplicationTerminateReply::TerminateLater,
-            hook,
-            listener,
-        }
-    }
-
-    /// The app quits: whether AppKit waits to be told to end the process, which one reply does.
-    fn approve(&mut self) -> bool {
-        self.pending = None;
-        std::mem::take(&mut self.owed) > 0
-    }
-
-    /// Clears the request; how many of AppKit's waits to refuse.
-    fn refuse(&mut self) -> u32 {
-        self.pending = None;
-        std::mem::take(&mut self.owed)
-    }
-
-    /// The hook declined: refuses only the user decision it was asked for.
-    fn decline(&mut self) -> u32 {
-        if self.pending == Some(Pending::User) {
-            self.refuse()
-        } else {
-            0
-        }
-    }
-
-    /// `serial`'s session end passed its deadline: refuses it if AppKit still waits on it. A
-    /// user decision has none; it lasts as long as the app's question.
-    fn expire(&mut self, serial: u64) -> u32 {
-        if self.serial == serial && self.pending == Some(Pending::System) && self.owed > 0 {
-            self.refuse()
-        } else {
-            0
-        }
+    /// Clears the confirmation; whether AppKit needs an answer.
+    fn take(&mut self) -> bool {
+        self.pending.take() == Some(true)
     }
 }
 
 /// Shows the standalone app's window as it launches: key, the app active,
 /// or, in the background, in front without activating the app.
 fn show_launched(window: &NSWindow, surface: &Surface, background: bool) {
+    crate::window::ensure_main_chrome(surface, window);
     if background {
         // Shown without activating the app (it never is: its window is
         // never key, and the test agent's input goes to it directly).
@@ -865,7 +817,18 @@ fn show_launched(window: &NSWindow, surface: &Surface, background: bool) {
     } else {
         window.makeKeyAndOrderFront(None);
         crate::popup::make_first_responder(window, Some(surface.root.ns()));
-        NSApplication::sharedApplication(surface.mtm).activate();
+        // Launch Services brings the app front itself unless the launch
+        // asked it not to (`open -g`, #5491); a process that ran the app
+        // directly leaves it to the app.
+        let app = NSApplication::sharedApplication(surface.mtm);
+        if !crate::window::launch_left_to_system(app.isActive()) {
+            app.activate();
+        }
+        if !app.isActive() {
+            // Shown without the app coming front, as `order_front` shows a
+            // window of an inactive app.
+            window.orderFrontRegardless();
+        }
     }
     crate::box_none::shown(window);
 }
@@ -923,10 +886,12 @@ thread_local! {
     static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
     /// Links that came before the app's engine started.
     static URL_SCHEMES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// What [`run_app`] runs once launching finished: the link that launched
-    /// the app comes before (`application:openURLs:`), and reaches the
-    /// engine before the app's code runs.
+    /// What [`run_app`] runs when it starts the engine: before `app.run()`
+    /// for a packaged app, once launching finished for a development host.
     static PENDING: RefCell<Option<AppSource>> = const { RefCell::new(None) };
+    /// `applicationDidFinishLaunching:` came: a link before it launched the
+    /// app ([`url_scheme`] during `finishLaunching`).
+    static LAUNCHED: Cell<bool> = const { Cell::new(false) };
     /// The app asked to start again when its run ends
     /// ([`DesktopCommand::Restart`](nsh_core::desktop::DesktopCommand)).
     static RESTART: Cell<bool> = const { Cell::new(false) };
@@ -937,7 +902,8 @@ thread_local! {
 /// the engine starts.
 fn url_scheme(url: String) {
     let mut url = Some(url);
-    // Before launching finished the app has not started: kept for its start.
+    // A development host's app starts once launching finished: kept for
+    // its start.
     if PENDING.with(|p| p.borrow().is_some()) {
         URL_SCHEMES.with(|links| links.borrow_mut().extend(url.take()));
         return;
@@ -1019,8 +985,17 @@ define_class!(
             }
             // A link opened while the app runs brings it forward. The host
             // stays hidden: the app's `reopen` listeners open or focus the
-            // window they want.
-            app.activate();
+            // window they want. One that launched the app leaves it to
+            // Launch Services (`open -g <url>`, #5491).
+            if !crate::window::launch_left_to_system(app.isActive()) {
+                app.activate();
+            }
+            // The app's engine runs during `finishLaunching` (#7342), but the
+            // link that launched it opens no window the app did not: the app
+            // opens its first windows itself, as before.
+            if !LAUNCHED.get() {
+                return;
+            }
             let surface = RUNNING.with(|running| {
                 running
                     .borrow()
@@ -1059,10 +1034,30 @@ define_class!(
             }
         }
 
-        // The app starts once the links it was launched with came.
+        // A development host's app starts once the links it was launched
+        // with came; a packaged app's started before `app.run()`.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
+            LAUNCHED.set(true);
             start_pending();
+            // Defer Services registration and standard menu bar creation to a
+            // post-launch main-queue turn so they never delay the first frame.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return;
+                };
+                let surface = RUNNING.with(|r| {
+                    r.borrow()
+                        .as_ref()
+                        .map(|running| running.view.surface().clone())
+                });
+                let Some(surface) = surface else {
+                    return;
+                };
+                let app = NSApplication::sharedApplication(mtm);
+                crate::text::register_services(&app);
+                crate::chrome::show_standard_menu(&surface);
+            });
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -1072,39 +1067,82 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
-            if let Some(reply) = request_quit(quit_source(), true) {
+            if let Some(reply) = ask_quit(system_quit()) {
                 return reply;
             }
             finish_running(app);
+            if let Some(event) = QuitEvent::current() {
+                event.answer(true);
+            }
             // The caller owns process termination after run_app returns.
             NSApplicationTerminateReply::TerminateCancel
         }
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
-        fn should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+        fn should_handle_reopen(&self, app: &NSApplication, visible: bool) -> bool {
             let running = RUNNING.with(|running| {
                 running
                     .borrow()
                     .as_ref()
                     .map(|running| (running.window.clone(), running.view.surface().clone()))
             });
-            if let Some((_window, surface)) = running {
-                // The app opens or focuses the window it wants: there is no
-                // privileged main window to show.
-                surface.event(
-                    nsh_core::ROOT_ID,
-                    nsh_core::EventKind::Window,
-                    nsh_core::EventPayload::Window(Box::new(
-                        nsh_core::desktop::WindowEvent::Reopen,
-                    )),
-                );
+            let minimized = app.windows().iter().any(|window| window.isMiniaturized());
+            match dock_reopen(
+                running
+                    .as_ref()
+                    .is_some_and(|(_, surface)| surface.engine_running()),
+                running.is_some(),
+                visible || minimized,
+                running
+                    .as_ref()
+                    .is_some_and(|(_, surface)| surface.main_window.shown.get()),
+            ) {
+                // The engine thread is gone. Restarting the process is what
+                // opens a window; posting `reopen` into that thread does not.
+                DockReopen::Restart => {
+                    restart_app();
+                    false
+                }
+                // The window already closed and the runner stopped, but this
+                // process is still the one the Dock activates.
+                DockReopen::Relaunch => {
+                    RESTART.set(true);
+                    finish_running(app);
+                    false
+                }
+                DockReopen::Deliver { show_host } => {
+                    let (window, surface) = running.expect("runner");
+                    if show_host && !window.isVisible() {
+                        window.makeKeyAndOrderFront(None);
+                    }
+                    surface.event(
+                        nsh_core::ROOT_ID,
+                        nsh_core::EventKind::Window,
+                        nsh_core::EventPayload::Window(Box::new(
+                            nsh_core::desktop::WindowEvent::Reopen,
+                        )),
+                    );
+                    // AppKit's own answer to the click brings a minimized
+                    // window back when no other is on screen. Without one it
+                    // would ask for an untitled document, which no app here
+                    // has.
+                    minimized
+                }
             }
-            false
+        }
+
+        // The Dock icon's menu the app set (`Menu.setDockMenu`), asked
+        // each time it opens.
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
+            crate::dock::menu()
         }
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             stop_running();
+            // AppKit ends the process after this: `run_app` does not return.
+            nsh_core::restart::run_at_exit();
         }
     }
 
@@ -1222,27 +1260,19 @@ pub(crate) fn close_main_window(key: u64) -> bool {
 /// Stops its engine and returns from [`run_app`]. May be called from any thread;
 /// the request is dispatched to AppKit's main thread. With no standalone runner
 /// this has no effect; embedded hosts own their application lifecycle.
-/// With a quit Apple event or a system quit pending, runs the engine's
-/// cleanup first, then approves AppKit's process termination instead of
-/// returning.
+/// With an intercepted system quit pending, runs the engine's cleanup
+/// first, then approves AppKit's process termination instead of returning.
 pub fn quit_app() {
     dispatch2::DispatchQueue::main().exec_async(|| {
         if RUNNING.with(|running| running.borrow().is_some())
             && let Some(mtm) = MainThreadMarker::new()
         {
             let app = NSApplication::sharedApplication(mtm);
-            let system = RUNNING.with(|running| {
-                running
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .quit_requests
-                    .approve()
-            });
+            let system =
+                RUNNING.with(|running| running.borrow_mut().as_mut().unwrap().quit_requests.take());
             // Stop the engine and flush storage before AppKit can exit
-            // the process. Only a request with a pending reply uses AppKit
-            // termination; the app's own Quit still returns ownership to
-            // run_app's caller.
+            // the process. Only a system request uses AppKit termination;
+            // ordinary Quit still returns ownership to run_app's caller.
             if system {
                 // Keep AppKit's event loop running to finish termination.
                 stop_running();
@@ -1268,83 +1298,108 @@ pub(crate) fn restart_app() {
     });
 }
 
-/// Answers AppKit's termination request ([`QuitRequests::answer`]) and tells whom it goes to;
-/// `None` without a runner or anyone to decide.
-fn request_quit(source: QuitSource, use_hook: bool) -> Option<NSApplicationTerminateReply> {
+/// What a Dock click does. A click must open a window; it must not be posted
+/// into an engine thread that is no longer reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockReopen {
+    /// The runner is up and the engine thread is gone. Quit, then start again.
+    Restart,
+    /// The runner already stopped, but this process is still the one the Dock
+    /// activates. [`restart_app`] does nothing in that state.
+    Relaunch,
+    /// The engine is reading. Deliver `reopen`. Show the host window when
+    /// nothing else is on screen and it has shown before: an app that opens its
+    /// own windows never fills the host, so showing it would show an empty one.
+    Deliver { show_host: bool },
+}
+
+/// `engine_alive`: the engine thread is still reading input.
+/// `runner_alive`: the standalone runner is still installed.
+/// `host_shown`: the host window has shown before.
+/// A missing runner is decided first, so a dead engine is not told to restart
+/// a runner that is already gone.
+pub(crate) fn dock_reopen(
+    engine_alive: bool,
+    runner_alive: bool,
+    any_window_visible: bool,
+    host_shown: bool,
+) -> DockReopen {
+    if !runner_alive {
+        DockReopen::Relaunch
+    } else if !engine_alive {
+        DockReopen::Restart
+    } else {
+        DockReopen::Deliver {
+            show_host: !any_window_visible && host_shown,
+        }
+    }
+}
+
+/// The `nsh-engine` thread panicked, or was already gone when the last window
+/// closed. Hop to the main thread and end the standalone process. A Dock click
+/// then launches a new one. This does not restart by itself: a panic on the
+/// first frame would loop. Safe to call from the engine thread; it does not
+/// join that thread.
+pub(crate) fn engine_thread_lost() {
+    dispatch2::DispatchQueue::main().exec_async(engine_thread_lost_on_main);
+}
+
+fn engine_thread_lost_on_main() {
+    if RUNNING.with(|running| running.borrow().is_none()) {
+        return;
+    }
+    if let Some(mtm) = MainThreadMarker::new() {
+        finish_running(&NSApplication::sharedApplication(mtm));
+    }
+}
+
+/// Reports a standalone quit request without waiting for the engine.
+/// System requests keep AppKit's termination pending until answered, and the
+/// quit event of a script waits for the same answer.
+fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
     let request = RUNNING.with(|running| {
         let mut running = running.borrow_mut();
         let running = running.as_mut()?;
-        let surface = running.view.surface().clone();
-        let listener = Listener {
-            mounted: surface.chrome.asks_quit.get(),
-            options: running.quit_options,
-        };
-        let hook = running.on_user_quit.filter(|_| use_hook);
-        let answer = running
-            .quit_requests
-            .answer(source, hook.is_some(), listener)?;
-        let system = (running.quit_requests.pending == Some(Pending::System))
-            .then_some(running.quit_requests.serial);
-        Some((answer, hook, surface, system))
+        let surface = running.view.surface();
+        if !surface.chrome.asks_quit.get() || (system && !running.quit_options.system) {
+            return None;
+        }
+        let extended = running.quit_options.system || running.quit_options.main_window_close;
+        let requests = &mut running.quit_requests;
+        let notify = requests.request(system) || !extended;
+        // AppKit holds the system's event itself until it has our reply.
+        let event = if system { None } else { QuitEvent::current() };
+        let awaited = system || event.is_some();
+        requests.events.extend(event);
+        Some((surface.clone(), notify, awaited, requests.serial))
     });
-    let (answer, hook, surface, system) = request?;
-    if answer.reply == NSApplicationTerminateReply::TerminateLater
-        && let Some(serial) = system
-    {
-        expire_reply(surface.key(), serial);
-    }
-    if answer.listener {
+    let (surface, notify, awaited, serial) = request?;
+    if notify {
         crate::chrome::ask_quit(&surface);
     }
-    if answer.hook
-        && let Some(ask) = hook
-    {
-        ask();
-    }
-    Some(answer.reply)
-}
-
-/// AppKit gives logout two minutes. Explicitly cancel before that deadline rather than
-/// leaving our pending state behind.
-fn expire_reply(key: u64, serial: u64) {
-    crate::surface::after(110_000, move || {
-        let refused = RUNNING.with(|running| {
-            running
-                .borrow_mut()
-                .as_mut()
-                .filter(|running| running.view.surface().key() == key)
-                .map_or(0, |running| running.quit_requests.expire(serial))
-        });
-        refuse_termination(refused);
-    });
-}
-
-/// Refuses that many of AppKit's pending terminations, outside a mount or delegate callback.
-fn refuse_termination(count: u32) {
-    if count > 0 {
-        dispatch2::DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().unwrap();
-            let app = NSApplication::sharedApplication(mtm);
-            for _ in 0..count {
-                app.replyToApplicationShouldTerminate(false);
+    if awaited {
+        // AppKit gives logout two minutes, and AppleScript an event as
+        // long. Explicitly cancel before that deadline rather than leaving
+        // our pending state behind.
+        let key = surface.key();
+        crate::surface::after(110_000, move || {
+            let expired = RUNNING.with(|running| {
+                running.borrow().as_ref().is_some_and(|running| {
+                    running.view.surface().key() == key
+                        && running.quit_requests.serial == serial
+                        && running.quit_requests.pending.is_some()
+                })
+            });
+            if expired {
+                cancel_quit_request(key);
             }
         });
     }
-}
-
-/// The app's quit hook ([`AppOptions::on_user_quit`]) declined a quit another process asked
-/// for: AppKit tells that process now, and a later quit is the app's own. A logout, restart or
-/// shutdown that arrived meanwhile is not refused. May be called from any thread.
-pub fn decline_user_quit() {
-    dispatch2::DispatchQueue::main().exec_async(|| {
-        let refused = RUNNING.with(|running| {
-            running
-                .borrow_mut()
-                .as_mut()
-                .map_or(0, |running| running.quit_requests.decline())
-        });
-        refuse_termination(refused);
-    });
+    Some(if system {
+        NSApplicationTerminateReply::TerminateLater
+    } else {
+        NSApplicationTerminateReply::TerminateCancel
+    })
 }
 
 /// The main close uses either the window's guard or the shared quit
@@ -1358,7 +1413,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
                 && running.quit_options.main_window_close
         })
     });
-    ask && request_quit(QuitSource::App, false).is_some()
+    ask && ask_quit(false).is_some()
 }
 
 /// Configures only the standalone runner owning this surface.
@@ -1385,79 +1440,71 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
 
 /// Resolves AppKit's pending request outside a mount or delegate callback.
 pub(crate) fn cancel_quit_request(key: u64) {
-    let refused = RUNNING.with(|running| {
-        running
-            .borrow_mut()
-            .as_mut()
-            .filter(|running| running.view.surface().key() == key)
-            .map_or(0, |running| running.quit_requests.refuse())
+    let (system, events) = RUNNING.with(|running| {
+        let mut running = running.borrow_mut();
+        let ours = |running: &&mut Running| running.view.surface().key() == key;
+        let Some(running) = running.as_mut().filter(ours) else {
+            return Default::default();
+        };
+        let requests = &mut running.quit_requests;
+        (requests.take(), std::mem::take(&mut requests.events))
     });
-    refuse_termination(refused);
+    for event in events {
+        event.answer(false);
+    }
+    if system {
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().unwrap();
+            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(false);
+        });
+    }
 }
 
-/// Where the quit AppKit asks about came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuitSource {
-    /// The app's own Quit item, Command-Q or `terminate:`: nobody waits for an answer.
-    App,
-    /// Another process's quit Apple event, such as the Dock's Quit or System Settings' Quit &
-    /// Reopen, whose sender waits for the termination's outcome.
-    Requested,
-    /// Logging out, restarting or shutting down: a quit Apple event with that reason
-    /// (`keyAEQuitReason`).
-    SessionEnding,
-}
-
-/// The source of the quit AppKit asks about, from the Apple event it is handling, if any.
-fn quit_source() -> QuitSource {
+/// Whether the quit AppKit asks about is the system's: logging out,
+/// restarting or shutting down send the app a quit Apple event with a
+/// reason (`keyAEQuitReason`); the Quit item, Command-Q and the Dock's
+/// Quit carry none.
+fn system_quit() -> bool {
     /// `keyAEQuitReason`, `'why?'`.
     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
-    let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
-        return QuitSource::App;
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
     };
-    // SAFETY: Foundation's shared Apple event manager on the main thread.
-    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
-    let Some(manager) = manager else {
-        return QuitSource::App;
-    };
-    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event. Foundation
-    // forbids retaining it, so it is taken unretained and only read during this callback.
-    let event: *mut AnyObject = unsafe { msg_send![&manager, currentAppleEvent] };
-    // SAFETY: a current event stays alive while AppKit handles it, which outlasts this callback.
-    let Some(event) = (unsafe { event.as_ref() }) else {
-        return QuitSource::App;
-    };
-    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
-    let class: u32 = unsafe { msg_send![event, eventClass] };
-    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
-    let id: u32 = unsafe { msg_send![event, eventID] };
-    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
-    let parameter: Option<Retained<AnyObject>> =
-        unsafe { msg_send![event, paramDescriptorForKeyword: QUIT_REASON] };
-    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
-    let attribute: Option<Retained<AnyObject>> =
-        unsafe { msg_send![event, attributeDescriptorForKeyword: QUIT_REASON] };
-    let code = |reason: Retained<AnyObject>| {
-        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
-        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
-        if kind == u32::from_be_bytes(*b"enum") {
-            // SAFETY: this enumerated descriptor's OSType is a UInt32.
-            unsafe { msg_send![&reason, enumCodeValue] }
-        } else {
-            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
-            unsafe { msg_send![&reason, typeCodeValue] }
-        }
-    };
-    quit_event(class, id, parameter.map(code), attribute.map(code))
+    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
+    let reason: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
+    reason.is_some()
 }
 
-fn quit_event(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> QuitSource {
-    if class != u32::from_be_bytes(*b"aevt") || id != u32::from_be_bytes(*b"quit") {
-        return QuitSource::App;
+/// A quit Apple event that another process sent, held until its answer is
+/// known. For our `TerminateCancel` AppKit would answer `userCanceledErr` at
+/// once, which fails a script and stops a logout, restart or shutdown.
+struct QuitEvent(NSAppleEventManagerSuspensionID);
+
+impl QuitEvent {
+    /// The one AppKit is handling, if another process asked.
+    fn current() -> Option<Self> {
+        let event = NSAppleEventManager::sharedAppleEventManager().suspendCurrentAppleEvent();
+        (!event.is_null()).then_some(Self(event))
     }
-    match parameter.or(attribute).map(u32::to_be_bytes) {
-        Some(reason) if matches!(&reason, b"shut" | b"rest" | b"rlgo") => QuitSource::SessionEnding,
-        _ => QuitSource::Requested,
+
+    /// Tells its sender that the app quits, or that the user cancelled.
+    fn answer(self, quits: bool) {
+        /// `keyErrorNumber`, `'errn'`.
+        const ERROR_NUMBER: u32 = u32::from_be_bytes(*b"errn");
+        /// `userCanceledErr`.
+        const CANCELLED: i32 = -128;
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        // SAFETY: the id the manager returned, resumed once.
+        unsafe {
+            if !quits {
+                let reply = manager.replyAppleEventForSuspensionID(self.0);
+                let error = NSAppleEventDescriptor::descriptorWithInt32(CANCELLED);
+                let _: () =
+                    msg_send![&reply, setParamDescriptor: &*error, forKeyword: ERROR_NUMBER];
+            }
+            manager.resumeWithSuspensionID(self.0);
+        }
     }
 }
 
@@ -1506,13 +1553,16 @@ fn stop_event_loop(app: &NSApplication) {
 
 /// Stops the standalone app's engine (its window closes).
 fn stop_running() {
-    if let Some(mut running) = RUNNING.with(|r| r.borrow_mut().take()) {
-        let app = NSApplication::sharedApplication(running.view.surface().mtm);
-        for _ in 0..running.quit_requests.refuse() {
-            app.replyToApplicationShouldTerminate(false);
+    if let Some(running) = RUNNING.with(|r| r.borrow_mut().take()) {
+        if running.quit_requests.pending == Some(true) {
+            NSApplication::sharedApplication(running.view.surface().mtm)
+                .replyToApplicationShouldTerminate(false);
         }
         running.view.stop();
         drop(running.window);
+        for event in running.quit_requests.events {
+            event.answer(true);
+        }
     }
 }
 
@@ -1564,6 +1614,12 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     options.notifications = true;
     options.handoff |= nsh_platform_apple::handoff::declared();
     let mtm = MainThreadMarker::new().expect("run_app must be called on the main thread");
+    nsh_platform_apple::http_store::guard_shared_cache();
+    if options.headless {
+        options.background = true;
+        nsh_platform_apple::headless::enable(mtm);
+    }
+    crate::window::note_launch();
     let app = NSApplication::sharedApplication(mtm);
     let policy = activation_policy(&options);
     app.setActivationPolicy(policy);
@@ -1573,13 +1629,15 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     }
     name_app(&options.title);
     crate::chrome::set_app_name(&options.title);
-    crate::text::register_services(&app);
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     // nsh.json `window`: known before the window is made, so its first
     // frame has it.
     let dev_host = source.is_dev_server();
+    if dev_host && nsh_platform_apple::headless::is_enabled() {
+        nsh_platform_apple::headless::quit_with_parent();
+    }
     #[cfg(feature = "dev")]
     let dev_server = match &source {
         AppSource::DevServer(url) => Some(url.clone()),
@@ -1622,11 +1680,24 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
             )
         },
     );
+    // A development host's window waits for its app, which brings the
+    // window's options (`dev_app_came`).
+    let held = loaded.is_none();
+    // The host never shows: the app opens the windows it declares.
+    let shown = !held && launch.visible_at_launch();
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::Closable
-        | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable;
+    // An unshown host window starts borderless and deferred so AppKit does not
+    // build `NSThemeFrame` / Liquid Glass titlebar chrome or a WindowServer
+    // backing for a window that never shows; `ensure_main_chrome` upgrades it
+    // if anything ever shows or configures its chrome.
+    let style = if shown {
+        NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable
+    } else {
+        NSWindowStyleMask::Borderless
+    };
     let window = crate::window::new_window(
         mtm,
         frame,
@@ -1634,15 +1705,26 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
         true,
         options.keep_size,
         options.background,
+        !shown,
     );
     // SAFETY: the window is kept in `RUNNING` until it closes.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str(&options.title));
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    crate::system::open_window(&window, options.appearance);
     let view = AppView::new(mtm, options.clone());
-    crate::chrome::show_standard_menu(view.surface());
     view.surface().standalone.set(true);
+    // The windows the app opens too, not only this one (`open_window`).
+    view.surface().keep_size.set(options.keep_size);
+    {
+        let mut env = view.surface().environment.get();
+        env.media_session = true;
+        view.surface().environment.set(env);
+    }
+    // The application takes the app's appearance from its launch on.
+    crate::system::apply_appearance(view.surface());
+    if !shown {
+        view.surface().main_window.deferred_chrome.set(true);
+    }
     // The standalone window's attributes own its live transparency state;
     // the surface-only flag remains for embedded AppViews.
     view.surface().transparent.set(false);
@@ -1659,11 +1741,12 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     {
         center_on_display(&window, display);
     }
-    // A development host's window waits for its app, which brings the
-    // window's options (`dev_app_came`).
-    let held = loaded.is_none();
-    // The app starts once launching finished (`start_pending`), after the
-    // links it was launched with.
+    // A packaged app starts before `app.run()`, so its engine boots while
+    // `NSApplication` finishes launching (#7342). The link or file that
+    // launched it comes during that (`application:openURLs:`), after the
+    // app's code ran, and reaches it like one opened while it runs, as on
+    // iOS. A development host starts once launching finished
+    // (`start_pending`).
     let pending = match loaded {
         Some(App::Rust(root)) => Some(AppSource::Rust(root)),
         Some(App::Js(bundle)) => Some(AppSource::Bundle(bundle)),
@@ -1672,8 +1755,6 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     #[cfg(feature = "dev")]
     let pending = pending.or(dev_server.map(AppSource::DevServer));
     PENDING.with(|p| *p.borrow_mut() = pending);
-    // The host never shows: the app opens the windows it declares.
-    let shown = !held && launch.visible_at_launch();
     if shown {
         show_launched(&window, view.surface(), options.background);
     }
@@ -1685,7 +1766,6 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
             keep_alive_on_close: options.keep_alive_on_close,
             quit_options: QuitRequestOptions::default(),
             quit_requests: QuitRequests::default(),
-            on_user_quit: options.on_user_quit,
             #[cfg(feature = "dev")]
             background: options.background,
             #[cfg(feature = "dev")]
@@ -1698,6 +1778,9 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
         kept.map(|p| p.mode).or(launch.default_mode),
         shown,
     );
+    if !dev_host {
+        start_pending();
+    }
     app.run();
     stop_running();
     app.setDelegate(None);
@@ -1767,167 +1850,6 @@ mod tests {
 
     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
 
-    /// Only logout, restart and shutdown bypass the user's confirmation, and every other quit
-    /// Apple event (the Dock's Quit, System Settings' Quit & Reopen, Quit All) still has a sender
-    /// waiting for the reply, unlike the app's own Quit.
-    #[test]
-    fn quit_apple_events_are_told_apart_from_the_apps_own_quit() {
-        use super::{QuitSource, quit_event};
-        let class = u32::from_be_bytes(*b"aevt");
-        let quit = u32::from_be_bytes(*b"quit");
-        let all = Some(u32::from_be_bytes(*b"quia"));
-        assert_eq!(quit_event(class, quit, None, None), QuitSource::Requested);
-        for reason in [*b"shut", *b"rest", *b"rlgo"] {
-            let code = Some(u32::from_be_bytes(reason));
-            assert_eq!(
-                quit_event(class, quit, code, None),
-                QuitSource::SessionEnding
-            );
-            assert_eq!(
-                quit_event(class, quit, None, code),
-                QuitSource::SessionEnding
-            );
-            assert_eq!(quit_event(class, quit, all, code), QuitSource::Requested);
-            assert_eq!(quit_event(class, 0, code, None), QuitSource::App);
-            assert_eq!(quit_event(0, quit, None, code), QuitSource::App);
-        }
-        for ordinary in [*b"quia", *b"logo", *b"????"] {
-            let code = Some(u32::from_be_bytes(ordinary));
-            assert_eq!(quit_event(class, quit, code, None), QuitSource::Requested);
-            assert_eq!(quit_event(class, quit, None, code), QuitSource::Requested);
-        }
-    }
-
-    #[test]
-    fn only_ordinary_termination_is_redirected_to_the_host() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, true))
-        );
-        assert!(requests.approve());
-        assert_eq!(
-            requests.answer(QuitSource::App, true, listener()),
-            Some(answer(CANCEL, true, false))
-        );
-        assert!(!requests.approve());
-        let unmounted = super::Listener {
-            mounted: false,
-            ..listener()
-        };
-        for source in [
-            QuitSource::App,
-            QuitSource::Requested,
-            QuitSource::SessionEnding,
-        ] {
-            assert_eq!(requests.answer(source, false, unmounted), None);
-        }
-        assert_eq!(requests.refuse(), 0);
-    }
-
-    const LATER: objc2_app_kit::NSApplicationTerminateReply =
-        objc2_app_kit::NSApplicationTerminateReply::TerminateLater;
-    const CANCEL: objc2_app_kit::NSApplicationTerminateReply =
-        objc2_app_kit::NSApplicationTerminateReply::TerminateCancel;
-
-    fn answer(
-        reply: objc2_app_kit::NSApplicationTerminateReply,
-        hook: bool,
-        listener: bool,
-    ) -> super::Answer {
-        super::Answer {
-            reply,
-            hook,
-            listener,
-        }
-    }
-
-    /// The root's listener as Kumochi mounts it, with system requests.
-    fn listener() -> super::Listener {
-        super::Listener {
-            mounted: true,
-            options: nsh_core::desktop::QuitRequestOptions::default().system(true),
-        }
-    }
-
-    /// The sender of a quit Apple event (System Settings' Quit & Reopen) learns the app quit
-    /// only from AppKit's reply, so the answer waits for the hook's decision (OSC-1741).
-    #[test]
-    fn an_apple_event_quit_waits_for_the_app_and_is_approved_when_it_quits() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(LATER, true, false))
-        );
-        assert!(requests.approve(), "AppKit is told to end the process");
-        assert!(!requests.approve(), "one approval per wait");
-    }
-
-    #[test]
-    fn a_declined_apple_event_quit_is_refused_at_once_and_a_later_quit_is_the_apps_own() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        let serial = requests.serial;
-        assert_eq!(requests.decline(), 1);
-        assert_eq!(requests.expire(serial), 0);
-        assert!(
-            !requests.approve(),
-            "the tray's later Quit approves nothing"
-        );
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(LATER, true, false)),
-            "a new request asks again"
-        );
-        assert_eq!(
-            requests.expire(requests.serial),
-            0,
-            "a user decision lasts as long as the question"
-        );
-        assert_eq!(requests.decline(), 1);
-    }
-
-    #[test]
-    fn a_repeated_apple_event_quit_makes_no_second_promise() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        assert_eq!(
-            requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(CANCEL, false, false))
-        );
-        assert_eq!(requests.decline(), 1, "one wait, refused once");
-    }
-
-    /// A logout during the user's decision reaches the system listener, and the decision's
-    /// Cancel or deadline no longer refuses it.
-    #[test]
-    fn a_session_end_during_a_users_decision_reaches_the_system_listener() {
-        use super::{QuitRequests, QuitSource};
-        let mut requests = QuitRequests::default();
-        requests.answer(QuitSource::Requested, true, listener());
-        let user = requests.serial;
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, true))
-        );
-        assert_eq!(requests.decline(), 0);
-        assert_eq!(requests.expire(user), 0);
-        assert_eq!(
-            requests.answer(QuitSource::SessionEnding, true, listener()),
-            Some(answer(LATER, false, false)),
-            "the listener already heard"
-        );
-        assert_eq!(
-            requests.expire(requests.serial),
-            3,
-            "its deadline refuses every wait"
-        );
-    }
-
     /// The app's policy, unless it runs in the background, which never
     /// activates it.
     #[test]
@@ -1968,6 +1890,38 @@ mod tests {
         assert_eq!(secondary(&[primary, built_in]), Some(1));
         assert_eq!(secondary(&[primary, primary, built_in]), Some(2));
         assert_eq!(secondary(&[primary, primary]), None);
+    }
+
+    /// A Dock click with no engine must not be delivered as `reopen`. A runner
+    /// that already stopped is relaunched; a live engine with nothing visible
+    /// shows the host window, but only one that has shown before.
+    #[test]
+    fn dock_reopen_restarts_a_dead_engine_and_shows_a_hidden_host() {
+        use super::{DockReopen, dock_reopen};
+
+        for host_shown in [false, true] {
+            for visible in [false, true] {
+                assert_eq!(
+                    dock_reopen(false, false, visible, host_shown),
+                    DockReopen::Relaunch
+                );
+                assert_eq!(
+                    dock_reopen(false, true, visible, host_shown),
+                    DockReopen::Restart
+                );
+                assert_eq!(
+                    dock_reopen(true, true, visible, host_shown),
+                    DockReopen::Deliver {
+                        show_host: !visible && host_shown
+                    }
+                );
+            }
+        }
+        // The app's own window is closed or minimized: the empty host stays hidden.
+        assert_eq!(
+            dock_reopen(true, true, false, false),
+            DockReopen::Deliver { show_host: false }
+        );
     }
 
     #[test]

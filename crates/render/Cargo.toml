@@ -17,10 +17,10 @@ lyon = "=1.0.19"
 # Its arc flattening sets the round line's vertex bounds (limits.rs), and `lyon` doesn't pin it.
 lyon_tessellation = "=1.0.23"
 thiserror.workspace = true
-wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["dx12"] }
 # The compositor visual a surface presents to, the Direct3D reads and removal the device tests
 # make, the stage thread's host window, wake and timer, the heaps' give-back, and the label
 # raster's Direct2D target on a WIC page, at the version wgpu already locks.
@@ -53,7 +53,7 @@ windows-core = { version = "0.62", default-features = false }
 windows-numerics = { version = "0.3.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu = { version = "=29.0.4", default-features = false, features = ["metal"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal"] }
 # The device watch's marker command buffers, their completion handler and the stage thread's
 # one semaphore, at the versions wgpu's Metal back end already locks.
 block2 = { version = "=0.6.2", default-features = false, features = ["std"] }

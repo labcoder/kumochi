@@ -487,10 +487,7 @@ fn an_address_stays_inert_until_its_boundary_even_in_a_link_label() {
                 for item in &batch.items {
                     match item {
                         MountItem::Text { text, .. } => {
-                            assert!(
-                                text.links.is_empty() && text.focus_links().is_empty(),
-                                "{source}"
-                            );
+                            assert!(text.links.is_empty(), "{source}");
                         }
                         MountItem::ViewProps { props, .. } => assert!(
                             !matches!(
@@ -712,7 +709,7 @@ fn a_pipe_in_code_preserves_the_style_and_the_list_marker() {
         let (_, text) = words(&next).find(|(node, _)| *node == id).unwrap();
         assert!(text.ends_with('\u{fffc}'));
         assert_eq!(
-            text.replace('\u{fffc}', ""),
+            text.replace(['\u{fffc}', '\u{2060}'], ""),
             format!("{shown}Run this: ps aux | grep x now")
         );
         assert!(style_at(&next, "this").font_weight >= 600);
@@ -746,7 +743,10 @@ fn a_closed_backtick_span_does_not_hide_the_rest_of_an_item() {
     let mut m = Mounted::new(Arm::Live);
     let item = m.frame("- First\n   ```x``` text\n   **next**");
     let (_, text) = words(&item).find(|(_, s)| s.contains("First")).unwrap();
-    assert_eq!(text.replace('\u{fffc}', ""), "• First\n   x text\n   next");
+    assert_eq!(
+        text.replace(['\u{fffc}', '\u{2060}'], ""),
+        "• First\n   x text\n   next"
+    );
     assert!(style_at(&item, "x").font_family.is_some());
     assert!(style_at(&item, "next").font_weight >= 600);
 }

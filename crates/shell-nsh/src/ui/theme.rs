@@ -56,8 +56,9 @@ pub(crate) fn text_input() -> Input {
     if !Os::THEMED_SELECTION {
         return field;
     }
-    // Unset, Windows tints a selection for dark ink in either look; a contrast theme's own still wins.
-    field.selection_color(|| color(theme().selection()))
+    // Unset, Windows tints a selection for dark ink in either look.
+    // One step under opaque: NativeShell draws a fully opaque selection as a 30% tint.
+    field.selection_color(|| color(theme().selection()).opacity(254.0 / 255.0))
 }
 
 /// The system's password field, which tells Kumo only whether it holds focus. Shown or `hidden`,
@@ -600,7 +601,11 @@ pub(crate) mod tests {
             let fill = config
                 .selection_color
                 .expect("a field paints the theme's selection");
-            assert_eq!(fill.0 & 0xff, 0xff, "{look:?}: an opaque selection");
+            assert_eq!(
+                fill.0 & 0xff,
+                0xfe,
+                "{look:?}: as solid as NativeShell draws as written"
+            );
             let fill = Rgba::from(fill);
             let text = contrast(Rgba::from(config.style.color), fill);
             assert!(text >= 4.5, "{look:?}: selected text is {text}:1");
