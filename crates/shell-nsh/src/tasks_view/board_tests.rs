@@ -20,7 +20,7 @@ use nsh_core::{
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::shell::chat::tasks::{CardQuestion, Pager, Turned};
+use crate::platform::shell::chat::tasks::{CardQuestion, Pager};
 use crate::ui::theme as palette;
 
 const SHOWN_MS: i64 = 1_800_000_000_000;
@@ -145,21 +145,23 @@ fn assert_far_cards_wait(width: f32, part: Part, host: &str, mut cards: Cards) {
         "{host} at {width}"
     );
     let (node, _) = list_reader(&items, host);
-    let end = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::ScrollContent { id, size } if *id == node => {
-                Some(size.height - frame_of(&items, node).size.height)
-            }
-            _ => None,
-        })
-        .expect("the Tasks viewport has a scroll range");
+    let end = content_height(&items, node) - frame_of(&items, node).size.height;
     core.set_scroll_offset(node, point(Points(0.0), end), 0);
     let at_end = core.commit().expect("the Tasks page scrolls").items;
     assert!(
         said(&at_end).iter().any(|text| text == "Task 48"),
         "{host} at {width}"
     );
+}
+
+fn content_height(items: &[MountItem], node: nsh_core::NodeId) -> Points {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } if *id == node => Some(size.height),
+            _ => None,
+        })
+        .expect("the Tasks viewport has a scroll range")
 }
 
 fn said(items: &[MountItem]) -> Vec<String> {
@@ -705,42 +707,20 @@ fn paged(open: Open, paging: Paging) -> Cards {
             open,
             paging,
             loading: false,
-            turned: None,
+            reveal: None,
         })),
         ..cards
     }
 }
 
-/// Each turn pressed on a control, as the placement and page it was offered on and the turn.
-fn pressed(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
-    sent.into_iter()
-        .map(|input| match input {
-            TasksInput::Page(pager, turn) => (pager.open, pager.paging, turn),
-            other => panic!("not a pressed turn: {other:?}"),
-        })
-        .collect()
-}
-
-/// Each turn sent by a reader, as the placement and page it was offered on and the turn.
+/// Each turn and the placement and page it was offered on.
 fn turned(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
     sent.into_iter()
         .map(|input| match input {
-            TasksInput::Scrolled(pager, turn) => (pager.open, pager.paging, turn),
-            other => panic!("not a reader's turn: {other:?}"),
+            TasksInput::Page(pager, turn) => (pager.open, pager.paging, turn),
+            other => panic!("not a page turn: {other:?}"),
         })
         .collect()
-}
-
-/// `cards` with its pager already turned, as the pump projects a reader's turn still out.
-fn turning(mut cards: Cards, turn: Turn) -> Cards {
-    let pager = cards.pager.as_mut().expect("a pager to turn");
-    let open = pager.open;
-    pager.turned = Some(Turned {
-        turn,
-        landed: false,
-        open,
-    });
-    cards
 }
 
 /// Mutations: offer the turns in both places; leave a turn pressable while its read is out.
@@ -756,7 +736,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
             "at {width}, under the overview"
         );
         assert_eq!(
-            pressed(press(&mut core, &items, "More tasks")),
+            turned(press(&mut core, &items, "More tasks")),
             [(Open::Overview, both, Turn::More)]
         );
     }
@@ -765,7 +745,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
     let open = Open::Task(ThreadId(2));
     let (mut core, items) = mounted(paged(open, both), 920.0, Part::Sidebar);
     assert_eq!(
-        pressed(press(&mut core, &items, "Previous tasks")),
+        turned(press(&mut core, &items, "Previous tasks")),
         [(open, both, Turn::Previous)],
         "with a task open, the sidebar turns the page"
     );
@@ -783,7 +763,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
         ]
     );
     assert_eq!(
-        pressed(press(&mut core, &items, "Retry")),
+        turned(press(&mut core, &items, "Retry")),
         [(Open::Overview, retry, Turn::Retry)]
     );
     let mut loading = paged(Open::Overview, both);
@@ -978,7 +958,8 @@ fn a_reader_at_the_lists_end_turns_to_the_page_after_it_once() {
         "the sample reaches the list"
     );
     assert_eq!(turned(SENT.take()), [(Open::Overview, paging, Turn::More)]);
-    let cards = turning(paged(Open::Overview, paging), Turn::More);
+    let mut cards = paged(Open::Overview, paging);
+    cards.pager.as_mut().expect("a pager").loading = true;
     next.try_send(cards).expect("the mounted tab listens");
     core.run_component_tasks();
     let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
@@ -987,6 +968,45 @@ fn a_reader_at_the_lists_end_turns_to_the_page_after_it_once() {
         Vec::<TasksInput>::new(),
         "one edge sample turns one page"
     );
+}
+
+#[test]
+fn a_reader_can_reach_the_next_edge_on_the_page_that_just_landed() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    for turn in [Turn::More, Turn::Previous] {
+        let mut cards = paged(Open::Overview, paging);
+        cards.pager.as_mut().expect("a pager").reveal = Some(turn);
+        let (mut core, mut items) = mounted_at(cards, 520.0, 360.0, Part::Overview);
+        let (node, scope) = list_reader(&items, "tasks:page");
+        let height = frame_of(&items, node).size.height;
+        let content = content_height(&items, node);
+        let end = content - height;
+        assert!(end.0 > 0.0);
+        let (from, to) = if turn == Turn::More {
+            (Points(0.0), end)
+        } else {
+            (end, Points(0.0))
+        };
+        let glide = reader_sample("tasks:page", scope, end.0, 1.0, content.0, height.0);
+        assert!(core.reader_scrolled(node, 0, glide));
+        assert!(SENT.take().is_empty(), "a glide can't skip the new page");
+        let frame = super::edits_tests::settled(&mut core, &mut items);
+        assert!(frame.iter().any(|item| matches!(item,
+            MountItem::Command { id, command: nsh_core::Command::ScrollTo { y, .. } }
+                if *id == node && *y == from
+        )));
+        assert!(SENT.take().is_empty(), "revealing the page isn't a turn");
+        let sample = reader_sample(
+            "tasks:page",
+            scope,
+            to.0,
+            (to - from).0,
+            content.0,
+            height.0,
+        );
+        assert!(core.reader_scrolled(node, 1, sample));
+        assert_eq!(turned(SENT.take()), [(Open::Overview, paging, turn)]);
+    }
 }
 
 /// Mutation: turn while a read is out.

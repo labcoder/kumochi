@@ -19,7 +19,7 @@ use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, CardQuestion, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
+    Card, CardLine, CardQuestion, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 use crate::words::catalog;
@@ -4055,13 +4055,6 @@ fn turn(shell: &mut Shell, visit: &Visit, pager: &Pager, turn: Turn) {
     shell.chat_settle(Instant::now());
 }
 
-/// The reader's own turn, as its scroll sends it.
-fn scrolled(shell: &mut Shell, visit: &Visit, pager: &Pager, turn: Turn) {
-    let input = TasksInput::Scrolled(Box::new(pager.clone()), turn);
-    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
-    shell.chat_settle(Instant::now());
-}
-
 fn seek(request: u32, seek: TaskSeek) -> DataToBrain {
     DataToBrain::PageRequest {
         request,
@@ -4098,6 +4091,11 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
     );
     paged(&mut shell, 2, 3, (Some(edge(3)), None));
     let second = offered(&mut shell).expect("Previous tasks on the last page");
+    assert_eq!(
+        second.reveal,
+        Some(Turn::More),
+        "More tasks reveals the start of the new page"
+    );
     assert_eq!(
         (second.paging.previous, second.paging.next, second.loading),
         (true, false, false)
@@ -4136,6 +4134,7 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
     assert_eq!(reads(&sent), [seek(4, TaskSeek::Before(edge(3)))]);
     paged(&mut shell, 4, 4, (None, Some(edge(4))));
     let last = offered(&mut shell).expect("More tasks on page 4");
+    assert_eq!(last.reveal, Some(Turn::Previous));
     let at = Instant::now();
     let typed = TasksInput::Search("trip".into());
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
@@ -4169,41 +4168,53 @@ fn a_readers_turn_is_revealed_once_its_own_read_lands() {
     let (mut shell, visit, sent) = tasks_shown();
     paged(&mut shell, 1, 4, (None, Some(edge(4))));
     let first = offered(&mut shell).expect("More tasks on the first page");
-    scrolled(&mut shell, &visit, &first, Turn::More);
+    turn(&mut shell, &visit, &first, Turn::More);
     assert_eq!(reads(&sent), [seek(2, TaskSeek::After(edge(4)))]);
     let out = offered(&mut shell).expect("the turns wait");
-    assert_eq!(
-        out.turned,
-        Some(Turned {
-            turn: Turn::More,
-            landed: false,
-            open: Open::Overview,
-        })
-    );
+    assert!(out.loading);
+    assert_eq!(out.reveal, None);
     paged(&mut shell, 2, 3, (Some(edge(3)), None));
     let landed = offered(&mut shell).expect("the second page");
-    assert_eq!(
-        landed.turned,
-        Some(Turned {
-            turn: Turn::More,
-            landed: true,
-            open: Open::Overview,
-        })
-    );
+    assert_eq!(landed.reveal, Some(Turn::More));
     // A turn from a page that is gone reads nothing, so it records nothing.
-    scrolled(&mut shell, &visit, &first, Turn::More);
+    turn(&mut shell, &visit, &first, Turn::More);
     assert_eq!(reads(&sent), []);
-    // The reveal is spent: the next turn starts with no token of its own yet.
-    scrolled(&mut shell, &visit, &landed, Turn::Previous);
+    turn(&mut shell, &visit, &landed, Turn::Previous);
+    assert_eq!(reads(&sent), [seek(3, TaskSeek::Before(edge(3)))]);
     let next = offered(&mut shell).expect("the turns wait");
-    assert_eq!(
-        next.turned,
-        Some(Turned {
-            turn: Turn::Previous,
-            landed: false,
-            open: Open::Overview,
-        })
-    );
+    assert!(next.loading);
+    assert_eq!(next.reveal, None);
+    paged(&mut shell, 3, 4, (None, Some(edge(4))));
+    let back = offered(&mut shell).expect("the first page again");
+    assert_eq!(back.reveal, Some(Turn::Previous));
+}
+
+#[test]
+fn a_sidebar_turn_follows_the_sidebar_but_not_the_overview() {
+    for (target, reveal) in [
+        (Open::Task(ThreadId(3)), Some(Turn::More)),
+        (Open::Overview, None),
+    ] {
+        let (mut shell, visit, sent) = tasks_shown();
+        paged(&mut shell, 1, 4, (None, Some(edge(4))));
+        shell
+            .chat
+            .fixture_list(vec![done_with(4), task(3, TaskState::Done, wall_ms())]);
+        let first = Open::Task(ThreadId(4));
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::Open(first)),
+            Instant::now(),
+        );
+        let sidebar = offered(&mut shell).expect("the sidebar offers More");
+        assert_eq!(sidebar.open, first);
+        drop(reads(&sent));
+        turn(&mut shell, &visit, &sidebar, Turn::More);
+        let request = task_reads(&sent)[0].0;
+        let _ = intend(&mut shell, &visit, TasksInput::Open(target));
+        paged(&mut shell, request, 2, (Some(edge(2)), None));
+        let landed = offered(&mut shell).expect("the second page");
+        assert_eq!((landed.open, landed.reveal), (target, reveal));
+    }
 }
 
 /// A turn still out when the tab is left is never revealed on return: neither the away page
@@ -4213,9 +4224,10 @@ fn leaving_the_tab_keeps_no_readers_turn_to_reveal() {
     let (mut shell, visit, _sent) = tasks_shown();
     paged(&mut shell, 1, 4, (None, Some(edge(4))));
     let first = offered(&mut shell).expect("More tasks on the first page");
-    scrolled(&mut shell, &visit, &first, Turn::More);
+    turn(&mut shell, &visit, &first, Turn::More);
     let out = offered(&mut shell).expect("the turns wait");
-    assert!(out.turned.is_some());
+    assert!(out.loading);
+    assert_eq!(out.reveal, None);
     let at = Instant::now();
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), TasksInput::Leave), at);
     shell.chat_settle(at);
@@ -4230,29 +4242,20 @@ fn leaving_the_tab_keeps_no_readers_turn_to_reveal() {
     let landed: Vec<_> = cards_posted(&mut shell, at)
         .into_iter()
         .filter_map(|cards| cards.pager)
-        .filter_map(|pager| pager.turned)
-        .filter(|turned| turned.landed)
+        .filter_map(|pager| pager.reveal)
         .collect();
     assert_eq!(landed, [], "a turn left behind is not revealed on return");
 }
 
-/// Mutation: reveal a page another read landed, or keep the reader's turn after its read failed.
-#[test]
-fn a_readers_failed_turn_is_dropped_and_another_pages_landing_reveals_nothing() {
+fn retry_more() -> (Shell, Receiver<DataToBrain>) {
     let (mut shell, visit, sent) = tasks_shown();
     paged(&mut shell, 1, 4, (None, Some(edge(4))));
     let first = offered(&mut shell).expect("More tasks on the first page");
-    scrolled(&mut shell, &visit, &first, Turn::More);
+    turn(&mut shell, &visit, &first, Turn::More);
     assert_eq!(reads(&sent), [seek(2, TaskSeek::After(edge(4)))]);
     let out = offered(&mut shell).expect("the turns wait");
-    assert_eq!(
-        out.turned,
-        Some(Turned {
-            turn: Turn::More,
-            landed: false,
-            open: Open::Overview,
-        })
-    );
+    assert!(out.loading);
+    assert_eq!(out.reveal, None);
     let _ = shell.apply(LinkEvent::Data {
         generation: 1,
         message: DataToShell::PageFailed { request: 2 },
@@ -4263,17 +4266,37 @@ fn a_readers_failed_turn_is_dropped_and_another_pages_landing_reveals_nothing() 
         .expect("the failure shows")
         .pager
         .expect("Retry");
-    assert_eq!(
-        failed.turned, None,
-        "a failed turn is dropped, not revealed"
-    );
+    assert_eq!(failed.reveal, None, "a failure stays put");
     assert!(failed.paging.retry);
     turn(&mut shell, &visit, &failed, Turn::Retry);
-    // The retry reads the failed turn's seek: a landing there is still not the reader's turn.
     assert_eq!(reads(&sent), [seek(3, TaskSeek::After(edge(4)))]);
-    paged(&mut shell, 3, 4, (None, Some(edge(4))));
+    (shell, sent)
+}
+
+#[test]
+fn a_retry_that_lands_the_requested_page_reveals_its_start() {
+    let (mut shell, _sent) = retry_more();
+    paged(&mut shell, 3, 3, (Some(edge(3)), None));
     let retried = offered(&mut shell).expect("the retried page");
-    assert_eq!(retried.turned, None);
+    assert_eq!(retried.reveal, Some(Turn::More));
+}
+
+#[test]
+fn a_readers_failed_turn_is_dropped_and_another_pages_landing_reveals_nothing() {
+    let (mut shell, sent) = retry_more();
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::TaskPage {
+            request: 3,
+            result: TaskResult::Changed,
+        },
+        bytes: 10,
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(reads(&sent), [list(4)]);
+    paged(&mut shell, 4, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("the refreshed first page");
+    assert_eq!(first.reveal, None);
 }
 
 /// A confirmed delete retires only a hold for the deleted task: deleting another task leaves a

@@ -3512,13 +3512,14 @@ page." (a polite live region) and Retry, which sends that read again with a new 
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
 A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
-list's real end turns to the page after it, and one at its start turns back. The turn goes
-through the same `Pager`, so a read that is out, a delete that waits, a page whose read failed
-(Retry is the way on) or a turn already out still stops it, and no turn is taken while an editor
-or a question holds words. The pump keeps the seek that turn reads: the pager carries it while
-the read is out, and projects it once as landed when it is. The list is then revealed from its
-leading boundary, or from its end for a step back, in the next frame, once the new page is laid
-out. A failed read, another page landing or the page going drops the turn without a reveal.
+list's real end turns to the page after it, and one at its start turns back. A scroll waits
+while an editor or a question holds words, or a failed page offers Retry.
+
+Both a scroll and a button send the same turn. Browse accepts it once from the shown page.
+The pump keeps its seek until that page lands, then asks the list to show the start for More
+or the end for Previous on the next frame, after layout. Until that scroll is sent, a glide
+can't turn another page. The reveal belongs to the list, so switching tasks keeps it in the
+sidebar. A failed turn stays put; Retry reveals the requested page only if it lands.
 
 shortcut: card times refresh with each change or visit, not on a timer.
 

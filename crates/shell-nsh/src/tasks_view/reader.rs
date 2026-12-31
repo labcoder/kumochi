@@ -7,7 +7,8 @@ use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::threads::Turn;
 use nsh_core::Points;
 use nsh_core::element::{
-    ElementRef, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
+    ElementRef, Owner, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
+    stored,
 };
 
 use super::TasksState;
@@ -20,22 +21,6 @@ static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn next_scope() -> u64 {
     NEXT_SCOPE.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Which page a reader's edge turns to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
-    Previous,
-    More,
-}
-
-impl Edge {
-    fn turn(self) -> Turn {
-        match self {
-            Self::Previous => Turn::Previous,
-            Self::More => Turn::More,
-        }
-    }
 }
 
 /// A mounted list's reader seam: the scope its native samples carry.
@@ -65,33 +50,37 @@ impl Seam {
         send: impl Fn(TasksInput) + Clone + 'static,
     ) -> S {
         let Self { scope } = self;
-        effect(move || {
-            let landed = cards.with(|c| {
-                c.pager
-                    .as_ref()
-                    .and_then(|pager| pager.turned)
-                    .filter(|turned| turned.landed && placed(turned.open))
-                    .map(|turned| turned.turn)
-            });
-            let Some(turn) = landed else {
+        let (owner, pending) = (Owner::current(), stored(None));
+        let shown = move |c: &Cards| {
+            let pager = c.pager.as_ref().filter(|pager| placed(pager.open))?;
+            Some((pager.paging, pager.reveal))
+        };
+        let reveal = move |_| {
+            let Some((page, turn)) = pending.replace(None) else {
                 return;
             };
-            // An editor took words since the turn: keep the view, and let the reader act.
-            if editing(state, cards) {
+            if cards.with_untracked(shown).map(|(p, _)| p) != Some(page) || editing(state, cards) {
                 return;
             }
-            // A frame later, once the new page is laid out: its end is the new page's.
-            drop(request_animation_frame(move |_| match turn {
+            match turn {
                 Turn::More => at.scroll_to_offset(Points(0.0), false),
                 Turn::Previous => at.scroll_to_end(false),
                 Turn::Retry => {}
-            }));
+            }
+        };
+        effect(move || {
+            let Some((page, Some(turn))) = cards.with(shown) else {
+                return;
+            };
+            if !editing(state, cards) && pending.replace(Some((page, turn))).is_none() {
+                owner.run(|| drop(request_animation_frame(reveal)));
+            }
         });
         list.on_reader_scroll(Some(scope), move |event: &ReaderScrollEvent| {
-            if event.scope != scope {
+            if event.scope != scope || pending.get().is_some() {
                 return;
             }
-            let Some(edge) = edge_of(event) else {
+            let Some(turn) = edge_of(event) else {
                 return;
             };
             if editing(state, cards) {
@@ -100,25 +89,19 @@ impl Seam {
             let Some(pager) = cards.with(|c| c.pager.clone()) else {
                 return;
             };
-            if pager.loading || pager.turned.is_some() || pager.paging.retry || !placed(pager.open)
-            {
+            if pager.loading || pager.paging.retry || !placed(pager.open) {
                 return;
             }
-            let offered = match edge {
-                Edge::More => pager.paging.next,
-                Edge::Previous => pager.paging.previous,
-            };
-            if !offered {
-                return;
+            if pager.offers(turn) {
+                send(TasksInput::Page(pager, turn));
             }
-            send(TasksInput::Scrolled(pager, edge.turn()));
         })
     }
 }
 
 /// The edge a committed reader movement entered, if any: a signed displacement into the real
 /// end of an overflowing list, with installed geometry to trust its offset.
-fn edge_of(event: &ReaderScrollEvent) -> Option<Edge> {
+fn edge_of(event: &ReaderScrollEvent) -> Option<Turn> {
     if !event.offset_installed || !event.geometry_available || event.size.height.0 <= 0.0 {
         return None;
     }
@@ -127,10 +110,10 @@ fn edge_of(event: &ReaderScrollEvent) -> Option<Edge> {
         return None;
     }
     if event.delta.y.0 > 0.0 && event.offset.y.0 >= end {
-        return Some(Edge::More);
+        return Some(Turn::More);
     }
     if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
-        return Some(Edge::Previous);
+        return Some(Turn::Previous);
     }
     None
 }
@@ -168,11 +151,11 @@ mod tests {
         // 1200 of content in 600 of viewport: the end is 600.
         assert_eq!(
             edge_of(&sample(600.0, 1.0, 1200.0, 600.0)),
-            Some(Edge::More)
+            Some(Turn::More)
         );
         assert_eq!(
             edge_of(&sample(0.0, -1.0, 1200.0, 600.0)),
-            Some(Edge::Previous)
+            Some(Turn::Previous)
         );
         // One point short of the end, or moving away from it, is inside.
         assert_eq!(edge_of(&sample(599.0, 1.0, 1200.0, 600.0)), None);
