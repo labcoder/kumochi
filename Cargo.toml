@@ -125,6 +125,15 @@ strip = true
 opt-level = "s"
 strip = true
 
+# Build the SVG worker's renderer and fonts for size too. This saves about 360 KB on Windows.
+# Name the renderer versions so NativeShell's own SVG stack keeps building for speed.
+[profile.release.package]
+"resvg@0.46" = { opt-level = "z" }
+"usvg@0.46" = { opt-level = "z" }
+"tiny-skia@0.11" = { opt-level = "z" }
+rustybuzz = { opt-level = "z" }
+ttf-parser = { opt-level = "z" }
+
 # Every version of these crates in the graph builds at opt-level 2 in dev and test; the brain's
 # tests spend their CPU in them. Not `"*"`: that made a cold build 3.5 times slower and every CI
 # run rebuilds the vendored crates.
