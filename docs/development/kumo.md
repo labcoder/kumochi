@@ -645,7 +645,7 @@ flowchart LR
   the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026),
-  measured while wgpu took DXC there. Under the FXC pin ([shell-nsh.md](shell-nsh.md)) a peek
+  measured while wgpu took DXC there. Under FXC ([shell-nsh.md](shell-nsh.md)) a peek
   mounted on a cold device took 331 to 392 ms from the cloud's mount to its first shaded frame
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
   December 2026), so the chord's head start no longer covers it all. A pointer opening has no

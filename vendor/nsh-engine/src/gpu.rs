@@ -1,4 +1,3 @@
-// Modified for Kumochi: the FXC pin (docs/development/shell-nsh.md).
 //! GPU views' runtime (feature `shader`): the renderers apps write with
 //! wgpu (`nsh_gpu::GpuRenderer`) run on a render thread of the surface's,
 //! and the platform shows their frames under the views' children as it
@@ -90,14 +89,15 @@ fn open_device(vulkan_guard: Option<Arc<crate::vulkan_guard::VulkanGuard>>) -> O
     let order = crate::shader::backend_order();
     let mut last = None;
     for (i, &backends) in order.iter().enumerate() {
-        let instance = wgpu::Instance::new(crate::shader::shader_instance_descriptor(
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             // Release-build flags in every build: keep indirect-call
             // validation (renderers are app code), but never enable backend
             // validation layers; D3D12's debug layer is process-wide and
             // removes the shaders' existing device.
-            wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL.with_env(),
-        ));
+            flags: wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL.with_env(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let adapter =
             match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: crate::shader::power_preference(

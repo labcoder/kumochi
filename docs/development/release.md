@@ -255,9 +255,9 @@ Starting Kumochi needs no separate Visual C++ install. A security fix to the lin
 requires rebuilding and updating Kumochi. The optional [GPU voice DLLs](voice-natives.md#the-gpu-runtime)
 still need the system's Visual C++ Redistributable. The static CPU speech libraries don't.
 
-The NativeShell shell embeds its text, theme and shader sources. Both of its Direct3D 12 renderers, NativeShell's
-shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
-`dxcompiler.dll` on the DLL search path changes nothing.
+The NativeShell shell embeds its text, theme and shader sources. The drawing renderer
+compiles with Windows' FXC (`d3dcompiler_47.dll`) only. NativeShell's shaders do too, unless a
+`dxcompiler.dll` is on the DLL search path; wgpu then uses that one.
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
