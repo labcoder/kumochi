@@ -313,8 +313,9 @@ pub(super) static OFFERS: AtomicU8 = AtomicU8::new(0);
 fn offered(luid: LUID, sdk: &wgpu::wgt::Dx12AgilitySDK) -> Option<(wgpu::Instance, wgpu::Adapter)> {
     #[cfg(test)]
     OFFERS.fetch_add(1, Ordering::Relaxed);
-    let mut desc =
-        super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::DX12;
+    desc.flags = wgpu::InstanceFlags::empty();
     desc.backend_options.dx12.agility_sdk = Some(sdk.clone());
     no_present_wait(&mut desc);
     let instance = wgpu::Instance::new(desc);

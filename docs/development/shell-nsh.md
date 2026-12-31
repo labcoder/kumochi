@@ -5256,13 +5256,14 @@ fence reads the maximum at once. The worker holds the lost device's instance, an
 DLL loaded, and the set's raw fence, released after them, calls into it. Without the instance
 the release faults in `D3D12Core.dll`.
 
-The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
-(`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
-the GPU views' (which Kumochi doesn't mount), comes from one descriptor (`shader_instance_descriptor`). wgpu's default, `Auto`, takes DXC
-whenever a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds one),
-so the machine chose the compiler, and one that loaded but failed stopped Direct3D 12 from
-starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
-ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
+The shader renderer keeps NativeShell's choice of Direct3D 12 compiler, which is wgpu's default,
+`Auto`: DXC when a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds
+one), otherwise Windows' FXC (`d3dcompiler_47.dll`). With DXC the saved FXC output below isn't used.
+If that `dxcompiler.dll` loads but then fails, Direct3D 12 doesn't start for shaders, and
+NativeShell's next back end gets its turn. The shell doesn't take PATH out of its DLL search with
+`SetDefaultDllDirectories`: the file dialogs run other apps' shell extensions in the shell's
+process, and one registered by file name alone would stop loading. The drawing renderer asks for FXC
+itself ([render.md](render.md#drawing-with-the-gpu)).
 
 The engine's patch also makes the shader device's request smaller on Direct3D 12
 (`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
