@@ -5786,8 +5786,9 @@ fresh press. Run `cargo test -p nsh-platform-macos
 detached tests cover mounted transitions, focus intent, key routing and the paste selector,
 not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field. Windows and macOS install `sensitive::Editors`; until then,
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`).
+Kumochi mounts none: the Anthropic key field is the ordinary secure input, described under
+Connections. Windows and macOS install `sensitive::Editors`; until then,
 `sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
@@ -5825,8 +5826,7 @@ hand-rolled with volatile writes and a fence, as `zeroize` does it, because a ve
 can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
 to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
 its own bounded reader. The backends adopt it with their editors; until then they treat it as
-`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
-CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+`report`, whose text the seal drops. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
 with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming

@@ -400,7 +400,7 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
     ));
     let dialog = core.commit().expect("dialog coverage").items;
-    assert!(!core.listens(field, EventKind::PasteRequest));
+    assert!(!core.listens(field, EventKind::ChangeText));
     assert!(core.listens(remove, EventKind::Press));
     let cancel = dialog
         .iter()
