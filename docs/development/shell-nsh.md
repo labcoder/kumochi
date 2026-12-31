@@ -3826,16 +3826,23 @@ draft, pending replacement, uncertain save, removal or entry error hides the dot
 toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus.
 
 The field is the system's password field (`secret_input`): `masked`, marked as a password for
-autofill, with spelling, correction and capitals off, and limited to 2,048 characters. Hidden, a
+autofill, asking for no correction and no capitals, and limited to 2,048 characters. Hidden, a
 screen reader hears a password and no value. Shown, it's an ordinary text field that the system
 still treats as a password, and a screen reader can read it, as in other apps. Typing, Paste,
 undo and the edit menu are the system's. Each change replaces the row's `Draft`
 ([accounts](accounts.md#anthropic-api-key)); nothing of it goes into a signal, a log or a prop sent
-back to the platform.
+back to the platform. The field hears changes and Submit only. It asks for no key events, which
+carry the characters they insert, a paste's among them, and for no composition events, which
+carry the text being composed.
+
+On the Mac, NativeShell applies the correction setting to multiline editors only. In the shown
+single-line field the system's text replacement and smart dashes may therefore still change what
+is typed, though not what is pasted. That is read from the source, not seen in a window.
 
 A field that held a key is never emptied in place: Submit, Escape and a lost loan mount a new
-native field, so the old one's text and undo history go with it. The new field takes the keyboard
-only if the old one had it, so Enter keeps the focus and a pressed Submit keeps its own.
+native field, so the old one's text and undo history go with it. After a Submit the new field
+takes the keyboard only if the old one had it, so Enter keeps the focus and a pressed Submit keeps
+its own. After Escape it doesn't: Escape leaves the field, as it leaves any NativeShell field.
 
 Show ends when the keyboard is on neither the field nor its eye, when the window loses the
 keyboard, hides or is minimized, at Submit, and when the draft is emptied. The check waits a turn
@@ -3851,14 +3858,21 @@ its own admission. Settings hosts may keep the same editor. Losing the link revo
 reconnecting creates a new, empty native node even if the user stayed on the same page.
 
 Submit and a focused plain Return make the field read-only and request the
-[one frame loan](accounts.md#saved-keys-and-verification). When the loan arrives, the draft's
+[one frame loan](accounts.md#saved-keys-and-verification). The press freezes the draft: an edit
+still queued behind it is ignored. The wait belongs to the row, not to the field that heard
+Return, so replacing the field can't strand the loan. When the loan arrives, the draft's
 bytes move into its frame untrimmed and the draft is wiped; a draft longer than the frame goes
 back as too long and is refused as a wrong format. A loan whose visit or check ended on the way
 goes back unfilled. A private one-shot channel returns that same frame; the ordinary input queue
 carries only a wake. A dropped return or expired loan cannot start a check, and a loan that
 doesn't come within 30 seconds clears the draft and asks the person to try again.
-The pump schedules the owner's deadline and routes Escape to the submitting host: Escape in the
-field cancels a check in progress, and otherwise clears the draft. Quitting or covering that
+The pump schedules the owner's deadline and routes Escape to the submitting host. Escape in the
+field is a key binding of the window (`field_escape`), mounted only while the field has the
+keyboard and holds a draft or the row is busy, so an empty field leaves Escape to the window. It
+cancels a check in progress, and otherwise clears the draft. Pressed after Submit and before the
+loan arrives, it clears the draft at once and the loan goes back unfilled, which ends that check
+unsent. The window learns of the binding a turn after the field takes the keyboard or gets its
+first character; an Escape within that turn only leaves the field. Quitting or covering that
 visit also cancels it.
 A refusal stays until the person types a new draft, submits again or leaves, or a later status
 supersedes it. Opening and cancelling Disconnect keep it; checking, removal or losing admission

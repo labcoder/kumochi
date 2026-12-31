@@ -218,13 +218,10 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
                 })
                 .collect::<Vec<_>>();
             assert!(values.iter().all(|(text, _)| text.is_empty()));
-            for event in [
-                EventKind::ChangeText,
-                EventKind::KeyPress,
-                EventKind::SubmitEditing,
-            ] {
+            for event in [EventKind::ChangeText, EventKind::SubmitEditing] {
                 assert!(core.listens(*node, event));
             }
+            assert!(!core.listens(*node, EventKind::KeyPress));
             let labels = items
                 .iter()
                 .filter_map(|item| match item {
