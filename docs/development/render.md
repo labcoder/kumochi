@@ -1544,7 +1544,8 @@ uses its existing committed-resource path instead of reserving 4 MiB blocks: wgp
 its own heap, typically aligned to 64 KiB or more. This suits the few small allocations on
 NativeShell's shader device, not a general renderer. Its shared presentation textures already
 use committed resources. The drawing device keeps `MemoryUsage` and its usual allocator.
-Revisit this choice if the shader workload grows or upstream supports smaller heaps.
+Revisit this choice when our first shader reads a picture: each upload would create and
+free a staging heap on the UI thread. Smaller blocks upstream would also let us drop it.
 
 To return to the registry version, restore the shader device's 4 to 64 MiB request in the
 engine and the memory benchmark, remove the NativeShell hook and re-record `patch.diff` for

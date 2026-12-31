@@ -1,3 +1,4 @@
+// Modified for Kumochi: document committed resources for small devices.
 use alloc::sync::Arc;
 
 use gpu_allocator::{d3d12::AllocationCreateDesc, MemoryLocation};
@@ -27,8 +28,8 @@ enum AllocationInner {
     /// suballocated heap. We store an approximate size, so we can manage our counters
     /// correctly.
     ///
-    /// This is only used for Intel Xe drivers, which have a bug that
-    /// prevents suballocation from working correctly.
+    /// Used for Intel Xe drivers with broken suballocation and for devices
+    /// requesting blocks smaller than the allocator supports.
     Committed { size: u64 },
 }
 

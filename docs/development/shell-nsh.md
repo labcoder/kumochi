@@ -5210,8 +5210,8 @@ more than the data behind them:
 - **Memory blocks.** wgpu places small buffers and textures in shared blocks. Upstream asks for
   `MemoryHints::MemoryUsage`, whose device-memory blocks start at 8 MiB, and the device's first
   512 KiB buffer took one. The shader device asks for `MemoryHints::Manual` with a 1 to 2 MiB
-  range on Direct3D 12, below the 4 MiB minimum. The [carried backend](render.md#the-carried-wgpu-hal)
-  then commits each resource separately. Other backends keep the 4 to 64 MiB request.
+  range, below the 4 MiB minimum. The [carried Direct3D 12 backend](render.md#the-carried-wgpu-hal)
+  then commits each resource separately. Vulkan keeps 4 MiB blocks without growing them.
 - **Descriptor heap.** `max_non_sampler_bindings` is 4,096 where upstream asks for 65,536.
   Direct3D 12 makes a shader-visible heap that deep when the device opens. A shader view holds one
   bind group, which takes at most 7 of its entries (two uniform buffers, four pictures and the

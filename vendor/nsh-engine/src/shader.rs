@@ -525,15 +525,10 @@ impl Renderer {
                     ..wgpu::Limits::downlevel_webgl2_defaults()
                 }
                 .using_resolution(adapter.limits()),
-                // Below the allocator's 4 MiB floor, our Direct3D 12 backend commits each resource.
+                // Below the 4 MiB floor, our Direct3D 12 backend commits each resource;
+                // Vulkan keeps 4 MiB blocks without growing them.
                 memory_hints: wgpu::MemoryHints::Manual {
-                    suballocated_device_memory_block_size: if adapter.get_info().backend
-                        == wgpu::Backend::Dx12
-                    {
-                        1 << 20..2 << 20
-                    } else {
-                        4 << 20..64 << 20
-                    },
+                    suballocated_device_memory_block_size: 1 << 20..2 << 20,
                 },
                 ..Default::default()
             }),
