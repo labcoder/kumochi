@@ -144,6 +144,9 @@ fn opened_popout() -> (
             _ => None,
         })
         .expect("Popout A opened");
+    // Windows asks the UI thread for the title bar's material as the window opens: not what
+    // these tests read back.
+    drop(core.take_main_thread_tasks());
     let channels = SLOT_CHANNELS.take().expect("the mounted Popout");
     (core, channels, id, batch)
 }
