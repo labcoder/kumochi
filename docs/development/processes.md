@@ -143,25 +143,36 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
-The Mac Claude Code adapter runs only with stand-ins in tests. The shell can't reserve a
+The Mac Claude Code host stays off. The shell can't reserve a
 separate CLI group's number after the brain dies. Putting the CLI in the brain's group
 would make Stop kill the brain, so a one-shot guard owns the CLI instead.
 
-The guard starts in its own session with a control socket on 0, the account lock on 3
-and the CLI streams on 4–6. It checks its parent's code and watches that parent for exit
-or exec. With umask 077 it starts the CLI suspended in another new session, passing
-only the three standard streams on 0–2 and the lock on 3.
+The brain starts `kumochid --claude-guard` in its own session, with no environment,
+the CLI working directory, a control socket on 0, the account lock on 3 and CLI streams
+on 4–6. This role opens no log or profile. The guard watches its parent for exit or exec
+and checks the parent before signalling readiness. The brain checks the guard after that
+byte. Both check the expected live peer by socket audit token, user, designated requirement
+and running code hash, with the [same limits as the bridge](claude-code.md#macos-bridge-stand-ins-only).
+
+Only then does one private control frame carry the pinned image, native arguments and
+explicit environment. No question, tool input or credential goes in it. Both ends check
+the 64 KiB payload limit before allocating a frame. The brain keeps the call's cancellation
+and deadline; the guard allows five seconds for admission. With umask 077 it starts the CLI
+suspended in another new session, passing only the three standard streams and the lock on 3.
 
 ```mermaid
 sequenceDiagram
     participant B as Brain
     participant G as Guard
     participant C as CLI stand-in
+    G->>B: Ready after parent check
+    B->>G: Launch record after guard check
     G->>C: Start suspended
     G->>B: Audit token and leader PID, or nothing started
-    B->>B: Watch guard and leader; check code hash and file identity
+    B->>B: Watch guard and leader; recheck guard token, CLI code hash and file identity
     B->>G: Grant until continuous-clock deadline, or close
-    alt Same parent, live control and time left
+    G->>G: Check suspended image and file identity again
+    alt Same image and parent, live control and time left
         G->>C: Resume
         G->>B: Started
     else Refused
@@ -920,7 +931,7 @@ stateDiagram-v2
 | The shell's connection to the detached brain ends without `Quitting` (Windows) | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
 | The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Uncapped Normal relaunches the same way; Draw and capped starts never relaunch |
 | No shell for 30 s, and none being relaunched or still running (Windows) | The detached brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
-| A Claude Code launch's process ends or the brain crashes | Windows terminates the run job and confirms it empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches"). The Mac guard (test only) ends the run's group, not a descendant that leaves it. Built-in tools are off. A dead or stopped guard can leave the CLI running; a free lock proves only that no holder remains |
+| A Claude Code launch's process ends or the brain crashes | Windows terminates the run job and confirms it empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches"). The Mac guard (host off) ends the run's group, not a descendant that leaves it. Built-in tools are off. A dead or stopped guard can leave the CLI running; a free lock proves only that no holder remains |
 | A shell is started by hand | On Windows it finds any running brain through the pipes and the capability. On macOS it starts a new child brain |
 | Quit | The shell sends `Quitting`. The brain clears the visible scenes (below), cancels any pending shell relaunch, ends its jobs, deletes the instance capability and exits, then the shell exits. A shell still connecting starts no brain, and tells one it already started once it connects |
 

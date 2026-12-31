@@ -5,6 +5,7 @@
 //! A folder a stopped brain left behind is swept under the lane's lock before anything starts.
 //! macOS counterpart: unverified, behind `platform`.
 
+use std::borrow::Borrow as _;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
@@ -854,13 +855,14 @@ fn begin(
     };
     running.listener = Some(serve(listener, context, &host.runtime));
     let remaining = || control.remaining(closing, deadline);
+    let launch = data.launch(program.exe.borrow(), &paths.work, Stdio::Piped);
     let child_pipes = run
-        .start(
-            &host.brain_job,
-            &data.launch(&program.exe, &paths.work, Stdio::Piped),
-            &|| remaining().ok(),
-        )
-        .map_err(|_| remaining().err().unwrap_or(LaunchFailed::Spawn))?;
+        .start(&host.brain_job, &launch, &|| remaining().ok())
+        .map_err(|error| match remaining() {
+            Err(reason) => reason,
+            Ok(_) if error.changed => LaunchFailed::Lane(Failure::Changed),
+            Ok(_) => LaunchFailed::Spawn,
+        })?;
     let stdout = pumps(
         running,
         child_pipes,

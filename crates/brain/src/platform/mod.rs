@@ -297,6 +297,8 @@ pub(crate) use macos::log::brain_log;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};
+#[cfg(target_os = "macos")]
+pub use macos::claude_group::serve_claude_guard;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::claude_install::locate as locate_claude;
 #[cfg(target_os = "macos")]

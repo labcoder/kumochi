@@ -520,8 +520,9 @@ one already there stays.
 
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the
-OS account, not `HOME`. It opens and creates nothing. Callers append or admit the product
-folder separately; a candidate does not authorize a write.
+OS account, not `HOME`. The dormant Claude Code finder uses that same `account_home`
+lookup for the installer location. The lookup opens and creates nothing. Callers append
+or admit the product folder separately; a candidate does not authorize a write.
 
 `kumochi_storage::admit_support` holds and inspects that folder the way `open_shell_storage`
 does, creating nothing. On the held anchor, `Support::product_folder` looks up this edition's

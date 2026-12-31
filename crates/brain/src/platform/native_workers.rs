@@ -286,6 +286,26 @@ fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
     None
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_default_on_setting_cannot_attach_a_mac_claude_lane() {
+    let scratch = crate::test_support::Scratch::new("claude-no-mac-host");
+    let config = Config::load(
+        Some(scratch.dir().to_owned()),
+        kumochi_protocol::message::ThreadId(1),
+    );
+    assert!(config.claude_code_enabled());
+    let jobs = Arc::new(Job::new().unwrap());
+    assert!(
+        claude_host(
+            Arc::new(AtomicBool::new(true)),
+            &jobs,
+            &std::env::current_exe().unwrap()
+        )
+        .is_none()
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn the_gpu_voice_needs_only_its_three_visual_cpp_imports() {

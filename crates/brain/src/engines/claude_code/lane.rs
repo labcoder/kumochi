@@ -4,6 +4,7 @@
 //! Disconnect's marker stands, the folder is deleted before anything starts, or nothing does.
 //! Questions run here too, one at a time like every other call ([`supervisor`](super::supervisor)).
 
+use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -54,7 +55,7 @@ pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// fake has one.
 #[derive(Clone)]
 pub(crate) struct Program {
-    pub(crate) exe: PathBuf,
+    pub(crate) exe: claude::Executable,
     pub(crate) prefix: Vec<OsString>,
 }
 
@@ -75,7 +76,6 @@ impl Program {
 
 /// Everything the lane reads from outside it.
 pub(crate) struct Host {
-    /// Finds the install; the brain's looks only in `CLAUDE_CODE_PATHS`.
     pub(crate) find: Box<dyn Fn() -> Result<Program, FindError> + Send>,
     /// A trusted, existing folder: Kumochi's Claude Code folder and the lock go in it.
     pub(crate) base: PathBuf,
@@ -131,6 +131,8 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
+    /// The pinned executable changed or disappeared after discovery.
+    Changed,
     /// The privacy check refused Kumochi's Claude Code folder.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
@@ -360,7 +362,12 @@ pub(super) struct Folders {
 }
 
 impl LaunchData {
-    pub(super) fn launch<'a>(&'a self, exe: &'a Path, cwd: &'a Path, stdio: Stdio) -> Launch<'a> {
+    pub(crate) fn launch<'a, E: ?Sized>(
+        &'a self,
+        exe: &'a E,
+        cwd: &'a Path,
+        stdio: Stdio,
+    ) -> Launch<'a, E> {
         Launch {
             exe,
             args: &self.args,
@@ -450,7 +457,9 @@ impl Worker {
                 let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
                 let entry = EntryPoint::Login { user: &user };
                 match self.call(&program, &folders.paths, &entry, login) {
-                    Err(error @ (Failure::Refused | Failure::Deadline)) => Err(error),
+                    Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
+                        Err(error)
+                    }
                     _ => Ok(Outcome::LoginEnded),
                 }
             }
@@ -594,7 +603,7 @@ impl Worker {
 
     fn run_call(
         &mut self,
-        exe: &Path,
+        exe: &claude::Executable,
         work: &Path,
         data: &LaunchData,
         how: Call<'_>,
@@ -613,12 +622,16 @@ impl Worker {
                 .ok_or(Failure::Deadline)
         };
         remaining()?;
-        let launch = data.launch(exe, work, how.stdio);
+        let launch = data.launch(Borrow::borrow(exe), work, how.stdio);
         let (stdin, stdout, stderr) =
             match run.start(&self.host.brain_job, &launch, &|| remaining().ok()) {
                 Ok(pipes) => pipes,
                 Err(error) => {
-                    let failure = remaining().err().unwrap_or(Failure::Spawn);
+                    let failure = remaining().err().unwrap_or(if error.changed {
+                        Failure::Changed
+                    } else {
+                        Failure::Spawn
+                    });
                     if error.needs_end && run.end(self.host.terminate, PIPE_GRACE).is_err() {
                         self.stuck = true;
                         return Err(Failure::Refused);
@@ -781,7 +794,7 @@ pub(crate) const TEST_VERSION: ClaudeVersion = ClaudeVersion {
 mod drain_tests;
 
 #[cfg(all(test, target_os = "macos"))]
-mod macos_tests;
+pub(crate) mod macos_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;

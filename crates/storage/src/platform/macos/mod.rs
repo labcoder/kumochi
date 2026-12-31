@@ -26,7 +26,7 @@ pub use anchored_models::{
 pub use files::{
     Marker, hold_or_create_plain, hold_plain, mark, mark_len, marker, remove_tree, unmark,
 };
-pub use folders::{ApplicationSupportError, application_support_dir};
+pub use folders::{ApplicationSupportError, account_home, application_support_dir};
 pub use instance::{Added, INSTANCE_LEN, InstanceItem, InstanceWriter};
 pub use item::{ItemError, Role, instance_edition, wiped_view};
 pub use models::{

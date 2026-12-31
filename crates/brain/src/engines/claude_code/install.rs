@@ -7,18 +7,7 @@ use std::path::{Path, PathBuf};
 
 use kumochi_protocol::message::ClaudeVersion;
 
-/// Why no usable install was found. It carries no path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FindError {
-    /// None of the paths holds a file.
-    NotFound,
-    /// A path isn't an admitted native install.
-    #[cfg_attr(
-        not(any(test, windows)),
-        expect(dead_code, reason = "only Windows offers native Claude Code discovery")
-    )]
-    Shim,
-}
+pub(crate) use crate::platform::claude::FindError;
 
 /// Finds a candidate under the supplied profile, not permission to launch it.
 #[cfg(any(test, windows))]

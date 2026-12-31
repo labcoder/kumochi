@@ -10,11 +10,11 @@ protected-folder and peer-checked pipe adapters for each launch. Startup selects
 before it can run any of that work. Non-Windows builds still refuse native startup without
 creating a worker or transport.
 
-The test-only macOS adapter can find an install candidate in a supplied fixture profile. Tests run a
-stand-in with the [one-shot group guard](processes.md#containment-tiers), not an installed CLI.
-A real host still needs to bind discovery to the actual home, signed executable and policy
-sources, keep sign-in separate and verify how the CLI starts its helpers. Unlike a Windows job,
-the guard cannot reach children that leave the group.
+The macOS adapter can verify an install and start a pinned image through a
+[one-shot group guard](processes.md#containment-tiers). No Mac host attaches it, even
+with Claude Code enabled in config. Only tests start a stand-in. The real host still needs
+an isolated environment, direct sign-in and a check of how the CLI starts its helpers.
+Unlike a Windows job, the guard cannot reach children that leave the group.
 
 ## The bridge
 
@@ -225,7 +225,7 @@ run: there's no list of versions.
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
   run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle
   private. The listener shares only
-  the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
+  the job for its peer check. The Mac adapter owns a guard instead of a job. A guard
   that couldn't start the program reports that nothing ran, so the lane can retry.
   The Mac host stays off. Only stand-ins use the Mac bridge in tests.
 
@@ -285,13 +285,20 @@ sequenceDiagram
   looked at. The version is `--version`'s first word; any version that parses is run, and the
   view shows it. Kumochi pins the model alias it requests, not the backend the CLI resolves on an
   internal retry.
-- **Finding on macOS (dormant).** Only `.local/bin/claude` under the supplied absolute profile.
+- **Finding on macOS (dormant).** Only `.local/bin/claude` under the OS account home, never
+  `HOME` or `PATH`.
   The last name may be a single link to `.local/share/claude/versions/<major.minor.patch>`,
   absolute or relative to `bin`. The adapter checks that spelling, then opens the expected
   directories without following links. It checks a single-link owner-executable file and a
   bounded thin 64-bit Mach-O executable header for the current architecture. Universal images
-  are not supported yet. This identifies a candidate, not a signature or a guarantee that the
-  path still names the same image. No Mac startup path searches for or launches it.
+  are not supported yet. Discovery checks that candidate offline against the Apple Developer ID
+  chain, team `Q6L2SF6YDW` and identifier `com.anthropic.claude-code`. It pins the resolved
+  file identity, change time and signed code hash. If that pin changes or disappears before
+  launch, the connection withdraws `Ready` and asks once for a new Version and Status. This
+  also applies to a sign-in or status check; it never repeats a login or question. The failed
+  question offers **Retry** and sends no input to the replacement. A failed signature or
+  another pin change during rediscovery leaves `Failed` with **Look again**, not a loop.
+  No Mac startup path searches for the CLI.
 - **Before every Windows start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
@@ -376,6 +383,9 @@ stateDiagram-v2
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
     Finding --> Failed: discovery failed
+    Ready --> Failed: Look again fails verification
+    Ready --> Finding: pinned install changed
+    SigningIn --> Finding: pinned install changed
     Finding --> FolderUnavailable: folder refused
     Ready --> FolderUnavailable: question's folder refused
     FolderUnavailable --> Finding: Look again
@@ -421,7 +431,8 @@ stateDiagram-v2
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
   before the command is admitted. Discovery publishes `Finding` only after a Version round is
-  admitted and never replaces `Ready`; a missing lane stays `NotFound`. The shell disables Connect
+  admitted. An ordinary **Look again** preserves `Ready`; a changed pin does not. A missing
+  lane stays `NotFound`. The shell disables Connect
   during Finding, and the brain independently refuses it while work is outstanding.
   A second Connect while one runs is ignored. **Cancel** and **Disconnect** start a
   new generation; the running call sees it at its next 20 ms poll, its job is terminated within the
@@ -430,8 +441,9 @@ stateDiagram-v2
   Status isn't signed in, or it or the Version before it fails, the brain removes Kumochi's
   Claude Code folder without a logout (Disconnect's deletion) and finds again, because a job
   ended part way through Claude Code's save may have left a sign-in file no view would offer to
-  remove. Only two failures of either call delete nothing: Busy (another brain holds the lock)
-  and Refused (the lane is stuck). A second
+  remove. Busy (another brain holds the lock) and Refused (the lane is stuck) delete nothing.
+  On Mac a changed pin defers this decision to the replacement Status; another change or a
+  failed signature deletes nothing. A second
   Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
   the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
   never reads or relays that link or code.
