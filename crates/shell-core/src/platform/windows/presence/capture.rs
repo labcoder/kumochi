@@ -6,10 +6,10 @@ use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CWPRETSTRUCT, CallNextHookEx, DestroyWindow, EnumThreadWindows, GW_OWNER, GetClassNameW,
+    CWPSTRUCT, CallNextHookEx, DestroyWindow, EnumThreadWindows, GW_OWNER, GetClassNameW,
     GetWindow, GetWindowDisplayAffinity, GetWindowThreadProcessId, HC_ACTION, HHOOK, IsWindow,
     SetWindowDisplayAffinity, SetWindowsHookExW, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WH_CALLWNDPROCRET, WINDOW_DISPLAY_AFFINITY, WM_CREATE,
+    WH_CALLWNDPROC, WINDOW_DISPLAY_AFFINITY, WM_CREATE, WM_WINDOWPOSCHANGING,
 };
 use windows::core::BOOL;
 
@@ -117,8 +117,9 @@ impl Affinity {
     }
 }
 
-/// A hook on the calling thread's window creations, gone as it drops: a window opened over an
-/// excluded one is excluded before it can show, or never opens.
+/// A hook on the calling thread's windows, gone as it drops: one opened over an excluded window is
+/// excluded as it is created, and a menu also before it moves or shows, or it never opens. It runs
+/// ahead of each message: one that runs after them never hears that a menu was created.
 #[derive(Debug)]
 struct Opening(HHOOK);
 
@@ -126,11 +127,10 @@ impl Opening {
     fn cover() -> Result<Self, WindowError> {
         extern "system" fn sent(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             if u32::try_from(code) == Ok(HC_ACTION) {
-                let message =
-                    ptr::with_exposed_provenance::<CWPRETSTRUCT>(lparam.0.cast_unsigned());
-                // SAFETY: for this code Windows passes the message its window just handled.
-                let CWPRETSTRUCT { message, hwnd, .. } = unsafe { *message };
-                if message == WM_CREATE {
+                let message = ptr::with_exposed_provenance::<CWPSTRUCT>(lparam.0.cast_unsigned());
+                // SAFETY: for this code Windows passes the message its window is about to get.
+                let CWPSTRUCT { message, hwnd, .. } = unsafe { *message };
+                if message == WM_CREATE || message == WM_WINDOWPOSCHANGING && menu(hwnd) {
                     follow_owner(hwnd);
                 }
             }
@@ -140,7 +140,7 @@ impl Opening {
         // SAFETY: a plain read of the calling thread's id.
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: `sent` lives for the program, and this thread alone calls it.
-        let hook = unsafe { SetWindowsHookExW(WH_CALLWNDPROCRET, Some(sent), None, thread) }?;
+        let hook = unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(sent), None, thread) }?;
         Ok(Self(hook))
     }
 }
@@ -156,7 +156,7 @@ impl Drop for Opening {
 
 fn follow_owner(window: HWND) {
     let covered = WDA_EXCLUDEFROMCAPTURE.0;
-    // SAFETY: a read of the owner of a window being created; none when it has none.
+    // SAFETY: a read of the owner of a window being opened; none when it has none.
     let owner = unsafe { GetWindow(window, GW_OWNER) };
     // An owner that can't be read may be excluded.
     let over = owner.is_ok_and(|owner| read(owner).map_or(true, |value| value == covered));
@@ -167,7 +167,7 @@ fn follow_owner(window: HWND) {
             ?error,
             "a window that can't be kept out of a capture won't open"
         );
-        // SAFETY: a window this thread is creating.
+        // SAFETY: a window this thread is opening.
         if let Err(error) = unsafe { DestroyWindow(window) } {
             tracing::warn!(code = %os_code(&error), "it opens uncovered: it can't be destroyed");
         }

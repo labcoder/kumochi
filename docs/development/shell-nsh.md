@@ -4140,10 +4140,10 @@ and goes on, so that one picture doesn't go; the words still do.
   menu of that thread, since Windows doesn't say which window a menu opened over. An exclude
   answers done only once Windows reads every one back as excluded, one that closed meanwhile is no
   failure, and a restore puts each back as it was. From the exclude to the restore a hook on the UI
-  thread covers each menu, and each window that opens over a covered one, as it is created, before
-  it can show, and destroys one that Windows won't cover. An owner whose setting can't be read
-  counts as covered. A press in Kumochi's own window doesn't end the screen watch, so a menu can
-  open under the lease.
+  thread covers each window that opens over a covered one as it is created, and each menu then and
+  again before it shows, and destroys one that Windows won't cover. An owner whose setting can't be
+  read counts as covered. A press in Kumochi's own window doesn't end the screen watch, so a menu
+  can open under the lease.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
   that fails inside the lease, such as a drawing host that ended before its own exclude landed)
