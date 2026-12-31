@@ -12866,6 +12866,10 @@ pub(crate) mod tests {
             surface.record_events();
             let _ = crate::app_window::tests::open_test_window(surface, 7, None);
             let _ = crate::app_window::tests::open_test_window(surface, 8, None);
+            // Copy reaches only a window on screen.
+            for window in surface.windows.borrow().iter() {
+                crate::app_window::mark_shown(window);
+            }
             let win7 = crate::app_window::root_view(surface, 7).unwrap();
             let win8 = crate::app_window::root_view(surface, 8).unwrap();
 
