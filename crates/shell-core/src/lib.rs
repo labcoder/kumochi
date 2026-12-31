@@ -37,7 +37,6 @@ pub mod clip;
 pub mod connections;
 pub mod credential;
 pub mod custody;
-pub mod drawing;
 pub mod escape;
 pub mod github_connections;
 pub mod grants;

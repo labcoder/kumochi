@@ -1,6 +1,5 @@
 //! The runs as the shell shows them: which one is moving, which turns Esc has cancelled before
-//! their run was named, which runs it has fenced off, and the newest one's answer. Their steps
-//! go to the [`Drawing`]. Plain state, so every rule is unit-tested.
+//! their run was named, which runs it has fenced off, and the newest one's answer.
 //!
 //! The fence is checked when a message is applied, not when it's received (architecture v1
 //! §3.3), so messages already queued in the shell when Esc fences their run are dropped too.
@@ -33,14 +32,10 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, ModelName, Phase, RunId, RunOrigin,
-    SavedChoice, SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId,
-    ThreadKind, ThreadRow, UserError, WorkingTask,
+    MAX_PENDING_TURNS, ModelChoice, ModelName, Phase, RunId, RunOrigin, SavedChoice, ScreenChoice,
+    TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::drawing::Scene;
-use crate::drawing::{Broken, Chunk, Drawing, Effect};
 use crate::link::SendDenied;
 use crate::speaker::Frontier;
 use crate::voice;
@@ -487,7 +482,6 @@ pub struct Runs {
     durable: bool,
     shown: Option<Shown>,
     detached_shown_thread: Option<ThreadId>,
-    drawing: Drawing,
     /// The brain the last connection reached.
     incarnation: Option<Incarnation>,
     /// Threads confirmed deleted whose delete isn't answered yet.
@@ -977,11 +971,6 @@ impl Runs {
         self.turns_sent
     }
 
-    /// The legacy drawing's exact shown membership when no other snapshot is in flight.
-    pub fn escape_scenes(&self) -> Option<[Option<SceneId>; MAX_VISIBLE_SCENES]> {
-        self.drawing.escape_scenes()
-    }
-
     /// The run whose terminal `RunState` and `RunEnd` are now both in, whichever came last,
     /// once: the live run, or the hold's run it replaced. A run that Esc or a delete fenced
     /// off before it was named never comes this way.
@@ -992,21 +981,6 @@ impl Runs {
     /// A run is [`Self::moving`], or a turn is waiting for its run.
     pub fn working(&self) -> bool {
         self.hold.is_some() || self.moving().is_some() || self.submitted.len() > self.cancelled
-    }
-
-    /// Steps are on screen, or a recovery Esc could cancel is under way.
-    pub fn drawing(&self) -> bool {
-        self.drawing.active()
-    }
-
-    /// The scenes on screen, oldest first.
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only this crate's tests read it")
-    )]
-    pub(crate) fn scenes(&self) -> impl Iterator<Item = &Scene> {
-        self.drawing.shown().map(|(_, scene)| scene)
     }
 
     pub fn shown(&self) -> Option<&Shown> {
@@ -1240,7 +1214,7 @@ impl Runs {
         self.forget_confirmed_draft(|submitted| submitted.replaces == Some(tail.run));
         stoppable.then(|| ControlToBrain::Stop {
             run: tail.run,
-            revealed: self.drawing.revealed(tail.run),
+            revealed: Vec::new(),
         })
     }
 
@@ -1288,7 +1262,7 @@ impl Runs {
         }
         Some(ControlToBrain::Stop {
             run,
-            revealed: self.drawing.revealed(run),
+            revealed: Vec::new(),
         })
     }
 
@@ -1309,10 +1283,8 @@ impl Runs {
 
     /// The first Esc: cancels every turn sent and not yet answered and stops the moving run. One
     /// fully written loses only its voice, and [`crate::escape::stop_moving`] fences it at a later
-    /// press while its drawing has work left; any other is fenced off, keeping what's on screen (a
-    /// placeholder step has no entrance, so every one shown has finished entering). Returns what to
-    /// tell the brain after. A cancelled turn's `Stop` comes from [`Runs::apply_state`] once its run
-    /// is named.
+    /// press while its drawing has work left; any other is fenced off. A cancelled turn's
+    /// `Stop` comes from [`Runs::apply_state`] once its run is named.
     pub fn stop(&mut self) -> Stopped {
         let (run, voice) = match (self.moving(), self.live.map(|live| live.answer)) {
             (Some(run), Some(Answer::Written)) => (None, self.quiet_run(run)),
@@ -1337,28 +1309,10 @@ impl Runs {
         }
     }
 
-    /// The second Esc, or Esc while nothing moves: clears the drawing, recovery included, and
-    /// returns the `ClearDrawing` to send after. The text stays.
-    pub fn clear(&mut self) -> Effect {
+    /// Esc's clear cancels the hold and forgets typed recovery. The shown answer stays.
+    pub fn clear(&mut self) {
         self.cancel_hold();
         self.forget_texts(|_| true);
-        self.drawing.clear()
-    }
-
-    /// The connection's `Scenes`.
-    ///
-    /// # Errors
-    /// [`Broken`] when the list breaks the protocol.
-    pub fn apply_scenes(&mut self, scenes: &[SceneDescriptor]) -> Result<Effect, Broken> {
-        self.drawing.apply_scenes(scenes)
-    }
-
-    /// A snapshot chunk from connection `generation`; returns the credit to grant now.
-    ///
-    /// # Errors
-    /// [`Broken`] when the chunk breaks the protocol.
-    pub fn apply_snapshot(&mut self, generation: u64, chunk: Chunk) -> Result<u32, Broken> {
-        self.drawing.apply_snapshot(generation, chunk)
     }
 
     /// Sends a typed turn through `send`, which says whether it went, unless it would be refused.
@@ -1528,7 +1482,6 @@ impl Runs {
         if let Some(shown) = &mut self.shown {
             shown.run = RunId(0);
         }
-        self.drawing.forget_runs();
     }
 
     /// A delete slot is free.
@@ -1669,16 +1622,6 @@ impl Runs {
         self.gone.retain(|(_, waiting)| *waiting > 0);
     }
 
-    /// A deleted thread's scenes left the visible set; returns the credit of held chunks dropped.
-    pub fn remove_scenes(&mut self, scenes: &[SceneId]) -> u32 {
-        self.drawing.remove(scenes)
-    }
-
-    /// `Scenes` has been applied on this connection, so resent deletes follow it.
-    pub fn described(&self) -> bool {
-        self.drawing.described()
-    }
-
     /// The link connected, as connection `generation`.
     pub fn connected(&mut self, generation: u64) {
         if self.connection != Some(generation) {
@@ -1691,7 +1634,6 @@ impl Runs {
         self.erase.connected(generation);
         self.reset_screen_offer();
         self.turns_sent = 0;
-        self.drawing.connected(generation);
     }
 
     /// What an unanswered privacy request may have removed: it may have committed before its receipt
@@ -1750,7 +1692,6 @@ impl Runs {
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
-        self.drawing.disconnected();
     }
 
     /// The brain never kept `run`'s turn; its failure comes next.
@@ -2065,15 +2006,9 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::StepCommit {
-                run,
-                scene,
-                index,
-                step,
-            } => {
+            DataToShell::StepCommit { run, .. } => {
                 if let Some(shown) = self.view(run) {
                     shown.speaks.get_or_insert(false);
-                    self.drawing.step(run, scene, index, step);
                     self.answered_from(run);
                 }
             }

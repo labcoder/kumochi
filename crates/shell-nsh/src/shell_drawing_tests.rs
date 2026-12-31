@@ -331,6 +331,51 @@ impl Rig {
 }
 
 #[test]
+fn legacy_steps_never_draw_and_only_their_own_connection_earns_credit() {
+    use kumochi_protocol::message::{MAX_STEP_LABEL, MAX_STEPS, Step};
+
+    let jobs = Jobs::default();
+    let (mut drawn, _, _stage) = escapable(&jobs);
+    for shell in [&mut drawn, &mut Shell::new(LinkHandle::detached())] {
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let pair = Session::detached(2, Incarnation(2));
+        shell.apply(LinkEvent::Connected(pair.clone()));
+        shell.apply(LinkEvent::Scenes(Vec::new()));
+        let step = Step {
+            label: "x".repeat(MAX_STEP_LABEL),
+        };
+        for generation in [1, 2] {
+            for message in [
+                DataToShell::SceneSnapshot {
+                    scene: A,
+                    revision: 1,
+                    chunk: vec![step.clone(); MAX_STEPS],
+                    last: true,
+                },
+                DataToShell::StepCommit {
+                    run: RUN,
+                    scene: B,
+                    index: 0,
+                    step: step.clone(),
+                },
+            ] {
+                shell.apply(LinkEvent::Data {
+                    generation,
+                    message,
+                    bytes: 10,
+                });
+            }
+        }
+        assert_eq!(pair.granted(), 20);
+        assert!(pair.open());
+        if let Scenes::Drawn(drawings) = &shell.scenes {
+            assert!(drawings.presenter().membership_ready());
+            assert!(!drawings.presenter().holds_scenes());
+        }
+    }
+}
+
+#[test]
 fn every_frame_earns_its_bytes_once_on_its_own_connection_only() {
     let (rig, running) = pump();
     let (session, open) = connected(1);
@@ -3017,6 +3062,45 @@ fn offered_drawing_panel() -> (Shell, u64, Instant) {
 }
 
 #[test]
+fn a_chunk_held_across_the_answer_installs_and_leaves_at_the_marker() {
+    use kumochi_protocol::message::{Deleted, SceneDescriptorV1, ThreadId};
+    use kumochi_shell_core::presenter::fixture::{scene_ids, snapshot};
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let pair = Session::detached(2, Incarnation(2));
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(LinkEvent::ScenesV1 {
+        generation: 2,
+        scenes: Bounded::new(vec![SceneDescriptorV1::new(A, 1, 1, 1).unwrap()]).unwrap(),
+    });
+    assert!(shell.chat.runs_mut().confirm_delete(ThreadId(9)));
+    shell.apply(LinkEvent::ThreadDeleted {
+        generation: 2,
+        thread: ThreadId(9),
+        outcome: Deleted::Removed,
+        last_run: None,
+    });
+    shell.apply(scene(2, snapshot(A, rect("a")), 40));
+    prepare(&mut shell, &jobs);
+    assert_eq!(
+        shell.drive(|driver| scene_ids(driver.presenter())),
+        Some(vec![A])
+    );
+    shell.apply(scene(2, DataToShell::ScenesRemoved { scenes: vec![A] }, 10));
+    assert_eq!(
+        shell.drive(|driver| scene_ids(driver.presenter())),
+        Some(vec![])
+    );
+    assert_eq!(
+        pair.granted(),
+        50,
+        "no second grant for the removed snapshot"
+    );
+}
+
+#[test]
 fn a_restored_scene_paints_on_the_new_host_after_reconnect() {
     use kumochi_protocol::frame::{self, Pipe};
     use kumochi_protocol::message::SceneDescriptorV1;
@@ -3882,6 +3966,26 @@ const EDITOR: u32 = u32::MAX - 1;
 const BROWSER: u32 = u32::MAX;
 
 #[test]
+fn an_ordinary_erase_receipt_leaves_the_drawing_on_screen() {
+    use kumochi_protocol::message::EraseState;
+
+    let jobs = Jobs::default();
+    let (mut shell, _, _stage) = presented(&jobs);
+    shell.chat.runs_mut().profile_opened(1);
+    shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: None,
+        state: EraseState::Complete {
+            remote_confirmed: true,
+            others: 2,
+        },
+        maintenance: false,
+    });
+    assert!(shell.chat.runs().erase_notice().is_some());
+    assert_eq!(shell.drive(|driver| driver.presenter().drawn()), Some(true));
+}
+
+#[test]
 fn another_app_in_front_takes_the_drawing_down_once_and_our_own_window_never_does() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = presented(&jobs);
@@ -3896,11 +4000,22 @@ fn another_app_in_front_takes_the_drawing_down_once_and_our_own_window_never_doe
         assert!(drawn(&mut shell), "{process}");
     }
     assert_eq!(in_front(&mut shell, &heard, std::process::id()), []);
+    {
+        use kumochi_protocol::message::{GestureId, ThreadId};
+        use kumochi_shell_core::runs::ScreenTarget;
+
+        let mut runs = shell.chat.runs_mut();
+        runs.settings(ThreadId(1));
+        runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None)
+            .expect("hold");
+    }
     assert_eq!(
         in_front(&mut shell, &heard, BROWSER),
         [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
     );
     shell.drawn();
+    assert!(shell.chat.runs().working());
+    assert_eq!(shell.chat.runs_mut().take_hold_cancel(), None);
     assert!(!drawn(&mut shell));
     assert_eq!(in_front(&mut shell, &heard, BROWSER), [], "told twice");
     assert_eq!(in_front(&mut shell, &heard, EDITOR), [], "nothing is shown");

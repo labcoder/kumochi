@@ -63,7 +63,6 @@ fn connected_runs() -> Runs {
     let mut runs = Runs::default();
     runs.connected(GENERATION);
     runs.settings(MAIN);
-    runs.apply_scenes(&[]).expect("valid");
     runs
 }
 

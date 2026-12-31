@@ -222,7 +222,7 @@ pub fn local_decision(mut activity: Activity, panel: Panel, presenter: &Presente
 }
 
 /// Esc's clear is the presenter's: it holds scenes, or recovery chunks before their membership.
-fn presenter_clears(presenter: &Presenter) -> bool {
+pub fn presenter_clears(presenter: &Presenter) -> bool {
     presenter.holds_scenes() || presenter.holds_recovery()
 }
 
@@ -313,66 +313,6 @@ pub fn stop_drawing(
         presenter.discard_replacement();
     }
     stopped
-}
-
-/// Esc's clear: grant `credit` first, then clear what holds the scenes.
-pub struct Cleared {
-    pub credit: u32,
-    pub then: AfterClear,
-}
-
-pub enum AfterClear {
-    /// The presenter holds them: its own clear tells the brain.
-    Presenter,
-    /// Tell the brain the runs' `ClearDrawing`, if any.
-    Tell(Option<ControlToBrain>),
-}
-
-pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
-    let effect = runs.clear();
-    Cleared {
-        credit: effect.credit,
-        then: if presenter_clears(presenter) {
-            AfterClear::Presenter
-        } else {
-            AfterClear::Tell(effect.clear)
-        },
-    }
-}
-
-/// Settle only the presenter's cleared IDs in the runs. Esc's unscoped clear would also cancel
-/// a hold, forget typed recovery and clear unrelated snapshots.
-pub(crate) fn app_switched(
-    runs: &mut Runs,
-    presenter: &mut Presenter,
-    at: Instant,
-    now: Instant,
-) -> Result<Vec<Effect>, Broken> {
-    let effects = presenter.app_switched(at, now)?;
-    Ok(release_cleared(runs, effects))
-}
-
-/// [`app_switched`]'s clear for what a later receipt says was on screen by then.
-pub(crate) fn clear_left_over(
-    runs: &mut Runs,
-    presenter: &mut Presenter,
-    now: Instant,
-) -> Result<Vec<Effect>, Broken> {
-    let effects = presenter.clear_left_over(now)?;
-    Ok(release_cleared(runs, effects))
-}
-
-fn release_cleared(runs: &mut Runs, mut effects: Vec<Effect>) -> Vec<Effect> {
-    let mut credit = 0;
-    for effect in &effects {
-        if let Effect::Control(ControlToBrain::ClearScenes { scene_ids }) = effect {
-            credit += runs.remove_scenes(scene_ids);
-        }
-    }
-    if credit > 0 {
-        effects.insert(0, Effect::Credit(credit));
-    }
-    effects
 }
 
 /// One local press: its speech target and the running answer whose marks it takes.
@@ -519,17 +459,13 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::message::{
-        ControlToBrain, DataToShell, Phase, RunId, SceneId, Step, ThreadId,
-    };
+    use kumochi_protocol::message::{ControlToBrain, DataToShell, Phase, RunId, SceneId, ThreadId};
 
     use super::{
-        Activity, AfterClear, AfterPull, Escape, EscapeHold, Interrupt, MovingStop, Panel, Press,
-        RunStop, SpeechEscapeOwner, SpeechPress, SpeechRoute, SpeechStop, TalkEscape,
-        TalkEscapeRefused, app_switched, clear, decide, local_decision, moving_run, run_stop,
-        stop_drawing, stop_moving,
+        Activity, AfterPull, Escape, EscapeHold, Interrupt, MovingStop, Panel, Press, RunStop,
+        SpeechEscapeOwner, SpeechPress, SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused,
+        decide, local_decision, moving_run, run_stop, stop_drawing, stop_moving,
     };
-    use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
     use crate::presenter::fixture::{
         FRAME, GENERATION, Shaper, arrive, begin, commit_as, controls, credit, described, live,
@@ -633,36 +569,10 @@ mod tests {
         assert_eq!(runs.stoppable(), None);
     }
 
-    #[test]
-    fn a_clear_with_no_scenes_at_the_presenter_tells_the_runs_clear() {
-        let mut runs = Runs::default();
-        let presenter = presenter();
-        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
-        runs.apply_data(
-            DataToShell::StepCommit {
-                run: ANSWER,
-                scene: MARKED,
-                index: 0,
-                step: Step {
-                    label: "drawing".into(),
-                },
-            },
-            40,
-        );
-        let cleared = clear(&mut runs, &presenter);
-        assert_eq!(cleared.credit, 0);
-        let AfterClear::Tell(Some(ControlToBrain::ClearDrawing { scene_ids })) = cleared.then
-        else {
-            panic!("clear the scene through the runs");
-        };
-        assert_eq!(scene_ids, vec![MARKED]);
-        assert!(!runs.drawing());
-    }
-
     /// The open typing panel's decision, as the shell builds it from the runs and the presenter.
     fn typing_panel_decision(runs: &Runs, presenter: &super::Presenter) -> Escape {
         let activity = Activity {
-            drawing: runs.drawing(),
+            working: runs.working(),
             ..Activity::default()
         };
         local_decision(activity, Panel::Open, presenter)
@@ -677,28 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recovery_held_for_its_scenes_takes_the_first_esc_and_the_next_dismisses() {
-        let mut runs = Runs::default();
-        let presenter = presenter();
-        runs.connected(1);
-        let held = Chunk {
-            scene: MARKED,
-            revision: 1,
-            steps: vec![Step {
-                label: "held".into(),
-            }],
-            last: true,
-            bytes: 40,
-        };
-        assert_eq!(runs.apply_snapshot(1, held), Ok(0), "held for Scenes");
-        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Clear);
-        let cleared = clear(&mut runs, &presenter);
-        assert_eq!(cleared.credit, 40, "the held chunk's withheld credit");
-        assert!(matches!(cleared.then, AfterClear::Tell(None)));
-        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
-    }
-
-    #[test]
     fn a_v1_snapshot_held_before_its_membership_takes_the_first_esc_and_never_shows() {
         let mut runs = Runs::default();
         let mut presenter = presenter();
@@ -708,9 +596,7 @@ mod tests {
             .expect("a chunk before membership");
         assert_eq!(credit(&held), 0, "held with its credit withheld");
         assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Clear);
-        let cleared = clear(&mut runs, &presenter);
-        assert_eq!(cleared.credit, 0, "the runs hold nothing");
-        assert!(matches!(cleared.then, AfterClear::Presenter));
+        runs.clear();
         let effects = presenter.clear(now).expect("the presenter's clear");
         assert_eq!(credit(&effects), FRAME, "the held chunk's withheld credit");
         assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
@@ -731,21 +617,11 @@ mod tests {
         let (mut presenter, now) = live();
         let mut runs = Runs::default();
         runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
-        let step = Step {
-            label: "drawing".into(),
-        };
-        let frame = DataToShell::StepCommit {
-            run: ANSWER,
-            scene: MARKED,
-            index: 0,
-            step,
-        };
-        runs.apply_data(frame, 40);
         begin(&mut presenter, SceneId(8), now);
-        let effects =
-            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
+        let effects = presenter
+            .app_switched(Instant::now(), now)
+            .expect("a switch");
         assert!(effects.is_empty());
-        assert_eq!(runs.escape_scenes(), Some([Some(MARKED), None, None, None]));
         assert_eq!(scene_ids(&presenter), [SceneId(8)]);
         assert_eq!(runs.stoppable(), Some(ANSWER));
     }
@@ -769,8 +645,9 @@ mod tests {
             assert_eq!(presenter.on_screen(), [Some(scene), None, None, None]);
         };
         draw(&mut presenter, MARKED);
-        let effects =
-            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
+        let effects = presenter
+            .app_switched(Instant::now(), now)
+            .expect("a switch");
         let clear = ControlToBrain::ClearScenes {
             scene_ids: vec![MARKED],
         };

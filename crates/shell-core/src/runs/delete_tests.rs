@@ -2,12 +2,10 @@
 
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, DataToBrain, DataToShell, Deleted, Incarnation,
-    MAX_PENDING_DELETES, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, Step, ThreadId,
-    WorkingTask,
+    MAX_PENDING_DELETES, Phase, RunId, RunOrigin, SceneId, Step, ThreadId, WorkingTask,
 };
 
 use super::{Runs, Shown};
-use crate::drawing::Chunk;
 
 const BYTES: u32 = 10;
 
@@ -45,7 +43,6 @@ fn connected() -> Runs {
     runs.met(Incarnation(1));
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     runs
 }
 
@@ -530,68 +527,4 @@ fn an_answer_for_another_thread_keeps_the_view() {
         runs.shown().map(|shown| (shown.run, shown.text.as_str())),
         Some((RunId(2), "tt"))
     );
-}
-
-fn restored(scene: u64) -> SceneDescriptor {
-    SceneDescriptor {
-        scene: SceneId(scene),
-        revision: 1,
-        committed: 1,
-    }
-}
-
-fn chunk(scene: u64) -> Chunk {
-    Chunk {
-        scene: SceneId(scene),
-        revision: 1,
-        steps: vec![Step {
-            label: "s".to_owned(),
-        }],
-        last: true,
-        bytes: BYTES,
-    }
-}
-
-#[test]
-fn a_chunk_held_across_the_answer_installs_and_leaves_at_the_marker() {
-    let mut runs = Runs::default();
-    runs.met(Incarnation(1));
-    runs.connected(1);
-    runs.settings(ThreadId(1));
-    runs.apply_scenes(&[restored(5)]).expect("valid");
-    assert!(runs.confirm_delete(ThreadId(9)));
-    assert_eq!(runs.deleted(ThreadId(9), Deleted::Removed, None), 0);
-    assert_eq!(runs.apply_snapshot(1, chunk(5)), Ok(BYTES));
-    assert_eq!(runs.scenes().count(), 1, "installed until the marker");
-    assert_eq!(
-        runs.remove_scenes(&[SceneId(5)]),
-        0,
-        "its credit was granted"
-    );
-    assert_eq!(runs.scenes().count(), 0);
-}
-
-#[test]
-fn a_chunk_held_for_scenes_is_dropped_by_the_marker_with_its_credit_once() {
-    let mut runs = Runs::default();
-    runs.met(Incarnation(1));
-    runs.connected(1);
-    runs.settings(ThreadId(1));
-    assert_eq!(runs.apply_snapshot(1, chunk(5)), Ok(0), "held for Scenes");
-    assert_eq!(runs.remove_scenes(&[SceneId(5)]), BYTES);
-    assert_eq!(runs.remove_scenes(&[SceneId(5)]), 0);
-    runs.apply_scenes(&[]).expect("valid");
-    assert_eq!(runs.scenes().count(), 0);
-}
-
-#[test]
-fn a_removed_scene_s_late_chunk_never_installs() {
-    let mut runs = Runs::default();
-    runs.met(Incarnation(1));
-    runs.connected(1);
-    runs.settings(ThreadId(1));
-    runs.apply_scenes(&[restored(5)]).expect("valid");
-    assert_eq!(runs.remove_scenes(&[SceneId(5)]), 0);
-    assert_eq!(runs.apply_snapshot(1, chunk(5)), Ok(BYTES));
-    assert_eq!(runs.scenes().count(), 0);
 }

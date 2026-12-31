@@ -1,7 +1,7 @@
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DataToShell, ErrorKey, Incarnation, MAX_PENDING_TURNS, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneId, ScreenChoice, Step, ThreadId, UserError,
+    RunId, RunOrigin, SceneId, ScreenChoice, Step, ThreadId, UserError,
 };
 
 #[cfg(all(windows, debug_assertions))]
@@ -16,8 +16,9 @@ use kumochi_brain::store::Store;
 use kumochi_protocol::message::ControlToShell;
 
 use super::{Applied, HoldState, Refused, Registration, RunDisposition, Runs, TEXT_KEPT, Target};
-use crate::drawing::{Chunk, Effect};
-use crate::escape::{Activity, Escape, Panel, decide};
+use crate::escape::{Activity, Escape, Panel, local_decision};
+use crate::presenter::Presenter;
+use crate::presenter::fixture::{begin, controls, described, live, presenter};
 
 /// Every data frame in these tests is this size on the pipe.
 const BYTES: u32 = 10;
@@ -1063,9 +1064,11 @@ fn a_new_brain_reusing_a_run_id_is_shown_afresh_and_the_same_brain_keeps_its_fen
     );
     data(&mut runs, text(5, "new"));
     assert_eq!(runs.shown().map(|shown| shown.text.as_str()), Some("new"));
-    assert!(
-        runs.drawing.revealed(RunId(5)).is_empty(),
-        "the last brain's scene isn't this run's to stop"
+    assert!(!runs.output_fenced(RunId(5)), "a fresh run");
+    assert_eq!(
+        runs.stop().run,
+        Some(stop(5)),
+        "no steps from the old brain"
     );
     runs.disconnected();
     runs.met(Incarnation(2));
@@ -1169,7 +1172,6 @@ fn a_new_thread_lost_in_a_brain_crash_is_not_continued_and_an_answered_one_is() 
     runs.met(Incarnation(1));
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     let mut brain = restarted(&store);
     runs.select_thread(None);
     let turn = turn_input(&mut runs, "a new thread");
@@ -1180,7 +1182,6 @@ fn a_new_thread_lost_in_a_brain_crash_is_not_continued_and_an_answered_one_is() 
     runs.met(Incarnation(2));
     runs.connected(2);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     let mut brain = restarted(&store);
     let turn = turn_input(&mut runs, "again");
     assert_eq!(
@@ -1398,7 +1399,6 @@ fn a_failure_applied_after_esc_is_not_shown() {
     let mut runs = Runs::default();
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     submit(&mut runs, "unnamed");
     assert_eq!(runs.stop().run, None);
     assert_eq!(
@@ -1431,7 +1431,6 @@ fn a_turn_is_owed_only_to_the_selection_it_was_typed_to_until_answered() {
     let mut runs = Runs::default();
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     assert!(!runs.turn_owed());
     assert!(runs.select_thread(Some(ThreadId(8))));
     submit(&mut runs, "the dates");
@@ -1466,15 +1465,8 @@ fn answering(run: u64) -> Runs {
     let mut runs = Runs::default();
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     state(&mut runs, run, Phase::Answering, None);
     runs
-}
-
-fn indices(runs: &Runs) -> Vec<u32> {
-    runs.scenes()
-        .flat_map(|scene| scene.steps.iter().map(|(index, _)| *index))
-        .collect()
 }
 
 fn shown_text(runs: &Runs) -> Option<(RunId, &str)> {
@@ -1548,14 +1540,11 @@ fn stop_fences_the_run_and_reveals_what_is_on_screen() {
     assert!(runs.working());
     assert_eq!(
         runs.stop().run,
-        Some(ControlToBrain::Stop {
-            run: RunId(5),
-            revealed: vec![0, 1],
-        })
+        Some(stop(5)),
+        "only the presenter owns steps"
     );
     assert!(!runs.working());
     assert_eq!(runs.stop().run, None, "nothing else moves");
-    assert!(runs.drawing(), "the steps stay");
 }
 
 #[test]
@@ -1569,11 +1558,11 @@ fn a_fenced_run_s_messages_are_dropped_when_applied() {
         BYTES,
         "dropped, still credited"
     );
-    data(&mut runs, step(5, 0));
+    assert_eq!(data(&mut runs, step(5, 0)), BYTES);
     state(&mut runs, 5, Phase::Answering, None);
     assert!(!runs.working());
     assert_eq!(runs.shown().expect("shown").text, "kept ");
-    assert_eq!(indices(&runs).len(), 0);
+    assert!(runs.output_fenced(RunId(5)));
 }
 
 #[test]
@@ -1584,27 +1573,23 @@ fn clear_drops_the_drawing_and_keeps_late_steps_out() {
     state(&mut runs, 5, Phase::Done, None);
     data(&mut runs, end(5));
     assert!(!runs.working());
+    let gesture = kumochi_protocol::message::GestureId(9);
+    runs.begin_screen_hold(gesture, 0, crate::runs::ScreenTarget::Unsettled, None)
+        .expect("hold");
+    runs.clear();
     assert_eq!(
-        runs.clear(),
-        Effect {
-            clear: Some(ControlToBrain::ClearDrawing {
-                scene_ids: vec![SceneId(5)]
-            }),
-            credit: 0
-        }
+        runs.take_hold_cancel(),
+        Some(ControlToBrain::GestureCancel { gesture })
     );
-    assert!(!runs.drawing());
-    assert_eq!(runs.clear(), Effect::default(), "nothing left to clear");
-    data(&mut runs, step(5, 1));
-    assert_eq!(indices(&runs), Vec::<u32>::new());
+    assert_eq!(data(&mut runs, step(5, 1)), BYTES);
     assert_eq!(
         shown_text(&runs),
         Some((RunId(5), "words")),
         "the text stays"
     );
     state(&mut runs, 6, Phase::Thinking, None);
-    data(&mut runs, step(6, 0));
-    assert_eq!(indices(&runs), vec![0], "a newer run draws again");
+    assert_eq!(data(&mut runs, step(6, 0)), BYTES);
+    assert!(!runs.output_fenced(RunId(6)));
 }
 
 #[test]
@@ -1779,10 +1764,10 @@ fn a_run_stays_stoppable_until_its_data_has_drained() {
         })
     );
     data(&mut runs, text(5, " late"));
-    data(&mut runs, step(5, 0));
+    assert_eq!(data(&mut runs, step(5, 0)), BYTES);
     data(&mut runs, end(5));
     assert_eq!(shown_text(&runs), Some((RunId(5), "seen")));
-    assert!(!runs.drawing());
+    assert!(runs.output_fenced(RunId(5)));
     assert!(!runs.working());
 }
 
@@ -1831,7 +1816,6 @@ fn held(run: u64) -> Runs {
     let mut runs = Runs::default();
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     state(&mut runs, run, Phase::Answering, HELD);
     runs
 }
@@ -2034,18 +2018,19 @@ fn a_reconnect_forgets_turns_esc_cancelled_and_their_held_data() {
 }
 
 /// One Esc press, decided the way the presence decides it with the typing panel open.
-fn press(runs: &mut Runs) -> (Escape, Option<ControlToBrain>) {
+fn press(runs: &mut Runs, presenter: &mut Presenter) -> (Escape, Option<ControlToBrain>) {
     let activity = Activity {
         working: runs.working(),
-        speaking: false,
-        drawing: runs.drawing(),
-        pulling: false,
-        voice: false,
+        ..Activity::default()
     };
-    let action = decide(activity, Panel::Open);
+    let action = local_decision(activity, Panel::Open, presenter);
     let message = match action {
         Escape::Stop => runs.stop().run,
-        Escape::Clear => runs.clear().clear,
+        Escape::Clear => {
+            runs.clear();
+            let effects = presenter.clear(std::time::Instant::now()).expect("clear");
+            controls(&effects).into_iter().next().cloned()
+        }
         Escape::CancelPull | Escape::Dismiss | Escape::CancelEdit | Escape::Ignore => None,
     };
     (action, message)
@@ -2054,13 +2039,18 @@ fn press(runs: &mut Runs) -> (Escape, Option<ControlToBrain>) {
 #[test]
 fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
     let mut runs = answering(4);
-    data(&mut runs, step(4, 0));
+    let (mut drawing, now) = live();
+    begin(&mut drawing, SceneId(4), now);
     state(&mut runs, 4, Phase::Done, None);
     data(&mut runs, end(4));
     submit(&mut runs, "a");
-    assert_eq!(press(&mut runs), (Escape::Stop, None), "a is cancelled");
     assert_eq!(
-        press(&mut runs),
+        press(&mut runs, &mut drawing),
+        (Escape::Stop, None),
+        "a is cancelled"
+    );
+    assert_eq!(
+        press(&mut runs, &mut drawing),
         (
             Escape::Clear,
             Some(ControlToBrain::ClearDrawing {
@@ -2069,7 +2059,7 @@ fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
         ),
         "a cancelled turn isn't work, so the drawing clears"
     );
-    assert_eq!(press(&mut runs), (Escape::Dismiss, None));
+    assert_eq!(press(&mut runs, &mut drawing), (Escape::Dismiss, None));
     assert_eq!(
         state(
             &mut runs,
@@ -2088,7 +2078,7 @@ fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
         },
         "a's run is stopped once it's named"
     );
-    assert_eq!(press(&mut runs), (Escape::Dismiss, None));
+    assert_eq!(press(&mut runs, &mut drawing), (Escape::Dismiss, None));
 }
 
 #[test]
@@ -2367,22 +2357,8 @@ fn esc_stops_a_run_moving_during_recovery_before_it_clears() {
     let mut runs = Runs::default();
     runs.connected(1);
     runs.settings(ThreadId(1));
-    let scene = SceneDescriptor {
-        scene: SceneId(3),
-        revision: 2,
-        committed: 2,
-    };
-    runs.apply_scenes(&[scene]).expect("valid");
-    let chunk = Chunk {
-        scene: SceneId(3),
-        revision: 2,
-        steps: vec![Step {
-            label: "restored".to_owned(),
-        }],
-        last: false,
-        bytes: BYTES,
-    };
-    assert_eq!(runs.apply_snapshot(1, chunk), Ok(BYTES));
+    let mut drawing = presenter();
+    described(&mut drawing, &[SceneId(3)], std::time::Instant::now());
     submit(&mut runs, "new turn");
     state(
         &mut runs,
@@ -2390,10 +2366,13 @@ fn esc_stops_a_run_moving_during_recovery_before_it_clears() {
         Phase::Answering,
         Some(RunOrigin::Typed { turn: 1 }),
     );
-    assert!(runs.drawing(), "the recovery is still receiving");
-    assert_eq!(press(&mut runs), (Escape::Stop, Some(stop(5))));
+    assert!(drawing.holds_scenes(), "the recovery is still receiving");
     assert_eq!(
-        press(&mut runs),
+        press(&mut runs, &mut drawing),
+        (Escape::Stop, Some(stop(5)))
+    );
+    assert_eq!(
+        press(&mut runs, &mut drawing),
         (
             Escape::Clear,
             Some(ControlToBrain::ClearDrawing {
@@ -2401,7 +2380,7 @@ fn esc_stops_a_run_moving_during_recovery_before_it_clears() {
             })
         )
     );
-    assert!(!runs.drawing());
+    assert!(!drawing.holds_scenes());
 }
 
 #[test]

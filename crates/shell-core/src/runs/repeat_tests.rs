@@ -19,7 +19,6 @@ fn ready() -> Runs {
     runs.met(Incarnation(1));
     runs.connected(1);
     runs.settings(KUMO);
-    runs.apply_scenes(&[]).expect("valid");
     runs
 }
 

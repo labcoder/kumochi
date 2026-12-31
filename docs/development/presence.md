@@ -405,21 +405,12 @@ stateDiagram-v2
 
 ## The drawing
 
-`crates/shell-core/src/drawing.rs` holds what's drawn: at most four scenes by `SceneId`, each a
-list of steps, and the recovery that restores them on each connection. It's plain state with no UI
-framework, so its rules are unit-tested. `runs.rs`, beside it, keeps the runs, turns, the fence and
-the answer text, and hands it the steps it lets through.
-
-- A live step for a new scene admits it the way the brain does: the newest four, evicting the
-  oldest, so a `ClearDrawing` never names more than four.
-- `drawing()` is true while a scene is shown, chunks are held for `Scenes`, or named scenes are
-  still receiving, so Esc with nothing moving clears, recovery included. A moving run still stops
-  first. A connection that hasn't described its scenes and holds nothing isn't drawing here,
-  so Esc goes on down its order; the presenter's own held recovery still counts for the open
-  typing panel.
-- On a disconnect the shown scenes stay until the next `Scenes` reconciles them; recovery state
-  and held chunks go.
-- Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
+`shell-core`'s presenter owns the scenes and their recovery. `Runs` owns the answer text,
+turns and stop fences, not a second copy of the steps. A plain `Stop` carries an empty
+`revealed` list; the presenter supplies the cuts when drawing work needs stopping.
+The brain's legacy `Scenes` greeting still marks empty membership for the presenter.
+With the typing panel open, Esc stops moving work before it clears scenes or held
+recovery chunks. With nothing left to clear it dismisses the panel.
 
 ### A stored drawing shown again
 
@@ -552,11 +543,10 @@ Kumochi's own windows change the comparison, so the panel taking the front and h
 dismisses nothing. A taskbar or switcher window owned by another process counts, even if the user
 cancels Alt+Tab.
 
-`presenter::owner::app_switched` goes through `escape::app_switched` and the same
-`scene_effects` dispatch as Esc. The presenter clears those overlays with their own
-admissions, remembering them across reconnects. The runs release matching snapshot
-credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
-removed scenes for the brain's history. A replacement whose successor was already cleared removes
+`presenter::owner::app_switched` uses the same `scene_effects` dispatch as Esc.
+The presenter clears those overlays with their own admissions, remembering them across
+reconnects. An app switch leaves the hold, typed recovery and unrelated drawings alone.
+`ClearScenes` names the removed scenes for the brain's history. A replacement whose successor was already cleared removes
 its victims without a handoff. Frozen pictures keep their surface until the successor paints:
 a local cut drops the stage's retained overlays without dropping a screen successor's first-paint
 guard. If the successor paints first, advancing its next step ends the handoff before resetting
