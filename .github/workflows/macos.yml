@@ -267,7 +267,8 @@ jobs:
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
       # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
       # and reports a reader's viewport and movement (OSC-1730). A held Return submits no field.
-      - name: NativeShell macOS backend color scheme, reader sample and held Return tests
+      # A typed key first applies the batches that wait for a frame (OSC-1875).
+      - name: NativeShell macOS backend color scheme, reader sample, held Return and typed key tests
         run: |
           set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts and two of its pictures, and one of its
@@ -290,6 +291,10 @@ jobs:
             text_input::held_return::an_ordinary_held_return 2>&1 \
             | tee "$RUNNER_TEMP/held-return.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/held-return.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib \
+            surface::tests::a_typed_key_applies_the_batches_waiting_for_a_frame_first 2>&1 \
+            | tee "$RUNNER_TEMP/typed-key.log"
+          grep -q 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/typed-key.log"
       - name: NativeShell macOS backend shrinking text layers
         run: |
           set -o pipefail

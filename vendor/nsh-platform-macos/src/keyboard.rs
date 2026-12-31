@@ -158,7 +158,7 @@ pub(crate) fn install(surface: &Rc<Surface>) {
 }
 
 /// The monitor's decision: whether `event` is consumed.
-fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+pub(crate) fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
             let window = event.window(surface.mtm);
@@ -1052,6 +1052,9 @@ fn remember(surface: &Surface, event: &NSEvent) {
 }
 
 #[cfg(test)]
+pub(crate) use tests::key as test_key;
+
+#[cfg(test)]
 mod tests {
     use objc2_foundation::NSPoint;
 
@@ -1059,7 +1062,12 @@ mod tests {
 
     /// A key event of virtual key `code` typing `chars` (the key alone
     /// types `bare`) with `flags` held.
-    fn key(code: u16, chars: &str, bare: &str, flags: NSEventModifierFlags) -> Retained<NSEvent> {
+    pub(crate) fn key(
+        code: u16,
+        chars: &str,
+        bare: &str,
+        flags: NSEventModifierFlags,
+    ) -> Retained<NSEvent> {
         NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
             NSPoint::new(0.0, 0.0),
