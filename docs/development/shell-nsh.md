@@ -4134,15 +4134,16 @@ and goes on, so that one picture doesn't go; the words still do.
   the button off.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
-- On Windows a window's open menus and tips are windows of their own that it owns, and Windows
-  doesn't cover them with it. NativeShell opens such a tip by itself for a cut-off text. So each
-  slot's snapshot, exclude and restore take in every window of the UI thread that its window owns,
-  at any depth: an exclude answers done only once Windows reads every one back as excluded, one
-  that closed meanwhile is no failure, and a restore puts each back as it was. From the exclude to
-  the restore a hook on the UI thread covers each window that opens over a covered one as it is
-  created, before it can show, and destroys one that Windows won't cover. An owner whose setting
-  can't be read counts as covered. A press in Kumochi's
-  own window doesn't end the screen watch, so a menu can open under the lease.
+- On Windows a window's open menus and tips are windows of their own, and Windows doesn't cover
+  them with it. NativeShell opens such a tip by itself for a cut-off text. So each slot's exclude
+  and restore take in every window of the UI thread that its window owns, at any depth, and every
+  menu of that thread, since Windows doesn't say which window a menu opened over. An exclude
+  answers done only once Windows reads every one back as excluded, one that closed meanwhile is no
+  failure, and a restore puts each back as it was. From the exclude to the restore a hook on the UI
+  thread covers each menu, and each window that opens over a covered one, as it is created, before
+  it can show, and destroys one that Windows won't cover. An owner whose setting can't be read
+  counts as covered. A press in Kumochi's own window doesn't end the screen watch, so a menu can
+  open under the lease.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
   that fails inside the lease, such as a drawing host that ended before its own exclude landed)

@@ -394,13 +394,15 @@ mod tests {
         panel.stop();
     }
 
-    /// Mutations: cover the panel's window alone; miss a menu opened under the capture.
+    /// Mutations: cover the panel's window alone; miss a menu opened under the capture; leave the
+    /// next menu covered after one that closed under it.
     #[test]
     fn a_menu_open_before_a_capture_or_opened_under_it_stays_out_of_it() {
         thread_local! {
             static LEFT: Cell<u32> = const { Cell::new(0) };
             static COVERED: Cell<Option<Held>> = const { Cell::new(None) };
-            static SEEN: Cell<Option<(u32, Reply, u32)>> = const { Cell::new(None) };
+            static CLOSES: Cell<bool> = const { Cell::new(false) };
+            static SEEN: Cell<Option<(u32, u32, Reply, u32)>> = const { Cell::new(None) };
         }
 
         /// Runs inside the menu's own message loop, as the shell's asks do.
@@ -410,11 +412,14 @@ mod tests {
             if menu.is_none() && LEFT.get() > 0 {
                 return;
             }
-            if let Some(menu) = menu {
+            if let Some(menu) = menu
+                && !CLOSES.take()
+            {
+                let before = affinity(menu);
                 let held = COVERED.take().or_else(cover);
                 let under = affinity(menu);
                 let restored = answer(Slot::Text, Op::Restore, held);
-                SEEN.set(Some((under, restored, affinity(menu))));
+                SEEN.set(Some((before, under, restored, affinity(menu))));
             }
             // SAFETY: this test's own timer.
             unsafe { KillTimer(Some(owner), timer) }.ok();
@@ -428,22 +433,26 @@ mod tests {
         let menu = unsafe { CreatePopupMenu() }.expect("a menu");
         // SAFETY: the live menu and a static label.
         unsafe { AppendMenuW(menu, MF_STRING, 1, w!("Copy")) }.expect("an item");
-        for under in [false, true] {
+        let open = || {
             LEFT.set(500);
-            if under {
-                COVERED.set(Some(cover().expect("the panel is covered")));
-            }
             // SAFETY: a timer of this thread's own window; its callback lives for the program.
             let timer = unsafe { SetTimer(Some(panel.0), 1, 10, Some(asked)) };
             assert_ne!(timer, 0, "a timer");
             // SAFETY: the live menu over this thread's own window, until the timer ends it.
             let _picked = unsafe { TrackPopupMenuEx(menu, TPM_RETURNCMD.0, 0, 0, panel.0, None) };
-            assert_eq!(
-                SEEN.take(),
-                Some((WDA_EXCLUDEFROMCAPTURE.0, Reply::Done, 0)),
-                "opened under the capture: {under}"
-            );
-        }
+            SEEN.take()
+        };
+        let excluded = WDA_EXCLUDEFROMCAPTURE.0;
+        assert_eq!(open(), Some((0, excluded, Reply::Done, 0)), "open before");
+        COVERED.set(Some(cover().expect("the panel is covered")));
+        let under = open();
+        assert_eq!(under, Some((excluded, excluded, Reply::Done, 0)), "under");
+        let held = cover();
+        CLOSES.set(true);
+        assert_eq!(open(), None, "it closes under the capture");
+        assert!(!CLOSES.get(), "and had opened");
+        assert_eq!(answer(Slot::Text, Op::Restore, held), Reply::Done);
+        assert_eq!(open(), Some((0, excluded, Reply::Done, 0)), "the next one");
         // SAFETY: the menu made above, no longer shown.
         unsafe { DestroyMenu(menu) }.expect("the test's own menu");
     }
