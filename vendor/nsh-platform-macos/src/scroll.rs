@@ -1780,6 +1780,15 @@ fn reader_before(state: &ViewState, cause: Cause) -> Option<(f32, f32)> {
     (cause == Cause::Reader && opted).then(|| reported(state))
 }
 
+/// The fingers lift from `state`'s view: the reported offset is now where
+/// they left the content ([`reported`]), and the frames that get there move
+/// it no more. That offset before, on a marked viewport it moved.
+fn lift(state: &mut ViewState) -> Option<(f32, f32)> {
+    let before = reader_before(state, Cause::Reader);
+    state.scroll.as_mut()?.live.phase = Phase::Idle;
+    before.filter(|before| *before != reported(state))
+}
+
 /// Reader input moved `view` from the reported offset `before`: sends its
 /// typed sample, which the engine orders with the offset.
 fn reader_moved(surface: &Surface, view: &NshView, before: (f32, f32)) {
@@ -4624,11 +4633,14 @@ pub(crate) fn wheel_end(surface: &Rc<Surface>, view: &NshView, speed: Offset, ti
             s.behavior.snaps() || s.behavior.paging,
         )
     };
-    set_phase(view, Phase::Idle);
+    let moved = lift(&mut view.state_mut());
     if gesture {
         // `onScroll` tells first of where the fingers left the content.
         if let Some(s) = view.state_mut().scroll.as_mut() {
             s.live.report |= goal(s) != pos(s);
+        }
+        if let Some(before) = moved {
+            reader_moved(surface, view, before);
         }
         report(surface, view);
         emit(surface, view, EventKind::ScrollDragEnd);
@@ -6067,6 +6079,56 @@ mod tests {
             reader_sample(&viewport, before, false).map(|(applied, s)| (applied, s.into_payload())),
             Some((4, sample(false).into_payload()))
         );
+    }
+
+    /// A swipe that stops dead on a marked viewport. The frames show the
+    /// fingers an interval late, so the lift finds the view short of where
+    /// they left it, and no later frame moves the reported offset: the
+    /// lift's own sample is the last, and says where the view comes to rest.
+    #[test]
+    fn reader_input_reports_where_the_fingers_left_the_viewport() {
+        let mut viewport = ViewState::new(2, ViewKind::Scroll);
+        viewport.frame.size = size(Points(300.0), Points(100.0));
+        viewport.props_mut().native_id = Some("pages".into());
+        let at = |y: f32| Offset::new(0.0, y);
+        {
+            let s = viewport.scroll.as_mut().unwrap();
+            s.content = (300.0, 2000.0);
+            s.behavior.reader_scope = Some(37);
+            s.y = 100.0;
+            let mut r = Resampled {
+                points: Default::default(),
+                interval: EVENT_INTERVAL,
+            };
+            r.points.push_back((0.0, at(100.0)));
+            r.push(8.0, at(140.0));
+            s.live.resampled = Some(r);
+            s.live.phase = Phase::Wheel {
+                last: 8.0,
+                total: 40.0,
+                gesture: true,
+                raw: at(140.0),
+                glide: Glide::default(),
+            };
+        }
+        assert_eq!(reported(&viewport), (0.0, 100.0), "what shows");
+        let before = lift(&mut viewport).expect("the lift moved the reported offset");
+        let (_, sample) = reader_sample(&viewport, before, true).unwrap();
+        assert_eq!(sample.offset, point(Points(0.0), Points(140.0)));
+        assert_eq!(sample.delta, point(Points(0.0), Points(40.0)));
+        for shown in [120.0, 140.0] {
+            let before = reader_before(&viewport, Cause::Reader).unwrap();
+            viewport.scroll.as_mut().unwrap().y = shown;
+            assert_eq!(before, reported(&viewport), "a frame that catches up");
+        }
+        viewport.scroll.as_mut().unwrap().live.phase = Phase::Wheel {
+            last: 8.0,
+            total: 40.0,
+            gesture: true,
+            raw: at(140.0),
+            glide: Glide::default(),
+        };
+        assert_eq!(lift(&mut viewport), None, "a lift with nothing left to show");
     }
 
     fn stops_of(s: &ScrollState, frame: (f32, f32)) -> Option<[(f32, f32); 4]> {
