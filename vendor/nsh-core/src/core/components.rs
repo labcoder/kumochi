@@ -8677,11 +8677,12 @@ impl<M: TextEngine> Core<M> {
             sample.content_size = Default::default();
             sample.offset = Default::default();
         }
-        sample.row = sample
-            .offset_installed
-            .then(|| self.list_scroll_position(id))
-            .flatten()
-            .map(|at| (at.index, at.offset));
+        let node = &self.nodes[key as usize];
+        let horizontal = node.scroll.as_ref().is_some_and(|s| s.horizontal);
+        let at = sample.offset;
+        sample.row = (node.list.as_ref().filter(|_| sample.offset_installed))
+            .and_then(|list| list.read_position(if horizontal { at.x.0 } else { at.y.0 }))
+            .map(|(index, inset)| (index, Points(inset)));
         self.component_event(id, EventKind::NativeEvent, &sample.into_payload())
     }
 

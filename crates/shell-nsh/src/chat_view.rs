@@ -637,6 +637,8 @@ enum Viewport {
     Measured,
     FollowingEnd(Size<Points>),
     NeedsMeasurement,
+    /// A reader's sample reached rows no layout had shown: their first layout measures the place.
+    Unseen,
     OffsetNotInstalled,
 }
 
@@ -869,7 +871,9 @@ impl List {
                             .map(|(_, state)| state)
                         {
                             Some(Viewport::OffsetNotInstalled) => {}
-                            Some(Viewport::NeedsMeasurement) => self.remeasure(),
+                            Some(Viewport::NeedsMeasurement | Viewport::Unseen) => {
+                                self.remeasure();
+                            }
                             Some(Viewport::Measured | Viewport::FollowingEnd(_))
                                 if reading == Reading::Paused =>
                             {

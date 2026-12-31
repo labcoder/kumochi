@@ -1545,10 +1545,23 @@ impl ListState {
     /// viewport. Before the first row (a header, padding) it is item 0, a
     /// negative distance away.
     pub(super) fn scroll_position(&self) -> Option<(u32, f32)> {
+        self.position_at(self.natural_offset())
+    }
+
+    /// [`Self::scroll_position`] at a reader's reported `offset`, which the list may hold its own
+    /// within [`PIN_SLACK`] of, once a layout has measured the row there: an estimate only places
+    /// a row that was never shown.
+    pub(super) fn read_position(&self, offset: f32) -> Option<(u32, f32)> {
+        let step = offset - self.offset;
+        let top = self.natural_offset() + if self.inverted { -step } else { step };
+        let at = self.position_at(top)?;
+        self.sizes.items.contains_key(&at.0).then_some(at)
+    }
+
+    fn position_at(&self, top: f32) -> Option<(u32, f32)> {
         if self.count == 0 || self.viewport <= 0.0 {
             return None;
         }
-        let top = self.natural_offset();
         let body = self.blocks().body;
         let row = self
             .find_row((top - body).max(0.0) as f64)

@@ -266,7 +266,7 @@ jobs:
             | tee "$RUNNER_TEMP/voice-reducer.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
       # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
-      # and passes the shared reader-row cases (OSC-1730). A held Return submits no field.
+      # and reports a reader's viewport and movement (OSC-1730). A held Return submits no field.
       - name: NativeShell macOS backend color scheme, reader sample and held Return tests
         run: |
           set -o pipefail

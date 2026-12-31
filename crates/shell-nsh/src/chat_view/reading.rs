@@ -177,6 +177,10 @@ impl List {
             return;
         }
         self.sizes.with(|sizes| sizes.insert(key, size));
+        if self.viewport.get() == self.visit.get_untracked().map(|v| (v, Viewport::Unseen)) {
+            self.track_viewport(Viewport::NeedsMeasurement);
+            self.remeasure();
+        }
         if c.reading.get_untracked() == Reading::Following
             && c.page
                 .with_untracked(|p| p.rows.last().is_some_and(|r| r.0 == key))
@@ -258,7 +262,8 @@ impl List {
             self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
-        // The engine names the row its list starts in once this sample's offset is installed.
+        // The engine names the row its list starts in once this sample's offset is installed and
+        // a layout has measured that row: before one has, the list only estimates where it is.
         let index = event.row.and_then(|(index, _)| usize::try_from(index).ok());
         let inset = event.row.map_or(px(0.0), |(_, inset)| inset);
         let key = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)));
@@ -304,7 +309,9 @@ impl List {
         }
         self.send(Input::Scrolled(mapping, reading, at));
         self.near(event, mapping, reading);
-        if anchor.is_none() {
+        if event.row.is_none() {
+            self.track_viewport(Viewport::Unseen);
+        } else if anchor.is_none() {
             self.remeasure();
         }
     }

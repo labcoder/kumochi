@@ -2262,6 +2262,131 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     m.assert_at(at);
 }
 
+/// One raw thumb offset `inset` points into where the list expects the tall message, which no
+/// layout has shown: until its cells are bound the list can only place it by its estimate.
+fn jump_into_the_unseen_tall_message(m: &mut Mounted, inset: f32) {
+    let mut probe = Mounted::ending_at(1, 1025);
+    probe.move_to(1000.0);
+    let at = probe.position();
+    let rows = 25 - i16::try_from(at.index).expect("a short page");
+    let y = 1000.0 + f32::from(rows) * 82.0 + inset - at.offset.0;
+    probe.move_to(y);
+    let at = probe.position();
+    assert!(
+        at.index == 25 && (at.offset.0 - inset).abs() < 0.5,
+        "the estimate's place: {at:?}"
+    );
+    let from = m.physical_sample().offset.y.0;
+    m.unmarked_gesture(y - from, Geometry::Available);
+}
+
+/// Mutation: let a reader's sample name the row an estimate puts at the list's top, or measure
+/// the place before the rows it reached are laid out.
+#[test]
+fn a_thumb_jump_into_rows_never_shown_saves_the_place_the_list_settles_at() {
+    let mut m = Mounted::ending_at(1, 1025);
+    jump_into_the_unseen_tall_message(&mut m, 30.0);
+    let at = m.reading(INSIDE);
+    let (shown, height) = (m.position(), m.tall_row_height());
+    assert!(
+        shown.index == 25 && shown.offset.0 > 240.0,
+        "its measured height moved the place its estimate gave: {shown:?}"
+    );
+    m.assert_at(at);
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    let narrow = m.position();
+    let (before, after) = (
+        shown.offset.0 / height,
+        narrow.offset.0 / m.tall_row_height(),
+    );
+    assert!(
+        narrow.index == 25 && (after - before).abs() <= 0.02,
+        "narrower: {after} of the message is past, not {before}"
+    );
+}
+
+/// Mutation: save the estimated row of a sample whose cells were never bound.
+#[test]
+fn closing_before_a_thumb_jump_is_drawn_keeps_the_last_place_the_reader_saw() {
+    let mut m = Mounted::ending_at(1, 1025);
+    m.scroll(m.end() - 300.0);
+    let seen = m.reading(INSIDE);
+    jump_into_the_unseen_tall_message(&mut m, 30.0);
+    m.changes
+        .try_send(Change::Active(false))
+        .expect("leave tab");
+    m.changes.try_send(Change::Open(false)).expect("close host");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    m.assert_at(seen);
+}
+
+/// The list keeps its own offset within a platform's rounding of a report, and the reader has
+/// crossed into the next row all the same. Mutation: read the sample's row at the list's offset.
+#[test]
+fn a_small_step_across_a_row_boundary_names_the_row_it_reached() {
+    let mut m = Mounted::new(1);
+    m.scroll(543.0);
+    m.reading(INSIDE);
+    let (inset, row, y) = m.first_row();
+    m.scroll((y + row.height - inset).0 - 1.0);
+    let above = m.reading(INSIDE);
+    assert!(
+        (above.offset - (row.height.0 - 1.0)).abs() <= 0.5,
+        "a point above the boundary: {above:?}"
+    );
+    m.unmarked_gesture(2.0, Geometry::Available);
+    let below = m.reading(INSIDE);
+    assert_eq!(below.event, EventId(above.event.0 + 1), "the row under it");
+    assert!(
+        (below.offset - 1.0).abs() <= 0.5,
+        "a point into it: {below:?}"
+    );
+}
+
+/// A sample can be delivered after a row above its offset changed height with the same rows, scrolls
+/// and viewport. Its row is read from the layout it is installed into, which is the one the list
+/// then shows. Mutation: name the row the sample's own frames had under it.
+#[test]
+fn a_sample_delivered_after_the_row_over_it_grew_saves_what_the_list_shows() {
+    let mut m = Mounted::new(0);
+    receive_day(&mut m, None, one_day(), None);
+    read_into(&mut m, 7, 2.0);
+    let (inset, row, _) = m.first_row();
+    let list = m.list();
+    let layout = |m: &Mounted| {
+        (
+            m.applied.get(&list).copied(),
+            m.chat.read(|_, rows, _| rows.mapping()),
+        )
+    };
+    let taken = layout(&m);
+    // Taken 3 points into the answer under the closed activity row.
+    let sample = m.unmarked_sample((row.height - inset).0 + 3.0, Geometry::Available);
+    press_work(&mut m);
+    assert_eq!(layout(&m), taken, "only the row's height changed");
+    m.native_reader(sample);
+    let shown = m.position();
+    assert_eq!(
+        shown.index, 7,
+        "the opened row now reaches under the offset"
+    );
+    m.changes
+        .try_send(Change::Active(false))
+        .expect("leave tab");
+    m.changes.try_send(Change::Open(false)).expect("close host");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    let reopened = m.position();
+    assert!(
+        reopened.index == 7 && (reopened.offset.0 - shown.offset.0).abs() <= 1.0,
+        "reopened at {reopened:?}, shown {shown:?}"
+    );
+}
+
 #[test]
 fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     let mut m = Mounted::new(4);
