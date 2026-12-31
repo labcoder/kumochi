@@ -94,6 +94,14 @@ pub(crate) struct Host {
 }
 
 impl Host {
+    fn hold_profile(&self) -> Result<Vec<File>, Failure> {
+        let chain = platform::hold_chain(&self.base).map_err(|_| Failure::Spawn)?;
+        if !claude::intact(&self.parent) {
+            return Err(Failure::Spawn);
+        }
+        Ok(chain)
+    }
+
     pub(super) fn check(&self) -> Result<(), Failure> {
         if !claude::intact(&self.parent) {
             return Err(Failure::Spawn);
@@ -480,7 +488,7 @@ impl Worker {
                 }
             }
             Work::Disconnect => {
-                let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
+                let _base = self.host.hold_profile()?;
                 self.hold(current)?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
@@ -489,7 +497,7 @@ impl Worker {
                 Ok(Outcome::Removed)
             }
             Work::Cleanup => {
-                let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
+                let _base = self.host.hold_profile()?;
                 if platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?
                     .is_some()

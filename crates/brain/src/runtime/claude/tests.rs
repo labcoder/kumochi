@@ -637,6 +637,57 @@ fn a_cancel_defers_cleanup_across_a_refused_check_until_status_can_decide() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn a_new_sign_in_cannot_inherit_an_old_cancels_cleanup_on_a_failed_status() {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let scratch = Scratch::trusted("claude-cancel-new-login");
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let mut host = host(&scratch, &runtime);
+    host.find = Box::new(|| Err(FindError::Untrusted));
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.view = ClaudeCodeView::SigningIn;
+    claude.out = Some(Work::Login);
+    claude.op(ConnectionOp::CancelClaudeSignIn);
+    runtime.block_on(async {
+        let wake = timeout(Duration::from_secs(5), claude.next())
+            .await
+            .unwrap();
+        claude.wake(wake);
+    });
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    assert!(claude.cancelled);
+    // Model a future path back to SignedOut without settling the refused check first.
+    claude.view = ClaudeCodeView::SignedOut { version: V };
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    assert_eq!(claude.out, Some(Work::Login));
+    let generation = claude.generation;
+    claude.done(Done {
+        generation,
+        result: Ok(Outcome::LoginEnded),
+    });
+    assert_eq!(claude.out, Some(Work::Status));
+    claude.done(Done {
+        generation,
+        result: Err(Failure::Deadline),
+    });
+    assert_eq!(claude.out, None, "the new sign-in must not be deleted");
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    runtime.block_on(async {
+        assert!(
+            claude
+                .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                .await
+        );
+    });
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn a_full_lane_defers_the_replacement_status_without_repeating_version_or_losing_retry() {
     use crate::engines::claude_code::lane::{LANE_QUEUE, macos_tests::host};
     use std::sync::mpsc;

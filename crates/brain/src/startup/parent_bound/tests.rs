@@ -926,6 +926,23 @@ async fn run_to(name: &str, ends: Ended, lose: Option<LoseAt>) -> Ran {
 const STAGES: [&str; 5] = ["clear", "log", "open", "accounts", "containment"];
 
 #[tokio::test]
+#[cfg(target_os = "macos")]
+async fn the_mac_switch_stops_attachment_before_a_scripted_start_hands_claude_its_budget() {
+    assert_eq!(platform::claude_mode(), None);
+    let scratch = Scratch::new("pb-claude-disabled");
+    let (mut pre, holding) = Scripted::new(&scratch, Start::Held);
+    drop(holding);
+    pre.helpers = Some(HelpersGate::open(Box::new(|| None), Duration::from_millis(5)).unwrap());
+    pre.claude_budget.set(Some(Budget::limited(Some(1))));
+    let pair = FakePair::ending(Ended::Quit { deadline: later() });
+    assert_eq!(staged(&pair, &live(), later(), &mut pre).await, Ok(()));
+    assert_eq!(pair.reached(), 3);
+    assert_eq!(pre.calls, STAGES);
+    assert!(pre.helpers.is_none());
+    assert!(pre.claude_budget.take().is_some());
+}
+
+#[tokio::test]
 async fn the_started_root_passes_on_the_account_workers_live_vault_flag() {
     let scratch = Scratch::new("pb-claude-vault");
     let (mut root, _) = root();

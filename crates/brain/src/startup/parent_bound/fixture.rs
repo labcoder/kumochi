@@ -116,7 +116,9 @@ pub(super) struct Scripted<'a> {
     admitted_log: bool,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
-    helpers: Option<HelpersGate>,
+    pub(super) helpers: Option<HelpersGate>,
+    #[cfg(test)]
+    pub(super) claude_budget: std::cell::Cell<Option<Budget>>,
     #[cfg(test)]
     speech: Option<super::gate::SpeechStart>,
 }
@@ -145,6 +147,8 @@ impl<'a> Scripted<'a> {
             lose: None,
             settings: true,
             helpers: None,
+            #[cfg(test)]
+            claude_budget: std::cell::Cell::default(),
             #[cfg(test)]
             speech: None,
         };
@@ -262,6 +266,11 @@ impl Prerequisites for Scripted<'_> {
     ) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
         Ok(self.helpers.take())
+    }
+
+    #[cfg(test)]
+    fn claude_budget(&self) -> Option<Budget> {
+        self.claude_budget.take()
     }
 
     #[cfg(test)]

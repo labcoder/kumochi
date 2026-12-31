@@ -72,6 +72,13 @@ pub enum BridgeError {
     Deadline,
 }
 
+fn init_logging(mode: platform::Mode) {
+    // A bridge that failed to start would fail every launch's start check, so logging is optional.
+    if mode != platform::Mode::Detached || crate::logging::init(BRIDGE_LOG).is_err() {
+        crate::logging::install_panic_hook();
+    }
+}
+
 /// The mode's body: connects to the launch's pipe, then relays until stdin ends, the pipe ends
 /// or the deadline passes.
 ///
@@ -80,10 +87,7 @@ pub enum BridgeError {
 pub fn serve(launch: &str) -> Result<(), BridgeError> {
     let mode = platform::claude_mode()
         .ok_or_else(|| BridgeError::NativeRuntime(io::ErrorKind::Unsupported.into()))?;
-    // A bridge that failed to start would fail every launch's start check, so logging is optional.
-    if mode == platform::Mode::Detached && crate::logging::init(BRIDGE_LOG).is_err() {
-        crate::logging::install_panic_hook();
-    }
+    init_logging(mode);
     if launch.len() != 32
         || !launch
             .bytes()

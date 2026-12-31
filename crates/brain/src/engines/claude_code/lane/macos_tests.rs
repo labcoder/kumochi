@@ -293,6 +293,9 @@ fn a_profile_lost_after_settle_is_not_a_claude_folder_refusal() {
     worker.settle(|_| Ok(())).unwrap();
     fs::rename(&worker.host.base, base.dir().join("moved")).unwrap();
     assert_eq!(worker.preflight().err(), Some(Failure::Spawn));
+    for work in [Work::Cleanup, Work::Disconnect] {
+        assert_eq!(worker.run(0, work, None), Err(Failure::Spawn), "{work:?}");
+    }
     assert!(!worker.host.base.exists());
 }
 
@@ -372,6 +375,7 @@ fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
     let ready = worker.ready(&start).unwrap();
     worker.host.parent = claude::Parent::Fixture(false);
     let marker = base.dir().join(CLAUDE_CODE_DELETING);
+    assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));
     crate::platform::mark(&marker).unwrap();
     let root = base.dir().join(CLAUDE_CODE_DIR);
     assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));

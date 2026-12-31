@@ -144,7 +144,8 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 ### macOS bridge (stand-ins only)
 
 Bridge entry needs the host's build admission. It doesn't start a detached brain or open a
-profile or file log. Admission to the bridge session still requires the live peer checks below.
+profile or file log. It installs the location-only panic hook so a panic payload can't reach
+Claude Code's stderr. Admission to the bridge session still requires the live peer checks below.
 
 The same listener and relay use a Unix stream socket. Before writing `mcp.json` or starting
 the program, the brain checks the system's per-user temporary directory (owner, 0700, no ACL,
@@ -244,8 +245,9 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
 - Only Normal on a parent-bound Dev or Release build with Group containment can attach it,
   never a replay or fixture. It borrows the instance lock behind the opened profile, not a
   second lookup of Application Support. The lane checks that custody and the account worker's
-  vault flag even if it already holds the Claude lock. A moved profile isn't a refusal of
-  the Claude folder. The guard grant requires another check of the held profile.
+  vault flag even if it already holds the Claude lock. A missing or moved profile is a plain
+  failure, not a Claude folder refusal or a pending deletion. The guard grant requires
+  another check of the held profile.
 - `hold_local_chain` holds the base from `/` and refuses a dataless folder or a marked iCloud
   sync root. This is a check of the OS flags, not proof that no other software copies files.
   A descriptor holds the object, not its name. The checks assume cooperating writers.
@@ -453,8 +455,9 @@ stateDiagram-v2
   remove. Busy and Refused defer the decision. On Mac a changed pin passes it to the
   replacement check. Another change or a failed signature deletes nothing. The running
   brain remembers the Cancel across these refusals: on **Look again**, a saved sign-in
-  still wins and a signed-out Status still cleans up the partial save. A second
-  Cancel while the first's Status is out is ignored. If no browser opens, the user opens the link
+  still wins and a signed-out Status still cleans up the partial save. A new sign-in
+  never inherits a previous Cancel. A second Cancel while the first's Status is out
+  is ignored. If no browser opens, the user opens the link
   the console prints, signs in, and pastes a code into the console only if Claude Code asks for one. Kumochi
   never reads or relays that link or code.
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the

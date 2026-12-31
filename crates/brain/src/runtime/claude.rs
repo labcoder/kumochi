@@ -331,6 +331,7 @@ impl Claude {
                     && matches!(self.view, ClaudeCodeView::SignedOut { .. }) =>
             {
                 if self.begin(Work::Login) {
+                    self.cancelled = false;
                     self.view = ClaudeCodeView::SigningIn;
                 }
             }
