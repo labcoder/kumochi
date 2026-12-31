@@ -55,10 +55,12 @@ On a Mac, Kumochi listens only once you allow it: turn Kumochi on in **System
 Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
 its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
 Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** or **Open Settings**.
-**Open Settings** opens Input Monitoring in System Settings. If Kumochi can show a **Drag Kumochi**
-tile, **Allow Input Monitoring…** opens the same list; drag the tile into it if Kumochi isn't listed.
-You can also use **+** to add the app. Then turn on the switch. If macOS can still show its own prompt,
-use **Ask macOS instead** when offered, or **Allow Input Monitoring…** when there's no tile.
+**Open Settings** opens Input Monitoring in System Settings. If Kumochi can show its own row to
+drag, **Allow Input Monitoring…** opens the same list with a small helper over the bottom of that
+window: drag Kumochi's row from it up into the list if Kumochi isn't listed. You can also use **+**
+to add the app. Then turn on the switch. **Not now** closes the helper. If macOS can still show its
+own prompt, use **Ask macOS instead** when offered, or **Allow Input Monitoring…** when there's no
+row to drag.
 If Kumochi couldn't check the grant, the row offers **Open Settings** and **Check again**, which
 only rereads it.
 **Show System Settings** brings the pane forward again.
