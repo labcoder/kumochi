@@ -18,58 +18,12 @@ fn plain(path: &Path) -> &str {
     plain.expect("a verbatim path")
 }
 
-fn mp4_provider() -> windows::core::HSTRING {
-    use windows::Win32::System::Registry::{
-        HKEY_CLASSES_ROOT, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
-    };
-    use windows::Win32::UI::Shell::{
-        ASSOCF_NONE, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW, IThumbnailProvider,
-    };
-    use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
-
-    let iid = HSTRING::from(format!("{{{:?}}}", IThumbnailProvider::IID));
-    let mut class = [0_u16; 64];
-    let mut units = u32::try_from(class.len()).unwrap();
-    // SAFETY: the inputs are terminated and `units` counts writable UTF-16 units.
-    unsafe {
-        AssocQueryStringW(
-            ASSOCF_NONE,
-            ASSOCSTR_SHELLEXTENSION,
-            w!(".mp4"),
-            &iid,
-            Some(PWSTR(class.as_mut_ptr())),
-            &raw mut units,
-        )
-    }
-    .ok()
-    .expect("an associated MP4 thumbnail provider");
-    let clsid = String::from_utf16(&class[..usize::try_from(units).unwrap() - 1]).unwrap();
-    let key = HSTRING::from(format!(r"CLSID\{clsid}\InprocServer32"));
-    let mut value = [0_u16; 1024];
-    let mut bytes = u32::try_from(size_of_val(&value)).unwrap();
-    // SAFETY: the subkey is terminated; the writable buffer holds `bytes` bytes.
-    unsafe {
-        RegGetValueW(
-            HKEY_CLASSES_ROOT,
-            &key,
-            PCWSTR::null(),
-            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-            None,
-            Some(value.as_mut_ptr().cast()),
-            Some(&raw mut bytes),
-        )
-    }
-    .ok()
-    .expect("a registered thumbnail DLL");
-    let name = String::from_utf16(&value[..usize::try_from(bytes).unwrap() / 2 - 1]).unwrap();
-    HSTRING::from(Path::new(name.trim_matches('"')).file_name().unwrap())
-}
-
 #[test]
 #[ignore = "Windows MP4 thumbnail provider and ffmpeg: cargo test -p kumochi-shell-core hd_mp4_preview -- --ignored"]
-fn hd_mp4_preview_scales_the_color_bars_without_loading_the_provider() {
+fn hd_mp4_preview_scales_the_color_bars_without_loading_media_foundation() {
     use std::time::{Duration, Instant};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::core::w;
 
     let dir = scratch::dir("hd-clip");
     let path = root(&dir).join("bars.mp4");
@@ -94,15 +48,15 @@ fn hd_mp4_preview_scales_the_color_bars_without_loading_the_provider() {
     assert_eq!(status, Some(0));
     let clip = crate::clip::ClipPath::in_message(plain(&path)).unwrap();
     let _com = super::Apartment::join().unwrap();
-    let provider = mp4_provider();
-    // SAFETY: a terminated module name; the borrowed handle is only tested for presence.
-    let loaded = || unsafe { GetModuleHandleW(&provider) }.is_ok();
-    assert!(!loaded(), "run this test alone with the provider unloaded");
     let preview = clip.prepare_preview().expect("a checked local MP4");
     let start = Instant::now();
     let result = preview(Duration::from_secs(1));
     let elapsed = start.elapsed();
-    assert!(!loaded(), "the MP4 thumbnail handler loaded in the caller");
+    for module in [w!("mfplat.dll"), w!("mfreadwrite.dll")] {
+        // SAFETY: the module name is terminated; the borrowed handle is only tested for presence.
+        let loaded = unsafe { GetModuleHandleW(module) }.is_ok();
+        assert!(!loaded, "Media Foundation loaded in the caller");
+    }
     let ([w, h], pixels) = result.expect("a picture");
     assert!(elapsed < Duration::from_secs(1), "{w}x{h} took {elapsed:?}");
     assert!((1..=512).contains(&w) && (1..=512).contains(&h), "{w}x{h}");
