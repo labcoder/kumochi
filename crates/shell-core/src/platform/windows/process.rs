@@ -178,7 +178,7 @@ fn command(exe: &Path) -> Command {
     clippy::disallowed_methods,
     reason = "the one std start in the shell, under the lock"
 )]
-fn spawn_locked(command: &mut Command) -> io::Result<Child> {
+pub(super) fn spawn_locked(command: &mut Command) -> io::Result<Child> {
     let _spawning = kumochi_process::spawn_lock();
     command.spawn()
 }

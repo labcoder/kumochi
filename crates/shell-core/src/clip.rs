@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::Duration;
 
 use crate::attach::Unread;
 use crate::platform::clip::{ROOT, Root, may_preview, open, thumbnail};
@@ -12,6 +12,7 @@ const ENDING: &str = ".mp4";
 /// The longest path looked for, in bytes. No file name is nearly this long; it bounds the search in a
 /// pasted wall of text.
 const LONGEST: usize = 4096;
+type Thumbnail = ([u32; 2], Vec<u8>);
 
 /// A full path on this device to a file named `.mp4`, as a message wrote it. Its `Debug` leaves the
 /// path out.
@@ -53,19 +54,18 @@ impl ClipPath {
         Ok((path, (file, folders)))
     }
 
-    /// The system's thumbnail, in RGBA. Run on a dedicated thread: the Mac disables downloads on it.
+    /// Check the file before starting the thumbnail clock. macOS may ask for permission here.
+    /// Run both steps on the same dedicated thread: the Mac disables downloads on it.
     #[must_use]
-    pub fn preview(&self, due: Instant) -> Option<([u32; 2], Vec<u8>)> {
-        use std::sync::Mutex;
-        static SLOTS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
-        let _slot = SLOTS.iter().find_map(|slot| slot.try_lock().ok())?;
-        if Instant::now() >= due || !may_preview(&self.path) {
+    pub fn prepare_preview(&self) -> Option<impl FnOnce(Duration) -> Option<Thumbnail> + use<>> {
+        if !may_preview(&self.path) {
             return None;
         }
-        let (path, _held) = self.open().ok()?;
-        let left = due.checked_duration_since(Instant::now())?;
-        let picture = thumbnail(&path, left)?;
-        (Instant::now() < due).then_some(picture)
+        let (path, held) = self.open().ok()?;
+        Some(move |time| {
+            let _held = held;
+            thumbnail(&path, time)
+        })
     }
 }
 

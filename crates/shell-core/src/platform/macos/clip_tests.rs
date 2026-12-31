@@ -7,16 +7,19 @@ use crate::attach::Unread;
 use crate::scratch;
 
 #[test]
-fn only_ordinary_home_folders_can_be_previewed_without_a_press() {
+fn previews_allow_home_folders_that_ask_for_permission_but_not_libraries_or_other_volumes() {
     let home = Path::new("/Users/example");
     for (folder, allowed) in [
         ("Movies", true),
         ("Projects/July/Recordings", true),
-        ("Desktop", false),
-        ("downloads/projects", false),
-        ("DOCUMENTS", false),
+        ("Desktop", true),
+        ("downloads/projects", true),
+        ("DOCUMENTS", true),
+        ("Vídeos", true),
         ("Library/CloudStorage", false),
+        ("LIbrary", false),
         ("Pictures/Photos Library.photoslibrary/originals", false),
+        ("Pictures/Library.photoſlibrary", false),
         (".Trash", false),
         ("", false),
         ("/Users/other/Movies", false),

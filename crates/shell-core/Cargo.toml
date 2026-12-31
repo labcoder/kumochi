@@ -177,10 +177,11 @@ kumochi-brain = { path = "../brain", features = ["test-support"] }
 [target.'cfg(windows)'.dev-dependencies]
 kumochi-process = { workspace = true, features = ["test-support"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }
-# Real cloud placeholders for the picked-file tests.
+# Real cloud placeholders and the registered MP4 thumbnail provider for the file tests.
 windows = { version = "0.62", features = [
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
+    "Win32_System_Registry",
 ] }
 
 [features]

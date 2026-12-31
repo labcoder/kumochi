@@ -104,7 +104,7 @@ pub(crate) fn thumbnail(path: &Path, _: std::time::Duration) -> Option<([u32; 2]
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Shell::{
         IShellItem, IThumbnailCache, LocalThumbnailCache, SHCreateItemFromParsingName,
-        WTS_EXTRACTDONOTCACHE, WTS_REQUIRESURROGATE,
+        WTS_EXTRACTDONOTCACHE, WTS_REQUIRESURROGATE, WTS_SCALETOREQUESTEDSIZE,
     };
 
     let _com = Apartment::join()?;
@@ -114,7 +114,7 @@ pub(crate) fn thumbnail(path: &Path, _: std::time::Duration) -> Option<([u32; 2]
     // SAFETY: COM is initialized. This is the system cache, not a thumbnail handler.
     let cache: IThumbnailCache =
         unsafe { CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    let flags = WTS_REQUIRESURROGATE | WTS_EXTRACTDONOTCACHE;
+    let flags = WTS_REQUIRESURROGATE | WTS_EXTRACTDONOTCACHE | WTS_SCALETOREQUESTEDSIZE;
     let mut result = None;
     // SAFETY: the item and output live through extraction, required to run outside this process.
     unsafe { cache.GetThumbnail(&item, SIDE, flags, Some(&raw mut result), None, None) }.ok()?;

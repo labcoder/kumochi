@@ -1,4 +1,4 @@
-//! Quick Look needs a name. Rule out protected locations before even looking at metadata.
+//! Quick Look needs a name. Rule out mounts and private libraries before looking at metadata.
 
 use std::ffi::CStr;
 use std::path::Path;
@@ -26,6 +26,10 @@ pub(crate) fn may_preview(path: &Path) -> bool {
         && super::super::picked::disable_downloads().is_ok()
 }
 
+fn folded(name: &str) -> String {
+    name.to_lowercase().to_uppercase()
+}
+
 pub(super) fn ordinary(path: &Path, home: &Path) -> bool {
     let Some(relative) = path.parent().and_then(|p| p.strip_prefix(home).ok()) else {
         return false;
@@ -35,14 +39,10 @@ pub(super) fn ordinary(path: &Path, home: &Path) -> bool {
     };
     home.parent() == Some(Path::new("/Users"))
         && !folder.starts_with('.')
-        && !["Desktop", "Documents", "Downloads", "Library"]
+        && folded(folder) != "LIBRARY"
+        && !relative
             .iter()
-            .any(|s| folder.eq_ignore_ascii_case(s))
-        && !relative.iter().any(|s| {
-            s.to_string_lossy()
-                .to_lowercase()
-                .ends_with(".photoslibrary")
-        })
+            .any(|s| folded(&s.to_string_lossy()).ends_with(".PHOTOSLIBRARY"))
 }
 
 /// Use only the kernel's cached mount table, never a lookup through a mount or automounter.
@@ -58,14 +58,12 @@ fn unmounted(path: &Path) -> Option<bool> {
     }
     // SAFETY: getfsstat wrote `read` whole records, fewer than the capacity.
     unsafe { mounts.set_len(usize::try_from(read).ok()?) };
-    let path = path.to_str()?.to_lowercase();
+    let path = folded(path.to_str()?);
     for volume in mounts {
         // SAFETY: f_mntonname is a terminated string in the returned statfs.
-        let name = unsafe { CStr::from_ptr(volume.f_mntonname.as_ptr()) }
-            .to_str()
-            .ok()?
-            .to_lowercase();
-        let mount = name.strip_prefix("/system/volumes/data").unwrap_or(&name);
+        let name = unsafe { CStr::from_ptr(volume.f_mntonname.as_ptr()) };
+        let name = folded(name.to_str().ok()?);
+        let mount = name.strip_prefix("/SYSTEM/VOLUMES/DATA").unwrap_or(&name);
         if !matches!(mount, "" | "/") && Path::new(&path).starts_with(mount) {
             return Some(false);
         }

@@ -5089,21 +5089,27 @@ lookup, holds each folder against renames, and shares the file only for reading.
 local volumes and dataless flags, opens with `O_NOFOLLOW_ANY` and compares device and inode.
 Neither the video nor its picture joins the message sent to the model.
 
-**Preview.** Like a diagram, a card waits for scrolling to settle and measures itself against the
-active list. Only a card in view requests a thumbnail. The card owns the task, deadline and image.
-A missing or late answer leaves just the name and button. No thumbnail is written by Kumochi.
-Both adapters reject empty images and dimensions over 512 pixels before copying at most 1 MiB of
-RGBA. Windows asks `IThumbnailCache` for a thumbnail with `WTS_REQUIRESURROGATE` and
-`WTS_EXTRACTDONOTCACHE`, never falling back to an in-process handler. The system call may outlive
-the card’s wait. The Mac requests only a Quick Look thumbnail and cancels a slow request.
+**Preview.** A card measures itself against the active list after a short delay. Only a card in
+view asks. List changes while an answer streams share one pending measurement and don’t restart
+an in-flight preview. The card owns the wait and image; a late picture preserves the passage
+below it. A missing or late answer leaves just the name and button. Kumochi writes no thumbnail.
 
-**No permission prompt for a preview.** Before metadata, the Mac limits paths to visible top-level
-folders under the user’s home in `/Users`, excluding Desktop, Documents, Downloads, Library,
-Photos libraries and mounted volumes. It consults the cached mount table and disables cloud
-materialization on the preview thread. A successful press is not a folder grant: macOS can grant
-access to [one file only](https://developer.apple.com/documentation/bundleresources/information-property-list/nsdesktopfolderusagedescription).
+Before metadata, the Mac limits paths to visible top-level folders under the user’s home in
+`/Users`, excluding Library, Photos libraries and mounted volumes. It consults the cached mount
+table and disables cloud materialization on the preview thread. The checked open can wait for a
+Desktop, Documents or Downloads permission prompt. macOS remembers the decision, not Kumochi.
+Only after the open does the worker take one of four extraction slots and start the one-second
+thumbnail deadline. A busy card tries up to three times while in view. Leaving closes the
+receiver, so an open that returns after the card is gone starts no extraction.
 
-**Play video** checks again even after a picture arrived. A refusal stays on the card. As for
+Both adapters reject empty images and dimensions over 512 pixels before copying at most 1 MiB
+of RGBA. Windows asks `IThumbnailCache` for `WTS_REQUIRESURROGATE`, `WTS_EXTRACTDONOTCACHE`
+and `WTS_SCALETOREQUESTEDSIZE`, never falling back to an in-process handler. A synchronous
+call can outlive the card’s wait and holds the file and folders against replacement until it
+returns. The Mac requests only a Quick Look thumbnail and cancels a slow request.
+
+**Play video** checks again even after a picture arrived. It ignores repeated presses during
+the handoff without disabling the focused button. A refusal stays on the card. As for
 packaged documents, `open_path` asks the system to open the name in its default app. The checked
 handle stays open through the request, but the system and the player resolve a name, not a handle.
 The Mac cannot pin a name against replacement. The player controls playback and any further

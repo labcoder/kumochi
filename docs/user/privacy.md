@@ -14,6 +14,8 @@ says what stays, what leaves and when it goes online.
 - Screenshots, attached images and recorded audio aren't saved with your chat. Claude Code may
   [keep its own copy](accounts.md#pictures-with-claude-code) of a picture for a while.
 - When a [video card](chat.md) comes into view, Kumochi can ask your computer for a preview.
+  For a video you name in Desktop, Documents or Downloads, macOS may ask for access the first
+  time, before you press Play. If you decline, the card has no picture.
   Kumochi doesn't save the picture or send it or the video to the model. The path is part of
   your message. **Play video** opens the file in your default player.
 - On Windows, Kumochi saves a small file in `ShaderCache` to draw Kumo faster next time. It

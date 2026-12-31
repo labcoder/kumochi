@@ -1965,6 +1965,44 @@ fn over(m: &Mounted) -> Option<NodeId> {
     m.named(AccessibilityRole::Dialog, "Diagram")
 }
 
+#[test]
+fn of_two_diagrams_expanded_at_once_only_the_first_opens() {
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    m.answer(asked, picture([40, 20], None));
+    let buttons = m.buttons("Expand");
+    assert_eq!(buttons.len(), 2);
+    for &button in &buttons {
+        let press = EventPayload::Press(PressEvent::default());
+        assert!(m.core.component_event(button, EventKind::Press, &press));
+    }
+    m.settle();
+    assert!(over(&m).is_some());
+    m.focused.clear();
+    m.press("Close");
+    assert_eq!(m.focused, [buttons[0]]);
+}
+
+#[test]
+fn keys_and_the_wheel_move_no_chat_under_an_expanded_diagram() {
+    let (mut m, offsets) = drawn_low("Expand");
+    let line = m.top("Line 10 ");
+    m.press("Expand");
+    drop(m.sent.take());
+    for key in ["End", "Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown"] {
+        m.key(key);
+        m.look();
+        assert_eq!((&m.offsets, m.top("Line 10 ")), (&offsets, line), "{key}");
+    }
+    m.notch(-1.0);
+    m.look();
+    assert!(m.sent.take().is_empty());
+    m.press("Close");
+    m.key("End");
+    assert_ne!(m.offsets, offsets);
+}
+
 /// Mutations: keep it as its host hides; close it on no press beside it; leave the pump told; leave
 /// the chat within reach; let the focus go with it.
 #[test]
