@@ -96,13 +96,7 @@ fn button(
     strings: &Strings,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let offers = move || {
-        offered().is_some_and(|pager| match turn {
-            Turn::Previous => pager.paging.previous,
-            Turn::More => pager.paging.next,
-            Turn::Retry => pager.paging.retry,
-        })
-    };
+    let offers = move || offered().is_some_and(|pager| pager.offers(turn));
     let label = strings.get(match turn {
         Turn::Previous => Text::TasksPrevious,
         Turn::More => Text::TasksMore,

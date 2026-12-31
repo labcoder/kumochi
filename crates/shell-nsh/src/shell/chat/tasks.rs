@@ -62,19 +62,18 @@ pub(crate) struct Pager {
     pub(crate) paging: Paging,
     /// A read is queued or in flight, so every turn waits.
     pub(crate) loading: bool,
-    /// The reader's turn this page was sent for, until its read lands or ends.
-    pub(crate) turned: Option<Turned>,
+    /// The edge to reveal on arrival, never a read still in flight.
+    pub(crate) reveal: Option<Turn>,
 }
 
-/// A reader's turn as the view reads it: the page that lands is revealed from the edge it
-/// continued, once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Turned {
-    pub(crate) turn: Turn,
-    /// Whether the turn's own read landed: the reveal waits for it, never for another page.
-    pub(crate) landed: bool,
-    /// The placement the turn was offered in, so only that list reveals it.
-    pub(crate) open: Open,
+impl Pager {
+    pub(crate) fn offers(&self, turn: Turn) -> bool {
+        match turn {
+            Turn::Previous => self.paging.previous,
+            Turn::More => self.paging.next,
+            Turn::Retry => self.paging.retry,
+        }
+    }
 }
 
 /// The reader's turn whose read is out: what it turns, where it was offered, and the seek its
@@ -443,13 +442,13 @@ impl Pump {
         self.turned = None;
     }
 
-    /// The reader turned to `seek` from `offered`: the page that lands is revealed, once.
-    pub(super) fn turning(&mut self, turn: Turn, offered: Paging, seek: TaskSeek, open: Open) {
-        self.turned = Some(Sent {
+    /// Only an explicit step forward or back asks for a reveal, not a retry.
+    pub(super) fn turning(&mut self, pager: &Pager, turn: Turn, seek: TaskSeek) {
+        self.turned = (turn != Turn::Retry).then_some(Sent {
             turn,
-            offered,
+            offered: pager.paging,
             seek,
-            open,
+            open: pager.open,
         });
     }
 
@@ -588,37 +587,23 @@ impl super::Model {
             return None;
         }
         let paging = self.browse.task_paging()?;
-        let turned = self.turned();
         Some(Box::new(Pager {
             paging,
             open: self.overview.open,
             loading: self.browse.listing() || self.browse.tasks_held(),
-            turned,
+            reveal: self.reveal(paging),
         }))
     }
 
-    /// The reader's turn as the view reads it: out until its own read lands, then revealed once;
-    /// dropped when it fails, another page lands, or its page goes.
-    fn turned(&mut self) -> Option<Turned> {
+    /// Only the turn's own page and placement get its reveal, once.
+    fn reveal(&mut self, paging: Paging) -> Option<Turn> {
         let sent = self.overview.turned?;
-        let now = self.browse.task_paging();
-        if self.browse.task_shown() == Some(sent.seek) {
-            self.overview.turned = None;
-            return Some(Turned {
-                turn: sent.turn,
-                landed: true,
-                open: sent.open,
-            });
-        }
-        if now.is_none_or(|now| now.landed_since(sent.offered) || now.retry) {
-            self.overview.turned = None;
+        if !paging.landed_since(sent.offered) && !paging.retry {
             return None;
         }
-        Some(Turned {
-            turn: sent.turn,
-            landed: false,
-            open: sent.open,
-        })
+        self.overview.turned = None;
+        (self.browse.task_shown() == Some(sent.seek) && self.overview.open == sent.open)
+            .then_some(sent.turn)
     }
 
     /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.

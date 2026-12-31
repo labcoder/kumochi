@@ -22,22 +22,6 @@ pub(super) fn next_scope() -> u64 {
     NEXT_SCOPE.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Which page a reader's edge turns to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
-    Previous,
-    More,
-}
-
-impl Edge {
-    fn turn(self) -> Turn {
-        match self {
-            Self::Previous => Turn::Previous,
-            Self::More => Turn::More,
-        }
-    }
-}
-
 /// A mounted list's reader seam: the scope its native samples carry.
 #[derive(Clone, Copy)]
 pub(super) struct Seam {
@@ -69,9 +53,8 @@ impl Seam {
             let landed = cards.with(|c| {
                 c.pager
                     .as_ref()
-                    .and_then(|pager| pager.turned)
-                    .filter(|turned| turned.landed && placed(turned.open))
-                    .map(|turned| turned.turn)
+                    .filter(|pager| placed(pager.open))
+                    .and_then(|pager| pager.reveal)
             });
             let Some(turn) = landed else {
                 return;
@@ -91,7 +74,7 @@ impl Seam {
             if event.scope != scope {
                 return;
             }
-            let Some(edge) = edge_of(event) else {
+            let Some(turn) = edge_of(event) else {
                 return;
             };
             if editing(state, cards) {
@@ -100,25 +83,19 @@ impl Seam {
             let Some(pager) = cards.with(|c| c.pager.clone()) else {
                 return;
             };
-            if pager.loading || pager.turned.is_some() || pager.paging.retry || !placed(pager.open)
-            {
+            if pager.loading || pager.paging.retry || !placed(pager.open) {
                 return;
             }
-            let offered = match edge {
-                Edge::More => pager.paging.next,
-                Edge::Previous => pager.paging.previous,
-            };
-            if !offered {
-                return;
+            if pager.offers(turn) {
+                send(TasksInput::Page(pager, turn));
             }
-            send(TasksInput::Scrolled(pager, edge.turn()));
         })
     }
 }
 
 /// The edge a committed reader movement entered, if any: a signed displacement into the real
 /// end of an overflowing list, with installed geometry to trust its offset.
-fn edge_of(event: &ReaderScrollEvent) -> Option<Edge> {
+fn edge_of(event: &ReaderScrollEvent) -> Option<Turn> {
     if !event.offset_installed || !event.geometry_available || event.size.height.0 <= 0.0 {
         return None;
     }
@@ -127,10 +104,10 @@ fn edge_of(event: &ReaderScrollEvent) -> Option<Edge> {
         return None;
     }
     if event.delta.y.0 > 0.0 && event.offset.y.0 >= end {
-        return Some(Edge::More);
+        return Some(Turn::More);
     }
     if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
-        return Some(Edge::Previous);
+        return Some(Turn::Previous);
     }
     None
 }
@@ -168,11 +145,11 @@ mod tests {
         // 1200 of content in 600 of viewport: the end is 600.
         assert_eq!(
             edge_of(&sample(600.0, 1.0, 1200.0, 600.0)),
-            Some(Edge::More)
+            Some(Turn::More)
         );
         assert_eq!(
             edge_of(&sample(0.0, -1.0, 1200.0, 600.0)),
-            Some(Edge::Previous)
+            Some(Turn::Previous)
         );
         // One point short of the end, or moving away from it, is inside.
         assert_eq!(edge_of(&sample(599.0, 1.0, 1200.0, 600.0)), None);
