@@ -5769,6 +5769,13 @@ hides. An item inside a subtree drawn with perspective is not shown, since a vis
 perspective, and starts no layer: upstream still started one, which the release would drop in the
 frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
+Each shader view reuses upload buffers instead of asking wgpu to stage its built-ins and
+uniforms on every frame. The frame copies only changed blocks before its draw. Its upload
+buffer is free again when the GPU has finished and wgpu maps it for writing. A new renderer
+starts with an empty pool. Kumo reads size and scale but not the clock; `animated()` detects
+direct reads of `nsh.time`, so don't read it through an alias. With Kumo working at 144 Hz
+on Windows, this saved 0.068 ms of UI thread work per present (11% across four pairs).
+
 A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
 present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
 it has kept drawing new frames in one place for 500 ms (`SETTLED`). A gap of 100 ms or more
