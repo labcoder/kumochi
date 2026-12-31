@@ -398,8 +398,10 @@ stateDiagram-v2
 
 NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. Only a separate press answers it: a
 click on Send, or an Enter let go and pressed again. A field reports a held Enter's repeats as presses, so
-under the line its Enter answers nothing (`submitted`), and a window key bound while the line shows over the
-focused field (`answers`), which drops a held key's repeats, takes the new press.
+Enter is a window key bound while the field has the focus (`answers`): it takes each new press and drops a
+held key's repeats, so an Enter held on a button that hands the field the focus sends nothing either. Under
+the line the field's own Enter, such as a screen reader's confirm, answers nothing (`submitted`). One draft
+goes once however its Enter comes: a press made on sent words is stale.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind

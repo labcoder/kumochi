@@ -4439,6 +4439,44 @@ pub(super) mod tests {
         );
     }
 
+    /// An Enter held since before the field had the focus, as on a button that hands it over, sends
+    /// nothing; let go and pressed again it sends once, and its own repeats nothing. Mutation: bind
+    /// the key only under the line, so the field takes the repeats.
+    #[test]
+    fn an_enter_held_from_before_the_field_had_the_focus_sends_nothing() {
+        use crate::platform::shell::chat::boxed::BoxInput;
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "mine");
+        let posted: Rc<std::cell::RefCell<Vec<BoxInput>>> = Rc::default();
+        let post = Rc::clone(&posted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                editor.connect(move |input| {
+                    if let compose::Input::Box(input) = input {
+                        post.borrow_mut().push(input);
+                    }
+                });
+            }),
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        core.run_component_tasks();
+        let mut keymap = std::sync::Arc::default();
+        for _ in 0..3 {
+            enter(&mut core, input, &mut keymap, Down::Held);
+        }
+        assert!(posted.borrow().is_empty(), "held: {posted:?}");
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        for _ in 0..3 {
+            enter(&mut core, input, &mut keymap, Down::Held);
+        }
+        assert!(
+            matches!(&posted.take()[..], [BoxInput::Press { words, .. }] if words == "mine"),
+            "let go and pressed again"
+        );
+    }
+
     /// A lost hold's words that were for the model on this computer: a press gets "Press Send
     /// again" in place of what became of them, announced even when the box came back to that line
     /// silently and before the pump's next projection takes that line. A press that answers it
