@@ -2335,9 +2335,9 @@ pub(crate) fn mark_keyboard_context_menu_opened(surface: &Surface) {
 /// order (GTK's focus chain does this on Linux), within the newest modal
 /// of the window the input is in: the text fields and the focusable custom
 /// views ([`crate::keyboard::is_stop`]), each followed by the links of its
-/// text ([`crate::text::visible_link_stops`]). A one-line field reached has its
-/// text selected, as in Windows' dialogs; a custom view or a link reports
-/// its focus and scrolls into view.
+/// text ([`crate::text::visible_link_stops`]). The field reached has its text
+/// selected, as in Windows' dialogs; a custom view or a link reports its
+/// focus and scrolls into view.
 pub(crate) fn tab(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     let m = event.modifiers;
     if event.vk != VK_TAB || m.ctrl || m.alt || m.meta {

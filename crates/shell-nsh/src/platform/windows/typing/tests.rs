@@ -612,3 +612,110 @@ fn a_restoring_hide_inside_a_dock_turn_waits_with_the_panel_still_serving() {
     assert_eq!(hidden::<true>(1), Some(true));
     assert!(SERVING.get().is_none());
 }
+
+/// Tab selects the whole draft it reaches, as Windows' dialogs do. Mutation: let each letter typed
+/// over it be an undo of its own.
+#[test]
+#[expect(unsafe_code, reason = "sends keys to the test's own window")]
+fn a_draft_typed_over_after_tab_comes_back_with_one_undo() {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use nsh_core::element::{Root, input};
+    use nsh_core::prelude::{IntoElement, ParentElement, Styled, component, px, view};
+    use nsh_platform_windows::{App, AppOptions, AppView};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SetFocus, SetKeyboardState, VK_CONTROL, VK_SHIFT, VK_TAB, VK_Z,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL, SendMessageW, ShowWindow,
+        WM_CHAR, WM_KEYDOWN,
+    };
+
+    const DRAFT: &str = "one\ntwo\nthree";
+    /// What the draft and the one-line field last said they hold.
+    static HELD: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
+
+    fn holds(field: usize, text: &str) {
+        HELD.lock().expect("held")[field] = text.replace("\r\n", "\n").replace('\r', "\n");
+    }
+
+    #[component]
+    fn Fields() -> impl IntoElement {
+        view()
+            .child(
+                input()
+                    .multiline(true)
+                    .default_value(DRAFT.to_owned())
+                    .w(px(200.0))
+                    .h(px(80.0))
+                    .on_change(|text: &str| holds(0, text)),
+            )
+            .child(
+                input()
+                    .auto_focus(true)
+                    .w(px(200.0))
+                    .h(px(30.0))
+                    .on_change(|text: &str| holds(1, text)),
+            )
+    }
+
+    let run = |shift: bool| {
+        let view = AppView::new(None, AppOptions::default()).expect("a window");
+        let window = view.hwnd();
+        let send = |message, key: u16| {
+            // SAFETY: a key for this test's own window, on its thread.
+            unsafe { SendMessageW(window, message, Some(WPARAM(key.into())), Some(LPARAM(1))) };
+        };
+        let held = |modifier: Option<u16>| {
+            let mut keys = [0; 256];
+            if let Some(key) = modifier {
+                keys[usize::from(key)] = 0x80;
+            }
+            // SAFETY: the calling thread's own view of the keyboard.
+            unsafe { SetKeyboardState(&keys) }.expect("set");
+        };
+        let until = |field: usize, text: &str, mut retry: Box<dyn FnMut() + '_>| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !HELD.lock().expect("held")[field].contains(text) {
+                assert!(Instant::now() < end, "{text:?}: {HELD:?}, shift {shift}");
+                retry();
+                let mut message = MSG::default();
+                // SAFETY: takes this thread's own messages into a local.
+                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    // SAFETY: the message just taken.
+                    unsafe { DispatchMessageW(&raw const message) };
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        view.load(App::Rust(Root::new::<Fields>(|| ())));
+        // SAFETY: shows and activates this test's own window.
+        let _was_visible = unsafe { ShowWindow(window, SW_SHOWNORMAL) };
+        // SAFETY: the focus goes to this thread's own window.
+        unsafe { SetFocus(Some(window)) }.ok();
+        until(1, "k", Box::new(|| send(WM_CHAR, u16::from(b'k'))));
+        held(shift.then_some(VK_SHIFT.0));
+        send(WM_KEYDOWN, VK_TAB.0);
+        held(None);
+        for letter in *b"xyz" {
+            send(WM_CHAR, letter.into());
+        }
+        until(0, "xyz", Box::new(|| ()));
+        assert_eq!(HELD.lock().expect("held")[0], "xyz", "all was selected");
+        held(Some(VK_CONTROL.0));
+        send(WM_KEYDOWN, VK_Z.0);
+        held(None);
+        until(0, DRAFT, Box::new(|| ()));
+        assert_eq!(HELD.lock().expect("held")[0], DRAFT);
+        view.stop();
+        HELD.lock().expect("held").fill(String::new());
+    };
+    // Each on a thread of its own, for its own keyboard state.
+    for shift in [false, true] {
+        std::thread::spawn(move || run(shift))
+            .join()
+            .expect("the run passes");
+    }
+}

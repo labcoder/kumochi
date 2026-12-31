@@ -5640,12 +5640,11 @@ Settings has focus.
 It reveals the line again when the layout changes the box's size, which comes after the new text
 size. Typing scrolls as RichEdit does, by whole lines, so a box that doesn't hold a whole number of
 them can show part of an empty line under the draft.
-On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
-do. A field with several lines, such as the message box, keeps its caret and selection, so the next
-letter doesn't replace the draft.
+On Windows, Tab and Shift+Tab select all the text of a field they reach, as Windows' dialogs do.
+Letters typed over a draft in the message box replace it, and one Ctrl+Z brings it back.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft as text grows or shrinks, the final metrics after a
-simulated composition, and the caret and selection after Tab leaves and returns.
+switch, the typing position in a scrolled draft as text grows or shrinks, and the final metrics
+after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
