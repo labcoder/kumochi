@@ -1313,17 +1313,25 @@ fn goal(s: &ScrollState) -> Offset {
 /// Shows where trackpad events put `view` at once (something else moves
 /// it from there).
 fn settle(surface: &Rc<Surface>, view: &NshView) {
-    let goal = {
-        let mut state = view.state_mut();
-        let Some(s) = state.scroll.as_mut() else {
-            return;
-        };
-        match s.live.resampled.take().and_then(|r| r.goal()) {
-            Some(goal) => goal,
-            None => return,
-        }
-    };
-    moved_to(surface, view, goal, Cause::Reader);
+    let goal = view
+        .state()
+        .scroll
+        .as_deref()
+        .and_then(|s| s.live.resampled.as_ref()?.goal());
+    if let Some(goal) = goal {
+        caught_up(surface, view, goal);
+    }
+}
+
+/// Shows `view` at `to`, the last of what its trackpad events have still to
+/// show, and drops them. They go after the move: once the fingers lifted
+/// the offset reported is that one already ([`reported`]), and getting
+/// there is no reader input a second time.
+fn caught_up(surface: &Rc<Surface>, view: &NshView, to: Offset) {
+    moved_to(surface, view, to, Cause::Reader);
+    if let Some(s) = view.state_mut().scroll.as_mut() {
+        s.live.resampled = None;
+    }
 }
 
 // Moving.
@@ -2148,19 +2156,15 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
             s.live.phase,
             Phase::Wheel { gesture: true, .. } | Phase::AwaitMomentum { .. }
         );
-        match s.live.resampled.as_mut() {
-            Some(r) => {
-                let (pos, past) = r.sample(now - r.delay());
-                if past && !input {
-                    s.live.resampled = None;
-                }
-                Some(pos)
-            }
-            None => None,
-        }
+        s.live.resampled.as_mut().map(|r| {
+            let (pos, past) = r.sample(now - r.delay());
+            (pos, past && !input)
+        })
     };
-    if let Some(pos) = sampled {
-        moved_to(surface, view, pos, Cause::Reader);
+    match sampled {
+        Some((pos, true)) => caught_up(surface, view, pos),
+        Some((pos, false)) => moved_to(surface, view, pos, Cause::Reader),
+        None => {}
     }
     if let Phase::Animate {
         target: Some(target),
@@ -6081,54 +6085,89 @@ mod tests {
         );
     }
 
-    /// A swipe that stops dead on a marked viewport. The frames show the
-    /// fingers an interval late, so the lift finds the view short of where
-    /// they left it, and no later frame moves the reported offset: the
-    /// lift's own sample is the last, and says where the view comes to rest.
-    #[test]
-    fn reader_input_reports_where_the_fingers_left_the_viewport() {
-        let mut viewport = ViewState::new(2, ViewKind::Scroll);
-        viewport.frame.size = size(Points(300.0), Points(100.0));
-        viewport.props_mut().native_id = Some("pages".into());
-        let at = |y: f32| Offset::new(0.0, y);
+    /// A marked viewport on a surface with no window, 100 points of 2,000
+    /// showing from `shown`, where a trackpad's fingers, still down, have
+    /// put it at `goal`: the frames show them an event late.
+    fn trailing(shown: f32, goal: f32) -> (Rc<Surface>, NshView) {
+        // SAFETY: a detached surface and view, on this thread alone.
+        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        let surface = Surface::detached_for_tests(mtm, Default::default());
+        let view = NshView::mounted(mtm, 2, ViewKind::Scroll);
         {
-            let s = viewport.scroll.as_mut().unwrap();
+            let mut state = view.state_mut();
+            state.frame.size = size(Points(300.0), Points(100.0));
+            state.props_mut().native_id = Some("pages".into());
+            let s = state.scroll.as_mut().unwrap();
             s.content = (300.0, 2000.0);
             s.behavior.reader_scope = Some(37);
-            s.y = 100.0;
+            s.y = shown;
             let mut r = Resampled {
                 points: Default::default(),
                 interval: EVENT_INTERVAL,
             };
-            r.points.push_back((0.0, at(100.0)));
-            r.push(8.0, at(140.0));
+            r.points.push_back((0.0, Offset::new(0.0, shown)));
+            r.push(8.0, Offset::new(0.0, goal));
             s.live.resampled = Some(r);
             s.live.phase = Phase::Wheel {
                 last: 8.0,
-                total: 40.0,
+                total: goal - shown,
                 gesture: true,
-                raw: at(140.0),
+                raw: Offset::new(0.0, goal),
                 glide: Glide::default(),
             };
         }
-        assert_eq!(reported(&viewport), (0.0, 100.0), "what shows");
-        let before = lift(&mut viewport).expect("the lift moved the reported offset");
-        let (_, sample) = reader_sample(&viewport, before, true).unwrap();
-        assert_eq!(sample.offset, point(Points(0.0), Points(140.0)));
-        assert_eq!(sample.delta, point(Points(0.0), Points(40.0)));
-        for shown in [120.0, 140.0] {
-            let before = reader_before(&viewport, Cause::Reader).unwrap();
-            viewport.scroll.as_mut().unwrap().y = shown;
-            assert_eq!(before, reported(&viewport), "a frame that catches up");
-        }
-        viewport.scroll.as_mut().unwrap().live.phase = Phase::Wheel {
-            last: 8.0,
-            total: 40.0,
-            gesture: true,
-            raw: at(140.0),
-            glide: Glide::default(),
+        (surface, view)
+    }
+
+    /// A swipe on a marked viewport. The lift's sample says where the
+    /// fingers left it, and the frames that get there send none: not while
+    /// it waits for the system's momentum, and not the last of them once
+    /// that began with the view still short. The glide's first sample starts
+    /// where the lift's ended.
+    #[test]
+    fn reader_input_reports_where_the_fingers_left_the_viewport() {
+        let (surface, view) = trailing(100.0, 140.0);
+        let delay = {
+            let state = view.state();
+            let s = state.scroll.as_ref().unwrap();
+            s.live.resampled.as_ref().unwrap().delay()
         };
-        assert_eq!(lift(&mut viewport), None, "a lift with nothing left to show");
+        wheel_end(&surface, &view, Offset::new(0.0, 1.0), 8.0);
+        assert_eq!(*surface.reader_moves.borrow(), [(140.0, 40.0)], "the lift");
+        tick(&surface, &view, 4.0 + delay);
+        assert_eq!(current(&view).y, 120.0, "a frame on the way");
+        assert!(momentum_begin(&surface, &view), "the system's momentum");
+        // After the events' last point, before the glide's first.
+        tick(&surface, &view, 100.0);
+        assert_eq!(current(&view).y, 140.0, "the frame that gets there");
+        assert_eq!(surface.reader_moves.borrow().len(), 1, "getting there");
+        tick(&surface, &view, now(&surface) + 50.0);
+        let moves = surface.reader_moves.borrow();
+        assert_eq!(moves.len(), 2, "the glide's frame: {moves:?}");
+        let (offset, delta) = moves[1];
+        assert!(delta != 0.0 && (offset - delta - 140.0).abs() < 0.01, "{moves:?}");
+        assert_eq!(offset, reported(&view.state()).1, "{moves:?}");
+    }
+
+    /// Trackpad movement the frames have not shown when something else
+    /// takes the view is shown at once. A lift past an edge has reported
+    /// it by then, and it is not sent again; under fingers still down, as a
+    /// command finds them, it is the reader's and is sent. A lift that finds
+    /// the view where the fingers left it sends nothing.
+    #[test]
+    fn reader_input_reports_what_the_frames_had_not_shown_once() {
+        let (surface, view) = trailing(1880.0, 1910.0);
+        wheel_end(&surface, &view, Offset::default(), 8.0);
+        assert_eq!(current(&view).y, 1910.0, "let go past the end");
+        assert_eq!(*surface.reader_moves.borrow(), [(1900.0, 20.0)]);
+        let (surface, view) = trailing(100.0, 140.0);
+        interrupt(&surface, &view);
+        assert_eq!(current(&view).y, 140.0, "a command's interruption");
+        assert_eq!(*surface.reader_moves.borrow(), [(140.0, 40.0)]);
+        let (surface, view) = trailing(140.0, 140.0);
+        wheel_end(&surface, &view, Offset::default(), 8.0);
+        let moves = surface.reader_moves.borrow();
+        assert!(moves.is_empty(), "a lift with nothing left to show: {moves:?}");
     }
 
     fn stops_of(s: &ScrollState, frame: (f32, f32)) -> Option<[(f32, f32); 4]> {

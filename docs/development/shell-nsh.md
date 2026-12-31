@@ -5530,7 +5530,9 @@ it and how far it moved (`scroll::reader_sample`). The frames show a trackpad's 
 one event late, so when the fingers lift the list still has some points to go, and from then on
 the backend reports where they left it. The lift sends the sample for that last stretch
 (`scroll::lift`) and the frames that get there send none, so a swipe that stops dead saves the
-place it comes to rest at (OSC-2164). A counted scroll command drops trackpad input not yet
+place it comes to rest at (OSC-2164). What the frames have still to show is dropped only after
+the move that shows it (`scroll::caught_up`): a snap, a pull past an edge, or momentum that
+begins while the list is still short sends that stretch once. A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. While a trackpad
 holds a list pulled past an edge, the backend keeps the fingers' travel, 20 times the pull. A page
