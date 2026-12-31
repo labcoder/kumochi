@@ -1,4 +1,4 @@
-// Modified for Kumochi: whether a contrast theme is on; sensitive inputs under a dialog; COM errors as codes (docs/development/shell-nsh.md).
+// Modified for Kumochi: whether a contrast theme is on; COM errors as codes (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, the clipboard,
 //! exiting; the system's settings followed into
 //! [`Environment`].
@@ -1256,11 +1256,6 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height: 
 fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
     let OverlayKind::Dialog(d) = &kind;
     let window = d.window;
-    if let Some(root) = window_root(surface, window) {
-        crate::text_input::sensitive::covered(surface, &root);
-    }
-    // A field key removed before the dialog covered the window, or held under it, does nothing.
-    crate::text_input::sensitive::turn::cancel();
     let env = surface.environment.get();
     if let Some(prev) = topmost_dialog_in(surface.key(), window) {
         prev.deactivate_field(surface);
@@ -3192,7 +3187,6 @@ impl DialogItem {
             items,
             at,
             at.is_some() && surface.environment.get().rtl,
-            None,
         );
     }
 
@@ -4369,18 +4363,12 @@ pub(crate) fn dialog_point(
 
 /// Whether a dialog shows over `window` (and is not already closing).
 pub(crate) fn dialog_shown_in(surface: &Surface, window: NodeId) -> bool {
-    dialog_over(surface, window).unwrap_or(true)
-}
-
-/// [`dialog_shown_in`]; `None` while the overlays are being changed (the thread's key hook
-/// reads this).
-pub(crate) fn dialog_over(surface: &Surface, window: NodeId) -> Option<bool> {
     OVERLAYS.with(|overlays| {
-        Some(overlays.try_borrow().ok()?.iter().any(|overlay| {
+        overlays.borrow().iter().any(|overlay| {
             overlay.key == surface.key()
                 && matches!(&overlay.kind, OverlayKind::Dialog(d)
                     if d.window == window && !d.closing.get())
-        }))
+        })
     })
 }
 
@@ -4412,9 +4400,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     });
     match top {
         Some(dialog) => {
-            if event.vk == VK_RETURN || crate::text_input::paste_key(event) {
-                crate::input::hold_edit_key(surface, event);
-            }
             dialog.key(surface, event);
             true
         }

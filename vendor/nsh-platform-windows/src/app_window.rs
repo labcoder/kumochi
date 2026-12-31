@@ -1,4 +1,4 @@
-// Modified for Kumochi: first show after graphics startup, Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: first show after graphics startup, Windows shader recovery, partial frames of composing windows, and shader views on visuals (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -204,7 +204,6 @@ impl AppWindow {
     pub(super) fn mark_hidden(&self, surface: &Surface) {
         self.hidden.set(true);
         crate::text::retire_selection_within(surface.key(), &self.view);
-        crate::text_input::sensitive::retire_within(surface, &self.view);
     }
 }
 
@@ -1726,7 +1725,6 @@ fn report_now(surface: &Surface, window: &AppWindow) {
         return;
     };
     if window.state.replace(Some(state)) != Some(state) {
-        crate::text_input::sensitive::sync(surface);
         report(surface, window.id, WindowEvent::State(Box::new(state)));
     }
 }
@@ -1921,7 +1919,7 @@ pub(crate) fn handle(
         WM_GETOBJECT => Some(crate::access::get_object(surface, id, hwnd, wparam, lparam)),
         // A context menu this window asked for (`Menu.popup` in it).
         crate::window::WM_NSH_MENU => {
-            crate::chrome::show_popup(surface, hwnd, wparam.0);
+            crate::chrome::show_popup(surface, hwnd);
             Some(Some(LRESULT(0)))
         }
         // Its menu bar (the application menu's): drawn dark with the app,
@@ -2361,11 +2359,7 @@ pub(crate) mod tests {
         crate::text_input::start_ime_composition_for_test(surface, &input_a);
         let (_, log) = crate::text_input::record_composition_notifications_for_test(true, || {
             let _a = enter(surface, 20);
-            assert!(crate::text_input::key(
-                surface,
-                &key_event(VK_RETURN.0),
-                crate::input::KeyOrigin::Native
-            ));
+            assert!(crate::text_input::key(surface, &key_event(VK_RETURN.0)));
         });
         assert_eq!(log, vec![(hwnd_a, CPS_COMPLETE)]);
         assert!(!crate::text_input::composing_focused(surface));
@@ -2373,11 +2367,7 @@ pub(crate) mod tests {
         crate::text_input::start_ime_composition_for_test(surface, &input_a);
         let (_, log) = crate::text_input::record_composition_notifications_for_test(true, || {
             let _a = enter(surface, 20);
-            assert!(crate::text_input::key(
-                surface,
-                &key_event(VK_ESCAPE.0),
-                crate::input::KeyOrigin::Native
-            ));
+            assert!(crate::text_input::key(surface, &key_event(VK_ESCAPE.0)));
         });
         assert_eq!(log, vec![(hwnd_a, CPS_CANCEL)]);
         assert!(!crate::text_input::composing_focused(surface));
@@ -3875,11 +3865,7 @@ pub(crate) mod tests {
                 translated: false,
                 time: None,
             };
-            assert!(crate::chrome::shortcut(
-                surface,
-                &ctrl_w,
-                crate::input::KeyOrigin::Native
-            ));
+            assert!(crate::chrome::shortcut(surface, &ctrl_w));
         }
         assert!(
             close_posted(first),
@@ -5111,11 +5097,7 @@ pub(crate) mod tests {
             );
 
             assert!(
-                !crate::text_input::key(
-                    surface,
-                    &key_event(VK_BACK.0),
-                    crate::input::KeyOrigin::Native
-                ),
+                !crate::text_input::key(surface, &key_event(VK_BACK.0)),
                 "Backspace in window B must not be handled by window A's focused field"
             );
             assert_eq!(
@@ -5231,11 +5213,7 @@ pub(crate) mod tests {
             crate::text_input::char_input(surface, "d");
             assert_eq!(input_text(), "abcd");
 
-            assert!(crate::text_input::key(
-                surface,
-                &key_event(VK_BACK.0),
-                crate::input::KeyOrigin::Native
-            ));
+            assert!(crate::text_input::key(surface, &key_event(VK_BACK.0)));
             assert_eq!(input_text(), "abc");
 
             assert!(crate::keyboard::context_menu(

@@ -1,4 +1,3 @@
-// Modified for Kumochi: masked inputs refuse their value (docs/development/shell-nsh.md).
 //! The UI Automation providers: [`Root`] for the window's content (the
 //! fragment root, hosted by the window's own provider) and [`Element`] for
 //! each exposed view, with the control patterns.
@@ -1799,10 +1798,6 @@ impl IInvokeProvider_Impl for Element_Impl {
 impl IValueProvider_Impl for Element_Impl {
     fn SetValue(&self, value: &PCWSTR) -> Result<()> {
         let t = self.enabled()?;
-        // A sensitive input refuses before the value is copied out of UIA's string.
-        if crate::text_input::is_sensitive(&t.view) {
-            return Err(not_enabled());
-        }
         // SAFETY: UIA passes a NUL-terminated string.
         let text = unsafe { value.to_string() }.map_err(|_| not_supported())?;
         if crate::text_input::set_accessible_value(&t.surface, &t.view, &text) {
@@ -1814,9 +1809,6 @@ impl IValueProvider_Impl for Element_Impl {
 
     fn Value(&self) -> Result<BSTR> {
         let t = self.target()?;
-        if crate::text_input::accessible_flags(&t.view).is_some_and(|(_, password)| password) {
-            return Err(not_supported());
-        }
         let text = crate::text_input::accessible_utf16(&t.view)
             .map(|(w, _)| BSTR::from_wide(&w))
             .unwrap_or_default();
@@ -3352,25 +3344,6 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl Surface {
-        pub(crate) fn uia_value(&self, view: &NshView) -> (bool, Result<BSTR>) {
-            let provider = simple(self.key(), Some(view));
-            // SAFETY: the local provider returns an owned VARIANT.
-            let password =
-                Var(unsafe { provider.GetPropertyValue(UIA_IsPasswordPropertyId) }.unwrap());
-            // SAFETY: the VARIANT is initialized; check its tag before reading the value.
-            let inner = unsafe { &*password.0.Anonymous.Anonymous };
-            assert_eq!(inner.vt, VT_BOOL);
-            // SAFETY: VT_BOOL selects boolVal.
-            let password = unsafe { inner.Anonymous.boolVal } == VARIANT_TRUE;
-            // SAFETY: the mounted input provides the Value pattern on this thread.
-            let pattern = unsafe { provider.GetPatternProvider(UIA_ValuePatternId) }.unwrap();
-            let value: IValueProvider = pattern.cast().unwrap();
-            // SAFETY: this provider is live and returns an owned BSTR on success.
-            (password, unsafe { value.Value() })
-        }
-    }
 
     /// The touch keyboard finds the focus through Microsoft Active
     /// Accessibility, and opens only for an editable text there.

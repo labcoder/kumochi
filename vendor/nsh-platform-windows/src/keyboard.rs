@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: a focused view ends waiting autofocus (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -71,7 +71,7 @@ use crate::{app_window::window_of, input::KeyEvent, surface::Surface, view::NshV
 /// `ToUnicodeEx`'s "keyboard state is not changed" flag (Windows 10
 /// 1607+): translating a key for an event must not store the dead key,
 /// ligature or Alt+numpad state it reads.
-pub(crate) const NO_STATE_CHANGE: u32 = 0x4;
+const NO_STATE_CHANGE: u32 = 0x4;
 
 /// What holds a window's custom-view keyboard focus: a view, or an inline
 /// link span (`NodeId`) inside a text view.
@@ -1193,7 +1193,6 @@ fn blur_stop(surface: &Surface, stop: &FocusedStop) {
             stop.view.changed();
         }
         None => {
-            crate::text_input::sensitive::eye_left(&stop.view);
             for item in hosted(&stop.view) {
                 item.blur();
             }
@@ -1285,12 +1284,6 @@ fn named_key(vk: u16) -> Option<&'static str> {
         0xFA => "MediaPlay",
         _ => return None,
     })
-}
-
-/// Whether `vk` is a key that never types on any layout: a named key other than Space, or a
-/// function key (a sensitive field's command keys, [`nsh_core::sensitive::FieldKey::Named`]).
-pub(crate) fn never_types(vk: u16) -> bool {
-    vk != 0x20 && (named_key(vk).is_some() || (0x70..=0x87).contains(&vk))
 }
 
 /// The key a key message went down or up on, as the layout names it: a
@@ -1414,48 +1407,29 @@ enum Translation {
 /// [`NO_STATE_CHANGE`] so a dead key (including one on an AltGr layer),
 /// ligatures and Alt+numpad entry are left as `TranslateMessage` left them.
 fn translation(event: &KeyEvent, state: &[u8; 256]) -> Translation {
-    let mut buffer = [0u16; 16];
-    let written = to_unicode(
-        event.vk,
-        event.scan,
-        state,
-        NO_STATE_CHANGE,
-        layout(),
-        &mut buffer,
-    );
+    let mut buffer = [0u16; 4];
+    // SAFETY: plain calls; `buffer` is a local out value and `state` a
+    // full keyboard-state array.
+    let written = unsafe {
+        ToUnicodeEx(
+            event.vk as u32,
+            event.scan as u32,
+            state,
+            &mut buffer,
+            NO_STATE_CHANGE,
+            Some(layout()),
+        )
+    };
     if written < 0 {
         return Translation::Dead;
     }
     if written == 0 {
         return Translation::None;
     }
-    let text = String::from_utf16_lossy(&buffer[..(written as usize).min(buffer.len())]);
+    let text = String::from_utf16_lossy(&buffer[..written as usize]);
     match text.chars().next().filter(|c| !c.is_control()) {
         Some(c) => Translation::Char(c),
         None => Translation::None,
-    }
-}
-
-/// `ToUnicodeEx` of `vk` with `state`, `flags` and `layout` into `out`: what it returns. The one
-/// place this backend translates a key.
-pub(crate) fn to_unicode(
-    vk: u16,
-    scan: u16,
-    state: &[u8; 256],
-    flags: u32,
-    layout: HKL,
-    out: &mut [u16; 16],
-) -> i32 {
-    // SAFETY: a plain call; `out` is the caller's buffer and `state` a full keyboard-state array.
-    unsafe {
-        ToUnicodeEx(
-            u32::from(vk),
-            u32::from(scan),
-            state,
-            out,
-            flags,
-            Some(layout),
-        )
     }
 }
 
@@ -1931,8 +1905,6 @@ pub(crate) fn has_focused_control(surface: &Surface, window: NodeId) -> bool {
 /// passed on them. True when handled.
 pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     use nsh_core::keymap::{Key, Modifiers};
-
-    use crate::text_input::sensitive::{Activation, activate_button};
     let key = match event.vk {
         0x0D => Key::Enter,
         0x20 => Key::Char(' '),
@@ -1965,7 +1937,7 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     };
     // A held key presses once: its auto-repeats stay the control's without
     // pressing it again, as on macOS and Linux.
-    if !event.repeat && activate_button(surface, &view, None) == Activation::Press {
+    if !event.repeat {
         surface.event(view.id(), EventKind::Press, EventPayload::None);
     }
     true
@@ -2076,24 +2048,19 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
     surface.event(stop.node(), EventKind::KeyUp, EventPayload::Key(key));
 }
 
-/// A key message no one may translate: a key a focused sensitive field
-/// owns becomes [`crate::window::WM_NSH_FIELDKEY`]
-/// ([`crate::text_input::sensitive::turn::claim`]), and a key down that a
-/// mounted capture consumes becomes [`crate::window::WM_NSH_KEYDOWN`] /
-/// [`crate::window::WM_NSH_SYSKEYDOWN`], which `TranslateMessage` ignores,
-/// and the window procedure handles as the key down it was. `removed`: the
-/// message leaves the queue (not a peek).
+/// A key down that a mounted capture consumes must not be translated into
+/// characters: this changes such a message to
+/// [`crate::window::WM_NSH_KEYDOWN`] / [`crate::window::WM_NSH_SYSKEYDOWN`],
+/// which `TranslateMessage` ignores, and the window procedure handles as
+/// the key down it was.
 ///
 /// The thread's `WH_GETMESSAGE` hook runs this before the caller's
-/// `TranslateMessage` (the standalone loop calls it too), so such a key
+/// `TranslateMessage` (the standalone loop calls it too), so a captured key
 /// never queues a `WM_CHAR` / `WM_SYSCHAR`: nothing of the queue is
 /// inspected, moved or restamped, and a character queued around the key
-/// keeps its place. A key neither takes is left alone and translates as
-/// usual.
-pub(crate) fn suppress_translation(msg: &mut MSG, removed: bool) -> bool {
-    if crate::text_input::sensitive::turn::claim(msg, removed) {
-        return true;
-    }
+/// keeps its place. A key no mounted capture takes is left alone and
+/// translates as usual.
+pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
     let sys = msg.message == WM_SYSKEYDOWN;
     if !sys && msg.message != WM_KEYDOWN {
         return false;
