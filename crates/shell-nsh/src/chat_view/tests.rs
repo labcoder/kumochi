@@ -2573,10 +2573,11 @@ fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
 #[test]
 fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once() {
     let share = |m: &Mounted| m.position().offset.0 / m.tall_row_height();
-    for (ratio, pixels) in [
-        (1.0, [520.0, 640.0, 900.0, 700.0, 480.0]),
-        (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0]),
-        (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0]),
+    let no_texts: &[f32] = &[];
+    for (ratio, pixels, texts) in [
+        (1.0, [520.0, 640.0, 900.0, 700.0, 480.0], &[1.5, 2.0][..]),
+        (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], no_texts),
+        (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], no_texts),
     ] {
         let mut m = Mounted::ending_at(1, 1025);
         show_at(&mut m, ratio, 480.0 * ratio);
@@ -2592,7 +2593,7 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
                 "{pixels} pixels wide at {ratio}: {now:?}, {after} of it, not {before}"
             );
         }
-        for text in [1.5, 2.0].into_iter().filter(|_| ratio == 1.0) {
+        for &text in texts {
             set_text_size(&mut m, text, Size::new(Points(480.0), Points(240.0)));
             m.flush(Frames::Hold);
             let (now, after) = (m.position(), share(&m));
