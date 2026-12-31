@@ -282,7 +282,7 @@ impl Mounted {
         let items = self.event(
             eye,
             EventKind::Press,
-            &EventPayload::Press(Default::default()),
+            &EventPayload::Press(nsh_core::PressEvent::default()),
         );
         assert!(
             masked(&items, field) == Some(false) && self.shown(),
@@ -459,11 +459,12 @@ fn show_ends_when_the_keyboard_leaves_the_field_and_its_eye() {
 
 #[test]
 fn show_ends_when_the_window_loses_the_keyboard_hides_or_is_minimized() {
-    for leave in [
-        (|w: &mut WindowState| w.focused = false) as fn(&mut WindowState),
+    let leaves: [fn(&mut WindowState); 3] = [
+        |w| w.focused = false,
         |w| w.visible = false,
         |w| w.minimized = true,
-    ] {
+    ];
+    for leave in leaves {
         let mut row = mounted(|_| {});
         let [field, ..] = row.show();
         let mut window = row.window;
@@ -485,7 +486,7 @@ fn show_ends_at_submit_and_when_the_draft_is_emptied() {
     row.typed("");
     assert!(!row.shown());
     row.show();
-    row.press(|editor| editor.submit());
+    row.press(Editor::submit);
     row.settle();
     assert!(!row.shown());
     assert_eq!(BEGINS.get(), 1);
@@ -494,14 +495,14 @@ fn show_ends_at_submit_and_when_the_draft_is_emptied() {
 #[test]
 fn a_hidden_or_checking_row_cannot_be_shown() {
     let mut row = mounted(|editor| {
-        editor.reveal(true);
+        editor.toggle();
         assert!(!editor.shown.get_untracked(), "nothing to show");
     });
     row.typed(PLANTED);
     let mut away = row.window;
     away.focused = false;
     row.report(away);
-    row.press(|editor| editor.reveal(true));
+    row.press(Editor::toggle);
     row.settle();
     assert!(!row.shown(), "a window without the keyboard shows no key");
 }
@@ -512,7 +513,7 @@ fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
     let [_, _, button] = row.press(|_| {});
     row.focus(button, EventKind::Focus);
     row.typed(PLANTED);
-    row.press(|editor| editor.submit());
+    row.press(Editor::submit);
     let items = row.settle();
     assert!(items.iter().any(
         |item| matches!(item, MountItem::AccessibilityLabel { id, label }
@@ -527,7 +528,7 @@ fn a_focused_submit_stays_focusable_but_unavailable_through_the_check() {
     row.event(
         button,
         EventKind::Press,
-        &EventPayload::Press(Default::default()),
+        &EventPayload::Press(nsh_core::PressEvent::default()),
     );
     assert_eq!(BEGINS.get(), 1);
 }
@@ -544,15 +545,25 @@ fn a_fresh_field_takes_the_keyboard_back_only_if_the_old_one_had_it() {
     row.typed(PLANTED);
     let [old, ..] = row.press(|_| {});
     row.focus(old, EventKind::Focus);
-    row.press(|editor| editor.submit());
+    row.press(Editor::submit);
     let items = row.settle();
     let [field, ..] = row.press(|_| {});
     assert_eq!(created(&items, field), Some(true));
 
     let mut row = mounted(|_| {});
     row.typed(PLANTED);
-    row.press(|editor| editor.submit());
+    row.press(Editor::submit);
     let items = row.settle();
     let [field, ..] = row.press(|_| {});
     assert_eq!(created(&items, field), Some(false));
+
+    // Escape keeps the keyboard in the row as well.
+    let mut row = mounted(|_| {});
+    row.typed(PLANTED);
+    let [old, ..] = row.press(|_| {});
+    row.focus(old, EventKind::Focus);
+    let escape = EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str("Escape".into()))]);
+    let items = row.event(old, EventKind::KeyPress, &escape);
+    let [field, ..] = row.press(|_| {});
+    assert_eq!(created(&items, field), Some(true));
 }

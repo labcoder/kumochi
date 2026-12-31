@@ -791,8 +791,7 @@ fn bind_key(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::KeyBindi
         ),
         now,
     );
-    let binding = rx.try_recv().unwrap();
-    binding
+    rx.try_recv().unwrap()
 }
 
 fn lend(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::Loan {

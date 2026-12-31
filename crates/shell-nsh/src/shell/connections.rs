@@ -108,16 +108,6 @@ impl std::fmt::Debug for KeyBinding {
 }
 
 impl KeyBinding {
-    #[cfg(test)]
-    pub(crate) fn detached(owner: &Arc<()>) -> Self {
-        Self {
-            visit: Visit::default(),
-            session: Session::detached(1, kumochi_protocol::message::Incarnation(1)),
-            generation: Admission(Arc::downgrade(owner)),
-            mount: Arc::downgrade(owner),
-        }
-    }
-
     pub(crate) fn live(&self) -> bool {
         self.mount.strong_count() != 0
             && self.generation.0.strong_count() != 0

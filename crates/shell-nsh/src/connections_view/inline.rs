@@ -156,21 +156,22 @@ impl Editor {
         }
     }
 
-    /// Wipes the draft and mounts a new field in place of the one that held it.
-    fn clear(self, refocus: bool) {
+    /// Wipes the draft and mounts a new field in place of the one that held it. The new one
+    /// takes the keyboard if the old one had it.
+    fn clear(self) {
         self.draft.with(|draft| *draft = Draft::default());
         self.filled.set(false);
         self.shown.set(false);
-        self.refocus.replace(refocus && self.focused.get());
+        self.refocus.replace(self.focused.get());
         self.fresh.update(|n| *n += 1);
     }
 
-    fn reveal(self, show: bool) {
-        if show && (!self.filled.get_untracked() || self.unavailable()) {
-            return;
-        }
-        self.shown.set(show);
-        if show {
+    /// The eye: hides a shown draft, or shows one and puts the keyboard in the field.
+    fn toggle(self) {
+        if self.shown.get_untracked() {
+            self.shown.set(false);
+        } else if self.filled.get_untracked() && !self.unavailable() {
+            self.shown.set(true);
             self.field.focus();
         }
     }
@@ -183,7 +184,7 @@ impl Editor {
         if let Some(ticket) = self.checking.get().filter(CheckTicket::live) {
             self.send.get()(Input::CancelKey(ticket));
         } else if self.filled.get_untracked() && !self.taking.get_untracked() {
-            self.clear(false);
+            self.clear();
         }
     }
 
@@ -210,7 +211,7 @@ impl Editor {
                 answer,
             })) = loan
             else {
-                self.clear(true);
+                self.clear();
                 self.feedback.error.set(Some(Text::AnthropicTryAgain));
                 return;
             };
@@ -218,7 +219,7 @@ impl Editor {
             let taken = (binding.live() && ticket.live())
                 .then(|| self.draft.with(|draft| draft.take_into(frame)));
             self.checking.replace(Some(ticket));
-            self.clear(true);
+            self.clear();
             if answer.try_send(taken).is_ok() {
                 send(Input::KeyReturned);
             }
@@ -560,7 +561,7 @@ fn controls(editor: Editor, dots: Memo<bool>, verified: Memo<bool>) -> impl Into
         disabled() || !filled()
     })
     .element_ref(&editor.eye)
-    .on_change(move |_: &bool| editor.reveal(!editor.shown.get_untracked()));
+    .on_change(move |_: &bool| editor.toggle());
     view()
         .flex_row()
         .style_when(large_text, Styled::flex_wrap)
