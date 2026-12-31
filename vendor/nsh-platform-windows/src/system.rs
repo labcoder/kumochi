@@ -5358,6 +5358,8 @@ mod tests {
         // reported scheme: one resolved already would leave them Light when
         // the app follows a dark system again.
         let surface = Surface::new(Environment::default());
+        // Setting the app's appearance reads this PC's own scheme again.
+        surface.host_dark.set(Some(true));
         let dark_system = Settings {
             dark: true,
             ..settings()
