@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row or passage kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row or passage kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
 mod append_text;
 mod apply;
 #[cfg(not(target_arch = "wasm32"))]

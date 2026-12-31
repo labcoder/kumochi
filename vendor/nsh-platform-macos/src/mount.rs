@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips; scroll views told of their new size (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; release kept text clips; scroll views told of their new size (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -792,7 +792,6 @@ impl Mounter {
         self.carried.clear();
         self.stale_values.clear();
         crate::navigation::end_batch(surface);
-        crate::text_input::focus_after_navigation(surface);
         crate::input::release_hidden_focus(surface);
         crate::system::end_batch(surface);
         crate::input::content_moved(surface, None);
@@ -906,26 +905,14 @@ impl Mounter {
                 let (Some(parent), Some(child)) = (self.get(parent_id), self.get(*child)) else {
                     return;
                 };
-                let returning =
-                    child.state().input_count != 0 && !crate::text_input::admitted(child);
-                let inserted = || {
-                    child.set_removed(false);
-                    if returning && crate::text_input::admitted(child) {
-                        crate::text_input::clear_sensitive(child);
-                    }
-                };
                 for (view, moved) in self.unfocused.borrow_mut().iter_mut() {
                     *moved |= view.is_within(child.ns());
                 }
                 match child.kind() {
-                    ViewKind::Modal => {
-                        crate::navigation::present(surface, child);
-                        return inserted();
-                    }
+                    ViewKind::Modal => return crate::navigation::present(surface, child),
                     ViewKind::HeaderItem => {
                         crate::transition::moving(surface, child, Some(parent));
-                        crate::navigation::header_item(surface, parent, child);
-                        return inserted();
+                        return crate::navigation::header_item(surface, parent, child);
                     }
                     ViewKind::InputAccessory => {
                         return crate::text_input::accessory(surface, parent, child);
@@ -937,11 +924,10 @@ impl Mounter {
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
                 crate::transition::moving(surface, child, Some(parent));
                 // A move within the parent keeps the focus it holds.
-                if child.parent_view().as_ref() == Some(parent) && child.restack(parent, before) {
-                    if parent.kind() == ViewKind::Stack && child.kind() == ViewKind::Screen {
-                        crate::navigation::stack_changed(surface, parent, None);
-                    }
-                    return inserted();
+                if child.parent_view().as_ref() == Some(parent)
+                    && child.restack_focused(parent, before)
+                {
+                    return;
                 }
                 if child.has_parent() && !child.detach_for_same_window_insert(parent) {
                     // It leaves the window, if for a moment, and the focus
@@ -954,7 +940,6 @@ impl Mounter {
                 child.insert_before(parent, before);
                 bars_moved(surface, child);
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
-                inserted();
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
                 }
@@ -1495,9 +1480,7 @@ impl Mounter {
             // An input edits; a web view hands the keyboard to its page; a
             // pressable takes the keyboard focus as Tab gives it.
             Command::Focus => match view {
-                Some(view) if view.kind() == ViewKind::Input => {
-                    crate::text_input::request_focus(surface, view)
-                }
+                Some(view) if view.kind() == ViewKind::Input => crate::text_input::focus(view),
                 Some(view) if view.kind() == ViewKind::WebView => {
                     crate::native::command(surface, view, command);
                 }

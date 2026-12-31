@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; native reader scroll samples (docs/development/shell-nsh.md).
 //! Typed native events: what the `on_*` methods of elements hand their
 //! listeners, decoded from the platform's [`EventPayload`].
 
@@ -641,12 +641,6 @@ pub(crate) fn transition_closing(p: &EventPayload) -> Option<Cow<'_, bool>> {
 /// Events without data.
 pub(crate) fn unit(_: &EventPayload) -> Option<Cow<'_, ()>> {
     Some(Cow::Owned(()))
-}
-
-pub(crate) fn sensitive_state(
-    p: &EventPayload,
-) -> Option<Cow<'_, crate::sensitive::SensitiveState>> {
-    crate::sensitive::SensitiveState::from_payload(p).map(Cow::Owned)
 }
 
 pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {

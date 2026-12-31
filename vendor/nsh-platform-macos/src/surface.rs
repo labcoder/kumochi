@@ -1,4 +1,4 @@
-// Modified for Kumochi: reader scroll samples, sensitive inputs, typed key batches and the owned picker (docs/development/shell-nsh.md).
+// Modified for Kumochi: reader scroll samples, typed key batches and the owned picker (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the main
 //! thread.
 //!
@@ -385,8 +385,6 @@ pub(crate) struct Surface {
     engine: RefCell<Option<Engine>>,
     control: RefCell<Option<EngineControl>>,
     pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
-    #[cfg(test)]
-    pub(crate) detached_events: RefCell<Vec<(NodeId, EventKind, EventPayload)>>,
     rx: RefCell<Option<Receiver<Message>>>,
     outbox: RefCell<Option<Outbox>>,
     /// The environment the engine was last told about.
@@ -594,7 +592,6 @@ pub(crate) struct Surface {
     pub(crate) keymap: crate::keymap::KeymapState,
     /// Raw keys of focused custom views ([`crate::keyboard`]).
     pub(crate) keyboard: crate::keyboard::KeyboardState,
-    pub(crate) pending_sensitive_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
     /// Inputs the batch being applied mounted with `autoFocus`
     /// ([`crate::text_input::batch_applied`]).
     pub(crate) mounted_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
@@ -653,8 +650,6 @@ impl Surface {
             engine: RefCell::new(None),
             control: RefCell::new(None),
             pick_backend: RefCell::new(None),
-            #[cfg(test)]
-            detached_events: RefCell::default(),
             rx: RefCell::new(None),
             outbox: RefCell::new(None),
             environment: Cell::new(environment),
@@ -726,7 +721,6 @@ impl Surface {
             native: Default::default(),
             keymap: Default::default(),
             keyboard: Default::default(),
-            pending_sensitive_focus: RefCell::default(),
             mounted_focus: RefCell::default(),
             file_drop: Default::default(),
             chrome: Default::default(),
@@ -752,20 +746,7 @@ impl Surface {
         });
         crate::keyboard::install(&surface);
         crate::input::install(&surface);
-        crate::text_input::install_sensitive();
         surface
-    }
-
-    pub(crate) fn find_view<T>(id: NodeId, find: impl Fn(&NshView) -> Option<T>) -> Option<T> {
-        SURFACES.with_borrow(|surfaces| {
-            surfaces
-                .values()
-                .filter_map(Weak::upgrade)
-                .find_map(|surface| {
-                    let mounter = surface.mounter.try_borrow().ok()?;
-                    find(mounter.views.get(&id)?)
-                })
-        })
     }
 
     /// A surface without the process-wide event monitors, for unit tests
@@ -776,11 +757,6 @@ impl Surface {
         environment: Environment,
     ) -> Rc<Surface> {
         Self::detached(mtm, environment)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detached_batch(self: &Rc<Self>) {
-        self.apply(&MountBatch::default());
     }
 
     /// The surface's key ([`Surface::with_key`]).
@@ -942,7 +918,6 @@ impl Surface {
         self.queued.borrow_mut().clear();
         self.resize_late.set(false);
         self.frame_callbacks.borrow_mut().clear();
-        self.pending_sensitive_focus.borrow_mut().clear();
         self.mounted_focus.borrow_mut().clear();
         self.removals.clear();
         self.background_frames.set(0);
@@ -978,11 +953,6 @@ impl Surface {
 
     /// Sends an event to JS.
     pub(crate) fn event(&self, id: NodeId, kind: EventKind, payload: EventPayload) {
-        #[cfg(test)]
-        if self.control.borrow().is_none() {
-            self.detached_events.borrow_mut().push((id, kind, payload));
-            return;
-        }
         self.control(|c| c.dispatch_event(id, kind, payload));
     }
 
@@ -1285,10 +1255,7 @@ impl Surface {
             }
             // A module's main-thread function: this surface is current
             // while it runs (`crate::native_view`, `crate::presenting_view`).
-            Message::Run(task) => {
-                crate::text_input::retire_revoked(self);
-                crate::presenting::run_for(Rc::downgrade(self), || task.run());
-            }
+            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
             Message::RevealCaret(id, count) => {
                 let view = self.mounter.borrow().views.get(&id).cloned();
                 if let Some(view) = view {
@@ -1350,7 +1317,6 @@ impl Surface {
     }
 
     fn apply_batch(self: &Rc<Self>, batch: &MountBatch) {
-        crate::text_input::retire_revoked(self);
         // A batch may change what a running frame callback has left (a
         // transition retargeted, a scroll view told to scroll) without
         // adding one: their deadlines are of before it, so each runs again
@@ -1762,11 +1728,6 @@ impl Surface {
         } else {
             self.keep_deadline();
         }
-        // A unit test's detached surface keeps its deadline and gets no link.
-        #[cfg(test)]
-        if Self::with_key(self.key).is_none() {
-            return;
-        }
         let root = {
             let link = self.link.borrow();
             crate::window::link_root(self, link.as_ref().map(|l| &l.root))
@@ -2026,13 +1987,6 @@ impl Surface {
             }
             surface.keep_deadline();
         });
-    }
-
-    pub(crate) fn has_test_agent(&self) -> bool {
-        #[cfg(feature = "dev")]
-        return self.test_model.borrow().is_some();
-        #[cfg(not(feature = "dev"))]
-        false
     }
 
     /// The animation clock now, in seconds: `CACurrentMediaTime` unless a
@@ -3935,130 +3889,6 @@ mod tests {
         );
         assert!(surface.animation_writes.get() > writes);
         assert!(surface.input_syncs.get() > syncs);
-    }
-
-    #[test]
-    fn sensitive_auto_focus_stops_retrying_after_blur_or_dismiss() {
-        use super::Next;
-        use nsh_core::{Command, InputConfig, MountItem, ROOT_ID, ViewKind};
-
-        let _guard = crate::text::detached_views_lock();
-        let retry_after = |target, claimed| {
-            let surface = crate::text::mounted_surface();
-            let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
-            apply(MountItem::Create {
-                id: 11,
-                kind: ViewKind::Input,
-            });
-            let mut config = InputConfig::default();
-            config.sensitive = true;
-            config.auto_focus = true;
-            apply(MountItem::Input {
-                id: 11,
-                config: Box::new(config),
-            });
-            if let Some(id) = target {
-                apply(MountItem::Command {
-                    id,
-                    command: Command::Blur,
-                });
-            }
-            apply(MountItem::Insert {
-                parent: ROOT_ID,
-                child: 11,
-                before: None,
-            });
-            if claimed {
-                apply(MountItem::Create {
-                    id: 12,
-                    kind: ViewKind::View,
-                });
-                apply(MountItem::Insert {
-                    parent: ROOT_ID,
-                    child: 12,
-                    before: None,
-                });
-                let other = surface.mounter.borrow().views[&12].clone();
-                crate::text_input::focus_claimed(&surface, &other);
-                apply(MountItem::Command {
-                    id: 12,
-                    command: Command::Blur,
-                });
-            }
-            let mut callbacks = surface.frame_callbacks.take();
-            let [(retry, _)] = callbacks.as_mut_slice() else {
-                panic!("one pending autofocus")
-            };
-            retry(&surface, 0.0)
-        };
-        assert_eq!(retry_after(None, false), Next::Frame);
-        assert_eq!(retry_after(Some(11), false), Next::Done);
-        assert_eq!(retry_after(Some(ROOT_ID), false), Next::Done);
-        assert_eq!(retry_after(None, true), Next::Done);
-    }
-
-    #[test]
-    fn a_typed_key_applies_the_batches_waiting_for_a_frame_first() {
-        use nsh_core::{MountBatch, MountItem, ViewKind};
-        use objc2_app_kit::NSEventModifierFlags as Flags;
-
-        use super::Message;
-
-        let _guard = crate::text::detached_views_lock();
-        let surface = crate::text::mounted_surface();
-        let waiting = || {
-            let item = MountItem::Create {
-                id: 21,
-                kind: ViewKind::View,
-            };
-            surface.queued.borrow_mut().push_back(Message::Batch(
-                MountBatch { items: vec![item] },
-                None,
-                Default::default(),
-            ));
-        };
-        waiting();
-        let key = |code, chars, flags| {
-            let key = crate::keyboard::test_key(code, chars, chars, flags);
-            crate::keyboard::press(&surface, &key);
-            surface.mounter.borrow().views.contains_key(&21)
-        };
-        let press = |flags| key(0, "a", flags);
-        // A shortcut, Backspace or Return leaves them waiting, and so does a
-        // key typed inside a batch or a frame's callbacks (a nested run loop).
-        assert!(!press(Flags::Command));
-        assert!(!key(49, " ", Flags::Control));
-        // Space with no text field holding the keyboard (no window here).
-        assert!(!key(49, " ", Flags::empty()));
-        assert!(!key(51, "\u{7f}", Flags::empty()));
-        assert!(!key(36, "\r", Flags::empty()));
-        surface.applying.set(true);
-        assert!(!press(Flags::empty()));
-        surface.applying.set(false);
-        surface.ticking.set(1);
-        assert!(!press(Flags::empty()));
-        surface.ticking.set(0);
-        // A batch sent but not drained yet comes too, behind the waiting one:
-        // it puts a view into the view the waiting batch makes.
-        let (tx, rx) = crossbeam_channel::unbounded();
-        *surface.rx.borrow_mut() = Some(rx);
-        let items = vec![
-            MountItem::Create {
-                id: 22,
-                kind: ViewKind::View,
-            },
-            MountItem::Insert {
-                parent: 21,
-                child: 22,
-                before: None,
-            },
-        ];
-        tx.send(Message::Batch(MountBatch { items }, None, Default::default()))
-            .expect("the surface's channel");
-        assert!(press(Flags::empty()));
-        let parent = surface.mounter.borrow().views[&22].parent_view().map(|v| v.id());
-        assert_eq!(parent, Some(21));
-        assert!(surface.queued.borrow().is_empty());
     }
 
     #[test]

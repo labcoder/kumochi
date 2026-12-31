@@ -5694,124 +5694,11 @@ seconds: `cargo test -p nsh-platform-macos --test hidden_window_popups`, which t
 runs. The typing cases need the app in front, which a hosted runner refuses, so they run only
 when named, on a Mac nobody is using: add `-- typing_hidden typing_minimized`.
 
-The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
-main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
-whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
-ordinary input pad. AppKit's shared field editor can keep undo, handle Services and read the
-pasteboard before notifying a delegate; swapping a secure field for an ordinary field on reveal
-would also expose the text to accessibility. This responder has no field editor, text input
-client, drag source or undo history. It accepts keyboard characters directly and uses the core's
-text boundaries for selection. Only an initial, unmodified Return or keypad Enter submits.
-Opening and validating the menu never inspects the pasteboard. A bound editor emits the bare
-Paste request only after the caller accepts the receipt. The context menu retains a one-use target, not the field:
-changing the selection or leaving and returning to the editor invalidates its request. A fill replaces
-the selected range only if the result fits `maxLength` in Unicode scalar values, then shows
-bullets. UTF-16 offsets address the native selection, never the limit. Selection, word deletion
-and the caret after a splice keep whole clusters. Lowering the limit does not truncate a draft
-or prevent deleting from it.
-
-The optional `bind_sensitive` associates a disabled field's observed ticket with its eye and
-Submit buttons on the same surface and window, before editing is enabled. Both stay mounted
-behind nonfocusable wrappers even when hidden. A click keeps the field's focus; the enabled
-buttons themselves remain keyboard and accessibility stops. Disabling clears the draft; a field
-already disabled keeps its empty ticket across presentation updates, so the first public
-observation can be used for binding. The window, button and reverse
-association are weak. The caller supplies the live window policy. Once bound, an unguarded
-take, fill or reveal is refused. The adapter checks the actual visible key window, current
-authority, epoch and operation permit. Insertion needs the field as first responder; Show needs
-the field or its eye, never Submit. Show requires the pressed direction and exact acknowledged
-epoch at the gesture and at completion, then the guarded reply path. A completed Hide on the
-same bound eye masks and cancels a read locally even when selection advanced the epoch or the
-caller refuses the intent. A stale Hide cannot become Show.
-
-Submit checks availability before any pointer focus change and again on release. A rejected
-down creates no press. A successful one keeps the field ticket from down; keyboard and
-accessibility activation take it at acceptance. The button and the field's own Return or
-Confirm publish that exact ticket to one private slot per binding before sending their usual
-event. The event alone authorizes nothing. The slot's lease excludes another submission or
-paste until the request finishes; a paste excludes submission from stamp capture through
-queued delivery and the read. A later draft cannot be substituted. Taking checks the host,
-not field focus, so the button can be reached by Tab. A scripted event or a connected test
-agent (including attach) cannot invoke the bound clipboard stamp.
-Leaving the eye also masks and retires the ticket, even without a blur listener. App resignation
-and hiding mask independently of the key-window notification.
-
-The binding's lifetime is distinct from key-window and responder checks. Before applying a
-mount batch or running a main-thread request, the surface wipes and hides each revoked pad
-and retires overlays that sampled it. Thus panel fade and consent coverage do not depend on
-a later blur, successful guarded edit or node removal. Placement cannot unhide a revoked pad;
-the drawing path checks lifetime and epoch again before drawing the line.
-
-The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
-dictation or give accessibility a value in this stage. The element stays a secure text field.
-The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
-we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
-empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
-is animating out or the input pad is hosted above that ancestor. When a stack changes its top,
-the outgoing screen can still move, but its sensitive pads and their layers hide before motion.
-Any navigation shader that could have pictured the retiring field loses its output layer and
-stops sampling or collecting frames. Navigation settles that motion immediately so a popped
-page cannot obscure the new top. A returning page publishes its fresh empty, hidden draft
-only after all changed stacks agree on their tops. Reattaching also starts a new epoch. This follows
-mounted ancestry, not a portal hosted elsewhere. A sensitive input never becomes an ordinary
-editor again.
-
-The field accepts the first mouse click like its pad, then checks editing eligibility before
-moving focus or the caret. Blur, keyboard dismissal or a newer accepted focus in the same
-window cancels pending sensitive autofocus. An explicit focus request for a returning page
-waits for stack reconciliation.
-A held key belongs to one uninterrupted responder visit, independent of draft edits. After
-responder, window or app focus loss, the monitor suppresses its repeats until release or a
-fresh press. Run `cargo test -p nsh-platform-macos
---lib sensitive` with the pinned gallery font available under `examples/gallery/fonts/`. The
-detached tests cover mounted transitions, focus intent, key routing and the paste selector,
-not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
-
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`).
-Kumochi mounts none: the Anthropic key field is the ordinary secure input, described under
-Connections. Windows and macOS install `sensitive::Editors`; until then,
-`sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
-the input secure and clears any value it had. From then on the core keeps no value for it and
-refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
-input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
-it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
-binding's later runs (`Core::seal_attrs`), and an input turned sensitive after it was bound loses
-the values the views kept for it. Every event passes `Core::seal_sensitive` before any listener hears
-it: the engine asks for every native event, and `Core::component_event` asks for hosts that
-dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
-compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
-or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
-a repeat, whose modifiers can come after the letter) and no code, and any other event
-passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
-`shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
-focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
-guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
-(`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
-input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
-permit on that thread and passes it to the backend to check again at mutation, including the
-deadline for a fill. A backend without the guarded method refuses the request; it never falls
-back to an ordinary edit. Losing the permit must not prevent native masking or clearing.
-A backend refuses any operation as `Stale` when the input's epoch moved on
-since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
-another input or incarnation. With no editors installed, every operation answers `Unsupported`.
-`take_into` writes untrimmed UTF-8 directly into the caller's storage. On Windows the
-existing wiped UTF-16 read rejects unmatched surrogates; an open composition refuses the take.
-On Mac the draft is UTF-8 and this responder doesn't support composition. Both recheck the
-permit before emptying. Overflow consumes the draft with zero output. Failure before writing
-leaves the destination alone; any failure after writing zeroes it. The caller wipes the
-whole allocation on drop, including abandoned requests and late replies. Deleting the last
-character remasks the next draft. An empty field refuses Show, including over saved dots.
-The placeholder is accessibility help on Windows and a placeholder on Mac, never a value.
-`SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
-hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
-can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
-to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
-its own bounded reader. The backends adopt it with their editors; until then they treat it as
-`report`, whose text the seal drops. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
-with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
-`cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
-`READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
-them needs two lines there.
+On the Mac a held Return also submits once, and never in a field the focus moves to under it
+(`text_input::on_return`, which asks `navigation::current_repeat`). The macOS workflow runs
+`text_input::held_return`. Android's `Native.java` stops at `READY`, so
+`androids_event_codes_follow_the_kinds` leaves out the appended `InputWrite`; upstreaming it needs
+one line there.
 
 The inline row shows a refusal even before `ReadyToSubmit`. If the link drops before
 Commit, the row says it can't accept a key while offline. Once entry is usable again
@@ -5862,13 +5749,12 @@ they drop as stale (the user typed since the engine saw the field, or an input m
 changed the text) leaves it. A stale drop on
 Windows no longer makes the field report its text again. So the message box can tell an edit made on
 its newest write from one made on older text, and merge the older one (custody.md, "The write
-handshake"). Plain values,
-JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
+handshake"). Plain values and
+JS carry stamp 0. The Debug of
 both types prints the length, the stamp and an edit's range, never the text, as does that of
 `EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
-(custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
-input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
+(custody.md, "What an edit replaced"). It is `None` wherever a field can't say. `InputSplice::then` joins two edits into the one range
 that covers both. The Windows backend reports a range only when it is sure of it: for typing, a
 paste, Backspace, Delete, a cut and a value set through UI Automation. RichEdit's selection
 before the edit message, its caret after and the text's change in length say it
