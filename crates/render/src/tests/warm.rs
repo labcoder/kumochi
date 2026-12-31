@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     Event, EventSink, Gpu, HostEnd, HostId, Open, Report, RequestId,
-    limits::{GIVE_BACK_AFTER, WARM_IDLE},
+    limits::WARM_IDLE,
     stage::{Control, HOOK, Step, TRACE, Turn, Warm, Woke},
 };
 
@@ -95,67 +95,16 @@ fn a_warm_stage_with_no_host_goes_cold_once_its_idle_has_passed() {
             Turn::Idle(Some(start + WARM_IDLE)),
             true,
             false,
-            Turn::Idle(Some(start + WARM_IDLE + GIVE_BACK_AFTER))
+            Turn::Idle(None)
         ),
-        "held until the end it wakes for, then let go with only the give-back left due"
+        "held until the end it wakes for, then let go with nothing left due"
     );
 }
 
-/// A stage gone cold asks once for the memory its device freed, a while after letting it go.
-/// Mutations: never ask; ask as the device goes; ask on every later turn.
 #[test]
-fn a_stage_gone_cold_asks_once_for_its_freed_memory_back() {
-    let mut rig = rig();
-    let start = Instant::now();
-    warm_at(&mut rig, start);
-    let due = start + WARM_IDLE + GIVE_BACK_AFTER;
-    trace();
-    rig.stage.turn(&|| start + WARM_IDLE);
-    rig.stage.turn(&|| start + JUST_SHORT + GIVE_BACK_AFTER);
-    let early = traced();
-    trace();
-    let asked = [rig.stage.turn(&|| due), rig.stage.turn(&|| due)];
-    assert_eq!(
-        (early, asked, traced()),
-        (vec![], [Turn::Idle(None); 2], vec![Step::GiveBack]),
-        "asked at its time, once, with nothing left due"
-    );
-}
-
-/// A stage warmed again before the give-back is due doesn't ask while it's in use; the next time
-/// it goes cold it does. Mutation: ask while warm.
-#[test]
-fn a_stage_in_use_again_asks_only_after_it_next_goes_cold() {
-    let mut rig = rig();
-    let start = Instant::now();
-    warm_at(&mut rig, start);
-    rig.stage.turn(&|| start + WARM_IDLE);
-    let again = start + WARM_IDLE + GIVE_BACK_AFTER / 2;
-    let warmed = warm_at(&mut rig, again);
-    trace();
-    rig.stage.turn(&|| start + WARM_IDLE + GIVE_BACK_AFTER);
-    let while_warm = traced();
-    trace();
-    let cold = rig.stage.turn(&|| again + WARM_IDLE);
-    rig.stage.turn(&|| again + WARM_IDLE + GIVE_BACK_AFTER);
-    assert_eq!(
-        (warmed, while_warm, cold, traced()),
-        (
-            Turn::Idle(Some(again + WARM_IDLE)),
-            vec![],
-            Turn::Idle(Some(again + WARM_IDLE + GIVE_BACK_AFTER)),
-            vec![Step::GiveBack]
-        ),
-        "not while warm, then once after the second let-go"
-    );
-}
-
-/// A device lost with no host is dropped by the read that finds it, and its memory is due back
-/// too. Mutation: time the give-back only where a retire or a warm's end drops the device.
-#[test]
-fn a_device_lost_with_no_host_is_given_back_too() {
+fn a_device_lost_with_no_host_is_dropped_without_another_wake() {
     super::gpu::surface::in_child_at(
-        "tests::warm::a_device_lost_with_no_host_is_given_back_too",
+        "tests::warm::a_device_lost_with_no_host_is_dropped_without_another_wake",
         || {
             let mut rig = rig();
             rig.stage.device().expect("the lent device").remove();
@@ -164,23 +113,17 @@ fn a_device_lost_with_no_host_is_given_back_too() {
             let turn = rig.stage.turn(&|| start);
             assert_eq!(
                 (woke, rig.stage.device().is_none(), turn),
-                (
-                    Some(Woke::Device),
-                    true,
-                    Turn::Idle(Some(start + GIVE_BACK_AFTER))
-                ),
-                "dropped at the read, with its give-back due"
+                (Some(Woke::Device), true, Turn::Idle(None)),
+                "dropped at the read, with nothing left due"
             );
         },
     );
 }
 
-/// A device lost at rest goes with its host's surface, before the retire settles, and its memory
-/// is due back all the same. Mutation: as above.
 #[test]
-fn a_device_lost_under_a_host_is_given_back_after_the_retire() {
+fn a_lost_device_is_dropped_when_its_host_retires() {
     super::gpu::surface::in_child_at(
-        "tests::warm::a_device_lost_under_a_host_is_given_back_after_the_retire",
+        "tests::warm::a_lost_device_is_dropped_when_its_host_retires",
         || {
             let (mut rig, host, _) = opened();
             settle(&mut rig);
@@ -198,18 +141,16 @@ fn a_device_lost_under_a_host_is_given_back_after_the_retire() {
                         gone: true
                     }],
                     true,
-                    Turn::Idle(Some(start + GIVE_BACK_AFTER))
+                    Turn::Idle(None)
                 ),
-                "retired without its device, whose give-back is due"
+                "retired without its device or another wake"
             );
         },
     );
 }
 
-/// An open refused once it had a surface gives that back first, which can take seconds; the
-/// give-back's wait starts after it. Mutation: time it from the open.
 #[test]
-fn a_refused_open_s_give_back_counts_from_its_release() {
+fn a_refused_open_leaves_no_device_or_wake() {
     let mut rig = rig();
     HOOK.set(Some((Step::Show, untop)));
     trace();
@@ -218,25 +159,15 @@ fn a_refused_open_s_give_back_counts_from_its_release() {
         host: HostId::next(),
         open: Open::default(),
     });
-    let start = Instant::now();
-    let released = start + Duration::from_secs(2);
-    let clock = || {
-        let done = TRACE.with_borrow(|trace| {
-            trace
-                .as_ref()
-                .is_some_and(|steps| steps.contains(&Step::Release))
-        });
-        if done { released } else { start }
-    };
-    let turn = rig.stage.turn(&clock);
+    let turn = rig.stage.turn(&Instant::now);
     assert_eq!(
         (traced(), rig.stage.device().is_none(), turn),
         (
             vec![Step::Show, Step::Destroy, Step::Release],
             true,
-            Turn::Idle(Some(released + GIVE_BACK_AFTER))
+            Turn::Idle(None)
         ),
-        "due from the release, not the open"
+        "released after the host was destroyed, with nothing left due"
     );
 }
 

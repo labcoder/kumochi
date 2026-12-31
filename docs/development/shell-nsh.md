@@ -507,7 +507,8 @@ they show the file name. A test reads the resource back from its own executable.
 resource file. From Windows 10 version 2004, `SegmentHeap` lets Windows reclaim more of the
 shell's free heap pages after the panel hides and the shader device retires. This is a
 process-wide choice at launch, not a trim on the UI thread. It doesn't change the brain or
-workers. The timing and amount the heap gives back are up to Windows.
+workers. The timing and amount the heap gives back are up to Windows. The shell test
+executable reads back manifest 1 to check that the heap request reached the linker.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
