@@ -1428,7 +1428,7 @@ in.
 
 ## The carried wgpu-core
 
-wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
+wgpu-core 30.0.2 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
 builds wgpu from it. Upstream, the first queue write after a submission, or the unmap of a buffer
 mapped at creation, whose unmap queues its staging copy, begins the queue's pending-writes command
 list with an `unwrap`, so a device removed under an open write panicked inside wgpu. The copy

@@ -5210,7 +5210,7 @@ process would need its own window and sound path.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Five of its packages are carried
+NativeShell v0.12.0, `7b4d3a743925613d6b709ed111032741c7f49383`. Four of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -5401,10 +5401,8 @@ of sight opened without the keyboard (OSC-1972). With the patch, the view's even
 out first.
 
 `nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
-`vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
-four packages are
-identical to the `24aaed6c` tag. Each `patch.diff` records the
-changes from that package, including restoring its NativeShell sibling dependencies to the
+`vendor/`. Their published 0.12.0 packages name the pinned revision as their source. Each
+`patch.diff` records the changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.

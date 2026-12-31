@@ -271,11 +271,12 @@ jobs:
       - name: NativeShell macOS backend color scheme, reader row, held Return and open video file tests
         run: |
           set -o pipefail
-          # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
+          # Its unit tests embed NativeShell's gallery fonts and two of its pictures, from the pinned git checkout.
           fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
+          cp "${fonts[0]%/fonts}/bounce.gif" "${fonts[0]%/fonts}/spinner.webp" examples/gallery/
           cargo test --locked --offline -p nsh-platform-macos --lib \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance 2>&1 \
             | tee "$RUNNER_TEMP/color-scheme.log"
