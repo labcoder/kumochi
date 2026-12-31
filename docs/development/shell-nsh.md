@@ -5573,13 +5573,12 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
 ```
 
 The macOS backend activates the app before one of its windows comes front, unless the app is
-already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
-`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
-app (the dock card) has the keyboard and another app is in front. So Open as window from the card
-made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
-as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
-workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
-and to an open or save panel or alert shown alone.
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. `NSApp.isActive`
+is also true while a panel that does not activate the app (the dock card) has the keyboard and
+another app is in front, so NativeShell asks the workspace too (`in_front`), and a window shown in
+that state takes the activation as `focus()` does (`keyboard_in_inactive_panel`). So Open as window
+from the card comes front with the keyboard (OSC-1868). This is NativeShell's own rule since 0.12;
+the copy changes nothing here.
 
 The macOS backend focuses an `autoFocus` input mounted by a batch at the end of that batch, in the
 same main-thread turn. Upstream waited for the next draw. That left the old field first responder

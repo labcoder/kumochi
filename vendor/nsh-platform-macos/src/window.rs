@@ -1,4 +1,4 @@
-// Modified for Kumochi: window animation, activation, state and owned sheet teardown (docs/development/shell-nsh.md).
+// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -667,8 +667,7 @@ pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
     }
     let window = sheet_window(surface);
     let sight = window.as_deref().map(|w| Sight::of(w, &app));
-    // Modified for Kumochi: active through a panel is not in front.
-    match panel_placement(sight, in_front(&app), in_background(surface.mtm)) {
+    match panel_placement(sight, app.isActive(), in_background(surface.mtm)) {
         PanelPlacement::Sheet => window,
         PanelPlacement::Alone(activation) => {
             activation.apply(&app);
@@ -1852,17 +1851,16 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
         && !window
             .styleMask()
             .contains(NSWindowStyleMask::NonactivatingPanel);
-    // Modified for Kumochi: only `focus()` takes the keyboard from another
-    // app, also while a panel of ours has it.
+    let take = focus || (activates && keyboard_in_inactive_panel(&app));
     let active = in_front(&app);
     // A window shown during a launch Launch Services owns does not ask;
     // `focus()` still takes the keyboard.
-    let launching = launch_left_to_system(active) && !focus;
+    let launching = launch_left_to_system(active) && !take;
     activation(
         active,
         in_background(surface.mtm) || launching,
         activates,
-        focus,
+        take,
     )
     .apply(&app);
     end_launch();
@@ -1890,8 +1888,8 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
 /// open or save panel or an alert shown alone).
 #[derive(Debug, PartialEq, Eq)]
 enum Activation {
-    /// Not at all: it is active and in front, the window does not activate
-    /// it (a panel), or it runs in the background and never does.
+    /// Not at all: it is active, the window does not activate it (a panel),
+    /// or it runs in the background and never does.
     None,
     /// It asks macOS, which may turn it down: a window shown (`show()`, a
     /// new window) stays out of the way of the app the user is in.
