@@ -453,6 +453,12 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
         })
     }
 
+    #[cfg(windows)]
+    fn draw_next(&mut self) {
+        let asked = self.next();
+        self.answer(asked, picture([440, 100], None));
+    }
+
     fn asks_nothing(&mut self) {
         self.look();
         let asked = self.asked.recv_timeout(Duration::from_millis(100));
