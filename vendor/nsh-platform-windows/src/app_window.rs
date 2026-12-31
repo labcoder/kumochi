@@ -231,19 +231,13 @@ pub(super) fn selection_fixture_window(surface: &Surface, id: NodeId) -> Rc<AppW
         false,
         None,
     ));
-    mark_shown(&w);
-    surface.windows.borrow_mut().push(w.clone());
-    w
-}
-
-/// Counts window `w` as open and on screen, with nothing shown.
-#[cfg(test)]
-pub(super) fn mark_shown(w: &AppWindow) {
     w.show_state.set(ShowState::Opened);
     w.state.set(Some(WindowState::new(
         Default::default(),
         Default::default(),
     )));
+    surface.windows.borrow_mut().push(w.clone());
+    w
 }
 
 /// The window showing dialog root `id`.
