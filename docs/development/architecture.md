@@ -430,9 +430,10 @@ one; the shell is the crate that does. `cargo xtask check-core` holds that in CI
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
-`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never draws in
-its own process: `shell-core::svg_draw` hands the source to the
-[drawing worker](processes.md#the-drawing-worker) and checks what comes back.
+`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never decodes an
+answer's SVG in its own process: `shell-core::svg_draw` hands the source to the
+[drawing worker](processes.md#the-drawing-worker) and checks what comes back. Only SVGs shipped
+with the app may be decoded in the shell: today that is the Mac menu bar icon.
 
 `kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
 runtime, accounts or UI, and the shell never runs it in its own process:

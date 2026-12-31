@@ -1,4 +1,4 @@
-// Modified for Kumochi: template status icons and SVG tests gated on `svg` (docs/development/shell-nsh.md).
+// Modified for Kumochi: SVG tests gated on `svg` (docs/development/shell-nsh.md).
 //! `<Image>`: loading (`asset:/`, files, HTTP, `data:` URIs and `blob:`
 //! URLs, whose bytes the source carries), decoding with
 //! ImageIO off the main thread, and showing the result in an image sublayer
@@ -1709,18 +1709,6 @@ pub(crate) struct MenuIcon {
     pub(crate) template: bool,
 }
 
-impl MenuIcon {
-    fn from_picture(picture: &Picture) -> Result<Self, String> {
-        let image = picture
-            .cg_image()
-            .ok_or_else(|| "cannot materialize icon CGImage".to_owned())?;
-        Ok(Self {
-            image,
-            template: matches!(picture.natural, Natural::Vector(_)),
-        })
-    }
-}
-
 /// Loads a menu item's icon off the main thread, at `scale` pixels per
 /// point; `done` runs on the main thread, before this returns when the
 /// icon is in memory. Dropping the load gives up.
@@ -1742,7 +1730,15 @@ pub(crate) fn load_icon(
     done: impl FnOnce(Result<MenuIcon, String>) + 'static,
 ) -> Option<Load> {
     let done = move |result: Result<(Picture, DisplayLease), String>| {
-        done(result.and_then(|(picture, _)| MenuIcon::from_picture(&picture)));
+        done(result.and_then(|(picture, _)| {
+            let image = picture
+                .cg_image()
+                .ok_or_else(|| "cannot materialize icon CGImage".to_owned())?;
+            Ok(MenuIcon {
+                image,
+                template: matches!(picture.natural, Natural::Vector(_)),
+            })
+        }));
     };
     fetch(
         surface,
@@ -3307,17 +3303,6 @@ mod tests {
     /// A 1 × 1 PNG.
     fn png_pixel() -> Vec<u8> {
         nsh_core::image::decode_data_uri("data:;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==").unwrap().1
-    }
-
-    #[test]
-    fn a_raster_status_icon_is_a_template_only_when_requested() {
-        let picture = decoded(&png_pixel(), 18).unwrap();
-        let icon = || MenuIcon::from_picture(&picture).unwrap();
-        let plain = crate::tray::status_image(icon(), false);
-        let template = crate::tray::status_image(icon(), true);
-        assert!(template.isTemplate());
-        assert_eq!((template.size().width, template.size().height), (18.0, 18.0));
-        assert!(!plain.isTemplate());
     }
 
     /// An ICO of PNGs `sides` pixels square, in that order, as favicons

@@ -1,11 +1,11 @@
-// Modified for Kumochi: the status item's binding and template icons (docs/development/shell-nsh.md).
+// Modified for Kumochi: the status item's binding (docs/development/shell-nsh.md).
 //! The app's icon in the menu bar (`DesktopCommand::SetTray`, `nsh/desktop`'s
 //! `Tray`): an `NSStatusItem`.
 //!
 //! - The icon loads through the image pipeline, like a menu item's: an SVG is
-//!   a template, drawn in the menu bar's text color. A bitmap can opt in to
-//!   the same treatment. The old icon stays until a new one has loaded, and
-//!   the item keeps its place when the app changes it.
+//!   a template, drawn in the menu bar's text color. The old one stays until
+//!   a new one has loaded, and the item keeps its place when the app changes
+//!   it.
 //! - Without an `onClick` or `onMenuOpen`, the item owns its menu and AppKit opens it at any
 //!   click. With one, a primary click is reported with the item's frame on
 //!   the screen (its button's window), and a secondary click (or Control and
@@ -72,7 +72,6 @@ struct Item {
     menu_icons: Vec<Load>,
     /// The icon shown, or loading.
     icon: Option<Option<ImageSource>>,
-    icon_template: bool,
     icon_load: Option<Load>,
     click: u32,
     menu_open: u32,
@@ -173,7 +172,6 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
             menu: None,
             menu_icons: Vec::new(),
             icon: None,
-            icon_template: false,
             icon_load: None,
             click: 0,
             menu_open: 0,
@@ -216,10 +214,9 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
         set_title(&button, &tray.title, tray.title_placement);
     }
     attach_menu(&item, mtm);
-    if item.icon.as_ref() != Some(&tray.icon) || item.icon_template != tray.icon_template {
+    if item.icon.as_ref() != Some(&tray.icon) {
         item.icon = Some(tray.icon.clone());
-        item.icon_template = tray.icon_template;
-        item.icon_load = set_icon(surface, &item.status, tray.icon.as_ref(), tray.icon_template);
+        item.icon_load = set_icon(surface, &item.status, tray.icon.as_ref());
     }
     ITEM.with(|i| *i.borrow_mut() = Some(item));
 }
@@ -366,12 +363,7 @@ fn plain_title(title: &[TrayTitleRun]) -> Option<String> {
 /// Gives the item `icon` once it has loaded (now when it is in memory), or
 /// the app's icon: a failed load leaves the old icon, or that one when there
 /// is none, since an item with no image cannot be seen or clicked.
-fn set_icon(
-    surface: &Surface,
-    status: &NSStatusItem,
-    icon: Option<&ImageSource>,
-    template: bool,
-) -> Option<Load> {
+fn set_icon(surface: &Surface, status: &NSStatusItem, icon: Option<&ImageSource>) -> Option<Load> {
     let mtm = surface.mtm;
     let button = status.button(mtm)?;
     let Some(icon) = icon else {
@@ -385,7 +377,7 @@ fn set_icon(
     };
     let uri = icon.uri.clone();
     crate::image::load_icon(surface, icon, want, move |loaded| match loaded {
-        Ok(loaded) => button.setImage(Some(&status_image(loaded, template))),
+        Ok(loaded) => button.setImage(Some(&chrome::icon_image(&loaded, SIDE))),
         Err(e) => {
             log::warn!("tray icon {uri}: {e}");
             if button.image().is_none() {
@@ -393,11 +385,6 @@ fn set_icon(
             }
         }
     })
-}
-
-pub(crate) fn status_image(mut icon: crate::image::MenuIcon, template: bool) -> Retained<NSImage> {
-    icon.template |= template;
-    chrome::icon_image(&icon, SIDE)
 }
 
 /// The app's icon, of the size the item shows it at.

@@ -1,4 +1,3 @@
-// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
 //! SVG images for the native backends (feature `svg`), and SVGs as
 //! canvas drawings ([`drawing`], what `element::svg` shows).
 //!
@@ -30,17 +29,15 @@
 //! out, which it does while parsing; the system font database is scanned only
 //! when a document lays out text, and the installed fonts are searched for a
 //! character the text's font lacks a few times in a process (`fonts.rs`). A
-//! panic in the parser or the renderer is an [`Error`] when this crate
-//! unwinds: the backends call these functions where an unwinding panic would
-//! abort the process (GCD blocks, JNI functions). A build that aborts on panic
-//! never calls them, and returns that error instead: nothing there can catch a
-//! panic.
+//! panic in the parser or the renderer is an [`Error`] too: the backends call
+//! these functions where an unwinding panic would abort the process (GCD
+//! blocks, JNI functions).
 //!
 //! Sizes are in points: a CSS pixel of the SVG (its root `width` / `height`,
 //! else its `viewBox`) is one point. Icons and logos carry a `viewBox`; one
 //! without a size and a `viewBox` reaches as far as what it draws.
 
-use std::{borrow::Cow, collections::HashSet, fmt, io::Read};
+use std::{borrow::Cow, collections::HashSet, fmt, io::Read, panic};
 
 use resvg::{tiny_skia, usvg};
 
@@ -261,20 +258,9 @@ fn guarded_nesting<T: Send>(
     f: impl FnOnce(Checked<'_>, &str, Nesting) -> Result<T, Error> + Send,
 ) -> Result<T, Error> {
     // Nothing `f` touches outlives it, so a half-done parse or drawing is
-    // never seen again. A build that aborts on panic cannot catch one, so it
-    // does not call `f`.
+    // never seen again.
     fn caught<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-        #[cfg(panic = "unwind")]
-        {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                .unwrap_or(Err(Error::Panicked))
-        }
-        #[cfg(panic = "abort")]
-        {
-            // shortcut: an abort build cannot catch a renderer panic, so it never calls one; upgrade when rasterizing runs in another process.
-            drop(f);
-            Err(Error::Panicked)
-        }
+        panic::catch_unwind(panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
     }
     caught(|| {
         let text = &*text_of(bytes)?;

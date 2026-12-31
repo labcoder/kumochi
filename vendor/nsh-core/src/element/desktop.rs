@@ -54,7 +54,7 @@ use super::{
     ParentElement, Signal, cleanup, menus::MenuHandler, task::Answer,
 };
 use crate::{
-    Command, EventKind, EventPayload, ImageSource,
+    Command, EventKind, EventPayload,
     desktop::{
         self, CloseReason, DesktopCommand, Display, DisplayId, LaunchAtLoginError, MenuAction,
         MenuBarMode, MenuRole, Shortcut, TrayTitlePlacement, TrayTitleRun, WindowAttributes,
@@ -2008,18 +2008,13 @@ pub struct TrayClickEvent {
 #[derive(Default)]
 #[must_use = "a tray shows nothing until given to set_tray"]
 pub struct Tray {
-    icon: Option<TrayIcon>,
+    icon: Option<ImageSrc>,
     tooltip: String,
     title: Vec<TrayTitleRun>,
     title_placement: TrayTitlePlacement,
     menu: Vec<MenuItem>,
     on_click: Option<TrayClick>,
     on_menu_open: Option<MenuHandler>,
-}
-
-enum TrayIcon {
-    Image(ImageSrc),
-    Template(ImageSource),
 }
 
 pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
@@ -2036,14 +2031,7 @@ impl Tray {
     /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
     /// colors. Without one, the app's icon where the system has one.
     pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
-        self.icon = Some(TrayIcon::Image(src.into()));
-        self
-    }
-
-    /// Draw `src` in the menu bar's text color on macOS, even when it is a
-    /// bitmap. Other platforms keep its colors.
-    pub fn template_icon(mut self, src: ImageSource) -> Self {
-        self.icon = Some(TrayIcon::Template(src));
+        self.icon = Some(src.into());
         self
     }
 
@@ -2157,14 +2145,8 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
         let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
         (id, handler)
     });
-    let (icon, icon_template) = match tray.icon {
-        Some(TrayIcon::Image(src)) => (src.menu_icon(), false),
-        Some(TrayIcon::Template(src)) => (Some(src.inline()), true),
-        None => (None, false),
-    };
     let command = desktop::Tray {
-        icon,
-        icon_template,
+        icon: tray.icon.as_ref().and_then(ImageSrc::menu_icon),
         tooltip: tray.tooltip,
         title: tray.title,
         title_placement: tray.title_placement,

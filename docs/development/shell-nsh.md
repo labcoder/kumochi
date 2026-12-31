@@ -370,9 +370,9 @@ A question whose window was never found stays unproved, which keeps
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
-- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
-  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
-  decoder. Ordinary color icons and the application icon are unchanged.
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray.svg` and gives it to
+  NativeShell's tray. NativeShell rasterizes at the display scale; AppKit tints the template
+  for the menu bar at 18 points. Ordinary color icons and the application icon are unchanged.
 - **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
   binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
@@ -2227,7 +2227,8 @@ reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Built-in line glyphs paint on `ui::glyph`'s canvases. The compact header icons and the
 18-point show/hide glyph inside the Anthropic key's 34-point toggle stroke path data, not
-SVG images: both native builds leave the SVG image decoder off. Settings and Welcome share
+SVG images: the Mac enables NativeShell's image decoder only for the shipped tray icon.
+Windows leaves it off. Settings and Welcome share
 the same toggle. Its input, accessible label and interaction are independent of the glyph.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
@@ -6042,11 +6043,12 @@ view can still read the view's signals (OSC-1732); after it returns they are gon
 that starts while nothing runs holds until its cleanups have run, so a cleanup reads the signals and
 memos its owner made wherever the disposal started: a window the OS closed, a recycled list cell
 (OSC-1750). They are freed before the owner itself, so its slot is still the next one taken, and a
-value's `Drop` run as they are freed finds no hold. The same
-abort makes the component-failure display test-only in release: any other panic in a component
-still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
-untrusted SVG today. In an abort build, `guarded` now fails closed with `Error::Panicked`,
-and the `svg` ban in `deny.toml` stays.
+value's `Drop` run as they are freed finds no hold. The same abort makes the component-failure
+display test-only in release: any other panic in a component still ends the shell, and so would
+one inside NativeShell's SVG guards. Only SVGs shipped with the app may reach those guards
+(OSC-1731); the Mac tray icon is the only caller. Markdown images show as text links even while
+streaming, and answer diagrams go through the checked picture worker and return as RGBA pixels,
+never as SVG image sources.
 
 The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
 `None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
