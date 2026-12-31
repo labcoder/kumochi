@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; text size changes at fixed DPI; empty fields take the new text color (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; the caret stays in view when text or box changes size; empty fields take the new text color (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -124,17 +124,16 @@ use windows::{
                 CFE_ITALIC, CFM_CHARSET, CFM_COLOR, CFM_FACE, CFM_ITALIC, CFM_LCID, CFM_SIZE,
                 CFM_SPACING, CFM_WEIGHT, CHARFORMAT2W, EM_CANREDO, EM_EXSETSEL, EM_GETLANGOPTIONS,
                 EM_GETSCROLLPOS, EM_REDO, EM_SETCHARFORMAT, EM_SETEDITSTYLE, EM_SETEDITSTYLEEX,
-                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETPARAFORMAT, EM_SETSCROLLPOS,
-                EM_SETTEXTMODE, EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE,
-                ENM_ENDCOMPOSITION, ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_DUALFONT,
-                IMF_IMEALWAYSSENDNOTIFY, IMF_SPELLCHECKING, IMF_TKBPREDICTION, PARAFORMAT2,
-                PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT, PFM_ALIGNMENT, PFM_LINESPACING,
-                PFM_RTLPARA, SCF_ALL, SCF_DEFAULT, SCF_SELECTION, SES_EX_NOACETATESELECTION,
-                SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO, TM_RICHTEXT,
-                TO_ADVANCEDTYPOGRAPHY, TXTBIT_CHARFORMATCHANGE, TXTBIT_CLIENTRECTCHANGE,
-                TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE, TXTBIT_HIDESELECTION,
-                TXTBIT_MULTILINE, TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY, TXTBIT_RICHTEXT,
-                TXTBIT_SCROLLBARCHANGE, TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
+                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETSCROLLPOS, EM_SETTEXTMODE,
+                EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE, ENM_ENDCOMPOSITION,
+                ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_DUALFONT, IMF_IMEALWAYSSENDNOTIFY,
+                IMF_SPELLCHECKING, IMF_TKBPREDICTION, PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT,
+                PFM_ALIGNMENT, PFM_LINESPACING, PFM_RTLPARA, SCF_ALL, SCF_DEFAULT, SCF_SELECTION,
+                SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO,
+                TM_RICHTEXT, TO_ADVANCEDTYPOGRAPHY, TXTBIT_CHARFORMATCHANGE,
+                TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE,
+                TXTBIT_HIDESELECTION, TXTBIT_MULTILINE, TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY,
+                TXTBIT_RICHTEXT, TXTBIT_SCROLLBARCHANGE, TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
             },
             Input::{
                 Ime::{
@@ -347,14 +346,6 @@ enum AccessibleUtf16Cache {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FormatKey {
-    scale_bits: u32,
-    height: i32,
-    spacing: i16,
-    line_pitch: i32,
-}
-
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {
@@ -388,9 +379,6 @@ pub(crate) struct InputState {
     origin: Cell<(i32, i32)>,
     client_transform: Cell<richedit::ClientTransform>,
     scale: Cell<f32>,
-    /// The format last pushed onto existing text, and whether a composition held a push back.
-    applied_format: Cell<Option<FormatKey>>,
-    format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
     /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
@@ -597,8 +585,6 @@ impl InputState {
                 origin: Cell::new((0, 0)),
                 client_transform: Cell::new(richedit::ClientTransform::Identity),
                 scale: Cell::new(0.0),
-                applied_format: Cell::new(None),
-                format_push_pending: Cell::new(false),
                 count: Cell::new(0),
                 shown_stamp: Cell::new(0),
                 reported_text: RefCell::default(),
@@ -1620,15 +1606,15 @@ impl InputState {
             return;
         };
         let s = self.scale.get().max(0.01);
-        let dpi = richedit::dpi(surface.hwnd());
         // Points → pixels → the twips RichEdit converts back at GDI's DPI.
-        let twips = 1440.0 / dpi;
+        let twips = 1440.0 / richedit::dpi(surface.hwnd());
         let config = self.config.borrow();
         let style = &config.style;
         let ink = self.anim_color.get().unwrap_or(style.color);
         let color = colorref(ink);
-        let color_changed =
-            self.applied_format.get().is_some() && e.props().char_format.Base.crTextColor != color;
+        // No height yet: the field's first format.
+        let formatted = e.props().char_format.Base.yHeight != 0;
+        let color_changed = formatted && e.props().char_format.Base.crTextColor != color;
         let bits = self.bits();
         let target_lcid = locale_to_lcid(config.locale);
         let composing = self.is_composing();
@@ -1673,14 +1659,15 @@ impl InputState {
         } else {
             self.font_line().height
         };
-        let key = FormatKey {
-            scale_bits: s.to_bits(),
-            height: (style.font_size.0 * s * twips).round() as i32,
-            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
-            line_pitch: (line * s * twips).round() as i32,
+        let height = (style.font_size.0 * s * twips).round() as i32;
+        let spacing = (style.letter_spacing.0 * s * twips).round() as i16;
+        let pitch = (line * s * twips).round() as i32;
+        let resized = formatted && {
+            let p = e.props();
+            (p.char_format.Base.yHeight, p.char_format.sSpacing) != (height, spacing)
+                || p.para_format.dyLineSpacing != pitch
         };
-        let changed = self.applied_format.get().is_some_and(|old| old != key);
-        let viewport = (changed && !composing && config.multiline).then(|| {
+        let viewport = (resized && !composing && config.multiline).then(|| {
             let mut scroll = windows::Win32::Foundation::POINT::default();
             e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
             (scroll, self.caret_in_view(e))
@@ -1706,7 +1693,7 @@ impl InputState {
                     | CFM_COLOR
                     | CFM_SPACING
                     | CFM_LCID;
-                cf.Base.yHeight = key.height;
+                cf.Base.yHeight = height;
                 // The weight alone: with CFM_BOLD in the mask too, RichEdit
                 // takes the bold effect over wWeight, and no CFE_BOLD meant
                 // every weight drew at 400 (#4715).
@@ -1717,7 +1704,7 @@ impl InputState {
                     Default::default()
                 };
                 cf.Base.crTextColor = color;
-                cf.sSpacing = key.spacing;
+                cf.sSpacing = spacing;
                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                 cf.Base.bCharSet = ANSI_CHARSET;
                 cf.lcid = effective_lcid.unwrap_or(0);
@@ -1742,7 +1729,7 @@ impl InputState {
                 // the text and the caret below the center, cut off at the
                 // bottom, while the placeholder drawn here stayed centered.
                 pf.bLineSpacingRule = 4;
-                pf.dyLineSpacing = key.line_pitch;
+                pf.dyLineSpacing = pitch;
                 p.bits = bits;
                 if let Some(client) = shrink_client {
                     p.client = client;
@@ -1752,14 +1739,6 @@ impl InputState {
             },
             notify,
         );
-        if changed && composing {
-            self.format_push_pending.set(true);
-        } else {
-            if changed {
-                self.push_scale_to_text(e);
-            }
-            self.applied_format.set(Some(key));
-        }
         if self.use_gdi.get() == resolved.gdi_custom {
             self.font_generation.set(generation);
         }
@@ -1846,46 +1825,6 @@ impl InputState {
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
             e.mark_visual_dirty();
         }
-    }
-
-    /// Pushes the scale-dependent format (text size, spacing and line
-    /// pitch) onto the text RichEdit already laid out: the host props are
-    /// only the default format, and an existing run or paragraph keeps the
-    /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-    /// and the selection goes back as it was.
-    fn push_scale_to_text(&self, e: &Editor) {
-        let (cf, pf) = {
-            let p = e.props();
-            let mut cf = CHARFORMAT2W::default();
-            cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
-            cf.Base.dwMask = CFM_SIZE | CFM_SPACING;
-            cf.Base.yHeight = p.char_format.Base.yHeight;
-            cf.sSpacing = p.char_format.sSpacing;
-            let mut pf = PARAFORMAT2::default();
-            pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-            pf.Base.dwMask = PFM_LINESPACING;
-            pf.bLineSpacingRule = p.para_format.bLineSpacingRule;
-            pf.dyLineSpacing = p.para_format.dyLineSpacing;
-            (cf, pf)
-        };
-        let (start, end) = e.selection();
-        e.without_undo(|| {
-            e.send(
-                EM_SETCHARFORMAT,
-                SCF_ALL as usize | SCF_NOKBUPDATE,
-                &cf as *const _ as isize,
-            );
-            if self.multiline() {
-                // EM_SETPARAFORMAT takes the selection: all of it, then back.
-                if e.send(EM_SETSEL, 0, -1).1 {
-                    e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
-                    let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
-                    debug_assert!(restored, "the selection could not be put back");
-                }
-            } else {
-                e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
-            }
-        });
     }
 
     /// The selection's background and text RichEdit draws with
@@ -4259,12 +4198,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
             set_value(view, input, &text, count, stamp, None);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
-        // A scale change the composition held back is pushed now.
-        let push = input.format_push_pending.replace(false);
         if input.pending_gdi.get().is_some()
             || input.font_generation.get() != crate::text::font_generation()
             || input.applied_lcid.get() != target_lcid
-            || push
         {
             input.apply_formats();
         }
@@ -6393,13 +6329,12 @@ mod tests {
         assert!((y + h - 48.0).abs() < 0.01);
     }
 
-    /// A scale change reaches text that already carries an explicit format:
-    /// the field's format is pushed onto it, not only made the default
-    /// (#1760, #1764).
+    /// A scale change reaches text that already carries a size of its own:
+    /// RichEdit gives every run the field's new default.
     #[test]
     fn a_scale_change_reaches_explicitly_formatted_text() {
         use windows::Win32::UI::Controls::RichEdit::{
-            CHARFORMAT2W, EM_GETCHARFORMAT, EM_GETPARAFORMAT, SCF_SELECTION,
+            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
         };
 
         let surface = Surface::new(Default::default());
@@ -6411,27 +6346,17 @@ mod tests {
         cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
         cf.Base.dwMask = CFM_SIZE;
         cf.Base.yHeight = 900;
-        let mut pf = PARAFORMAT2::default();
-        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-        pf.Base.dwMask = PFM_LINESPACING;
-        pf.bLineSpacingRule = 4;
-        pf.dyLineSpacing = 900;
         editor(&input).send(EM_SETSEL, 0, -1);
         editor(&input).send(
             EM_SETCHARFORMAT,
             SCF_SELECTION as usize,
             &cf as *const _ as isize,
         );
-        editor(&input).send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
         // The window changes scale and the field follows it: the real path.
         for (pixels, scale) in [((510, 150), 1.5), ((340, 100), 1.0)] {
             surface.resized(pixels, scale);
             input.follow(&view);
-            let (height, line) = {
-                let e = editor(&input);
-                let p = e.props();
-                (p.char_format.Base.yHeight, p.para_format.dyLineSpacing)
-            };
+            let height = editor(&input).props().char_format.Base.yHeight;
             let mut got_cf = CHARFORMAT2W::default();
             got_cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
             editor(&input).send(
@@ -6439,15 +6364,8 @@ mod tests {
                 SCF_SELECTION as usize,
                 &mut got_cf as *mut _ as isize,
             );
-            let mut got_pf = PARAFORMAT2::default();
-            got_pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-            editor(&input).send(EM_GETPARAFORMAT, 0, &mut got_pf as *mut _ as isize);
             assert_eq!(got_cf.Base.yHeight, height, "text height at {scale}x");
-            assert_eq!(got_pf.dyLineSpacing, line, "line spacing at {scale}x");
-            assert_ne!(
-                got_pf.dyLineSpacing, 900,
-                "the explicit format is gone at {scale}x"
-            );
+            assert_ne!(height, 900, "the size of its own is gone at {scale}x");
         }
     }
 
@@ -6678,7 +6596,7 @@ mod tests {
 
     #[test]
     fn a_draft_applies_the_latest_text_size_after_composition() {
-        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
+        use windows::Win32::UI::Controls::RichEdit::{EM_GETPARAFORMAT, PARAFORMAT2};
         let surface = Surface::new(Default::default());
         let (view, input) = typed_draft(&surface, "ab");
         input.with_editor(Editor::start_composition);

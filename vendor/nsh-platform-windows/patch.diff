@@ -9661,11 +9661,11 @@ index 0000000..8ef62a6
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index b187081..cf35325 100644
+index b187081..62d6869 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; text size changes at fixed DPI; empty fields take the new text color (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; what an edit replaced; autofocus waits for a window that shows; a held return submits once; the caret stays in view when text or box changes size; empty fields take the new text color (docs/development/shell-nsh.md).
  //! Text inputs: Windows' own text box, a windowless RichEdit control
  //! ([`crate::richedit`]), hosted in the input's view at the content box the
  //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -9678,35 +9678,16 @@ index b187081..cf35325 100644
      geometry::{Point, Size},
      platform::Os,
      tailwind::state,
-@@ -123,16 +124,17 @@ use windows::{
-                 CFE_ITALIC, CFM_CHARSET, CFM_COLOR, CFM_FACE, CFM_ITALIC, CFM_LCID, CFM_SIZE,
-                 CFM_SPACING, CFM_WEIGHT, CHARFORMAT2W, EM_CANREDO, EM_EXSETSEL, EM_GETLANGOPTIONS,
-                 EM_GETSCROLLPOS, EM_REDO, EM_SETCHARFORMAT, EM_SETEDITSTYLE, EM_SETEDITSTYLEEX,
--                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETSCROLLPOS, EM_SETTEXTMODE,
--                EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE, ENM_ENDCOMPOSITION,
--                ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_DUALFONT, IMF_IMEALWAYSSENDNOTIFY,
--                IMF_SPELLCHECKING, IMF_TKBPREDICTION, PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT,
+@@ -127,7 +128,7 @@ use windows::{
+                 EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE, ENM_ENDCOMPOSITION,
+                 ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_DUALFONT, IMF_IMEALWAYSSENDNOTIFY,
+                 IMF_SPELLCHECKING, IMF_TKBPREDICTION, PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT,
 -                PFM_ALIGNMENT, PFM_LINESPACING, PFM_RTLPARA, SCF_ALL, SCF_DEFAULT,
--                SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO,
--                TM_RICHTEXT, TO_ADVANCEDTYPOGRAPHY, TXTBIT_CHARFORMATCHANGE,
--                TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE,
--                TXTBIT_HIDESELECTION, TXTBIT_MULTILINE, TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY,
--                TXTBIT_RICHTEXT, TXTBIT_SCROLLBARCHANGE, TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
-+                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETPARAFORMAT, EM_SETSCROLLPOS,
-+                EM_SETTEXTMODE, EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE,
-+                ENM_ENDCOMPOSITION, ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_DUALFONT,
-+                IMF_IMEALWAYSSENDNOTIFY, IMF_SPELLCHECKING, IMF_TKBPREDICTION, PARAFORMAT2,
-+                PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT, PFM_ALIGNMENT, PFM_LINESPACING,
-+                PFM_RTLPARA, SCF_ALL, SCF_DEFAULT, SCF_SELECTION, SES_EX_NOACETATESELECTION,
-+                SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO, TM_RICHTEXT,
-+                TO_ADVANCEDTYPOGRAPHY, TXTBIT_CHARFORMATCHANGE, TXTBIT_CLIENTRECTCHANGE,
-+                TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE, TXTBIT_HIDESELECTION,
-+                TXTBIT_MULTILINE, TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY, TXTBIT_RICHTEXT,
-+                TXTBIT_SCROLLBARCHANGE, TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
-             },
-             Input::{
-                 Ime::{
-@@ -163,7 +165,7 @@ use windows_numerics::{Matrix3x2, Vector2};
++                PFM_ALIGNMENT, PFM_LINESPACING, PFM_RTLPARA, SCF_ALL, SCF_DEFAULT, SCF_SELECTION,
+                 SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO,
+                 TM_RICHTEXT, TO_ADVANCEDTYPOGRAPHY, TXTBIT_CHARFORMATCHANGE,
+                 TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE,
+@@ -163,7 +164,7 @@ use windows_numerics::{Matrix3x2, Vector2};
  use crate::{
      input::{KeyEvent, Modifiers, PointerKind},
      render::{DrawCx, rect_f},
@@ -9715,28 +9696,8 @@ index b187081..cf35325 100644
      surface::Surface,
      view::{Hosted, ItemPointer, NshView, WeakView},
  };
-@@ -345,6 +347,14 @@ enum AccessibleUtf16Cache {
-     },
- }
- 
-+#[derive(Clone, Copy, PartialEq, Eq)]
-+struct FormatKey {
-+    scale_bits: u32,
-+    height: i32,
-+    spacing: i16,
-+    line_pitch: i32,
-+}
-+
- /// The native side of an input view ([`crate::view::ViewState::input`]),
- /// and the RichEdit control it hosts.
- pub(crate) struct InputState {
-@@ -378,8 +388,14 @@ pub(crate) struct InputState {
-     origin: Cell<(i32, i32)>,
-     client_transform: Cell<richedit::ClientTransform>,
+@@ -380,6 +381,9 @@ pub(crate) struct InputState {
      scale: Cell<f32>,
-+    /// The format last pushed onto existing text, and whether a composition held a push back.
-+    applied_format: Cell<Option<FormatKey>>,
-+    format_push_pending: Cell<bool>,
      /// User edits reported to the engine.
      count: Cell<u32>,
 +    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
@@ -9745,7 +9706,7 @@ index b187081..cf35325 100644
      /// The text as last reported to the engine (or set by it).
      reported_text: RefCell<String>,
      /// Selection as last reported (UTF-16).
-@@ -392,10 +408,11 @@ pub(crate) struct InputState {
+@@ -392,10 +396,11 @@ pub(crate) struct InputState {
      /// The composition as last reported (`onCompositionChange`): its text
      /// while one is in progress.
      composed: RefCell<Option<String>>,
@@ -9761,12 +9722,9 @@ index b187081..cf35325 100644
      /// Changes RichEdit reports are the field's own (a JS value).
      programmatic: Cell<bool>,
      /// The text left after a typed edit undid RichEdit's automatic spelling
-@@ -580,13 +597,17 @@ impl InputState {
-                 origin: Cell::new((0, 0)),
+@@ -581,12 +586,14 @@ impl InputState {
                  client_transform: Cell::new(richedit::ClientTransform::Identity),
                  scale: Cell::new(0.0),
-+                applied_format: Cell::new(None),
-+                format_push_pending: Cell::new(false),
                  count: Cell::new(0),
 +                shown_stamp: Cell::new(0),
                  reported_text: RefCell::default(),
@@ -9779,7 +9737,7 @@ index b187081..cf35325 100644
                  programmatic: Cell::new(false),
                  undone_spelling: RefCell::new(None),
                  anim_color: Cell::new(None),
-@@ -1227,7 +1248,13 @@ impl InputState {
+@@ -1227,7 +1234,13 @@ impl InputState {
              if old != RECT::default() {
                  e.shift_caret(client.left - old.left, client.top - old.top);
              }
@@ -9793,25 +9751,20 @@ index b187081..cf35325 100644
          } else if transform_changed {
              // The client rectangle stayed put (e.g. a zoom around the field's
              // origin), but client-to-screen mapping changed for TSF/IME.
-@@ -1593,11 +1620,15 @@ impl InputState {
-             return;
-         };
-         let s = self.scale.get().max(0.01);
-+        let dpi = richedit::dpi(surface.hwnd());
-         // Points → pixels → the twips RichEdit converts back at GDI's DPI.
--        let twips = 1440.0 / richedit::dpi(surface.hwnd());
-+        let twips = 1440.0 / dpi;
+@@ -1597,7 +1610,11 @@ impl InputState {
+         let twips = 1440.0 / richedit::dpi(surface.hwnd());
          let config = self.config.borrow();
          let style = &config.style;
 -        let color = self.anim_color.get().unwrap_or(style.color);
 +        let ink = self.anim_color.get().unwrap_or(style.color);
 +        let color = colorref(ink);
-+        let color_changed =
-+            self.applied_format.get().is_some() && e.props().char_format.Base.crTextColor != color;
++        // No height yet: the field's first format.
++        let formatted = e.props().char_format.Base.yHeight != 0;
++        let color_changed = formatted && e.props().char_format.Base.crTextColor != color;
          let bits = self.bits();
          let target_lcid = locale_to_lcid(config.locale);
          let composing = self.is_composing();
-@@ -1609,7 +1640,7 @@ impl InputState {
+@@ -1609,7 +1626,7 @@ impl InputState {
          } else {
              target_lcid
          };
@@ -9820,7 +9773,7 @@ index b187081..cf35325 100644
          self.invalidate_native_line();
          // If a tall multiline field is switching to single-line, shrink an
          // oversized client rectangle before notifying RichEdit of the bit/format
-@@ -1637,6 +1668,23 @@ impl InputState {
+@@ -1637,6 +1654,24 @@ impl InputState {
          if shrink_client.is_some() {
              notify |= TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE;
          }
@@ -9829,14 +9782,15 @@ index b187081..cf35325 100644
 +        } else {
 +            self.font_line().height
 +        };
-+        let key = FormatKey {
-+            scale_bits: s.to_bits(),
-+            height: (style.font_size.0 * s * twips).round() as i32,
-+            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
-+            line_pitch: (line * s * twips).round() as i32,
++        let height = (style.font_size.0 * s * twips).round() as i32;
++        let spacing = (style.letter_spacing.0 * s * twips).round() as i16;
++        let pitch = (line * s * twips).round() as i32;
++        let resized = formatted && {
++            let p = e.props();
++            (p.char_format.Base.yHeight, p.char_format.sSpacing) != (height, spacing)
++                || p.para_format.dyLineSpacing != pitch
 +        };
-+        let changed = self.applied_format.get().is_some_and(|old| old != key);
-+        let viewport = (changed && !composing && config.multiline).then(|| {
++        let viewport = (resized && !composing && config.multiline).then(|| {
 +            let mut scroll = windows::Win32::Foundation::POINT::default();
 +            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
 +            (scroll, self.caret_in_view(e))
@@ -9844,27 +9798,27 @@ index b187081..cf35325 100644
          e.update(
              |p| {
                  let cf = &mut p.char_format;
-@@ -1658,7 +1706,7 @@ impl InputState {
+@@ -1658,7 +1693,7 @@ impl InputState {
                      | CFM_COLOR
                      | CFM_SPACING
                      | CFM_LCID;
 -                cf.Base.yHeight = (style.font_size.0 * s * twips).round() as i32;
-+                cf.Base.yHeight = key.height;
++                cf.Base.yHeight = height;
                  // The weight alone: with CFM_BOLD in the mask too, RichEdit
                  // takes the bold effect over wWeight, and no CFE_BOLD meant
                  // every weight drew at 400 (#4715).
-@@ -1668,8 +1716,8 @@ impl InputState {
+@@ -1668,8 +1703,8 @@ impl InputState {
                  } else {
                      Default::default()
                  };
 -                cf.Base.crTextColor = colorref(color);
 -                cf.sSpacing = (style.letter_spacing.0 * s * twips).round() as i16;
 +                cf.Base.crTextColor = color;
-+                cf.sSpacing = key.spacing;
++                cf.sSpacing = spacing;
                  copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                  cf.Base.bCharSet = ANSI_CHARSET;
                  cf.lcid = effective_lcid.unwrap_or(0);
-@@ -1693,13 +1741,8 @@ impl InputState {
+@@ -1693,13 +1728,8 @@ impl InputState {
                  // own is taller for some fonts (Maple Mono NF CN), which put
                  // the text and the caret below the center, cut off at the
                  // bottom, while the placeholder drawn here stayed centered.
@@ -9875,26 +9829,11 @@ index b187081..cf35325 100644
 -                };
                  pf.bLineSpacingRule = 4;
 -                pf.dyLineSpacing = (line * s * twips).round() as i32;
-+                pf.dyLineSpacing = key.line_pitch;
++                pf.dyLineSpacing = pitch;
                  p.bits = bits;
                  if let Some(client) = shrink_client {
                      p.client = client;
-@@ -1709,6 +1752,14 @@ impl InputState {
-             },
-             notify,
-         );
-+        if changed && composing {
-+            self.format_push_pending.set(true);
-+        } else {
-+            if changed {
-+                self.push_scale_to_text(e);
-+            }
-+            self.applied_format.set(Some(key));
-+        }
-         if self.use_gdi.get() == resolved.gdi_custom {
-             self.font_generation.set(generation);
-         }
-@@ -1735,6 +1786,19 @@ impl InputState {
+@@ -1735,6 +1765,19 @@ impl InputState {
              self.applied_lcid.set(target_lcid);
              self.pending_inserted.set(None);
          }
@@ -9914,7 +9853,7 @@ index b187081..cf35325 100644
          let mut options = latin_font_option(resolved);
          self.dual_font.set(options != 0);
          if spell {
-@@ -1748,6 +1812,80 @@ impl InputState {
+@@ -1748,6 +1791,40 @@ impl InputState {
          self.clear_fallback_faces();
          let text = Self::editor_units(e);
          self.apply_fallback_faces_to(e, resolved, &text, had_fallback);
@@ -9952,50 +9891,10 @@ index b187081..cf35325 100644
 +            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
 +            e.mark_visual_dirty();
 +        }
-+    }
-+
-+    /// Pushes the scale-dependent format (text size, spacing and line
-+    /// pitch) onto the text RichEdit already laid out: the host props are
-+    /// only the default format, and an existing run or paragraph keeps the
-+    /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-+    /// and the selection goes back as it was.
-+    fn push_scale_to_text(&self, e: &Editor) {
-+        let (cf, pf) = {
-+            let p = e.props();
-+            let mut cf = CHARFORMAT2W::default();
-+            cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
-+            cf.Base.dwMask = CFM_SIZE | CFM_SPACING;
-+            cf.Base.yHeight = p.char_format.Base.yHeight;
-+            cf.sSpacing = p.char_format.sSpacing;
-+            let mut pf = PARAFORMAT2::default();
-+            pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-+            pf.Base.dwMask = PFM_LINESPACING;
-+            pf.bLineSpacingRule = p.para_format.bLineSpacingRule;
-+            pf.dyLineSpacing = p.para_format.dyLineSpacing;
-+            (cf, pf)
-+        };
-+        let (start, end) = e.selection();
-+        e.without_undo(|| {
-+            e.send(
-+                EM_SETCHARFORMAT,
-+                SCF_ALL as usize | SCF_NOKBUPDATE,
-+                &cf as *const _ as isize,
-+            );
-+            if self.multiline() {
-+                // EM_SETPARAFORMAT takes the selection: all of it, then back.
-+                if e.send(EM_SETSEL, 0, -1).1 {
-+                    e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
-+                    let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
-+                    debug_assert!(restored, "the selection could not be put back");
-+                }
-+            } else {
-+                e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
-+            }
-+        });
      }
  
      /// The selection's background and text RichEdit draws with
-@@ -2193,6 +2331,10 @@ impl Hosted for InputState {
+@@ -2193,6 +2270,10 @@ impl Hosted for InputState {
  /// shortcuts, pastes insert plain text and RichEdit's drag and drop is off.
  const TEXT_MODE: i32 = TM_RICHTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0;
  
@@ -10006,7 +9905,7 @@ index b187081..cf35325 100644
  /// The property bits of a config (DirectWrite drawing, rich text as
  /// [`TEXT_MODE`] says, lines, read-only, password); RichEdit's own drag and
  /// drop stays off (the window is the drop target of files).
-@@ -2299,7 +2441,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
+@@ -2299,7 +2380,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
  /// typed ASCII runs under `IMF_DUALFONT`, while leaving existing runs' bound
  /// charsets intact on `SCF_ALL`.
  fn apply_lcid_to(e: &Editor, lcid: u32) {
@@ -10014,7 +9913,7 @@ index b187081..cf35325 100644
      let mut def = CHARFORMAT2W::default();
      def.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
      def.Base.dwMask = CFM_LCID | CFM_CHARSET;
-@@ -2573,6 +2714,8 @@ impl ActiveWindow {
+@@ -2573,6 +2653,8 @@ impl ActiveWindow {
  #[derive(Default)]
  struct Focus {
      view: Option<NshView>,
@@ -10023,7 +9922,7 @@ index b187081..cf35325 100644
      active: ActiveWindow,
      /// The listening custom view's composition, if any.
      ime: CustomIme,
-@@ -2960,6 +3103,28 @@ pub(crate) fn text_for_test(view: &NshView) -> String {
+@@ -2960,6 +3042,28 @@ pub(crate) fn text_for_test(view: &NshView) -> String {
      input_of(view).map(|input| input.text()).unwrap_or_default()
  }
  
@@ -10052,7 +9951,7 @@ index b187081..cf35325 100644
  /// Updates RichEdit's client origin and IME placement when the surface's
  /// focused field lies inside `ancestor` (used on motion-cache hits where
  /// descendant `draw` calls are skipped).
-@@ -3005,6 +3170,9 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
+@@ -3005,6 +3109,9 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
  /// `view` was removed ([`crate::input::removed`]): a field in it loses the
  /// focus without a blur, its `FOCUSED` state cleared. Returns that field.
  pub(crate) fn removed(surface: &Surface, view: &NshView) -> Option<NshView> {
@@ -10062,7 +9961,7 @@ index b187081..cf35325 100644
      let field = FOCUS
          .with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))
          .filter(|field| crate::input::holds(view, field))?;
-@@ -3048,6 +3216,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
+@@ -3048,6 +3155,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
  /// now, while the thread is alive, rather than with the thread's locals,
  /// whose destruction order is undefined (#1767).
  pub(crate) fn stopped(surface: &Surface) {
@@ -10070,7 +9969,7 @@ index b187081..cf35325 100644
      let view = FOCUS.with(|f| {
          f.borrow_mut()
              .get_mut(&surface.key())
-@@ -3112,6 +3281,9 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -3112,6 +3220,9 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
          return;
      }
      let old = focused(surface);
@@ -10080,7 +9979,7 @@ index b187081..cf35325 100644
      if old.as_ref() == view {
          if let Some(view) = view {
              crate::native::take_keyboard(surface, crate::app_window::window_of(surface, view));
-@@ -3923,7 +4095,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
+@@ -3923,7 +4034,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
  /// Reports the composition if it started, changed or ended since last
  /// reported (and JS listens).
  fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
@@ -10091,7 +9990,7 @@ index b187081..cf35325 100644
      if *input.composed.borrow() != now {
          input.composed.replace(now.clone());
          // The core measures what the input shows meanwhile (RichEdit's text
-@@ -3949,16 +4123,23 @@ struct ReadText {
+@@ -3949,16 +4062,23 @@ struct ReadText {
  }
  
  /// Reports the committed text with a new edit count if it differs from what
@@ -10117,7 +10016,7 @@ index b187081..cf35325 100644
          return false;
      }
      let count = input.count.get() + 1;
-@@ -3969,7 +4150,12 @@ fn report_text(
+@@ -3969,7 +4089,12 @@ fn report_text(
      surface.event(
          view.id(),
          EventKind::ChangeText,
@@ -10131,7 +10030,7 @@ index b187081..cf35325 100644
      );
      true
  }
-@@ -4039,34 +4225,46 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -4039,29 +4164,38 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
          // The commit's `onChangeText`, then the composition's end; any
          // composition started since belongs to the next span, not the commit.
          input.composing.set(started);
@@ -10174,16 +10073,8 @@ index b187081..cf35325 100644
 +            set_value(view, input, &text, count, stamp, None);
          }
          let target_lcid = locale_to_lcid(input.config.borrow().locale);
-+        // A scale change the composition held back is pushed now.
-+        let push = input.format_push_pending.replace(false);
          if input.pending_gdi.get().is_some()
-             || input.font_generation.get() != crate::text::font_generation()
-             || input.applied_lcid.get() != target_lcid
-+            || push
-         {
-             input.apply_formats();
-         }
-@@ -4126,12 +4324,13 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -4126,12 +4260,13 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      }
      input.report_scroll();
      view.changed();
@@ -10199,7 +10090,7 @@ index b187081..cf35325 100644
  fn replace_selection_raw(input: &InputState, text: &str) {
      let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
      input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
-@@ -4140,8 +4339,7 @@ fn replace_selection_raw(input: &InputState, text: &str) {
+@@ -4140,8 +4275,7 @@ fn replace_selection_raw(input: &InputState, text: &str) {
  /// Replaces the selection with `text`, cut to what `maxLength` leaves room
  /// for ([`InputState::fit`]); undo takes it back.
  fn replace_selection(input: &InputState, text: &str) {
@@ -10209,7 +10100,7 @@ index b187081..cf35325 100644
  }
  
  fn is_high_surrogate(unit: u16) -> bool {
-@@ -4537,8 +4735,14 @@ fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool)
+@@ -4537,8 +4671,14 @@ fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool)
      key_press(surface, view, "Enter");
      let text = input.text();
      let count = input.count.get();
@@ -10225,7 +10116,7 @@ index b187081..cf35325 100644
      });
      if blur {
          set_focus(surface, None);
-@@ -4621,6 +4825,8 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -4621,6 +4761,8 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let first = !input.configured.replace(true);
      if first && config.auto_focus {
          auto_focus(surface, view);
@@ -10234,7 +10125,7 @@ index b187081..cf35325 100644
      }
      place(view, &input);
      // A built-in bar (newly) taking the indicator's place hears where the
-@@ -4630,21 +4836,71 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -4630,21 +4772,71 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      view.changed();
  }
  
@@ -10312,7 +10203,7 @@ index b187081..cf35325 100644
      });
  }
  
-@@ -4680,29 +4936,80 @@ fn place(view: &NshView, input: &Rc<InputState>) {
+@@ -4680,29 +4872,80 @@ fn place(view: &NshView, input: &Rc<InputState>) {
  /// While the IME composes, the value waits for the composition to end
  /// (the newest one; whether it is stale is decided then). True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -10403,7 +10294,7 @@ index b187081..cf35325 100644
      if input.editor.borrow().is_none() {
          return;
      }
-@@ -4710,7 +5017,16 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
+@@ -4710,7 +4953,16 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
      input.invalidate_native_line();
      input.programmatic.set(true);
      // The app's value is never cut to `maxLength`, as on every platform.
@@ -10421,7 +10312,7 @@ index b187081..cf35325 100644
      // `TxSetText` resets every run's face to the default format.
      input.clear_fallback_faces();
      if !text.is_empty()
-@@ -4720,10 +5036,24 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
+@@ -4720,10 +4972,24 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
          input.with_editor(|e| e.set_range_lcid(0, len, lcid));
      }
      // `process` below may not run (no surface yet, e.g. the first value).
@@ -10448,7 +10339,7 @@ index b187081..cf35325 100644
      input.reported_text.replace(input.text());
      if let Some(surface) = surface_of(view) {
          process(&surface, view, input);
-@@ -4820,15 +5150,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
+@@ -4820,15 +5086,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {
@@ -10470,7 +10361,7 @@ index b187081..cf35325 100644
      set_focus(surface, None);
  }
  
-@@ -5640,6 +5972,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -5640,6 +5908,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                          key_press(surface, &view, "Enter");
                      }
                  }
@@ -10480,7 +10371,7 @@ index b187081..cf35325 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -5976,10 +6311,16 @@ mod blink {
+@@ -5976,10 +6247,16 @@ mod blink {
      }
  }
  
@@ -10497,17 +10388,16 @@ index b187081..cf35325 100644
      #[test]
      fn an_ime_context_stays_off_a_secure_field_through_another_window() {
          let host = HWND(0x1000 as *mut _);
-@@ -6052,6 +6393,323 @@ mod tests {
+@@ -6052,6 +6329,305 @@ mod tests {
          assert!((y + h - 48.0).abs() < 0.01);
      }
  
-+    /// A scale change reaches text that already carries an explicit format:
-+    /// the field's format is pushed onto it, not only made the default
-+    /// (#1760, #1764).
++    /// A scale change reaches text that already carries a size of its own:
++    /// RichEdit gives every run the field's new default.
 +    #[test]
 +    fn a_scale_change_reaches_explicitly_formatted_text() {
 +        use windows::Win32::UI::Controls::RichEdit::{
-+            CHARFORMAT2W, EM_GETCHARFORMAT, EM_GETPARAFORMAT, SCF_SELECTION,
++            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
 +        };
 +
 +        let surface = Surface::new(Default::default());
@@ -10519,27 +10409,17 @@ index b187081..cf35325 100644
 +        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
 +        cf.Base.dwMask = CFM_SIZE;
 +        cf.Base.yHeight = 900;
-+        let mut pf = PARAFORMAT2::default();
-+        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-+        pf.Base.dwMask = PFM_LINESPACING;
-+        pf.bLineSpacingRule = 4;
-+        pf.dyLineSpacing = 900;
 +        editor(&input).send(EM_SETSEL, 0, -1);
 +        editor(&input).send(
 +            EM_SETCHARFORMAT,
 +            SCF_SELECTION as usize,
 +            &cf as *const _ as isize,
 +        );
-+        editor(&input).send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
 +        // The window changes scale and the field follows it: the real path.
 +        for (pixels, scale) in [((510, 150), 1.5), ((340, 100), 1.0)] {
 +            surface.resized(pixels, scale);
 +            input.follow(&view);
-+            let (height, line) = {
-+                let e = editor(&input);
-+                let p = e.props();
-+                (p.char_format.Base.yHeight, p.para_format.dyLineSpacing)
-+            };
++            let height = editor(&input).props().char_format.Base.yHeight;
 +            let mut got_cf = CHARFORMAT2W::default();
 +            got_cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
 +            editor(&input).send(
@@ -10547,15 +10427,8 @@ index b187081..cf35325 100644
 +                SCF_SELECTION as usize,
 +                &mut got_cf as *mut _ as isize,
 +            );
-+            let mut got_pf = PARAFORMAT2::default();
-+            got_pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
-+            editor(&input).send(EM_GETPARAFORMAT, 0, &mut got_pf as *mut _ as isize);
 +            assert_eq!(got_cf.Base.yHeight, height, "text height at {scale}x");
-+            assert_eq!(got_pf.dyLineSpacing, line, "line spacing at {scale}x");
-+            assert_ne!(
-+                got_pf.dyLineSpacing, 900,
-+                "the explicit format is gone at {scale}x"
-+            );
++            assert_ne!(height, 900, "the size of its own is gone at {scale}x");
 +        }
 +    }
 +
@@ -10786,7 +10659,7 @@ index b187081..cf35325 100644
 +
 +    #[test]
 +    fn a_draft_applies_the_latest_text_size_after_composition() {
-+        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
++        use windows::Win32::UI::Controls::RichEdit::{EM_GETPARAFORMAT, PARAFORMAT2};
 +        let surface = Surface::new(Default::default());
 +        let (view, input) = typed_draft(&surface, "ab");
 +        input.with_editor(Editor::start_composition);
@@ -10821,7 +10694,7 @@ index b187081..cf35325 100644
      #[test]
      fn multiline_scrollbars_have_native_overflow_ranges() {
          for editable in [false, true] {
-@@ -6374,7 +7032,7 @@ mod tests {
+@@ -6374,7 +6950,7 @@ mod tests {
          let mut text = String::new();
          for (count, c) in "你好世界，再见".chars().enumerate() {
              text.push(c);
@@ -10830,7 +10703,7 @@ index b187081..cf35325 100644
              let caret = e.position(input.selection().1);
              assert!(
                  at_corner(caret),
-@@ -6495,6 +7153,8 @@ mod tests {
+@@ -6495,6 +7071,8 @@ mod tests {
                      EventPayload::Text {
                          text: "你".into(),
                          count: 1,
@@ -10839,7 +10712,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (
-@@ -6507,7 +7167,7 @@ mod tests {
+@@ -6507,7 +7085,7 @@ mod tests {
  
          // Replacing a selection while composing reports only the composition
          // text until commit.
@@ -10848,7 +10721,7 @@ index b187081..cf35325 100644
          surface.take_events();
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
-@@ -6537,6 +7197,8 @@ mod tests {
+@@ -6537,6 +7115,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你".into(),
                          count: 2,
@@ -10857,7 +10730,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (
-@@ -6575,6 +7237,482 @@ mod tests {
+@@ -6575,6 +7155,482 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -11340,7 +11213,7 @@ index b187081..cf35325 100644
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -6608,7 +7746,7 @@ mod tests {
+@@ -6608,7 +7664,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -11349,7 +11222,7 @@ index b187081..cf35325 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -6647,6 +7785,8 @@ mod tests {
+@@ -6647,6 +7703,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
@@ -11358,7 +11231,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (
-@@ -6679,6 +7819,8 @@ mod tests {
+@@ -6679,6 +7737,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
@@ -11367,7 +11240,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (
-@@ -6713,6 +7855,8 @@ mod tests {
+@@ -6713,6 +7773,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
@@ -11376,7 +11249,7 @@ index b187081..cf35325 100644
                  },
              )]
          );
-@@ -6731,7 +7875,7 @@ mod tests {
+@@ -6731,7 +7793,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -11385,7 +11258,7 @@ index b187081..cf35325 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -6826,7 +7970,7 @@ mod tests {
+@@ -6826,7 +7888,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -11394,7 +11267,7 @@ index b187081..cf35325 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -6874,7 +8018,7 @@ mod tests {
+@@ -6874,7 +7936,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -11403,7 +11276,7 @@ index b187081..cf35325 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -6909,7 +8053,7 @@ mod tests {
+@@ -6909,7 +7971,7 @@ mod tests {
      fn a_press_passed_on_places_the_caret() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 60.0));
@@ -11412,7 +11285,7 @@ index b187081..cf35325 100644
          // Between the third and the fourth character of the second line.
          let at = 6 + 3;
          let target = {
-@@ -6951,7 +8095,7 @@ mod tests {
+@@ -6951,7 +8013,7 @@ mod tests {
      fn a_focus_in_place_leaves_the_text_where_it_is() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 20.0));
@@ -11421,7 +11294,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 6, 6);
          let mut top = windows::Win32::Foundation::POINT::default();
          input.send(EM_SETSCROLLPOS, 0, &mut top as *mut _ as isize);
-@@ -6969,7 +8113,7 @@ mod tests {
+@@ -6969,7 +8031,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -11430,7 +11303,7 @@ index b187081..cf35325 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -7007,7 +8151,7 @@ mod tests {
+@@ -7007,7 +8069,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -11439,7 +11312,7 @@ index b187081..cf35325 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -7049,7 +8193,7 @@ mod tests {
+@@ -7049,7 +8111,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -11448,7 +11321,7 @@ index b187081..cf35325 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -7499,7 +8643,7 @@ mod tests {
+@@ -7499,7 +8561,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -11457,7 +11330,7 @@ index b187081..cf35325 100644
          (view, input, cfg)
      }
  
-@@ -7755,7 +8899,7 @@ mod tests {
+@@ -7755,7 +8817,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(15);
  
@@ -11466,7 +11339,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 3, 3);
          input.with_editor(Editor::take_notes);
          assert!(key(&surface, &spelling_guard_key(VK_BACK.0, false)));
-@@ -7769,7 +8913,7 @@ mod tests {
+@@ -7769,7 +8831,7 @@ mod tests {
              "redo of a normal deletion must not look like a spelling correction"
          );
  
@@ -11475,7 +11348,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          assert!(checked_typed_edit(&input, "", || {
-@@ -7816,7 +8960,7 @@ mod tests {
+@@ -7816,7 +8878,7 @@ mod tests {
          assert!(key(&surface, &spelling_guard_key(0x59, true)));
          assert_eq!(input.text(), "receive ");
  
@@ -11484,7 +11357,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 0, 7);
          input.with_editor(Editor::take_notes);
          assert!(!checked_typed_edit(&input, "", || {
-@@ -7862,7 +9006,7 @@ mod tests {
+@@ -7862,7 +8924,7 @@ mod tests {
          };
          let set = |to: &InputConfig, text: &str, start: usize, end: isize| {
              config(&surface, &view, to);
@@ -11493,7 +11366,7 @@ index b187081..cf35325 100644
              input.send(EM_SETSEL, start, end);
              input.with_editor(Editor::take_notes);
          };
-@@ -7951,7 +9095,7 @@ mod tests {
+@@ -7951,7 +9013,7 @@ mod tests {
                      ..Default::default()
                  },
              );
@@ -11502,7 +11375,7 @@ index b187081..cf35325 100644
              input.send(EM_SETSEL, 8, 8);
              input.with_editor(Editor::take_notes);
              assert!(checked_typed_edit(&input, " ", || {
-@@ -7989,7 +9133,7 @@ mod tests {
+@@ -7989,7 +9051,7 @@ mod tests {
          let (surface, view, input) = spelling_guard_fixture(19);
          // The word is typed and reported; then RichEdit's timer corrects it.
          let correct_late = |selection: (usize, usize)| {
@@ -11511,7 +11384,7 @@ index b187081..cf35325 100644
              process(&surface, &view, &input);
              assert_eq!(*input.reported_text.borrow(), "recieve ");
              input.send(EM_SETSEL, selection.0, selection.1 as isize);
-@@ -8016,7 +9160,7 @@ mod tests {
+@@ -8016,7 +9078,7 @@ mod tests {
          }
  
          // A backward selection stays backward: Shift+Left extends it.
@@ -11520,7 +11393,7 @@ index b187081..cf35325 100644
          process(&surface, &view, &input);
          input.send(EM_SETSEL, 0, 7);
          replace_selection(&input, "receive");
-@@ -8028,7 +9172,7 @@ mod tests {
+@@ -8028,7 +9090,7 @@ mod tests {
          assert_eq!(input.with_editor(Editor::selects_backward), Some(true));
  
          // Two words corrected in one tick.
@@ -11529,7 +11402,7 @@ index b187081..cf35325 100644
          process(&surface, &view, &input);
          let correct = |start: usize, end: usize, word: &str| {
              input.send(EM_SETSEL, start, end as isize);
-@@ -8080,7 +9224,7 @@ mod tests {
+@@ -8080,7 +9142,7 @@ mod tests {
          }
          const SPELLING_TIMER: u32 = 438;
          let (surface, view, input) = spelling_guard_fixture(20);
@@ -11538,7 +11411,7 @@ index b187081..cf35325 100644
          process(&surface, &view, &input);
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
-@@ -8106,7 +9250,7 @@ mod tests {
+@@ -8106,7 +9168,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(16);
  
@@ -11547,7 +11420,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          assert!(checked_typed_edit(&input, "", || {
-@@ -8171,7 +9315,7 @@ mod tests {
+@@ -8171,7 +9233,7 @@ mod tests {
          }
          let (surface, view, input) = spelling_guard_fixture(17);
  
@@ -11556,7 +11429,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 8, 9);
          input.with_editor(Editor::take_notes);
          replace_selection(&input, "");
-@@ -8220,7 +9364,7 @@ mod tests {
+@@ -8220,7 +9282,7 @@ mod tests {
          }
          let (_surface, view, input) = spelling_guard_fixture(18);
  
@@ -11565,7 +11438,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 8, 8);
          input.with_editor(Editor::take_notes);
          input.with_editor(|e| e.fail_next_get_text());
-@@ -8706,6 +9850,8 @@ mod tests {
+@@ -8706,6 +9768,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -11574,7 +11447,7 @@ index b187081..cf35325 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -8719,6 +9865,8 @@ mod tests {
+@@ -8719,6 +9783,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -11583,7 +11456,7 @@ index b187081..cf35325 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -8778,6 +9926,8 @@ mod tests {
+@@ -8778,6 +9844,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -11592,7 +11465,7 @@ index b187081..cf35325 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -8793,16 +9943,15 @@ mod tests {
+@@ -8793,16 +9861,15 @@ mod tests {
          assert!(surface.take_events().contains(&(
              30,
              EventKind::ChangeText,
@@ -11612,7 +11485,7 @@ index b187081..cf35325 100644
          }]);
          assert_eq!(input.text(), "ab");
          surface.take_events();
-@@ -8822,14 +9971,7 @@ mod tests {
+@@ -8822,14 +9889,7 @@ mod tests {
          assert_eq!(input.text(), "a");
          assert_eq!(input.count.get(), 2);
          let events = surface.take_events();
@@ -11628,7 +11501,7 @@ index b187081..cf35325 100644
          assert!(events.contains(&(
              30,
              EventKind::KeyPress,
-@@ -8844,6 +9986,8 @@ mod tests {
+@@ -8844,6 +9904,8 @@ mod tests {
              id: 30,
              text: "a".into(),
              count: 2,
@@ -11637,7 +11510,7 @@ index b187081..cf35325 100644
          }]);
          input.send(EM_SETSEL, 1, 2);
          replace_selection(&input, "你");
-@@ -8857,14 +10001,7 @@ mod tests {
+@@ -8857,14 +9919,7 @@ mod tests {
          assert_eq!(input.text(), "a");
          assert_eq!(input.count.get(), 4);
          let events = surface.take_events();
@@ -11653,7 +11526,7 @@ index b187081..cf35325 100644
          assert!(events.contains(&(
              30,
              EventKind::KeyPress,
-@@ -8939,7 +10076,7 @@ mod tests {
+@@ -8939,7 +9994,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -11662,7 +11535,7 @@ index b187081..cf35325 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -9401,6 +10538,8 @@ mod tests {
+@@ -9401,6 +10456,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -11671,7 +11544,7 @@ index b187081..cf35325 100644
                  },
              )]
          );
-@@ -10068,7 +11207,7 @@ mod tests {
+@@ -10068,7 +11125,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -11680,7 +11553,7 @@ index b187081..cf35325 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -10175,7 +11314,7 @@ mod tests {
+@@ -10175,7 +11232,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.
@@ -11689,7 +11562,7 @@ index b187081..cf35325 100644
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
          assert_eq!(lcid_at(&input, 0), 0x0804);
          assert_eq!(lcid_at(&input, 1), 0x0804);
-@@ -10526,7 +11665,7 @@ mod tests {
+@@ -10526,7 +11583,7 @@ mod tests {
          }
  
          // Programmatic `value` followed by typing at the end.
@@ -11698,7 +11571,7 @@ index b187081..cf35325 100644
          char_input(&surface, "!");
          assert_eq!(input.text(), "Deep Dive!");
          for (i, (face, _, lcid)) in char_formats(&input).into_iter().enumerate() {
-@@ -10538,7 +11677,7 @@ mod tests {
+@@ -10538,7 +11595,7 @@ mod tests {
          }
  
          // Clearing back to empty and retyping ASCII.
@@ -11707,7 +11580,7 @@ index b187081..cf35325 100644
          char_input(&surface, "Gateway");
          assert_eq!(input.text(), "Gateway");
          for (i, (face, _, lcid)) in char_formats(&input).into_iter().enumerate() {
-@@ -10645,7 +11784,7 @@ mod tests {
+@@ -10645,7 +11702,7 @@ mod tests {
              ..InputConfig::default()
          };
          config(&surface, &view, &cfg);
@@ -11716,7 +11589,7 @@ index b187081..cf35325 100644
  
          let (u1, _) = accessible_utf16(&view).expect("plain utf16");
          assert!(u1.continuations.get().is_none());
-@@ -10660,7 +11799,7 @@ mod tests {
+@@ -10660,7 +11717,7 @@ mod tests {
          assert_eq!(String::from_utf16_lossy(&u1), "hello\nworld");
  
          // Updating text invalidates the plain cache.
@@ -11725,7 +11598,7 @@ index b187081..cf35325 100644
          let (u3, _) = accessible_utf16(&view).expect("updated plain utf16");
          assert!(!Arc::ptr_eq(&u1, &u3));
          assert!(u3.continuations.get().is_none());
-@@ -10927,7 +12066,7 @@ mod tests {
+@@ -10927,7 +11984,7 @@ mod tests {
          assert_eq!(input.text(), "First line\nSecond line");
  
          // Real trailing newline stays selected on Ctrl+A and deletes cleanly.
@@ -11734,7 +11607,7 @@ index b187081..cf35325 100644
          assert!(key(&surface, &key_event(b'A' as u16, ctrl)));
          assert_eq!(editor(&input).raw_selection(), (0, 2));
          assert!(key(&surface, &key_event(VK_BACK.0, Modifiers::default())));
-@@ -10936,7 +12075,7 @@ mod tests {
+@@ -10936,7 +11993,7 @@ mod tests {
          // Extending selection past the end via Shift+End / Shift+Down / Shift+Right
          // clamps out the trailing `\r` while keeping the anchor so Shift+Left steps
          // back immediately from 22 to 21 (not 23 -> 22).
@@ -11743,7 +11616,7 @@ index b187081..cf35325 100644
          let _ = render_input(&input);
          assert!(pointer(
              &surface,
-@@ -11111,7 +12250,7 @@ mod tests {
+@@ -11111,7 +12168,7 @@ mod tests {
  
          // Replacing the text programmatically with same-length fallback runs must
          // also reapply fallback faces after `TxSetText` resets every run.
@@ -11752,7 +11625,7 @@ index b187081..cf35325 100644
          assert_eq!(*input.fallback_faces.borrow(), expected_runs);
          assert_eq!(input.fallback_len.get(), 3);
          assert_eq!(selection_face_at(&input, 1), expected_face);
-@@ -11297,7 +12436,7 @@ mod tests {
+@@ -11297,7 +12354,7 @@ mod tests {
          let input = input_of(&view).expect("input");
          let id = view.id();
  
@@ -11761,7 +11634,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -11437,7 +12576,7 @@ mod tests {
+@@ -11437,7 +12494,7 @@ mod tests {
          let input = input_of(&view).expect("input");
          let id = view.id();
  
@@ -11770,7 +11643,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -11515,7 +12654,7 @@ mod tests {
+@@ -11515,7 +12572,7 @@ mod tests {
              ..InputConfig::default()
          };
          config(surface, &view, &cfg);
@@ -11779,7 +11652,7 @@ index b187081..cf35325 100644
          {
              let mut state = view.state_mut();
              state.events.set(EventKind::KeyPress, true);
-@@ -11616,6 +12755,8 @@ mod tests {
+@@ -11616,6 +12673,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello".into(),
                          count: 0,
@@ -11788,7 +11661,7 @@ index b187081..cf35325 100644
                      },
                  ),
              ]
-@@ -11638,6 +12779,8 @@ mod tests {
+@@ -11638,6 +12697,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello".into(),
                          count: 0,
@@ -11797,7 +11670,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (7221, EventKind::Blur, EventPayload::None),
-@@ -11681,6 +12824,8 @@ mod tests {
+@@ -11681,6 +12742,8 @@ mod tests {
                      EventPayload::Text {
                          text: "hello\n".into(),
                          count: 1,
@@ -11806,7 +11679,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (7222, EventKind::Blur, EventPayload::None),
-@@ -12692,6 +13837,8 @@ mod tests {
+@@ -12692,6 +13755,8 @@ mod tests {
                          EventPayload::Text {
                              text: "你好".into(),
                              count: 1,
@@ -11815,7 +11688,7 @@ index b187081..cf35325 100644
                          },
                      ),
                      (
-@@ -12726,6 +13873,8 @@ mod tests {
+@@ -12726,6 +13791,8 @@ mod tests {
                          EventPayload::Text {
                              text: "你好妈".into(),
                              count: 2,
@@ -11824,7 +11697,7 @@ index b187081..cf35325 100644
                          },
                      ),
                      (
-@@ -12792,7 +13941,7 @@ mod tests {
+@@ -12792,7 +13859,7 @@ mod tests {
              assert_eq!(input.selection(), (3, 3), "multiline={multiline}");
  
              // 5. Accepted preedit past maxLength (end without replacing) clips.
@@ -11833,7 +11706,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12814,6 +13963,8 @@ mod tests {
+@@ -12814,6 +13881,8 @@ mod tests {
                          EventPayload::Text {
                              text: "nih".into(),
                              count: 6,
@@ -11842,7 +11715,7 @@ index b187081..cf35325 100644
                          },
                      ),
                      (
-@@ -12826,7 +13977,7 @@ mod tests {
+@@ -12826,7 +13895,7 @@ mod tests {
              );
  
              // 6. Unseen composition (start + insert + end before process()) clips.
@@ -11851,7 +11724,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12843,7 +13994,7 @@ mod tests {
+@@ -12843,7 +13912,7 @@ mod tests {
              );
  
              // 7. Over-length programmatic value stays intact on commit and backspace.
@@ -11860,7 +11733,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
              input.with_editor(Editor::start_composition);
-@@ -12905,7 +14056,7 @@ mod tests {
+@@ -12905,7 +13974,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -11869,7 +11742,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 1, 1);
          input.with_editor(Editor::take_notes);
          surface.take_events();
-@@ -12931,7 +14082,7 @@ mod tests {
+@@ -12931,7 +14000,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -11878,7 +11751,7 @@ index b187081..cf35325 100644
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
          input.send(EM_SETSEL, 1, 1);
          input.with_editor(Editor::take_notes);
-@@ -12961,6 +14112,8 @@ mod tests {
+@@ -12961,6 +14030,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 2,
@@ -11887,7 +11760,7 @@ index b187081..cf35325 100644
                      },
                  ),
                  (
-@@ -13011,7 +14164,7 @@ mod tests {
+@@ -13011,7 +14082,7 @@ mod tests {
              },
          );
          // Room = 1: single emoji (2 UTF-16 units, 1 scalar value) fits whole.
@@ -11896,7 +11769,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 2, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("😀");
-@@ -13019,7 +14172,7 @@ mod tests {
+@@ -13019,7 +14090,7 @@ mod tests {
          assert_eq!(input.text(), "ab😀");
  
          // Room = 1: skin-tone emoji cluster (2 scalar values) is rejected whole.
@@ -11905,7 +11778,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 2, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("👍🏽");
-@@ -13047,7 +14200,7 @@ mod tests {
+@@ -13047,7 +14118,7 @@ mod tests {
                  ..Default::default()
              },
          );
@@ -11914,7 +11787,7 @@ index b187081..cf35325 100644
          input.send(EM_SETSEL, 0, 2);
          input.with_editor(Editor::take_notes);
          raw_insert("😁🎉");
-@@ -13103,7 +14256,7 @@ mod tests {
+@@ -13103,7 +14174,7 @@ mod tests {
                  },
              );
              set_focus(&surface, Some(&view));
@@ -11923,7 +11796,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              surface.take_events();
  
-@@ -13221,7 +14374,7 @@ mod tests {
+@@ -13221,7 +14292,7 @@ mod tests {
                  },
              );
              set_focus(&surface, Some(&view));
@@ -11932,7 +11805,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
  
              // Earlier edit: "abc" -> "x".
-@@ -13251,7 +14404,7 @@ mod tests {
+@@ -13251,7 +14322,7 @@ mod tests {
              assert_eq!(input.text(), "x你好", "multiline={multiline}");
  
              // Selection-replacing clipped commit at maxLength preserves earlier undo.
@@ -11941,7 +11814,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              assert!(key(&surface, &key_event(0x41, ctrl)));
              char_input(&surface, "xyz");
-@@ -13274,7 +14427,7 @@ mod tests {
+@@ -13274,7 +14345,7 @@ mod tests {
  
              // Zero-room no-op clipped commit falls back to delete_range so RichEdit
              // never retains discarded redo entries or resurrects clipped text.
@@ -11950,7 +11823,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              input.send(EM_SETSEL, 3, 3);
              assert!(key(&surface, &key_event(VK_BACK.0, Modifiers::default())));
-@@ -13313,7 +14466,7 @@ mod tests {
+@@ -13313,7 +14384,7 @@ mod tests {
              );
  
              // Direct external insert after typing preserves earlier undo ("x你好" -> "x" -> "abc").
@@ -11959,7 +11832,7 @@ index b187081..cf35325 100644
              input.with_editor(Editor::take_notes);
              assert!(key(&surface, &key_event(0x41, ctrl)));
              char_input(&surface, "x");
-@@ -13374,7 +14527,7 @@ mod tests {
+@@ -13374,7 +14445,7 @@ mod tests {
          field.insert_before(&surface.root, None);
          let input = input_of(&field).expect("input");
          set_focus(&surface, Some(&field));
