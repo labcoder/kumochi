@@ -2785,9 +2785,8 @@ flowchart LR
   ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
   Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
   Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
-- **One at a time.** A visit has room for one picture or one expanded video. Two fingers can press two
-  Expand buttons before either shows, so the press itself takes the room (`Pictures::open`,
-  `Pictures::video_opens`) and the second does nothing.
+- **One at a time.** Two fingers can press two Expand buttons before either picture shows.
+  The first press takes the room (`Pictures::open`) and the second does nothing.
 - **The focus goes back** to Expand, or to the message box after a press on the picture
   (`List::hand_back`). The system scrolls the chat to what takes the focus, so where the whole of
   Expand isn't in view, as when the chat moved on under the picture, the message box takes it and the
@@ -4563,7 +4562,7 @@ applies each call's steps at once.
   and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
   every read names the keys' own pair (the link's generation) and each field is filtered by its
   pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends `OverSpeech` at its
-  key-down in place of `Warm`: the root hears `ChordDown` from either, which pauses a playing video,
+  key-down in place of `Warm`: the root hears `ChordDown` from either,
   but only `Warm` warms the gate and the brain. Its
   `Recognized` carries the run and offer its key-down saw. The pump takes the input's freshness there,
   ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
@@ -5066,8 +5065,7 @@ Read at the pin, in `nsh-platform-windows/src/app.rs` and what it calls:
 NativeShell's update, network, web view, media and JS features are off, and `deny.toml` bans
 them: its `[[bans.features]]` entries fail `cargo deny check` if `nsh-platform-windows`'s
 `net`, `updater`, `websocket`, `webview`, `dev`, `js` or `media`, `nsh-core`'s `updater`,
-`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. The
-Windows backend's `video` is on ([Videos](#videos)). With
+`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. With
 them off, this root asks for no connection: the engine gets no network, the updater serves only
 JS apps, `nsh_engine::updates::launch` is called only by NativeShell's packaged runners, and only
 the `updater` feature's code can leave work to run at exit.
@@ -5085,144 +5083,43 @@ that test red.
 
 ## Videos
 
-A message the person wrote that names a local MP4 shows a card that plays it. `CHAT_VIDEO` in
-`crates/protocol/src/constants.rs` turns it on. With it false, no message is read for a path and no
-file is opened (OSC-961).
+`CHAT_VIDEO` enables a card for the first full local `.mp4` path in a message the person typed or
+spoke. `ClipPath::in_message` accepts quotes or a bare path, not a URL, network or device path,
+relative path or `..`. Its debug output omits the path. Only `PageEvent::written` qualifies: a
+stored user turn may instead quote the model’s words in an [ask about a part](runs.md#asking-about-a-part).
 
-The backends play one local MP4 inside this process, from a file the shell already opened:
-`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
-capabilities grant no file or host.
+**Both actions check the file.** On a worker, `ClipPath::open` checks folders from the root down,
+refuses links, junctions and online-only content, then checks that the open regular file is still
+where named and starts with an MP4 `ftyp` box that fits. Windows checks the drive letter before any
+lookup, holds each folder against renames, and shares the file only for reading. The Mac checks
+local volumes and dataless flags, opens with `O_NOFOLLOW_ANY` and compares device and inode.
+Neither the video nor its picture joins the message sent to the model.
 
-```mermaid
-flowchart LR
-    F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
-    V --> E["video_file(..)"]
-    E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
-    E --> M["Mac: the number of the open file"] --> AV["AVFoundation's player"]
-```
+**Preview.** A card measures itself against the active list after a short delay. Only a card in
+view asks. List changes while an answer streams share one pending measurement and don’t restart
+an in-flight preview. The card owns the wait and image; a late picture preserves the passage
+below it. A missing or late answer leaves just the name and button. Kumochi writes no thumbnail.
 
-- **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
-  On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
-  asset keeps the number taken for as long as it lives, so the number can't become another file's.
-  The number means this file only inside Kumochi's own process, so it rests on AVFoundation opening
-  it there, as macOS 26.5.1 does. `cargo test -p nsh-platform-macos --test video_file` plays a clip
-  through the system's player, which has nothing to play if another process opens the number.
-  `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
-  local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
-  file too, though its last frame may still show for a removal animation; on the Mac the asset holds
-  the file until AVFoundation lets go of it, and on Windows a system thread that is mid-read keeps
-  it until that read ends.
-- **Its first length, on Windows.** Each read names its own place in the file and stops at the length
-  the file had when it was opened. A file cut short while it plays ends early. On the Mac
-  AVFoundation does its own reading.
-- **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
-  `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
-  file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
-  those do with a file. So `video/open_file.rs` gives the engine an extension that asks for the reader
-  registered for MP4s and no other, and the stream gives its bytes only to that one. The engine still
-  loads its other readers for a file the MP4 reader refuses (`mfasfsrcsnk`, `mfds`, `mfmkvsrcsnk`,
-  `mfmpeg2srcsnk`, `mfnetsrc` and `mfsrcsnk` on Windows 11). Each is refused at its first read, and
-  can learn only the file's length.
-- **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
-  that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
-  crafted files and watches both the address and the file they name, after controls that show each
-  would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
-  asset forbids every such reference, and isn't used unless AVFoundation confirms it. That
-  confirmation isn't enough by itself: on macOS 26.5, bytes given through a resource loader followed
-  a reference movie to an address and a plain path to another file, with the restriction set and
-  read back. It holds for a `file:` address, which is why the Mac plays the open file's number.
-  `cargo test -p nsh-platform-macos --lib native::open_file` plays the same crafted files there,
-  without a window.
-- **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
-  videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
-  else. `media` stays banned.
-- **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
-  `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
+Before metadata, the Mac limits paths to visible top-level folders under the user’s home in
+`/Users`, excluding Library, Photos libraries and mounted volumes. It consults the cached mount
+table and disables cloud materialization on the preview thread. The checked open can wait for a
+Desktop, Documents or Downloads permission prompt. macOS remembers the decision, not Kumochi.
+Only after the open does the worker take one of four extraction slots and start the one-second
+thumbnail deadline. A busy card tries up to three times while in view. Leaving closes the
+receiver, so an open that returns after the card is gone starts no extraction.
 
-### The card in chat
+Both adapters reject empty images and dimensions over 512 pixels before copying at most 1 MiB
+of RGBA. Windows asks `IThumbnailCache` for `WTS_REQUIRESURROGATE`, `WTS_EXTRACTDONOTCACHE`
+and `WTS_SCALETOREQUESTEDSIZE`, never falling back to an in-process handler. A synchronous
+call can outlive the card’s wait and holds the file and folders against replacement until it
+returns. The Mac requests only a Quick Look thumbnail and cancels a slow request.
 
-```mermaid
-flowchart LR
-    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
-    C -->|press| O["ClipPath::open, off the UI thread"]
-    O -->|checked file| P["the one Player"]
-    O -->|why not| L["a line on the card"]
-    P --> V["video_file and our controls"]
-```
-
-- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
-  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
-  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
-  `ClipPath`'s `Debug` leaves the path out.
-- **A model's words in the person's turn.** An
-  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
-  part's label, its description and the drawing's text, all written by the model. So only a turn the
-  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
-  existed shows none.
-- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
-- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
-  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
-  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
-  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
-  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
-  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
-  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
-  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
-  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
-  between the look and the open could be looked into, but nothing in it is opened.
-- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
-  file or an event that comes late for an ended play is dropped. The view mounts the video only while
-  its play lasts, so ending the play closes the file. Until then
-  Windows won't let the file be deleted, renamed or saved over.
-- **In one host.** The panel and the window share the player, and the one that is left keeps its rows
-  and hides late. So a card mounts and ends only the play it started (`clip::Own`). Otherwise the sound
-  came twice, and a window's late hiding could stop the video just started in the other.
-- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
-  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
-  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
-  list out anew. Coming back shows the card, and playing takes a new press.
-- **Expand** stands after the time once the video has loaded, and Close takes its place while the video
-  is over the chat. A dialog is a view of its own, and a video can't move into one without a new
-  player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
-  chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
-  file. The message keeps the card's room, so the chat doesn't move. Its usual fill is see-through, so
-  over the chat it takes a question's, `popover`.
-- **Nothing behind it is reached.** The card is mounted beside the host's content while it is
-  expanded, and the host disables that content and hides it from screen readers
-  (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
-  card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
-  button up to 16 points clear of the list's edge. Where the button isn't wholly in view once the card
-  is back, the message box takes the focus instead, so the chat stays where it is.
-- **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
-  play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
-  on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
-- **Its message can go.** The list keeps the row that holds an open overlay, wherever it scrolls. The
-  history keeps the newest 200 messages, and once it drops the video's the card goes back whole: the
-  video stops, the chat is uncovered and the message box takes the focus.
-- **The chat's keys.** The system gives the list its keys from a card in its rows, wherever that is
-  drawn. While a picture or a video is over the chat, the list acts on neither them nor the wheel
-  (`List::hears`).
-- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
-- **Controls.** One button through every state, so a press never takes the focus from under the
-  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
-  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
-  the shell of no pause.
-- **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
-  taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
-  far enough to show what is under the picture, as it does for a diagram's pressed button
-  (`List::pressed`, `List::keep_in_view`). The picture's shape comes later, so the same press stands
-  for it only while nothing has moved the list since (`List::pressed_still`). Where the end of the
-  video takes the seek bar away, the focus in it goes to Play, unless another control took it first
-  (`ui::focus::hand_on_focus`).
-
-### The risk
-
-The system's decoders run in the shell's process with the user's rights, and they are
-large native code reading a file someone else may have made. A bug in one could crash Kumochi or
-run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
-decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
-user installed for these formats may be used as in any other player. Moving playback into a contained
-process would need its own window and sound path.
+**Play video** checks again even after a picture arrived. It ignores repeated presses during
+the handoff without disabling the focused button. A refusal stays on the card. As for
+packaged documents, `open_path` asks the system to open the name in its default app. The checked
+handle stays open through the request, but the system and the player resolve a name, not a handle.
+The Mac cannot pin a name against replacement. The player controls playback and any further
+resources it opens, and can keep playing after Chat closes.
 
 ## The NativeShell pin
 

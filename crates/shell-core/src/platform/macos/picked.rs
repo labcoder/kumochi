@@ -20,7 +20,7 @@ unsafe extern "C" {
 const THREAD: i32 = 1;
 const MATERIALIZE_DATALESS: i32 = 3;
 
-fn disable_downloads() -> Result<(), Unread> {
+pub(super) fn disable_downloads() -> Result<(), Unread> {
     const OFF: i32 = 1;
     // SAFETY: sys/resource.h's policy takes only integers and this dedicated thread exits after read.
     if unsafe { setiopolicy_np(MATERIALIZE_DATALESS, THREAD, OFF) } != 0 {
@@ -83,7 +83,7 @@ fn volume_flags(file: &File) -> Result<u32, Unread> {
     Ok(unsafe { volume.assume_init() }.f_flags)
 }
 
-fn same_name(path: &Path, before: &Metadata) -> bool {
+pub(super) fn same_name(path: &Path, before: &Metadata) -> bool {
     const AT_SYMLINK_NOFOLLOW_ANY: i32 = 0x0800;
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;

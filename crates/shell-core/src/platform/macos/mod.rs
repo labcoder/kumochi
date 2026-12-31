@@ -3,7 +3,7 @@
 pub(super) mod above;
 #[expect(
     unsafe_code,
-    reason = "asks whether a folder's volume is on this device"
+    reason = "checks local volumes and requests Quick Look thumbnails"
 )]
 pub(super) mod clip;
 #[expect(

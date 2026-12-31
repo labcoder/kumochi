@@ -5,6 +5,22 @@ use super::real_folders;
 use crate::attach::Unread;
 use crate::scratch;
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_thumbnail_must_fit_on_both_axes_before_a_copy_is_allocated() {
+    use super::{SIDE, pixels};
+    assert_eq!(pixels(SIDE, SIDE).unwrap().len(), 1024 * 1024);
+    for (w, h) in [
+        (SIDE + 1, 1),
+        (1, SIDE + 1),
+        (0, 1),
+        (1, 0),
+        (u32::MAX, u32::MAX),
+    ] {
+        assert!(pixels(w, h).is_none());
+    }
+}
+
 #[test]
 fn folders_are_checked_from_the_root_down_and_the_file_is_left_alone() {
     let dir = scratch::dir("clip-folders");

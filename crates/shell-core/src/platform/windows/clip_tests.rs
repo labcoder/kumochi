@@ -18,6 +18,61 @@ fn plain(path: &Path) -> &str {
     plain.expect("a verbatim path")
 }
 
+#[test]
+#[ignore = "Windows MP4 thumbnail provider and ffmpeg: cargo test -p kumochi-shell-core hd_mp4_preview -- --ignored"]
+fn hd_mp4_preview_scales_the_color_bars_without_loading_media_foundation() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::core::w;
+
+    let dir = scratch::dir("hd-clip");
+    let path = root(&dir).join("bars.mp4");
+    let mut command = std::process::Command::new("ffmpeg");
+    command
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=size=1920x1080:rate=5:duration=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(plain(&path));
+    let child = super::super::process::spawn_locked(&mut command).expect("ffmpeg on PATH");
+    let status = kumochi_process::ended_within(child, Duration::from_secs(30)).unwrap();
+    assert_eq!(status, Some(0));
+    let clip = crate::clip::ClipPath::in_message(plain(&path)).unwrap();
+    let _com = super::Apartment::join().unwrap();
+    let preview = clip.prepare_preview().expect("a checked local MP4");
+    let start = Instant::now();
+    let result = preview(Duration::from_secs(1));
+    let elapsed = start.elapsed();
+    for module in [w!("mfplat.dll"), w!("mfreadwrite.dll")] {
+        // SAFETY: the module name is terminated; the borrowed handle is only tested for presence.
+        let loaded = unsafe { GetModuleHandleW(module) }.is_ok();
+        assert!(!loaded, "Media Foundation loaded in the caller");
+    }
+    let ([w, h], pixels) = result.expect("a picture");
+    assert!(elapsed < Duration::from_secs(1), "{w}x{h} took {elapsed:?}");
+    assert!((1..=512).contains(&w) && (1..=512).contains(&h), "{w}x{h}");
+    let colors = pixels.as_chunks::<4>().0;
+    assert!(
+        colors
+            .iter()
+            .any(|&[r, g, b, _]| r > 140 && g < 60 && b < 60)
+    );
+    assert!(
+        colors
+            .iter()
+            .any(|&[r, g, b, _]| b > 140 && r < 60 && g < 60)
+    );
+}
+
 fn refused(path: &Path, why: Unread, what: &str) {
     assert_eq!(open(path).map(drop), Err(why), "{what}");
 }
@@ -27,7 +82,7 @@ fn a_local_file_opens_for_one_reader_and_no_writer() {
     let dir = scratch::dir("clip-plain");
     let path = root(&dir).join("My clip.mp4");
     std::fs::write(&path, b"abc").expect("written");
-    let mut file = open(&path).expect("opened");
+    let (_, mut file, _held) = open(&path).expect("opened");
     let mut read = Vec::new();
     file.read_to_end(&mut read).expect("read");
     assert_eq!(read, b"abc");
@@ -86,13 +141,14 @@ fn a_checked_folder_cannot_be_swapped_for_a_junction() {
         std::fs::create_dir_all(place.join("b")).expect("made");
         std::fs::write(place.join("b").join("a.mp4"), b"abc").expect("written");
     }
-    let opened = hold_folders(&path, || {
+    let opened = {
+        let _folders = hold_folders(&path).expect("held");
         // The file isn't open yet, so only the folders' own handles can refuse these.
         for held in [&folder, &folder.join("b")] {
             assert!(std::fs::rename(held, &moved).is_err(), "it stays in place");
         }
         in_place(&path, plain(&path))
-    });
+    };
     assert_eq!(opened.map(drop), Ok(()));
     std::fs::rename(&folder, &moved).expect("no longer held");
     std::fs::create_dir(&folder).expect("made");
@@ -113,6 +169,7 @@ fn a_synced_file_opens_when_its_content_is_here() {
     let mut read = Vec::new();
     open(&here)
         .expect("a file on the device opens")
+        .1
         .read_to_end(&mut read)
         .expect("read");
     assert!(read == content);

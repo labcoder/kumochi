@@ -185,11 +185,9 @@ chat-show-picture = Show picture
 chat-expand = Expand
 chat-collapse = Close
 chat-video-play = Play video
-chat-video-pause = Pause
-chat-video-position = Position in the video
 chat-video-missing = That file isn't there.
 chat-video-not-a-file = Kumochi can't open that. The path is a folder or goes through a link.
-chat-video-cant-play = Kumochi can't play that file. It may be damaged, or in a format this computer can't play.
+chat-video-cant-play = Kumochi can't open that file. It may be damaged, or you may not have an app for it.
 chat-copied = Copied
 chat-copy-failed = Couldn't copy
 chat-copied-mark = ✓
@@ -924,6 +922,7 @@ saved-drawing-rejected = A saved drawing couldn't be shown.
 # macOS shows this when the app first asks for microphone access. One plain line: the Mac bundle
 # task copies it as is.
 mac-microphone-usage = Kumo uses your microphone when you check it or hold to talk.
+mac-folder-usage = { $app } reads files here only when you name or choose one.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
 image-history = What you attached to this message may have been sent. { $app } does not save images in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.

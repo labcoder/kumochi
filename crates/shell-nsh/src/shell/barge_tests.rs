@@ -213,11 +213,11 @@ fn a_hold_over_queued_speech_stops_that_run_and_goes_on_once_the_pair_takes_it()
     assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
 }
 
-/// The talk keys pause a video as they go down, which the root hears as `ChordDown`, over speech too:
+/// The root hears `ChordDown` for the peek even over speech:
 /// before the hold is recognized, stops anything or warms a microphone. Mutation: say nothing of a
 /// key-down that warms nothing.
 #[test]
-fn a_press_over_speech_pauses_a_video_at_its_key_down_and_warms_nothing() {
+fn a_press_over_speech_reports_its_key_down_and_warms_nothing() {
     let mut speaking = Speaking::new();
     speaking.shell.owed.clear();
     chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0);
@@ -229,11 +229,11 @@ fn a_press_over_speech_pauses_a_video_at_its_key_down_and_warms_nothing() {
 }
 
 /// Esc in Kumochi's own window or another app ends a hold that waits for speech to stop, as it ends
-/// one that listens: a video enlarged over the chat stays for the next press, and the hold never
+/// one that listens: a picture enlarged over the chat stays for the next press, and the hold never
 /// goes on, though the speech it cut hasn't stopped yet. Mutations: ask only the owner, which hasn't
 /// heard of it, whether a hold takes Esc; let another app's press only stop that speech.
 #[test]
-fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
+fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_picture() {
     use kumochi_shell_core::escape::SpeechEscapeOwner::{Outside, Panel};
 
     for owner in [Panel, Outside] {

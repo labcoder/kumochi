@@ -541,10 +541,7 @@ impl Component for EmptyApp {
                     );
                 }
                 Next::Heard(level) => hold_level.set(level),
-                Next::ChordDown => {
-                    chords.update(|count| *count += 1);
-                    conversation.hush();
-                }
+                Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => {
                     picture_screen(&next, &mut picker, conversation);
                     show(*next);
