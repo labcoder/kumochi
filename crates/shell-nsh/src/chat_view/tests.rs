@@ -626,14 +626,11 @@ impl Mounted {
                 .0
     }
 
-    fn physical_sample(&self) -> ReaderScrollEvent {
+    /// The first cell in view: how far its top is above the list's, and its size.
+    fn first_row(&self) -> (Points, Size<Points>, Points) {
         let list = self.list();
         let viewport = self.core.measure(list).expect("mounted viewport");
-        let host = self.props[&list]
-            .native_id
-            .as_deref()
-            .expect("marked conversation host");
-        let (mut node, cell) = self
+        let cell = self
             .parents
             .iter()
             .filter_map(|(&id, &parent)| {
@@ -645,30 +642,22 @@ impl Mounted {
                 (bounds.frame.size.height.0 > 0.0
                     && top < viewport.frame.size.height.0
                     && top + bounds.frame.size.height.0 > 0.0)
-                    .then_some((id, bounds))
+                    .then_some(bounds)
             })
-            .min_by(|a, b| a.1.page.y.0.total_cmp(&b.1.page.y.0))
+            .min_by(|a, b| a.page.y.0.total_cmp(&b.page.y.0))
             .expect("gesture crosses a mounted list cell");
-        // The viewport may start in an unmarked header, not in a message.
-        let (row, inset, row_size) = loop {
-            if let Some(mark) = self.props.get(&node).and_then(|p| p.native_id.as_deref()) {
-                let bounds = self.core.measure(node).expect("mounted marked row");
-                break (
-                    Some(mark.to_owned()),
-                    viewport.page.y - bounds.page.y,
-                    bounds.frame.size,
-                );
-            }
-            let mut children = self
-                .parents
-                .iter()
-                .filter_map(|(&child, &parent)| (parent == node).then_some(child));
-            match (children.next(), children.next()) {
-                (Some(only), None) => node = only,
-                _ => break (None, Points(0.0), Size::default()),
-            }
-        };
-        let y = cell.frame.origin.y + viewport.page.y - cell.page.y;
+        let inset = viewport.page.y - cell.page.y;
+        (inset, cell.frame.size, cell.frame.origin.y + inset)
+    }
+
+    fn physical_sample(&self) -> ReaderScrollEvent {
+        let list = self.list();
+        let viewport = self.core.measure(list).expect("mounted viewport");
+        let host = self.props[&list]
+            .native_id
+            .as_deref()
+            .expect("marked conversation host");
+        let (.., y) = self.first_row();
         ReaderScrollEvent {
             scope: host
                 .strip_prefix("chat:")
@@ -680,9 +669,6 @@ impl Mounted {
             offset_installed: false,
             geometry_available: true,
             host: host.to_owned(),
-            row,
-            inset,
-            row_size,
             size: viewport.frame.size,
             content_size: self.content_sizes[&list],
             offset: point(Points(0.0), y),
@@ -715,9 +701,6 @@ impl Mounted {
 
     fn unmarked_sample(&self, dy: f32, geometry: Geometry) -> ReaderScrollEvent {
         let mut sample = self.physical_sample();
-        sample.row = None;
-        sample.row_size = Size::default();
-        sample.inset = Points(0.0);
         sample.geometry_available = matches!(geometry, Geometry::Available);
         if !sample.geometry_available {
             sample.size = Size::default();
@@ -3173,7 +3156,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
     });
     m.change(Change::Publish);
     let bottom = m.position();
-    let old_row = m.physical_sample().row_size.height.0;
+    let old_row = m.first_row().1.height.0;
     assert_eq!(bottom.index, 50, "following the tall live answer");
     assert!(bottom.offset.0 > 240.0);
     assert!(
@@ -3209,7 +3192,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
         detached.index, bottom.index,
         "first unresolved movement must reopen near the previous bottom"
     );
-    let reopened_row = m.physical_sample().row_size.height.0;
+    let reopened_row = m.first_row().1.height.0;
     assert!(
         reopened_row - old_row > 240.0,
         "the stored row grew by more than a viewport"
@@ -3289,13 +3272,11 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
     m.assert_at(verified);
     let position = m.position();
     let mut first = m.physical_sample();
-    let cross = first.row_size.height - first.inset + Points(12.0);
-    let small = Points(if first.inset.0 >= 8.0 { -4.0 } else { 4.0 });
-    assert!(first.inset + small >= Points(0.0) && first.inset + small < first.row_size.height);
+    let (inset, row, _) = m.first_row();
+    let cross = row.height - inset + Points(12.0);
+    let small = Points(if inset.0 >= 8.0 { -4.0 } else { 4.0 });
+    assert!(inset + small >= Points(0.0) && inset + small < row.height);
     first.geometry_available = false;
-    first.row = None;
-    first.row_size = Size::default();
-    first.inset = Points(0.0);
     first.size = Size::default();
     first.content_size = Size::default();
     first.offset.y += cross;

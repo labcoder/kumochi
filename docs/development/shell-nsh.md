@@ -2520,7 +2520,8 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping. Chat opts into
+A native reader movement names the committed visit, viewport and row mapping, and no row: after
+each one Chat asks the list which row its top is in (`measure_scroll_position`). Chat opts into
 `reader_focus`: when revealing a focused control moves the list, the same reader samples as a
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
@@ -5516,8 +5517,8 @@ backend sends (OSC-1672). The Mac backend has its own scroll engine, which only 
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
 trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opted-in focus reveals) from commands,
-clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
-row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
+clamps and zoom. A reader move on a viewport with a `reader_scope` sends the viewport as it left
+it and how far it moved (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. While a trackpad
 holds a list pulled past an edge, the backend keeps the fingers' travel, 20 times the pull. A page
@@ -5812,17 +5813,11 @@ checks that hosting ends and resumes on the replacement.
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows and the
 Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
-id, viewport, offset, displacement and the leading visible cell's mounted row id, size
-and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
-wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
-row; it never consults a newer engine layout. Both backends find that row with the carried
-`nsh-core` walk, `scroll::first_marked_row`, reading their views through its `ReaderCell` trait.
-`scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
-runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
-`cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
+id, viewport, offset and displacement, and no row: it never consults a newer engine layout, and
+the app asks the list for its first row. The engine rejects an obsolete visit before
 changing the viewport. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. If the current list's offset was installed but row geometry
-was unavailable, or the sample's mapping or viewport size is stale, Chat measures the
+no newer command superseded it. If the current list's offset was installed but its geometry
+was unavailable, or the sample's mapping or viewport size is stale, Chat pauses and measures the
 viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
@@ -5887,10 +5882,10 @@ changes. A newer page can land in the frame that would put the reader back at th
 evict rows above it: the number would then name a later message. So that scroll waits while the
 chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
 
-The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
-row IDs to the mapping instead of rebuilding their contents when the mapping changes.
+The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport's
+ID to the mapping instead of rebuilding its contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
-scroll sample from the previous mapping still carries its old IDs.
+scroll sample from the previous mapping still carries its old ID, and the engine refuses it.
 
 Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
 row grows or shrinks (for example, when Copy code shows or clears its confirmation),

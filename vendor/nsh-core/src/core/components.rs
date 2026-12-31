@@ -8673,9 +8673,6 @@ impl<M: TextEngine> Core<M> {
         if !sample.offset_installed {
             // The mapping changed or a newer command still wins: only the direction is authoritative.
             sample.geometry_available = false;
-            sample.row = None;
-            sample.inset = Points::ZERO;
-            sample.row_size = Default::default();
             sample.size = Default::default();
             sample.content_size = Default::default();
             sample.offset = Default::default();

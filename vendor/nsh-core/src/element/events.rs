@@ -115,12 +115,6 @@ pub struct ReaderScrollEvent {
     pub geometry_available: bool,
     /// The mounted scroll view's native id.
     pub host: String,
-    /// The first visible row's mounted native id, if its geometry is known.
-    pub row: Option<String>,
-    /// Depth from the row's leading edge, negative when it starts inside the viewport.
-    pub inset: Points,
-    /// The marked row's size (zero when unknown).
-    pub row_size: Size<Points>,
     /// The native viewport size (zero while geometry is unavailable).
     pub size: Size<Points>,
     /// The native content size (zero while geometry is unavailable).

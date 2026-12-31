@@ -258,58 +258,16 @@ impl List {
             self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
-        let index = event.row.as_deref().and_then(|tag| {
-            let (host, index) = tag.rsplit_once(':')?;
-            (host == event.host)
-                .then(|| index.parse::<usize>().ok())
-                .flatten()
-        });
-        let anchor = index.and_then(|i| {
-            c.chat.with(|chat| {
-                chat.read(|threads, rows, _| {
-                    rows.measured_anchor(threads, mapping, i, event.inset.0.max(0.0))
-                })
-            })
-        });
-        let reading = anchor.map_or(Reading::Paused, Reading::At);
-        if let Some(a) = anchor {
-            self.track_viewport(Viewport::Measured);
-            c.passage
-                .replace((event.row_size.height.0 > 0.0).then(|| Passage {
-                    event: a.event,
-                    width: event.row_size.width,
-                    text: untracked(font_scale),
-                    fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
-                    by_fraction: event.row_size.height > event.size.height,
-                }));
-            c.reading.set(reading);
-        } else {
-            self.confirm_depth(event.content_size.height - event.offset.y);
-            self.keep_place();
-        }
-        if let Some(key) = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)))
-            && event.row_size.width == self.column_width()
-            && event.row_size.height.0 > 0.0
-        {
-            let place = RowPlace {
-                key,
-                inset: event.inset,
-                size: event.row_size,
-                text: untracked(font_scale),
-                joined: false,
-            };
-            self.confirm_row(place);
-            self.keep_row(anchor, place);
-        }
-        self.send(Input::Scrolled(mapping, reading, at));
-        self.near(event, mapping, reading);
-        if anchor.is_none() {
-            self.remeasure();
-        }
+        // The sample names no row, so the list is asked which one its top is in now.
+        self.confirm_depth(event.content_size.height - event.offset.y);
+        self.keep_place();
+        self.send(Input::Scrolled(mapping, Reading::Paused, at));
+        self.near(event, mapping);
+        self.remeasure();
     }
 
     /// Tells the shell of an edge this sample brought the reader within [`AHEAD`] of.
-    fn near(self, event: &ReaderScrollEvent, mapping: Mapping, reading: Reading) {
+    fn near(self, event: &ReaderScrollEvent, mapping: Mapping) {
         let came_near = |left: Points, moved: Points| left.0 <= AHEAD && (left + moved).0 > AHEAD;
         let (y, moved) = (event.offset.y, event.delta.y);
         let below = event.content_size.height - event.size.height - y;
@@ -318,7 +276,7 @@ impl List {
             newer: came_near(below, moved),
         };
         if near != Edges::default() {
-            self.send(Input::Nearing(mapping, reading, near));
+            self.send(Input::Nearing(mapping, Reading::Paused, near));
         }
     }
 

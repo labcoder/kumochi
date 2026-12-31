@@ -133,20 +133,11 @@ impl ScrollHost for Host<'_> {
         let applied = scroll.applied;
         // Input pumped inside a mount item is real, but the geometry is not yet committed.
         let geometry_available = self.surface.mounter.try_borrow().is_ok();
-        let (row, inset, row_size) = geometry_available
-            .then(|| first_marked_row(self.view, &state, scroll))
-            .flatten()
-            .map_or_else(Default::default, |(id, inset, size)| {
-                (Some(id), inset, size)
-            });
         let event = nsh_core::element::ReaderScrollEvent {
             scope,
             offset_installed: false,
             geometry_available,
             host: host.to_string(),
-            row,
-            inset,
-            row_size,
             size: if geometry_available {
                 state.frame.size
             } else {
@@ -228,70 +219,6 @@ impl ScrollHost for Host<'_> {
         if self.surface.anim.borrow_mut().scroll_ended(id) {
             self.surface.ensure_ticking();
         }
-    }
-}
-
-/// The first visible native cell and its marked row, never the core's newer layout
-/// ([`shared::first_marked_row`]).
-fn first_marked_row(
-    view: &NshView,
-    state: &ViewState,
-    scroll: &ScrollState,
-) -> Option<(String, Points, Size<Points>)> {
-    if scroll.zoom != 1.0 || scroll.mirrored {
-        return None;
-    }
-    view.with_children(|cells| {
-        shared::first_marked_row(
-            state.frame.size,
-            scroll.horizontal,
-            cells.iter().map(|cell| {
-                let (x, y) = {
-                    let c = cell.state();
-                    state.child_origin(c.frame, c.shift)
-                };
-                (cell.clone(), point(Points(x), Points(y)))
-            }),
-        )
-    })
-}
-
-impl shared::ReaderCell for NshView {
-    fn drawn(&self) -> bool {
-        let c = self.state();
-        !(c.concealed || c.style.hidden || c.opacity() <= 0.0)
-    }
-
-    fn transformed(&self) -> bool {
-        self.state().transform().is_some()
-    }
-
-    fn size(&self) -> Size<Points> {
-        self.state().frame.size
-    }
-
-    fn row(&self) -> Option<String> {
-        self.state()
-            .props
-            .native_id
-            .as_ref()
-            .map(|id| id.to_string())
-    }
-
-    fn only_child(&self) -> Option<(Self, Point<Points>)> {
-        let c = self.state();
-        if c.scroll.is_some() {
-            return None;
-        }
-        let row = self.with_children(|children| match children {
-            [row] => Some(row.clone()),
-            _ => None,
-        })?;
-        let (x, y) = {
-            let r = row.state();
-            c.child_origin(r.frame, r.shift)
-        };
-        Some((row, point(Points(x), Points(y))))
     }
 }
 
@@ -1127,80 +1054,14 @@ mod tests {
         view
     }
 
-    /// The shared reader-row cases on Windows views
-    /// ([`nsh_core::scroll::check_reader_rows`]).
     #[test]
-    fn reader_rows_pass_the_shared_cases() {
-        use nsh_core::scroll::ReaderFixture;
-        fn mount(parent: &NshView, fixtures: &[ReaderFixture], next: &mut nsh_core::NodeId) {
-            for f in fixtures {
-                *next += 1;
-                let kind = if f.scrolls {
-                    ViewKind::Scroll
-                } else {
-                    ViewKind::View
-                };
-                let view = NshView::new(*next, kind);
-                {
-                    let mut state = view.state_mut();
-                    state.frame = Bounds {
-                        origin: f.origin,
-                        size: f.size,
-                    };
-                    state.style.hidden = f.hidden;
-                    state.concealed = f.concealed;
-                    if f.faded {
-                        state.style.opacity = 0.0;
-                    }
-                    if f.transformed {
-                        state
-                            .style
-                            .transform
-                            .push(nsh_core::TransformKind::TranslateY, 1.0);
-                    }
-                    state.props.native_id = f.row.map(Into::into);
-                }
-                view.insert_before(parent, None);
-                mount(&view, &f.children, next);
-            }
-        }
-        nsh_core::scroll::check_reader_rows(|viewport, fixtures| {
-            let view = scroll_view(300.0, 100.0, (2000.0, 2000.0), viewport.horizontal);
-            {
-                let mut state = view.state_mut();
-                let s = state.scroll.as_mut().unwrap();
-                s.behavior.content_inset.top = Points(20.0);
-                (s.x, s.y) = (viewport.offset.x, viewport.offset.y);
-                s.zoom = viewport.zoom;
-                s.mirrored = viewport.mirrored;
-            }
-            mount(&view, fixtures, &mut 2);
-            let state = view.state();
-            first_marked_row(&view, &state, state.scroll.as_ref().unwrap())
-        });
-    }
-
-    #[test]
-    fn reader_sample_uses_the_mounted_row_or_reports_movement_without_one() {
+    fn reader_sample_reports_the_viewport_or_the_movement_alone() {
         use nsh_core::element::ReaderScrollEvent;
         use nsh_core::geometry::size;
         let surface = Surface::new(Default::default());
         surface.record_events();
         let view = scroll_view(300.0, 100.0, (300.0, 2000.0), false);
         view.state_mut().props.native_id = Some("pages".into());
-        let cell = NshView::new(4, ViewKind::View);
-        cell.state_mut().frame = Bounds {
-            origin: point(Points(5.0), Points(100.0)),
-            size: size(Points(290.0), Points(50.0)),
-        };
-        cell.insert_before(&view, None);
-        let row = NshView::new(3, ViewKind::View);
-        row.state_mut().frame = Bounds {
-            origin: point(Points(0.0), Points(2.0)),
-            size: size(Points(290.0), Points(48.0)),
-        };
-        row.state_mut().props.native_id = Some("row-A".into());
-        row.insert_before(&cell, None);
         view.state_mut().events.set(EventKind::NativeEvent, true);
         wheel(&surface, &view, 0.0, 10.0);
         assert!(
@@ -1219,7 +1080,7 @@ mod tests {
             wheel(&surface, &view, 0.0, -2.0);
         }
         wheel(&surface, &view, 0.0, 500.0);
-        let sample = |geometry_available, tag: Option<&str>, inset, row_size, y, dy| {
+        let sample = |geometry_available, y, dy| {
             (
                 view.id(),
                 EventKind::NativeEvent,
@@ -1228,9 +1089,6 @@ mod tests {
                     offset_installed: false,
                     geometry_available,
                     host: "pages".into(),
-                    row: tag.map(str::to_owned),
-                    inset: Points(inset),
-                    row_size,
                     size: if geometry_available {
                         size(Points(300.0), Points(100.0))
                     } else {
@@ -1250,16 +1108,9 @@ mod tests {
         assert_eq!(
             surface.take_events(),
             [
-                sample(
-                    true,
-                    Some("row-A"),
-                    8.0,
-                    size(Points(290.0), Points(48.0)),
-                    110.0,
-                    100.0
-                ),
-                sample(false, None, 0.0, Size::default(), 108.0, -2.0),
-                sample(true, None, 0.0, Size::default(), 608.0, 500.0),
+                sample(true, 110.0, 100.0),
+                sample(false, 108.0, -2.0),
+                sample(true, 608.0, 500.0),
             ]
         );
     }

@@ -2422,7 +2422,7 @@ index 107bee8..8ac325b 100644
      );
      seen.drain(&rx);
 diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
-index 71d8552..59d517d 100644
+index 71d8552..edc2103 100644
 --- a/tests/engine/rust_scrolling.rs
 +++ b/tests/engine/rust_scrolling.rs
 @@ -1,3 +1,4 @@
@@ -2487,7 +2487,7 @@ index 71d8552..59d517d 100644
  }
  
  /// What the platform was sent about scrolling, by node.
-@@ -211,6 +232,95 @@ fn rust_scroll_views_and_lists_send_how_they_scroll() {
+@@ -211,6 +232,92 @@ fn rust_scroll_views_and_lists_send_how_they_scroll() {
      assert!(seen.shows("refreshing"), "{:?}", seen.texts);
  }
  
@@ -2514,9 +2514,6 @@ index 71d8552..59d517d 100644
 +        offset_installed: false,
 +        geometry_available: true,
 +        host: host.into(),
-+        row: None,
-+        inset: px(0.0),
-+        row_size: Default::default(),
 +        size: Default::default(),
 +        content_size: Default::default(),
 +        offset: point(px(0.0), px(y)),

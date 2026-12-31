@@ -1825,7 +1825,7 @@ index b72d68f..97d392d 100644
  /// pointer (its shadow/motion margin, or the entire panel for a
  /// `pointerEvents: none` overlay such as a `Tooltip`).
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 5e68cfd..9a30516 100644
+index 5e68cfd..bde01fe 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -1843,7 +1843,7 @@ index 5e68cfd..9a30516 100644
      input::scroll_target,
      scroll::{
 -        EdgeFade, MovedBars, ease_out, fading_edges, indicator_alpha, indicator_hold_left,
-+        EdgeFade, MovedBars, ReaderCell, clear_of_bars, ease_out, fading_edges, indicator_alpha, indicator_hold_left,
++        EdgeFade, MovedBars, clear_of_bars, ease_out, fading_edges, indicator_alpha, indicator_hold_left,
          indicator_span_within, projected, rate, reveal_focus_delta, snap_duration, thumb_place,
          thumb_scroll, visible_bar_shift, visible_edges,
          wheel_glide::{Glide, Notches},
@@ -1985,7 +1985,7 @@ index 5e68cfd..9a30516 100644
      crate::selectable_view::invalidate_cache(surface);
      let mut fed = surface.anim.borrow_mut().scrolled(id, x, y);
      if let Some(distance) = pulled {
-@@ -1742,12 +1770,172 @@ fn report(surface: &Surface, view: &NshView) {
+@@ -1742,12 +1770,67 @@ fn report(surface: &Surface, view: &NshView) {
      }
  }
  
@@ -2003,61 +2003,30 @@ index 5e68cfd..9a30516 100644
 +/// typed sample, which the engine orders with the offset.
 +fn reader_moved(surface: &Surface, view: &NshView, before: (f32, f32)) {
 +    // Input pumped inside a mount item is real, but the geometry is not yet committed.
-+    // shortcut: collects the mounted cells on each reader move where Windows walks them in place;
-+    // visit them without a list if native checklist §16.6's CPU measurement shows the cost.
-+    let cells = surface
-+        .mounter
-+        .try_borrow()
-+        .is_ok()
-+        .then(|| view.child_views());
-+    let sample = reader_sample(&view.state(), before, cells);
++    let committed = surface.mounter.try_borrow().is_ok();
++    let sample = reader_sample(&view.state(), before, committed);
 +    if let Some((applied, sample)) = sample {
 +        surface.reader_scrolled(view.id(), applied, sample);
 +    }
 +}
 +
-+/// A view a reader sample looks at: an [`NshView`], or a test's plain tree.
-+trait Cell: Sized {
-+    fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_;
-+    fn cells(&self) -> Vec<Self>;
-+}
-+
-+impl Cell for NshView {
-+    fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_ {
-+        self.state()
-+    }
-+
-+    fn cells(&self) -> Vec<Self> {
-+        self.child_views()
-+    }
-+}
-+
 +/// The sample of reader input that moved `state`'s marked viewport from
-+/// `before`, with the count of the core's scrolls applied. `cells` are its
-+/// children, `None` while their geometry is not committed.
-+fn reader_sample<C: Cell>(
++/// `before`, with the count of the core's scrolls applied. Its geometry is
++/// left out while it is not committed.
++fn reader_sample(
 +    state: &ViewState,
 +    before: (f32, f32),
-+    cells: Option<Vec<C>>,
++    geometry_available: bool,
 +) -> Option<(u32, ReaderScrollEvent)> {
 +    let host = state.props().native_id.as_ref()?;
 +    let s = state.scroll.as_ref()?;
 +    let scope = s.behavior.reader_scope?;
 +    let (x, y) = reported(state);
-+    let geometry_available = cells.is_some();
-+    let (row, inset, row_size) = cells
-+        .and_then(|cells| first_marked_row(state, cells))
-+        .map_or_else(Default::default, |(id, inset, size)| {
-+            (Some(id), inset, size)
-+        });
 +    let sample = ReaderScrollEvent {
 +        scope,
 +        offset_installed: false,
 +        geometry_available,
 +        host: host.to_string(),
-+        row,
-+        inset,
-+        row_size,
 +        size: if geometry_available {
 +            state.frame.size
 +        } else {
@@ -2074,80 +2043,6 @@ index 5e68cfd..9a30516 100644
 +    Some((s.applied, sample))
 +}
 +
-+/// The first visible cell's marked row in `state`'s viewport, how far the
-+/// viewport starts into it, and its size ([`nsh_core::scroll::first_marked_row`]).
-+fn first_marked_row<C: Cell>(
-+    state: &ViewState,
-+    cells: Vec<C>,
-+) -> Option<(String, Points, Size<Points>)> {
-+    let s = state.scroll.as_ref()?;
-+    if s.zoom != 1.0 || s.mirrored {
-+        return None;
-+    }
-+    // The container's bounds origin ([`bounds_origin`], unzoomed and unmirrored).
-+    let inset = s.behavior.content_inset.map(|v| v.0);
-+    let room = centered(state);
-+    let (ox, oy) = (s.x - inset.left - room.x, s.y - inset.top - room.y);
-+    nsh_core::scroll::first_marked_row(
-+        state.frame.size,
-+        s.horizontal,
-+        cells.into_iter().map(|cell| {
-+            let at = {
-+                let c = cell.look();
-+                point(
-+                    Points(c.frame.origin.x.0 + c.shift.0 - ox),
-+                    Points(c.frame.origin.y.0 + c.shift.1 - oy),
-+                )
-+            };
-+            (Mounted(cell), at)
-+        }),
-+    )
-+}
-+
-+/// A [`Cell`] as the shared row walk reads it.
-+struct Mounted<C>(C);
-+
-+impl<C: Cell> ReaderCell for Mounted<C> {
-+    fn drawn(&self) -> bool {
-+        let c = self.0.look();
-+        !(c.nav_hidden || c.style().hidden || c.opacity() <= 0.0)
-+    }
-+
-+    fn transformed(&self) -> bool {
-+        self.0.look().transform().is_some()
-+    }
-+
-+    fn size(&self) -> Size<Points> {
-+        self.0.look().frame.size
-+    }
-+
-+    fn row(&self) -> Option<String> {
-+        self.0
-+            .look()
-+            .props()
-+            .native_id
-+            .as_ref()
-+            .map(|id| id.to_string())
-+    }
-+
-+    fn only_child(&self) -> Option<(Self, Point<Points>)> {
-+        if self.0.look().scroll.is_some() {
-+            return None;
-+        }
-+        let Ok([row]) = <[C; 1]>::try_from(self.0.cells()) else {
-+            return None;
-+        };
-+        let at = {
-+            let r = row.look();
-+            point(
-+                Points(r.frame.origin.x.0 + r.shift.0),
-+                Points(r.frame.origin.y.0 + r.shift.1),
-+            )
-+        };
-+        Some((Mounted(row), at))
-+    }
-+}
-+
  /// Eases to `to` (clamped to the rest limits).
  fn animate_to(
      surface: &Rc<Surface>,
@@ -2158,7 +2053,7 @@ index 5e68cfd..9a30516 100644
      momentum: bool,
      end: bool,
  ) {
-@@ -1756,7 +1944,7 @@ fn animate_to(
+@@ -1756,7 +1839,7 @@ fn animate_to(
      let from = current(view);
      if from.distance(to) < 0.5 || duration <= 0.0 {
          set_phase(view, Phase::Idle);
@@ -2167,7 +2062,7 @@ index 5e68cfd..9a30516 100644
          if momentum {
              emit(surface, view, EventKind::MomentumEnd);
          }
-@@ -1772,8 +1960,10 @@ fn animate_to(
+@@ -1772,8 +1855,10 @@ fn animate_to(
              to,
              start: now(surface),
              duration,
@@ -2178,7 +2073,7 @@ index 5e68cfd..9a30516 100644
          },
      );
      ensure_ticking(surface, view);
-@@ -1841,7 +2031,15 @@ fn release(surface: &Rc<Surface>, view: &NshView, speed: Offset, snap_velocity:
+@@ -1841,7 +1926,15 @@ fn release(surface: &Rc<Surface>, view: &NshView, speed: Offset, snap_velocity:
          if duration > 0.0 {
              emit(surface, view, EventKind::MomentumStart);
          }
@@ -2195,7 +2090,7 @@ index 5e68cfd..9a30516 100644
      } else {
          set_phase(view, Phase::Idle);
          emit(surface, view, EventKind::ScrollEnd);
-@@ -2057,7 +2255,14 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2057,7 +2150,14 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
          }
      };
      if let Some(pos) = sampled {
@@ -2211,7 +2106,7 @@ index 5e68cfd..9a30516 100644
      }
      let (phase, p, (min, max), bounces) = {
          let state = view.state();
-@@ -2072,11 +2277,13 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2072,11 +2172,13 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
              to,
              start,
              duration,
@@ -2226,7 +2121,7 @@ index 5e68cfd..9a30516 100644
              if t >= 1.0 {
                  set_phase(view, Phase::Idle);
                  if momentum {
-@@ -2098,7 +2305,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2098,7 +2200,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
              let t = now - start;
              let (at_x, next_x) = coast(x, t, min.x, max.x, bounces);
              let (at_y, next_y) = coast(y, t, min.y, max.y, bounces);
@@ -2235,7 +2130,7 @@ index 5e68cfd..9a30516 100644
              if next_x.is_none() && next_y.is_none() {
                  set_phase(view, Phase::Idle);
                  if momentum {
-@@ -2156,7 +2363,12 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2156,7 +2258,12 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
              glide,
              ..
          } if now - last <= WHEEL_IDLE || now < glide.end() => {
@@ -2249,7 +2144,7 @@ index 5e68cfd..9a30516 100644
          }
          Phase::Wheel {
              total,
-@@ -2167,7 +2379,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2167,7 +2274,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
              // A mouse wheel came to rest: snapping views move on to the
              // next snap point in the wheel's direction, and a view pulled
              // past an edge bounces back.
@@ -2258,7 +2153,7 @@ index 5e68cfd..9a30516 100644
              set_phase(view, Phase::Idle);
              let snaps = view
                  .state()
-@@ -2189,7 +2401,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
+@@ -2189,7 +2296,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
          // Nothing moves it: an offset past either end goes back.
          Phase::Idle => {
              if let Some(to) = rest_at(p, (min, max)) {
@@ -2267,7 +2162,7 @@ index 5e68cfd..9a30516 100644
              }
          }
          _ => {}
-@@ -3502,15 +3714,19 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
+@@ -3502,15 +3609,19 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
                  to,
                  start,
                  duration,
@@ -2287,7 +2182,7 @@ index 5e68cfd..9a30516 100644
              },
              Phase::Coast {
                  start,
-@@ -3538,9 +3754,9 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
+@@ -3538,9 +3649,9 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
      let idle = moved && phase(view) == Phase::Idle;
      if moved {
          if idle {
@@ -2299,7 +2194,7 @@ index 5e68cfd..9a30516 100644
          }
      }
      report(surface, view);
-@@ -3573,7 +3789,7 @@ pub(crate) fn autoscroll(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
+@@ -3573,7 +3684,7 @@ pub(crate) fn autoscroll(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
      if to == from {
          return false;
      }
@@ -2308,7 +2203,7 @@ index 5e68cfd..9a30516 100644
      true
  }
  
-@@ -3657,7 +3873,7 @@ pub(crate) fn behavior(surface: &Rc<Surface>, view: &NshView, behavior: &ScrollB
+@@ -3657,7 +3768,7 @@ pub(crate) fn behavior(surface: &Rc<Surface>, view: &NshView, behavior: &ScrollB
      } else if let Some(room) = held {
          interrupt(surface, view);
          let to = current(view).with(false, -room);
@@ -2317,7 +2212,7 @@ index 5e68cfd..9a30516 100644
      }
  }
  
-@@ -3695,10 +3911,10 @@ pub(crate) fn refreshing(surface: &Rc<Surface>, view: &NshView, refreshing: bool
+@@ -3695,10 +3806,10 @@ pub(crate) fn refreshing(surface: &Rc<Surface>, view: &NshView, refreshing: bool
      let at = |y: f32| current(view).with(false, y);
      if refreshing && pos <= 0.5 {
          interrupt(surface, view);
@@ -2330,7 +2225,7 @@ index 5e68cfd..9a30516 100644
      }
  }
  
-@@ -3716,50 +3932,24 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
+@@ -3716,50 +3827,24 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
          let center = center.map(|c| Offset::new(c.x.0, c.y.0));
          return zoom_to(surface, view, scale, center, animated);
      }
@@ -2386,7 +2281,7 @@ index 5e68cfd..9a30516 100644
              emit(surface, view, EventKind::ScrollEnd);
          }
          report(surface, view);
-@@ -3769,6 +3959,45 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
+@@ -3769,6 +3854,45 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
      }
  }
  
@@ -2432,7 +2327,7 @@ index 5e68cfd..9a30516 100644
  // Zooming.
  
  /// Zooms `view` to `scale` with content point `c` (unzoomed) at point `at`
-@@ -3788,7 +4017,7 @@ fn zoom_at(surface: &Rc<Surface>, view: &NshView, scale: f32, c: Offset, at: Off
+@@ -3788,7 +3912,7 @@ fn zoom_at(surface: &Rc<Surface>, view: &NshView, scale: f32, c: Offset, at: Off
          );
          clamp(to, limits(&state))
      };
@@ -2441,7 +2336,7 @@ index 5e68cfd..9a30516 100644
  }
  
  /// `zoomTo`: `scale` (within the limits) with content point `center`
-@@ -4106,6 +4335,8 @@ pub(crate) fn test_start_animate(
+@@ -4106,6 +4230,8 @@ pub(crate) fn test_start_animate(
              duration,
              momentum,
              end: true,
@@ -2450,7 +2345,7 @@ index 5e68cfd..9a30516 100644
          },
      );
  }
-@@ -4266,7 +4497,7 @@ pub(crate) fn thumb_move(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
+@@ -4266,7 +4392,7 @@ pub(crate) fn thumb_move(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
          let to = thumb_scroll(Points(start + d), Points(max), Points(travel)).0;
          clamp(pos(s).with(s.horizontal, to), lims)
      };
@@ -2459,7 +2354,7 @@ index 5e68cfd..9a30516 100644
  }
  
  /// The grabbed indicator was let go.
-@@ -4474,7 +4705,7 @@ pub(crate) fn wheel(
+@@ -4474,7 +4600,7 @@ pub(crate) fn wheel(
      if gesture {
          feed(surface, view, pos, time);
      } else if !smooth {
@@ -2468,7 +2363,7 @@ index 5e68cfd..9a30516 100644
      }
      ensure_ticking(surface, view);
  }
-@@ -4621,7 +4852,12 @@ pub(crate) fn momentum_end(surface: &Rc<Surface>, view: &NshView) {
+@@ -4621,7 +4747,12 @@ pub(crate) fn momentum_end(surface: &Rc<Surface>, view: &NshView) {
      settle(surface, view);
      set_phase(view, Phase::Idle);
      if t > 0.0 {
@@ -2482,7 +2377,7 @@ index 5e68cfd..9a30516 100644
      }
      emit(surface, view, EventKind::MomentumEnd);
      emit(surface, view, EventKind::ScrollEnd);
-@@ -4783,7 +5019,7 @@ pub(crate) fn key_scroll(
+@@ -4783,7 +4914,7 @@ pub(crate) fn key_scroll(
      if doc_edge {
          report(surface, &view);
      } else {
@@ -2491,7 +2386,7 @@ index 5e68cfd..9a30516 100644
      }
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it.
-@@ -4825,7 +5061,7 @@ fn key_scroll_view(view: &NshView, dx: f32, dy: f32) -> Option<NshView> {
+@@ -4825,7 +4956,7 @@ fn key_scroll_view(view: &NshView, dx: f32, dy: f32) -> Option<NshView> {
  pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
      // The rectangles are AppKit's, which the bounds place.
      commit_ancestors(target);
@@ -2500,7 +2395,7 @@ index 5e68cfd..9a30516 100644
          // In the scroll view's coordinates: zoomed, as AppKit converts.
          target
              .ns()
-@@ -4839,7 +5075,28 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
+@@ -4839,7 +4970,28 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
  /// AppKit could convert through: `rect` goes up the views' tree instead
  /// ([`rect_in`]).
  pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, rect: CGRect) {
@@ -2530,7 +2425,7 @@ index 5e68cfd..9a30516 100644
  }
  
  /// `rect` of `target` in the viewport of `scroll`, a view around it: moved
-@@ -4867,8 +5124,20 @@ fn rect_in(target: &NshView, rect: CGRect, scroll: &NshView) -> CGRect {
+@@ -4867,8 +5019,20 @@ fn rect_in(target: &NshView, rect: CGRect, scroll: &NshView) -> CGRect {
  }
  
  /// Scrolls the scroll views around `target` (animated) so that the
@@ -2553,7 +2448,7 @@ index 5e68cfd..9a30516 100644
      // Content moved by the scroll views inside, which rectangles measured
      // now do not show yet.
      let (mut moved_x, mut moved_y) = (0.0, 0.0);
-@@ -4879,7 +5148,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -4879,7 +5043,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
              continue;
          }
          let bounds = rect_in(&view);
@@ -2562,7 +2457,7 @@ index 5e68cfd..9a30516 100644
              let state = view.state();
              let Some(s) = &state.scroll else { continue };
              let base = match s.live.phase {
-@@ -4887,24 +5156,31 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -4887,24 +5051,31 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
                  Phase::Coast { x, y, .. } => Offset::new(x.target(), y.target()),
                  _ => pos(s),
              };
@@ -2606,7 +2501,7 @@ index 5e68cfd..9a30516 100644
              base.along(horizontal) + reveal_focus_delta(Points(start), end, dim).0
          };
          let (o, size) = (bounds.origin, bounds.size);
-@@ -4915,13 +5191,32 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -4915,13 +5086,32 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
              ),
              lims,
          );
@@ -2643,7 +2538,7 @@ index 5e68cfd..9a30516 100644
      }
  }
  
-@@ -5228,8 +5523,10 @@ mod tests {
+@@ -5228,8 +5418,10 @@ mod tests {
              to: Offset::new(0.0, 40.0),
              start: 0.0,
              duration: KEY_ANIMATION,
@@ -2654,7 +2549,7 @@ index 5e68cfd..9a30516 100644
          };
          assert_eq!(
              what_is_left(&gliding, false, Indicator::Fading, false),
-@@ -5527,6 +5824,34 @@ mod tests {
+@@ -5527,6 +5719,34 @@ mod tests {
          assert_eq!(stretched(900.0, 0.0, 600.0, refresh), 615.0);
      }
  
@@ -2689,7 +2584,7 @@ index 5e68cfd..9a30516 100644
      /// Let go past an edge, a view springs back as AppKit's
      /// `_NSElasticDeltaForTimeDelta` does (its values, tabulated on macOS
      /// 26): at rest it falls as e^(-t / 80 ms), 150 points from 90% to 10%
-@@ -5762,6 +6087,183 @@ mod tests {
+@@ -5762,6 +5982,91 @@ mod tests {
          assert_eq!(let_go(200.0, 200.0, 3.0), Motion::Still(200.0));
      }
  
@@ -2729,85 +2624,11 @@ index 5e68cfd..9a30516 100644
 +        );
 +    }
 +
-+    struct Node(ViewState, Vec<Node>);
-+
-+    /// The shared reader-row cases on Mac view states
-+    /// ([`nsh_core::scroll::check_reader_rows`]).
++    /// Reader input on a marked viewport reports where it left the viewport
++    /// and by how much; a command's move reports nothing, nor does a viewport
++    /// that did not opt in. While a mount item runs only the movement is known.
 +    #[test]
-+    fn reader_rows_pass_the_shared_cases() {
-+        use nsh_core::scroll::ReaderFixture;
-+        fn mount(fixtures: &[ReaderFixture]) -> Vec<Node> {
-+            fixtures
-+                .iter()
-+                .map(|f| {
-+                    let kind = if f.scrolls {
-+                        ViewKind::Scroll
-+                    } else {
-+                        ViewKind::View
-+                    };
-+                    let mut state = ViewState::new(3, kind);
-+                    state.frame = nsh_core::Bounds {
-+                        origin: f.origin,
-+                        size: f.size,
-+                    };
-+                    state.style_box_mut().hidden = f.hidden;
-+                    state.nav_hidden = f.concealed;
-+                    if f.faded {
-+                        state.style_box_mut().opacity = 0.0;
-+                    }
-+                    if f.transformed {
-+                        state
-+                            .style_box_mut()
-+                            .transform
-+                            .push(nsh_core::TransformKind::TranslateY, 1.0);
-+                    }
-+                    state.props_mut().native_id = f.row.map(Into::into);
-+                    Node(state, mount(&f.children))
-+                })
-+                .collect()
-+        }
-+        nsh_core::scroll::check_reader_rows(|at, fixtures| {
-+            let mut viewport = ViewState::new(2, ViewKind::Scroll);
-+            viewport.frame.size = size(Points(300.0), Points(100.0));
-+            {
-+                let s = viewport.scroll.as_mut().unwrap();
-+                s.content = (2000.0, 2000.0);
-+                s.behavior.content_inset.top = Points(20.0);
-+                (s.x, s.y) = (at.offset.x.0, at.offset.y.0);
-+                s.horizontal = at.horizontal;
-+                s.zoom = at.zoom;
-+                s.mirrored = at.mirrored;
-+            }
-+            let cells = mount(fixtures);
-+            first_marked_row(&viewport, cells.iter().collect())
-+        });
-+    }
-+
-+    impl Cell for &Node {
-+        fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_ {
-+            &self.0
-+        }
-+
-+        fn cells(&self) -> Vec<Self> {
-+            self.1.iter().collect()
-+        }
-+    }
-+
-+    fn placed(id: nsh_core::NodeId, x: f32, y: f32, w: f32, h: f32) -> ViewState {
-+        let mut state = ViewState::new(id, ViewKind::View);
-+        state.frame = nsh_core::Bounds {
-+            origin: point(Points(x), Points(y)),
-+            size: size(Points(w), Points(h)),
-+        };
-+        state
-+    }
-+
-+    /// Reader input on a marked viewport names its first visible cell's
-+    /// marked row and how far the viewport starts into it, past the content
-+    /// inset; a command's move names nothing, nor does a viewport that did
-+    /// not opt in. While a mount item runs only the movement is known.
-+    #[test]
-+    fn reader_input_names_the_first_marked_row_and_its_inset() {
++    fn reader_input_reports_the_viewport_and_its_movement() {
 +        let mut viewport = ViewState::new(2, ViewKind::Scroll);
 +        viewport.frame.size = size(Points(300.0), Points(100.0));
 +        viewport.props_mut().native_id = Some("pages".into());
@@ -2818,15 +2639,6 @@ index 5e68cfd..9a30516 100644
 +            s.behavior.content_inset.top = Points(20.0);
 +            s.y = 30.0;
 +        }
-+        let mut row = placed(3, 0.0, 2.0, 290.0, 48.0);
-+        row.props_mut().native_id = Some("row-A".into());
-+        let mut header = placed(5, 0.0, 95.0, 290.0, 60.0);
-+        header.nav_hidden = true;
-+        let cells = [
-+            Node(header, vec![]),
-+            Node(placed(4, 5.0, 100.0, 290.0, 50.0), vec![Node(row, vec![])]),
-+            Node(placed(6, 5.0, 150.0, 290.0, 50.0), vec![]),
-+        ];
 +        assert_eq!(reader_before(&viewport, Cause::Reader), None);
 +        viewport.scroll.as_mut().unwrap().behavior.reader_scope = Some(37);
 +        assert_eq!(reader_before(&viewport, Cause::Other), None);
@@ -2838,13 +2650,6 @@ index 5e68cfd..9a30516 100644
 +            offset_installed: false,
 +            geometry_available: geometry,
 +            host: "pages".into(),
-+            row: geometry.then(|| "row-A".into()),
-+            inset: Points(if geometry { 8.0 } else { 0.0 }),
-+            row_size: if geometry {
-+                size(Points(290.0), Points(48.0))
-+            } else {
-+                Size::default()
-+            },
 +            size: if geometry {
 +                size(Points(300.0), Points(100.0))
 +            } else {
@@ -2859,13 +2664,11 @@ index 5e68cfd..9a30516 100644
 +            delta: point(Points(0.0), Points(100.0)),
 +        };
 +        assert_eq!(
-+            reader_sample(&viewport, before, Some(cells.iter().collect()))
-+                .map(|(applied, s)| (applied, s.into_payload())),
++            reader_sample(&viewport, before, true).map(|(applied, s)| (applied, s.into_payload())),
 +            Some((4, sample(true).into_payload()))
 +        );
 +        assert_eq!(
-+            reader_sample::<&Node>(&viewport, before, None)
-+                .map(|(applied, s)| (applied, s.into_payload())),
++            reader_sample(&viewport, before, false).map(|(applied, s)| (applied, s.into_payload())),
 +            Some((4, sample(false).into_payload()))
 +        );
 +    }
