@@ -85,49 +85,36 @@ impl List {
             }
             Reading::Paused => {}
             Reading::At(anchor) => {
-                let index = c.page.with_untracked(|page| {
-                    page.rows
-                        .iter()
-                        .position(|(key, _)| *key == RowKey::Event(anchor.event))
-                });
+                let key = RowKey::Event(anchor.event);
+                let index = c
+                    .page
+                    .with_untracked(|page| page.rows.iter().position(|row| row.0 == key));
                 if let Some(index) = index.and_then(|i| u32::try_from(i).ok()) {
                     self.delta_basis.replace(None);
                     self.track_viewport(Viewport::Measured);
-                    self.element.scroll_to_index(
-                        index,
-                        percentage(0.0),
-                        px(-self.depth_here(anchor).0),
-                        false,
-                    );
+                    let (at, depth) = if let Some(p) = self.reflow(anchor, self.column_width()) {
+                        let share = percentage(p.fraction);
+                        (share, share.of(self.height.get_untracked()))
+                    } else {
+                        (percentage(0.0), px(anchor.offset))
+                    };
+                    self.element.scroll_to_index(index, at, -depth, false);
                 }
             }
         }
     }
 
-    /// How far into its message `anchor` is in this list, and the passage as it is once counted
-    /// from the row's size here. A depth taken at another width or text size counts from a height
-    /// the message doesn't have here: a message taller than the list, one whose text changed size
-    /// or one that now ends above that depth is placed by its share of the height its row has
-    /// here. Until this list has laid that row out it goes to the row's top.
-    fn depth_here(self, anchor: HistoryAnchor) -> (f32, Option<Passage>) {
-        let (width, text) = (self.column_width(), untracked(font_scale));
-        let resized = |p: &Passage| text.to_bits() != p.text.to_bits();
-        let taken = self.conversation.passage.get();
-        let taken = taken.filter(|p| p.event == anchor.event);
-        let Some(mut passage) = taken.filter(|p| !same_width(p.width, width) || resized(p)) else {
-            return (anchor.offset, None);
-        };
-        let row = RowKey::Event(anchor.event);
-        let size = self.sizes.with(|sizes| sizes.get(&row).copied());
-        let Some(size) = size.filter(|size| same_width(size.width, width)) else {
-            return (if size.is_some() { anchor.offset } else { 0.0 }, None);
-        };
-        passage.by_fraction |= resized(&passage) || anchor.offset >= size.height.0;
+    /// The passage to place by share until its cell reports at this width and text size.
+    fn reflow(self, anchor: HistoryAnchor, width: Points) -> Option<Passage> {
+        let mut passage = self.conversation.passage.get()?;
+        let text = untracked(font_scale);
+        let resized = text.to_bits() != passage.text.to_bits();
+        if passage.event != anchor.event || (!resized && same_width(passage.width, width)) {
+            return None;
+        }
+        passage.by_fraction |= resized;
         (passage.width, passage.text) = (width, text);
-        let by_share = passage
-            .by_fraction
-            .then_some(size.height.0 * passage.fraction);
-        (by_share.unwrap_or(anchor.offset), Some(passage))
+        Some(passage)
     }
 
     /// Makes the place being read the one its row's size here gives, and shows it. Only a size
@@ -136,9 +123,16 @@ impl List {
     fn count_here(self) {
         let c = self.conversation;
         if let Reading::At(mut anchor) = c.reading.get_untracked()
-            && let (depth, Some(passage)) = self.depth_here(anchor)
+            && let Some(mut passage) = self.reflow(anchor, self.column_width())
+            && let Some(size) = self
+                .sizes
+                .with(|sizes| sizes.get(&RowKey::Event(anchor.event)).copied())
+            && same_width(size.width, passage.width)
         {
-            anchor.offset = depth;
+            passage.by_fraction |= anchor.offset >= size.height.0;
+            if passage.by_fraction {
+                anchor.offset = size.height.0 * passage.fraction;
+            }
             c.passage.replace(Some(passage));
             c.reading.set(Reading::At(anchor));
         }
@@ -172,17 +166,21 @@ impl List {
         Some((index, px(-place.in_column(width, untracked(font_scale)).0)))
     }
 
-    /// Holds the row a reader's place counts from as rows land above it, in the same commit and
-    /// without ending a wheel's glide. False where no row is held.
+    /// Holding a row as others land above it keeps a wheel's glide. Rewrapping stops it: the
+    /// old depth can put the message outside the list's window before its cell reports.
     pub(super) fn hold(self) -> bool {
-        let held = self
-            .held_row()
-            .filter(|_| matches!(self.conversation.reading.get_untracked(), Reading::At(_)));
-        if let Some((index, from_top)) = held {
+        let Reading::At(anchor) = self.conversation.reading.get_untracked() else {
+            return false;
+        };
+        if let Some((index, from_top)) = self.held_row() {
             self.delta_basis.replace(None);
             self.element.keep_index(index, from_top);
+        } else if self.reflow(anchor, self.column_width()).is_some() {
+            self.restore();
+        } else {
+            return false;
         }
-        held.is_some()
+        true
     }
 
     fn remember_end(self) {
@@ -249,11 +247,9 @@ impl List {
         }
         let RowKey::Event(event) = key else { return };
         // The panel can take a new text size and its new width in two layouts.
-        if let (Reading::At(anchor), Some(passage)) = (c.reading.get_untracked(), c.passage.get())
+        if let Reading::At(anchor) = c.reading.get_untracked()
             && event == anchor.event
-            && event == passage.event
-            && (!same_width(size.width, passage.width)
-                || untracked(font_scale).to_bits() != passage.text.to_bits())
+            && self.reflow(anchor, size.width).is_some()
         {
             // A cell's first report can be the frame of the row it showed before; its own follows.
             if first {

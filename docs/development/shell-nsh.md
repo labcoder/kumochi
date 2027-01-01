@@ -2552,14 +2552,21 @@ End goes to Latest, retiring any older in-flight request. A tall row keeps its r
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
-window, can't count that depth: the message is another height there. It shows the message's
-top, or the depth a size it kept for the row gives, and counts the place anew only from a size
-the row's cell reports in this visit: the message may have changed height since an earlier one.
+window, can't count that depth: the message is another height there. Until the cell reports,
+even a short message is placed by share. Chat gives `scroll_to_index` that share as the
+alignment and subtracts the same share of the viewport height. This puts the chosen part of
+the row at the top even before its cell reports.
+An open list does this on the width change itself: the old depth can put the message outside
+the rendered rows. This scroll ends a wheel's glide, unlike holding a row as others land above it.
+Only a size the cell reports in this visit sets the new depth in points: the message may have
+changed height since an earlier visit. If a short message still fits the old depth at the same
+text size, Chat puts it back at that depth.
 A cell's first report can be the frame of the row it showed before, so that one waits a frame
 and counts only if nothing has moved the list; a later report counts at once. A reused cell
 that reports its own frame after the old one, and an open list taking a new width or text
-size, are counted before the next frame in the mounted tests. One step to a much wider list
-can leave the row unbound before its cell reports, and then nothing is counted (OSC-2165).
+size, are counted before the next frame in the mounted tests. A live edge drag is different:
+NativeShell can defer wrapping distant paragraphs within a visible answer, so its height mixes
+two widths and the paragraph at the top can still move (OSC-2168).
 Widths are the same within 0.51 of a device pixel (`same_width`): a row's frame is on whole
 pixels and the list's width less its sides isn't, and rounding puts them up to half a pixel and
 a 128th apart (a 684-pixel list at 114 DPI). At such a tie the next whole pixel width counts as
