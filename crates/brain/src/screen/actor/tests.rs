@@ -53,7 +53,7 @@ fn context_for(id: u64, owner: Owner) -> Request {
         },
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point: PhysicalPoint([1, 1]),
-        display: None,
+        display: NAMED,
         excluded: 1,
         ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     }
@@ -148,6 +148,8 @@ struct Fake {
     ended: mpsc::Sender<bool>,
     _local: Rc<()>,
 }
+/// The display the shell named, which the fake finds under every other point.
+const NAMED: Option<DisplayId> = DisplayId::new(1);
 /// A display the shell named that the fake doesn't find under the point.
 const GONE: Option<DisplayId> = DisplayId::new(404);
 

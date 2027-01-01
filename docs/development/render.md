@@ -1067,8 +1067,10 @@ stage thread's turn.
   than reading as stuck. Not gone keeps the handle, and the thread's end frees the window. The
   end the destroy itself noted is cleared, and a display change it didn't note stays for the
   next dispatch.
-- **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
-  for after a noted change or a wait that slept, not every turn. `refresh` reads the
+- **Reads.** `Window::moved` reads the primary monitor again and whether the window is still over
+  it (four system calls), so it is for after a noted change or a wait that slept, not every turn.
+  The place matters when a monitor of the same size and scale becomes the primary one: whether
+  Windows leaves the window over the old one hasn't been measured. `refresh` reads the
   compositor's last vertical blank and answers the next refresh after now and the period.
   `Window::visible` is always true: a composition swap chain takes a present whatever covers the
   window, so no host here is ever hidden ("The stage thread").
@@ -1196,8 +1198,8 @@ holds the object. No test makes a window or a panel.
   open main doesn't answer in time is destroyed with one op's grace, so a late open main has closed
   since reads gone and the host machine closes rather than losing the session; one main never ran
   reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display through Core
-  Graphics on the stage thread, with no hop, but only once main noted a screen change since its last
-  read, and once after the open for a change before the panel observed them, so the read after each
+  Graphics on the stage thread, its ID included, since another of the same size and scale can become
+  the main one. It does so with no hop, but only once main noted a screen change since its last read, and once after the open for a change before the panel observed them, so the read after each
   wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
   main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
   for the current generation. `exclude` answers covered and `restore` true, and neither changes
@@ -1403,9 +1405,9 @@ in.
   drains: each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
   carries leases.
-- **The host's end.** A window that went, or a display that no longer reads as it opened, ends
-  the host once: blank, hide, give every geometry back, then `Ended`. A failed blank or hide
-  destroys the window; the surface stays for the retire. The display is read on a change the
+- **The host's end.** A window that went, a display that no longer reads as it opened, or another
+  display made the main one ends the host once: blank, hide, give every geometry back, then
+  `Ended`. A failed blank or hide destroys the window; the surface stays for the retire. The display is read on a change the
   window noted and once after every wait.
   `HostEnd::Compositor` has no producer yet: the blank is the only commit after open, and a
   failed blank destroys the window instead.
