@@ -734,11 +734,10 @@ impl Popout {
             .get()
             .map_or(Landing::Tab(Tab::Chat), FieldLanding::target);
         let header = Header::mounted(self.view.selected(landing), Some(self.focus_landing));
-        let editor = BoxEditor::new(self.view.editors());
         let mounted = Rc::new(Mounted {
             header,
             field,
-            editor,
+            editor: BoxEditor::new(self.view.editors()),
             marker,
             reused: Cell::default(),
             writer: Cell::default(),
@@ -773,7 +772,7 @@ impl Popout {
         let contents = Mount {
             header,
             field,
-            editor,
+            editor: mounted.editor,
             state,
             mood: Some(self.mood),
             settings: Some(self.settings),
