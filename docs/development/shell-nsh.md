@@ -2162,7 +2162,13 @@ Popout returns it at dispatch if it refuses that menu's ask without opening or s
 pick whose window is never admitted hides at its deadline without returning it, so the owner's
 five seconds end it (a shortcut). Later window reports do not return a menu handoff. Focus still never gates
 `Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
-field focus then waits for the first real focus. A tray open that reuses a shown window selects its
+field focus then waits for the first real focus. A Chat landing's message box takes it in the turn
+that focus is reported, as the panel's does in the turn it confirms the keyboard: `focus_box`'s
+frame is only for a box held while its field is made again, and a key typed in that frame reached
+a window with no field to hear it (OSC-2175). It isn't taken earlier, in the batch that asks for
+the keyboard: on Windows all of the app's windows share one text focus, so that would take it from
+the dock's box while a character is still on its way there. A tray open that reuses a shown
+window selects its
 tab at once. On a previously parked host, matching focus proof lands the field; a matching
 visible-only sample lets a later focused State land it instead. Before the sample, State can still
 report minimize and restore but cannot spend or cancel the field request. After proof, a later
