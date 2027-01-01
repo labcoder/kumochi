@@ -269,7 +269,7 @@ impl List {
             return;
         }
         let c = self.conversation;
-        if self.visit.get_untracked() != Some(event.scope) {
+        if self.reader.get_untracked() != Some(event.scope) {
             return;
         }
         let Some(current) = self.current_mapping() else {
@@ -277,16 +277,14 @@ impl List {
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
-        self.send(Input::Heading(
-            ScrollIntent::for_motion(event.delta.y).edge(),
-        ));
-        let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
+        let toward = ScrollIntent::for_motion(event.delta.y).edge();
+        let same_host = self.tag.with_untracked(|tag| event.host.as_str() == tag);
         if !event.offset_installed {
-            self.pause(current);
-            return self.after_uninstalled(event);
+            return self.after_uninstalled(current, toward, same_host);
         }
-        let same_layout =
-            current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        self.send(Input::Heading(toward));
+        let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
+        let same_layout = current == mapping && same_host;
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
             let intent = if same_layout
@@ -368,14 +366,28 @@ impl List {
     }
 
     /// A sample whose offset the engine didn't install says only which way the reader went: a
-    /// scroll of the list's own or a command still on its way decides where the list is. After
-    /// one of the mounted host the list is looked at a frame later, when the rows that came into
-    /// view are bound, since a swipe that stops there sends no later sample.
-    fn after_uninstalled(self, event: &ReaderScrollEvent) {
-        if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
-            self.a_frame_later(Self::remeasure);
+    /// scroll of the list's own or a command still on its way decides where the list is. A
+    /// jump can interrupt a held swipe under the new scope and still put the list at the end;
+    /// a relative adjustment for a growing answer keeps the reader's movement. Measure the
+    /// row a frame later when the cells that came into view are bound.
+    fn after_uninstalled(self, mapping: Mapping, toward: HistoryEdge, same_host: bool) {
+        let read = move || {
+            self.send(Input::Heading(toward));
+            self.pause(mapping);
+            if same_host {
+                self.a_frame_later(Self::remeasure);
+            } else {
+                self.track_viewport(Viewport::OffsetNotInstalled);
+            }
+        };
+        if same_host && self.following_newest() {
+            self.at_viewport(HistoryEdge::Newer, move |_, _, _, at| {
+                if !at.newer {
+                    read();
+                }
+            });
         } else {
-            self.track_viewport(Viewport::OffsetNotInstalled);
+            read();
         }
     }
 
@@ -661,6 +673,7 @@ impl List {
             return;
         }
         let c = self.conversation;
+        self.reader.set(Some(c.next_visit()));
         self.invalidate();
         self.delta_basis.replace(None);
         let newest = c.page.with_untracked(|page| page.tail == Tail::Newest);

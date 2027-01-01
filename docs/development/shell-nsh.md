@@ -2567,7 +2567,9 @@ visit before took no press.
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the end when needed (OSC-1747). End and Latest renew the list's reader scope at the press,
+so earlier movements can't undo the jump. The visit that owns controls and page requests
+stays the same. A send accepted for this conversation takes it to Latest too:
 the pump returns history to its newest page, keeping a first read already underway. The list
 starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
 detach it. Typed, pictured and repeated messages count when queued, speech when the released
@@ -5877,6 +5879,10 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat pauses 
 viewport afresh instead of trusting the sample. A receipt of the mounted host whose offset
 wasn't installed says which way the reader went, not where the list is: a scroll of the list's
 own or a command still on its way decides that, and Chat resumes following on no such receipt.
+While following the newest page, Chat checks where the list actually went before detaching.
+A Mac trackpad can finish a held move with the new scope just before the jump takes effect:
+the jump still puts the viewport at the end. A fresh swipe during a growing answer moves it
+away from the end even with the list's relative adjustment pending.
 After either kind Chat looks at the list one frame later, when the rows that came into view are
 bound, if nothing has moved it meanwhile; a swipe that stops there sends no later sample.
 The ordinary coalesced `on_scroll` is unchanged.

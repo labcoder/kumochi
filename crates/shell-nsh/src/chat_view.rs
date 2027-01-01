@@ -14,10 +14,10 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal,
-    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, font_scale,
-    list, pixel_ratio, provide_context, px, relative, request_animation_frame, signal, spawn,
-    stored, timer, untracked, view, when,
+    LinkedSignal, ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable,
+    SharedString, Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect,
+    element_ref, font_scale, linked_signal, list, pixel_ratio, provide_context, px, relative,
+    request_animation_frame, signal, spawn, stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -230,6 +230,13 @@ impl Conversation {
         page.tail = Tail::Newest;
         self.page.set(page);
         self.reading.set(Reading::Paused);
+    }
+
+    fn next_visit(self) -> u64 {
+        self.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
+        })
     }
 
     fn shows_latest(self) -> bool {
@@ -711,6 +718,7 @@ struct List {
     height: Signal<Points>,
     active: Memo<bool>,
     visit: Memo<Option<u64>>,
+    reader: LinkedSignal<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
     delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
     tag: Memo<String>,
@@ -1000,6 +1008,7 @@ impl List {
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
+            let reader = self.reader.get();
             provide_context(answer::picture::Screen {
                 list: self.element,
                 active: self.active,
@@ -1073,8 +1082,8 @@ impl List {
                 }
             })
             .reader_focus(true)
-            .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
-                if Some(event.scope) == visit {
+            .on_reader_scroll(reader, move |event: &ReaderScrollEvent| {
+                if Some(event.scope) == reader {
                     self.scrolled(event);
                 }
             })
@@ -1135,11 +1144,7 @@ pub(crate) fn content(
         }
         let visit = authority.get()?;
         submission.get();
-        let id = conversation.pace.with(|pace| {
-            pace.visits = pace.visits.wrapping_add(1);
-            pace.visits
-        });
-        Some((id, visit))
+        Some((conversation.next_visit(), visit))
     });
     let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
@@ -1156,6 +1161,7 @@ pub(crate) fn content(
         height: signal(px(0.0)),
         active,
         visit,
+        reader: linked_signal(move || visit.get()),
         viewport: stored(None),
         delta_basis: stored(None),
         tag: computed(move || {

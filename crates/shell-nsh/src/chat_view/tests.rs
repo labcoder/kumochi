@@ -661,13 +661,9 @@ impl Mounted {
             .expect("marked conversation host");
         let (.., y) = self.first_row();
         ReaderScrollEvent {
-            scope: host
-                .strip_prefix("chat:")
-                .and_then(|tag| tag.split_once(':'))
-                .expect("mounted chat visit and mapping")
-                .0
-                .parse()
-                .expect("numeric chat visit"),
+            scope: self.scroll_behavior[&list]
+                .reader_scope
+                .expect("mounted reader"),
             offset_installed: false,
             geometry_available: true,
             host: host.to_owned(),
@@ -2693,6 +2689,77 @@ fn a_swipe_sample_that_arrives_after_a_keys_scroll_does_not_follow_the_end() {
         m.button("Latest ↓").is_some(),
         "a sample older than the key's scroll resumed following"
     );
+}
+
+#[test]
+fn end_and_latest_retire_an_earlier_swipe_but_not_one_during_the_next_line() {
+    enum Delivery {
+        BeforeCommit,
+        Queued,
+        Interrupted,
+    }
+    const LATEST: &str = "Kumo is answering ↓";
+    for (button, distance, movement) in [(false, 20.0, 10.0), (true, 300.0, -10.0)] {
+        for delivery in [
+            Delivery::BeforeCommit,
+            Delivery::Queued,
+            Delivery::Interrupted,
+        ] {
+            let mut m = Mounted::new(1);
+            stream(&mut m, "an answer");
+            m.change(Change::Publish);
+            let list = m.list();
+            m.scroll(m.end() - distance);
+            apply_reader_inputs(&mut m);
+            let before = m.applied.get(&list).copied().unwrap_or_default();
+            let mut old = m.unmarked_sample(movement, Geometry::Available);
+            if button {
+                assert!(m.core.component_event(
+                    m.button(LATEST).expect("reading above the answer"),
+                    EventKind::Press,
+                    &EventPayload::Press(PressEvent::default()),
+                ));
+            } else {
+                let mut key = KeyEvent::default();
+                key.key = "End".into();
+                assert!(
+                    m.core
+                        .component_event(list, EventKind::KeyDown, &EventPayload::Key(key))
+                );
+            }
+            if !matches!(delivery, Delivery::BeforeCommit) {
+                apply_reader_inputs(&mut m);
+            }
+            if matches!(delivery, Delivery::Interrupted) {
+                old = ReaderScrollEvent {
+                    offset: old.offset,
+                    ..m.unmarked_sample(movement, Geometry::Unavailable)
+                };
+            }
+            m.core.reader_scrolled(list, before, old);
+            apply_reader_inputs(&mut m);
+            m.change(Change::Publish);
+            assert_eq!(m.button(LATEST), None, "the earlier swipe arrived late");
+            let end = m.end();
+            assert!((m.physical_sample().offset.y.0 - end).abs() <= 1.0);
+
+            let after = m.applied.get(&list).copied().unwrap_or_default();
+            let fresh = m.unmarked_sample(-80.0, Geometry::Available);
+            stream(&mut m, "\na new line");
+            m.change(Change::Publish);
+            assert!(m.end() > end && (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0);
+            assert!(m.applied[&list] > after);
+            if matches!(delivery, Delivery::Queued) {
+                m.unmarked_gesture(-80.0, Geometry::Available);
+            } else {
+                assert!(m.core.reader_scrolled(list, after, fresh));
+            }
+            m.flush(Frames::Hold);
+            assert!(m.button(LATEST).is_some(), "the new swipe stops following");
+            apply_reader_inputs(&mut m);
+            assert!((m.end() - m.physical_sample().offset.y.0 - 80.0).abs() <= 1.0);
+        }
+    }
 }
 
 /// Reads up from near the end until a row measured over the view makes the list scroll by itself:
