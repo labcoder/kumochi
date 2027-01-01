@@ -57,11 +57,64 @@ impl Plot {
                 .sum::<usize>()
     }
     fn at(&self, x: f64, y: f64) -> Vec2 {
+        self.canvas(self.position(x, y))
+    }
+    fn position(&self, x: f64, y: f64) -> [f64; 2] {
+        [self.x.position(x), self.y.position(y)]
+    }
+    /// The canvas point of a position, held to the plot's edge.
+    fn canvas(&self, at: [f64; 2]) -> Vec2 {
         Vec2::new(
-            self.frame.origin.x + self.x.fraction(x) * self.frame.size.x,
-            self.frame.max().y - self.y.fraction(y) * self.frame.size.y,
+            self.frame.origin.x + fraction(at[0]) * self.frame.size.x,
+            self.frame.max().y - fraction(at[1]) * self.frame.size.y,
         )
     }
+}
+/// Whether positions `a` to `b` on one axis all lie past the same end of it.
+fn beyond(a: f64, b: f64) -> bool {
+    a.max(b) < 0.0 || a.min(b) > 1.0
+}
+/// The part of the segment `a` to `b` within the plot's range on `axis`.
+fn within(a: [f64; 2], b: [f64; 2], axis: usize) -> Option<[[f64; 2]; 2]> {
+    let end = |from: [f64; 2], to: [f64; 2]| {
+        if (0.0..=1.0).contains(&to[axis]) {
+            return to;
+        }
+        let edge = to[axis].clamp(0.0, 1.0);
+        let share = (edge - from[axis]) / (to[axis] - from[axis]);
+        let mut cut = [0, 1].map(|i| from[i] + (to[i] - from[i]) * share);
+        cut[axis] = edge;
+        cut
+    };
+    (!beyond(a[axis], b[axis])).then(|| [end(b, a), end(a, b)])
+}
+/// A line through `points` cut at the plot's edges into the runs inside it, and the outline of
+/// what lies under it, which follows the edge where the line is past it.
+fn cut(plot: &Plot, points: &[[f64; 2]]) -> (Vec<Vec<Vec2>>, Vec<Vec2>) {
+    let mut runs: Vec<Vec<Vec2>> = Vec::new();
+    let mut under = Vec::with_capacity(points.len() + 2);
+    for pair in points.windows(2) {
+        let Some([a, b]) = within(pair[0], pair[1], 0) else {
+            continue;
+        };
+        let inside = within(a, b, 1).map(|ends| ends.map(|at| plot.canvas(at)));
+        let corners = inside.into_iter().flatten();
+        for at in std::iter::once(plot.canvas(a))
+            .chain(corners)
+            .chain([plot.canvas(b)])
+        {
+            if under.last() != Some(&at) {
+                under.push(at);
+            }
+        }
+        if let Some([from, to]) = inside {
+            match runs.last_mut() {
+                Some(run) if run.last() == Some(&from) => run.push(to),
+                _ => runs.push(vec![from, to]),
+            }
+        }
+    }
+    (runs, under)
 }
 pub(super) struct Basis {
     plot: Arc<Plot>,
@@ -197,15 +250,21 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
                     .baselines
                     .get(i)
                     .map_or(0.0, |b| b[usize::from(y < 0.0)]);
-                let a = plot.at(x, base);
-                let b = plot.at(x, base + y);
-                let left = (a.x + basis.group[0]).clamp(plot.frame.origin.x, plot.frame.max().x);
-                let right = (a.x + basis.group[0] + basis.group[1])
-                    .clamp(plot.frame.origin.x, plot.frame.max().x);
+                let [middle, foot] = plot.position(x, base);
+                let [_, tip] = plot.position(x, base + y);
+                let [left, width] = basis
+                    .group
+                    .map(|at| f64::from(at) / f64::from(plot.frame.size.x));
+                let left = middle + left;
+                if beyond(left, left + width) || beyond(foot, tip) {
+                    continue;
+                }
+                let a = plot.canvas([left, foot]);
+                let b = plot.canvas([left + width, tip]);
                 out.rect(
                     Rect {
-                        origin: Vec2::new(left, a.y.min(b.y)),
-                        size: Vec2::new(right - left, (a.y - b.y).abs()),
+                        origin: Vec2::new(a.x, a.y.min(b.y)),
+                        size: Vec2::new(b.x - a.x, (a.y - b.y).abs()),
                     },
                     2.0,
                     paint,
@@ -213,38 +272,43 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
             }
         }
         ChartKind::Line | ChartKind::Area | ChartKind::Scatter => {
-            let mut points = Vec::with_capacity(series.data.len() + 2);
+            let mut points = Vec::with_capacity(series.data.len());
             for (i, p) in series.data.iter().enumerate() {
                 build.check_cancel()?;
                 let (x, y) = point(p, i);
-                let at = plot.at(x, y);
+                let at = plot.position(x, y);
                 points.push(at);
-                if plot.kind == ChartKind::Scatter || series.data.len() < 40 {
+                if at.iter().all(|at| (0.0..=1.0).contains(at))
+                    && (plot.kind == ChartKind::Scatter || series.data.len() < 40)
+                {
                     let radius = if plot.kind == ChartKind::Scatter {
                         4.0
                     } else {
                         3.0
                     };
                     out.rect(
-                        Rect::centered(at, Vec2::new(radius * 2.0, radius * 2.0)),
+                        Rect::centered(plot.canvas(at), Vec2::new(radius * 2.0, radius * 2.0)),
                         radius,
                         paint,
                     );
                 }
             }
-            if plot.kind != ChartKind::Scatter && points.len() >= 2 {
-                if plot.kind == ChartKind::Area {
+            if plot.kind != ChartKind::Scatter {
+                let (runs, mut under) = cut(plot, &points);
+                if plot.kind == ChartKind::Area
+                    && let (Some(first), Some(last)) = (under.first(), under.last())
+                {
                     let baseline = plot.at(plot.x.value(plot.x.min), 0.0).y;
-                    let mut fill = Vec::with_capacity(points.len() + 2);
-                    fill.push(Vec2::new(points[0].x, baseline));
-                    fill.extend_from_slice(&points);
-                    fill.push(Vec2::new(points[points.len() - 1].x, baseline));
+                    let feet = [last.x, first.x].map(|x| Vec2::new(x, baseline));
+                    under.extend(feet);
                     out.output.push(Prim::Fill {
-                        points: fill.into(),
+                        points: under.into(),
                         color: paint.faded(0.25),
                     });
                 }
-                out.line(points.into(), paint, 2.0);
+                for run in runs {
+                    out.line(run.into(), paint, 2.0);
+                }
             }
         }
         ChartKind::Pie => {
@@ -673,8 +737,8 @@ mod tests {
                             Prim::Line { points, .. } | Prim::Fill { points, .. } =>
                                 points.iter().any(|point| point.y.abs() < 1e-5),
                             Prim::Text { .. } => false,
-                        }),
-                        "{kind:?} {data}: the huge value projects to the top of the plot"
+                        }) == (kind != ChartKind::Scatter),
+                        "{kind:?} {data}: all but a lone point reach the top of the plot"
                     );
                 }
             };
@@ -685,6 +749,109 @@ mod tests {
                 check("[-12,0,1e300]", true);
             }
         }
+    }
+    fn drawn(kind: ChartKind, data: &str) -> Vec<Prim> {
+        let mut build = Build {
+            viewport: Rect::default(),
+            theme: &Theme::default(),
+            measure: &mut Measure,
+            cancel: &AtomicBool::new(false),
+            scales: &BTreeMap::new(),
+            screen: None,
+        };
+        draw(&series(data), &basis(kind), &mut build)
+            .expect("draw")
+            .output
+    }
+    fn strokes(output: &[Prim]) -> Vec<Vec<[f32; 2]>> {
+        output
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { points, .. } => Some(points.iter().map(|at| [at.x, at.y]).collect()),
+                _ => None,
+            })
+            .collect()
+    }
+    /// The plot is 200 by 100 over x 0 to 2 and y -10 to 10, so y = 10 is its top edge.
+    #[test]
+    fn a_line_is_cut_where_it_leaves_the_plot_at_its_own_slope() {
+        for (data, expected) in [
+            // Out through the top at x = 0.5 and back in at x = 1.5.
+            (
+                "[0,20,0]",
+                vec![
+                    vec![[0.0, 50.0], [50.0, 0.0]],
+                    vec![[150.0, 0.0], [200.0, 50.0]],
+                ],
+            ),
+            ("[-20,20]", vec![vec![[25.0, 100.0], [75.0, 0.0]]]),
+            // In and out through the sides.
+            ("[[-1,-5],[3,5]]", vec![vec![[0.0, 62.5], [200.0, 37.5]]]),
+            ("[20,30,20]", vec![]),
+            // Past a corner: both ends are beyond different edges, and nothing is inside.
+            ("[[-1,5],[1,25]]", vec![]),
+            (
+                "[0,1e300,0]",
+                vec![
+                    vec![[0.0, 50.0], [0.0, 0.0]],
+                    vec![[200.0, 0.0], [200.0, 50.0]],
+                ],
+            ),
+        ] {
+            for kind in [ChartKind::Line, ChartKind::Area] {
+                let lines = strokes(&drawn(kind, data));
+                assert_eq!(lines.len(), expected.len(), "{kind:?} {data}: {lines:?}");
+                for (at, want) in lines.iter().flatten().zip(expected.iter().flatten()) {
+                    assert!(
+                        (at[0] - want[0]).abs() < 1e-3 && (at[1] - want[1]).abs() < 1e-3,
+                        "{kind:?} {data}: {lines:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn values_outside_the_plot_get_no_dot_and_no_bar() {
+        let rects = |kind, data| {
+            drawn(kind, data)
+                .into_iter()
+                .filter_map(|p| match p {
+                    Prim::Rect { rect, .. } => Some(rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for kind in [ChartKind::Line, ChartKind::Area, ChartKind::Scatter] {
+            let dots = rects(kind, "[[0,-11],[1,10],[2,11],[3,0]]");
+            assert_eq!(dots.len(), 1, "{kind:?}: {dots:?}");
+            assert_eq!(dots[0].center(), Vec2::new(100.0, 0.0), "{kind:?}");
+        }
+        let bars = rects(ChartKind::Bar, "[[1,20],[9,5]]");
+        assert_eq!(bars.len(), 1, "the bar at x = 9 is not drawn at the edge");
+        assert_eq!(
+            (bars[0].origin.y, bars[0].size.y),
+            (0.0, 50.0),
+            "a tall bar fills its column to the edge"
+        );
+    }
+    #[test]
+    fn an_area_fills_to_the_edge_under_the_part_of_its_line_that_is_cut() {
+        let output = drawn(ChartKind::Area, "[0,20,0]");
+        let fill: Vec<_> = output
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Fill { points, .. } => Some(points),
+                _ => None,
+            })
+            .flat_map(|points| points.iter().map(|at| [at.x, at.y]))
+            .collect();
+        let doubled: f32 = fill
+            .iter()
+            .zip(fill.iter().cycle().skip(1))
+            .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+            .sum();
+        // Two 50 by 50 triangles and the 100 by 50 block between them.
+        assert!((doubled.abs() * 0.5 - 7_500.0).abs() < 0.1, "{fill:?}");
     }
     #[test]
     fn sign_changes_select_the_retained_negative_baseline() {
