@@ -80,41 +80,60 @@ fn within(a: [f64; 2], b: [f64; 2], axis: usize) -> Option<[[f64; 2]; 2]> {
         if (0.0..=1.0).contains(&to[axis]) {
             return to;
         }
+        let other = 1 - axis;
         let edge = to[axis].clamp(0.0, 1.0);
-        let share = (edge - from[axis]) / (to[axis] - from[axis]);
-        let mut cut = [0, 1].map(|i| from[i] + (to[i] - from[i]) * share);
-        cut[axis] = edge;
+        // Through the intercept, which stays exact where a share of a far longer segment rounds.
+        let slope = ((to[other] - from[other]) / (to[axis] - from[axis])).clamp(f64::MIN, f64::MAX);
+        let mut cut = [edge; 2];
+        cut[other] = slope.mul_add(edge, (-slope).mul_add(from[axis], from[other]));
         cut
     };
     (!beyond(a[axis], b[axis])).then(|| [end(b, a), end(a, b)])
 }
-/// A line through `points` cut at the plot's edges into the runs inside it, and the outline of
-/// what lies under it, which follows the edge where the line is past it.
-fn cut(plot: &Plot, points: &[[f64; 2]]) -> (Vec<Vec<Vec2>>, Vec<Vec2>) {
+/// A line through `points` cut at the plot's edges, as the runs inside it.
+fn runs(plot: &Plot, points: &[[f64; 2]]) -> Vec<Vec<Vec2>> {
     let mut runs: Vec<Vec<Vec2>> = Vec::new();
-    let mut under = Vec::with_capacity(points.len() + 2);
     for pair in points.windows(2) {
-        let Some([a, b]) = within(pair[0], pair[1], 0) else {
+        let Some([from, to]) = within(pair[0], pair[1], 0)
+            .and_then(|[a, b]| within(a, b, 1))
+            .map(|ends| ends.map(|at| plot.canvas(at)))
+        else {
             continue;
         };
-        let inside = within(a, b, 1).map(|ends| ends.map(|at| plot.canvas(at)));
-        let corners = inside.into_iter().flatten();
-        for at in std::iter::once(plot.canvas(a))
-            .chain(corners)
-            .chain([plot.canvas(b)])
-        {
-            if under.last() != Some(&at) {
-                under.push(at);
-            }
+        match runs.last_mut() {
+            Some(run) if run.last() == Some(&from) => run.push(to),
+            _ => runs.push(vec![from, to]),
         }
-        if let Some([from, to]) = inside {
-            match runs.last_mut() {
-                Some(run) if run.last() == Some(&from) => run.push(to),
-                _ => runs.push(vec![from, to]),
+    }
+    runs
+}
+/// The top of the area under a line through `points`, which follows the plot's edge where the line
+/// is past it. A straight level stretch keeps only its ends, so the edge adds no spare corners.
+fn top(plot: &Plot, points: &[[f64; 2]]) -> Vec<Vec2> {
+    let mut top: Vec<Vec2> = Vec::with_capacity(points.len() + 2);
+    for [a, b] in points
+        .windows(2)
+        .filter_map(|pair| within(pair[0], pair[1], 0))
+    {
+        let crossings = within(a, b, 1).into_iter().flatten();
+        for at in std::iter::once(a).chain(crossings).chain([b]) {
+            let at = plot.canvas(at);
+            let level = |a: Vec2, b: Vec2| a.y.to_bits() == b.y.to_bits();
+            match top[..] {
+                [.., last] if last == at => {}
+                [.., first, last]
+                    if level(first, last)
+                        && level(last, at)
+                        && (first.x <= last.x) == (last.x <= at.x) =>
+                {
+                    top.pop();
+                    top.push(at);
+                }
+                _ => top.push(at),
             }
         }
     }
-    (runs, under)
+    top
 }
 pub(super) struct Basis {
     plot: Arc<Plot>,
@@ -294,19 +313,19 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
                 }
             }
             if plot.kind != ChartKind::Scatter {
-                let (runs, mut under) = cut(plot, &points);
-                if plot.kind == ChartKind::Area
-                    && let (Some(first), Some(last)) = (under.first(), under.last())
-                {
-                    let baseline = plot.at(plot.x.value(plot.x.min), 0.0).y;
-                    let feet = [last.x, first.x].map(|x| Vec2::new(x, baseline));
-                    under.extend(feet);
-                    out.output.push(Prim::Fill {
-                        points: under.into(),
-                        color: paint.faded(0.25),
-                    });
+                if plot.kind == ChartKind::Area {
+                    let mut fill = top(plot, &points);
+                    if let (Some(first), Some(last)) = (fill.first(), fill.last()) {
+                        let baseline = plot.at(plot.x.value(plot.x.min), 0.0).y;
+                        let feet = [last.x, first.x].map(|x| Vec2::new(x, baseline));
+                        fill.extend(feet);
+                        out.output.push(Prim::Fill {
+                            points: fill.into(),
+                            color: paint.faded(0.25),
+                        });
+                    }
                 }
-                for run in runs {
+                for run in runs(plot, &points) {
                     out.line(run.into(), paint, 2.0);
                 }
             }
@@ -809,6 +828,69 @@ mod tests {
                 }
             }
         }
+    }
+    /// `data` laid out on `chart`'s own axes: the plot's frame and what the series draws.
+    fn charted(chart: &str, data: &str) -> (Rect, Vec<Prim>) {
+        let chart: Chart = serde_json::from_str(chart).expect("chart");
+        let series = series(data);
+        let mut build = Build {
+            viewport: Rect::default(),
+            theme: &Theme::default(),
+            measure: &mut Measure,
+            cancel: &AtomicBool::new(false),
+            scales: &BTreeMap::new(),
+            screen: None,
+        };
+        let (plot, _) = header(&chart, &[&series], &mut build).expect("header");
+        let basis = allot(&chart, &[&series], &plot).remove(0);
+        let output = draw(&series, &basis, &mut build).expect("draw").output;
+        (plot.frame, output)
+    }
+    /// 1.7 is 17 steps of 0.1, which multiply back to just above it.
+    #[test]
+    fn a_range_keeps_the_points_on_its_own_ends() {
+        for (y, data) in [
+            ("{}", "[1.7,1.7,2]"),
+            ("{}", "[-2,-1.7,-1.7]"),
+            ("{}", "[0.1,0.2,0.3]"),
+            (r#"{"min":0.1,"max":0.3}"#, "[0.1,0.2,0.3]"),
+            (r#"{"min":0.1}"#, "[0.1,0.2,0.3]"),
+            (r#"{"max":0.3}"#, "[0.1,0.2,0.3]"),
+            (r#"{"min":0.1,"max":0.3,"scale":"log"}"#, "[0.1,0.2,0.3]"),
+        ] {
+            let chart = format!(r#"{{"id":"c","kind":"line","box":[0,0,400,300],"y":{y}}}"#);
+            let (frame, output) = charted(&chart, data);
+            let dots = output.iter().filter(|p| matches!(p, Prim::Rect { .. }));
+            assert_eq!(dots.count(), 3, "{y} {data}: a dot for each sample");
+            let lines = strokes(&output);
+            assert_eq!(lines.len(), 1, "{y} {data}: one unbroken line");
+            assert!(
+                (lines[0][0][0] - frame.origin.x).abs() < 1e-3
+                    && (lines[0][2][0] - frame.max().x).abs() < 1e-3,
+                "{y} {data}: from the first sample to the last"
+            );
+        }
+    }
+    #[test]
+    fn a_line_from_far_outside_keeps_its_slope() {
+        let chart = r#"{"id":"c","kind":"line","box":[0,0,400,300],"x":{"min":0,"max":1},"y":{"min":0,"max":1}}"#;
+        for data in ["[[-1e16,-1e16],[1e16,1e16]]", "[[1e16,1e16],[-1e16,-1e16]]"] {
+            let (frame, output) = charted(chart, data);
+            let mut line = strokes(&output).remove(0);
+            line.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let corners = [
+                [frame.origin.x, frame.max().y],
+                [frame.max().x, frame.origin.y],
+            ];
+            for (at, want) in line.iter().flatten().zip(corners.iter().flatten()) {
+                assert!((at - want).abs() < 1e-3, "{data}: {line:?}");
+            }
+        }
+        let steep = strokes(&charted(chart, "[[0,0.5],[-1e-300,1e300]]").1);
+        assert!(
+            steep.iter().flatten().flatten().all(|at| at.is_finite()),
+            "{steep:?}"
+        );
     }
     #[test]
     fn values_outside_the_plot_get_no_dot_and_no_bar() {

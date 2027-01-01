@@ -2392,7 +2392,7 @@ Function graphs use line charts with sampled `[x,y]` values in mathematical coor
 preparation maps positive y upward. The drawing prompt asks for radians, endpoints, zeros and
 extrema, not canvas-space Bézier controls, and for no `min` or `max` unless the model means to
 crop, as for 1/x or tan, or to show exact periods. It marks a point with a one-point series named
-for it, since an object placed by canvas position can't follow the axes.
+for it, beside a named curve because one name alone shows no legend, since an object placed by canvas position can't follow the axes.
 Line segments connect samples in order; separate series represent discontinuous branches
 such as 1/x across zero. The model supplies the values; Kumochi does not evaluate expressions.
 An axis without `min` or `max` grows to hold every attached series. Adding one redraws the

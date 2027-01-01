@@ -137,11 +137,12 @@ fn domain(
         let step = tick_step(range, TickBounds::Outside);
         let lo = (min / step).floor() * step;
         let hi = (max / step).ceil() * step;
+        // A rounded tick can land just inside the data it is meant to hold.
         if axis.min.is_none() && lo.is_finite() {
-            range.min = lo;
+            range.min = lo.min(min);
         }
         if axis.max.is_none() && hi.is_finite() {
-            range.max = hi;
+            range.max = hi.max(max);
         }
     }
     if log {

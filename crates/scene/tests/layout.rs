@@ -2707,6 +2707,31 @@ fn chart_series_removal_uses_the_prepared_prefix_and_keeps_older_pictures() {
     );
 }
 
+/// Only the crossings of a cut area and the turns between them are corners of its fill.
+#[test]
+fn areas_cut_at_every_other_sample_replay_under_the_paint_limit() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut put =
+        vec![json!({"chart":{"id":"c","kind":"area","box":[0,0,400,300],"y":{"min":1,"max":3}}})];
+    put.extend(
+        (0..3)
+            .map(|n| json!({"series":{"id":format!("s{n}"),"in":"c","data":([2, 4].repeat(200))}})),
+    );
+    committed(&mut scene, &mut budget, json!({"id":"areas","put":put}));
+    let (_, replayed) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        Some(PaintWork::LIMITS),
+    )
+    .expect("the drawing comes back");
+    assert_eq!(replayed.items().len(), 4);
+}
+
 #[test]
 fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     let mut scene = SceneState::begin(header()).expect("scene");
