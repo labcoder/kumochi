@@ -2578,6 +2578,7 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
     let no_texts: &[f32] = &[];
     for (ratio, pixels, texts) in [
         (1.0, [520.0, 640.0, 900.0, 700.0, 480.0], &[1.5, 2.0][..]),
+        (1.0, [520.0, 900.0, 520.0, 900.0, 480.0], no_texts),
         (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], no_texts),
         (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], no_texts),
         (1.1875, [684.0, 800.0, 1070.0, 830.0, 684.0], &[1.5][..]),
@@ -2590,9 +2591,14 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
         for pixels in pixels {
             show_at(&mut m, ratio, pixels);
             m.flush(Frames::Hold);
+            assert_eq!(
+                m.position().index,
+                shown.index,
+                "{pixels} pixels at {ratio}"
+            );
             let (now, after) = (m.position(), share(&m));
             assert!(
-                now.index == shown.index && (after - before).abs() <= 0.02,
+                (after - before).abs() <= 0.02,
                 "{pixels} pixels wide at {ratio}: {now:?}, {after} of it, not {before}"
             );
         }
