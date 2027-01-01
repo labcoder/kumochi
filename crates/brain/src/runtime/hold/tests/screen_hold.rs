@@ -7,7 +7,7 @@ use kumochi_protocol::message::{CaptureFailure, CaptureFor};
 
 use super::*;
 use crate::context::{Jpeg, Screen, ScreenClass};
-use crate::screen::{Closed, Generation, InkBounds, Refusal, ScreenContext};
+use crate::screen::{Closed, Generation, InkBounds, MarkDetail, Refusal, ScreenContext};
 
 type Request = <crate::screen::Holds as crate::supervise::Kind>::Request;
 
@@ -404,9 +404,23 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
 async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
     type Reply = <crate::screen::Holds as crate::supervise::Kind>::Reply;
 
-    for points in [0, 2] {
+    for (points, detail) in [
+        (0, MarkDetail::Pack),
+        (2, MarkDetail::Pack),
+        (2, MarkDetail::Skip),
+    ] {
         let scratch = Scratch::new("screen-hold-visible-completion");
         let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        if detail == MarkDetail::Skip {
+            let path = scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE);
+            let config = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(
+                path,
+                format!("{config}\n[tuning.drawing]\nmark_text_ms = 0\n"),
+            )
+            .unwrap();
+            brain.config = scratch.config();
+        }
         let (mut connection, mut output) = HoldConnection::new(16, crate::runtime::window());
         let mut link = connection.link();
         brain
@@ -431,9 +445,10 @@ async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
         brain.hold_event(raw, &mut link).unwrap();
         assert_eq!(capture_terminals(&mut output), at_raw, "raw acquisition");
 
-        let (id, Request::Seal(key)) = rig.next().await else {
+        let (id, Request::Seal(key, actual)) = rig.next().await else {
             panic!("the acquired frame gets sealed");
         };
+        assert_eq!(actual, detail);
         rig.reply(id, &Reply::Sealed(key, ScreenContext::fixture(JPEG)))
             .await;
         let sealed = next(&mut brain.holds).await;
@@ -660,7 +675,10 @@ async fn abort_or_empty_speech_after_held_settles_the_frozen_publication_once() 
             [],
             "an eligible frozen trail waits for seal"
         );
-        assert!(matches!(rig.next().await.1, Request::Seal(_)));
+        assert!(matches!(
+            rig.next().await.1,
+            Request::Seal(_, MarkDetail::Pack)
+        ));
 
         if status == HoldStatus::Empty {
             brain

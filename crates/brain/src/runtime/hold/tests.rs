@@ -1760,6 +1760,7 @@ fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> 
         hold.screen = ScreenPart::Armed;
     }
     let aim = screen::Aim {
+        detail: crate::screen::MarkDetail::Pack,
         point: kumochi_protocol::geometry::PhysicalPoint([5, 5]),
         display: None,
         excluded: 1,
@@ -2722,7 +2723,7 @@ async fn a_hold_asks_for_its_picture_without_a_walk_that_could_be_cut_short() {
     assert!(matches!(held.outcome, Outcome::Held));
     brain.holds.screen_event(held);
     let (id, request) = rig.next().await;
-    let Request::Seal(key) = request else {
+    let Request::Seal(key, crate::screen::MarkDetail::Pack) = request else {
         panic!("the hold asked for something before its picture");
     };
     rig.reply(
@@ -2773,7 +2774,7 @@ async fn a_queued_picture_is_accepted_only_while_its_stamp_is_live() {
             .expect("held event");
         brain.holds.screen_event(held);
         let (id, request) = rig.next().await;
-        let Request::Seal(key) = request else {
+        let Request::Seal(key, crate::screen::MarkDetail::Pack) = request else {
             panic!("the worker must be asked to seal");
         };
         rig.reply(

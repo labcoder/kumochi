@@ -13,7 +13,6 @@ const TRANSFORM: CaptureTransform = CaptureTransform {
     },
     dpi: 96,
     overview_size: [4, 3],
-    crop: None,
 };
 
 fn context(jpeg: Vec<u8>) -> ScreenContext {
@@ -34,6 +33,7 @@ struct Listed {
     size: [u32; 2],
     transform: CaptureTransform,
     ink: Option<crate::screen::ink::InkBounds>,
+    detail: Option<crate::screen::ocr::Detail>,
 }
 
 #[test]
@@ -48,6 +48,7 @@ fn a_context_keeps_the_wire_bytes_of_a_list_of_bytes() {
             size: [4, 3],
             transform: TRANSFORM,
             ink: None,
+            detail: None,
         };
         assert_eq!(
             sent,

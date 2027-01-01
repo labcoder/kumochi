@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 
+use super::MarkDetail;
 use super::context::ScreenContext;
 use super::elements::{
     ElementReader, ElementTree, MaskSink, TopWindow, WalkJob, Walked, intersects,
@@ -319,13 +320,19 @@ impl Screen {
         &mut self,
         capture: CaptureId,
         cap: usize,
+        detail: MarkDetail,
     ) -> Result<ScreenContext, Failure> {
-        let sealed = self.sealed(capture, cap);
+        let sealed = self.sealed(capture, cap, detail);
         self.clear();
         sealed
     }
 
-    fn sealed(&mut self, capture: CaptureId, cap: usize) -> Result<ScreenContext, Failure> {
+    fn sealed(
+        &mut self,
+        capture: CaptureId,
+        cap: usize,
+        detail: MarkDetail,
+    ) -> Result<ScreenContext, Failure> {
         let display_at = self.display_at;
         let held = self
             .held
@@ -350,7 +357,11 @@ impl Screen {
         let ink = std::mem::take(&mut held.ink);
         let clean = sanitize(&mut self.frame, &MaskSet::new(capture))?;
         let (encoded, inked) = overview_inked(&clean, cap, &ink)?;
-        Ok(ScreenContext::new(encoded).with_ink(inked))
+        let context = ScreenContext::new(encoded).with_ink(inked);
+        Ok(match detail {
+            MarkDetail::Pack => context.with_detail(&clean),
+            MarkDetail::Skip => context,
+        })
     }
 
     pub(super) fn walk_job(

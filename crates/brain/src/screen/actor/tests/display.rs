@@ -62,7 +62,7 @@ fn the_worker_refuses_out_of_display_ink_and_seals_valid_ink_at_its_original_opa
 
     rig.send(3, &visible_display(3, -1));
     rig.acquired(3);
-    rig.send(4, &Request::Seal(key(3)));
+    rig.send(4, &Request::Seal(key(3), MarkDetail::Pack));
     let (id, reply) = rig.reply();
     let Reply::Sealed(sealed, context) = reply else {
         panic!("not sealed: {reply:?}")
@@ -146,6 +146,27 @@ fn a_display_frame_commits_with_its_monitors_bounds() {
 }
 
 #[test]
+fn a_plain_seal_keeps_the_same_jpeg_without_packing_detail() {
+    let picture = |seal| {
+        let rig = Rig::start(None, None, None);
+        rig.send(1, &display(1, PhysicalPoint([1, 1]), Vec::new()));
+        assert!(matches!(rig.reply(), (1, Reply::Acquired(..))));
+        assert_eq!(rig.reply(), (1, Reply::Complete(key(1))));
+        rig.send(2, &seal);
+        let (2, Reply::Sealed(_, context)) = rig.reply() else {
+            panic!("expected a sealed picture")
+        };
+        rig.scrubbed();
+        rig.finish();
+        context.into_jpeg()
+    };
+    let plain = picture(Request::Seal(key(1), MarkDetail::Skip));
+    let named = picture(Request::Seal(key(1), MarkDetail::Pack));
+    assert!(plain.detail().is_none() && named.detail().is_some());
+    assert_eq!(plain.capture(), named.capture());
+}
+
+#[test]
 fn a_sealed_display_paints_the_path_its_request_carried() {
     let rig = Rig::start(None, None, None);
     // The fake's 4×3 frame is its monitor at one image pixel per physical pixel, from x = -4.
@@ -153,7 +174,7 @@ fn a_sealed_display_paints_the_path_its_request_carried() {
     rig.send(1, &display(1, PhysicalPoint([1, 1]), vec![corner, corner]));
     assert!(matches!(rig.reply(), (1, Reply::Acquired(..))));
     assert_eq!(rig.reply(), (1, Reply::Complete(key(1))));
-    rig.send(2, &Request::Seal(key(1)));
+    rig.send(2, &Request::Seal(key(1), MarkDetail::Pack));
     let (id, reply) = rig.reply();
     let Reply::Sealed(sealed, context) = reply else {
         panic!("not sealed: {reply:?}")

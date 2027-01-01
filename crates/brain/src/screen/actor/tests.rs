@@ -443,7 +443,7 @@ fn stamp_expiry_without_local_time_passing_refuses_start_and_discards_a_late_fra
         release.send(()).unwrap();
         assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Expired)));
         rig.scrubbed();
-        rig.send(2, &Request::Seal(key(1)));
+        rig.send(2, &Request::Seal(key(1), MarkDetail::Pack));
         assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Stale)));
         rig.finish();
     }
@@ -454,10 +454,10 @@ fn a_stamp_that_expires_inside_seal_never_publishes_the_encoded_image() {
     let rig = Rig::create(None, None, None, Clock::ExpireOnSeal, None);
     rig.send(1, &context(1));
     rig.acquired(1);
-    rig.send(2, &Request::Seal(key(1)));
+    rig.send(2, &Request::Seal(key(1), MarkDetail::Pack));
     assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Expired)));
     rig.scrubbed();
-    rig.send(3, &Request::Seal(key(1)));
+    rig.send(3, &Request::Seal(key(1), MarkDetail::Pack));
     assert_eq!(rig.reply(), (3, Reply::Refused(Refusal::Stale)));
     rig.finish();
 }
@@ -795,7 +795,7 @@ fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
     rig.acquired(2);
     rig.send(3, &Request::Retire(typed));
     assert_eq!(rig.reply(), (3, Reply::Released(typed, None)));
-    rig.send(4, &Request::Seal(key(2)));
+    rig.send(4, &Request::Seal(key(2), MarkDetail::Pack));
     let (id, reply) = rig.reply();
     assert!(
         matches!(reply, Reply::Sealed(sealed, _) if sealed == key(2)),
@@ -1177,7 +1177,7 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
                 (2, key(1), CaptureId(1), crate::screen::Availability::Read)
             );
         }
-        rig.send(3, &Request::Seal(key(1)));
+        rig.send(3, &Request::Seal(key(1), MarkDetail::Pack));
         let (id, reply) = rig.reply();
         let Reply::Sealed(sealed, context) = reply else {
             panic!("not sealed: {reply:?}")
@@ -1199,7 +1199,7 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
         rig.scrubbed();
         rig.send(4, &elements);
         assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::Stale)));
-        rig.send(5, &Request::Seal(key(1)));
+        rig.send(5, &Request::Seal(key(1), MarkDetail::Pack));
         assert_eq!(rig.reply(), (5, Reply::Refused(Refusal::Stale)));
         rig.finish();
     }
@@ -1218,7 +1218,6 @@ fn a_sealed_context_never_prints_its_jpeg() {
             display: RECT,
             dpi: 96,
             overview_size: [4, 3],
-            crop: None,
         },
     };
     let context = crate::screen::context::ScreenContext::new(encoded);

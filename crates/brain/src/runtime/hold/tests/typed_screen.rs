@@ -1002,6 +1002,7 @@ async fn hold_and_typed_captures_exclude_each_other() {
     desk.capturing(2);
     screen_hold(&mut desk.brain, KEY, ScreenPart::Armed);
     let aim = crate::runtime::hold::screen::Aim {
+        detail: crate::screen::MarkDetail::Pack,
         point: PhysicalPoint([0, 0]),
         display: None,
         excluded: 0,

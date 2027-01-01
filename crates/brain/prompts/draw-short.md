@@ -17,6 +17,7 @@ row in (table id) cells (≤8 strings/numbers/booleans) emphasis?
 chart kind? title? box? categories? (≤40 strings) stacked? x? y? (axis objects: label? unit? min? max? scale?)
 series in (chart id) data (≤500 numbers or [x,y] pairs) name?
 highlight target (anchor or {"box":[x,y,w,h]}) style? (arrow aims at it from outside) pad?
+For screen text or a number, copy just the exact words or digits to mark on one line into the target: {"box":[80,50,24,9],"text":"835"}. Omit target.text for controls, icons and other non-text targets.
 callout target (same) text at? side? max_width?
 anim target (id) track keys [[ms,value],...] (≤32, times rising; value a number, [x,y] for pos, a color for color) ease? repeat? yoyo? delay? at_word?. Use sparingly: ≤256 tracks, composed scale ≤64, paths too. Child entrances wait for parent, so staggered delays can collapse; explicit tracks start on step clock, even while a delayed child is hidden. 2D only.
 {"shape":{"id":"disc","kind":"circle","at":[480,300],"r":80,"color":"red"}} and {"text":{"id":"note","at":[480,440],"text":"Ready"}} are put items.

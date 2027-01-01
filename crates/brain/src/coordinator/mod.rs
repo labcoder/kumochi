@@ -817,6 +817,8 @@ pub enum Effect {
     },
     /// Lay a drawing step out off this thread; the job's answer is a drawing input.
     PrepareDrawing(crate::drawing::PrepareJob),
+    /// Look for the named words in this run's screen image before admission.
+    LocateMarks(crate::drawing::LocateJob),
     /// Drop the snapshots of `scenes` not yet sent to the shell, which cleared them.
     RevokeScenes {
         /// The scenes.

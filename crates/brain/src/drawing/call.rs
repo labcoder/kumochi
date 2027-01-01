@@ -831,9 +831,10 @@ impl Drawing {
             return;
         }
         let job = match record(surface, call.records - 1) {
-            Ok(record) => Job::Record {
+            Ok(mut record) => Job::Record {
                 run,
                 step_position: record.step_position,
+                hints: mem::take(&mut record.target_text),
                 record: Box::new(record.for_call(run.0, id.as_str())),
                 call: id,
                 wait_for_clear: false,
@@ -1036,6 +1037,7 @@ impl Drawing {
             call.redraw = Some(RedrawPolicy::Legacy);
             self.queue.push_front(Job::Record {
                 run,
+                hints: Vec::new(),
                 call: call.id.clone(),
                 record: Box::new(Record::Step(step)),
                 step_position,
@@ -1053,6 +1055,7 @@ impl Drawing {
             if self.clearing {
                 let job = Job::Record {
                     run,
+                    hints: Vec::new(),
                     call: self.calls[at].id.clone(),
                     record: Box::new(Record::Step(step)),
                     step_position,
@@ -1073,6 +1076,7 @@ impl Drawing {
         if !small && self.crowded_out(at, &step, &author)? {
             let job = Job::Record {
                 run,
+                hints: Vec::new(),
                 call: self.calls[at].id.clone(),
                 record: Box::new(Record::Step(step)),
                 step_position,
@@ -1493,6 +1497,22 @@ impl Drawing {
             return;
         };
         self.calls[at].refused = true;
+        if let Some(super::Pending {
+            wait:
+                Wait::Locate {
+                    run: owner,
+                    call,
+                    cancel,
+                    ..
+                },
+            ..
+        }) = &self.pending
+            && *owner == run
+            && call == id
+        {
+            cancel.notify_one();
+            self.pending = None;
+        }
         self.cancel_preparation(|step| step.run == run && step.call == *id);
         if let Some(super::Pending {
             wait: Wait::Step(write) | Wait::Prepare { step: write, .. },

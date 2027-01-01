@@ -11,6 +11,7 @@
 mod call;
 mod digest;
 pub mod io;
+mod locate;
 mod prepare;
 mod reaccount;
 mod ready;
@@ -43,6 +44,7 @@ pub use call::{CallEnd, CallError, Remaining};
 pub(crate) use digest::Digest;
 pub use digest::PrivateScene;
 pub use io::{Reply, StoredScene, Target, Write};
+pub use locate::LocateJob;
 pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
 pub(crate) use redraw::RedrawPolicy;
@@ -246,6 +248,13 @@ pub enum Input {
         /// How it ended.
         outcome: Prepared,
     },
+    /// Named marks in the pending step that could be located on the run's picture.
+    Located {
+        /// The pending step.
+        serial: u64,
+        /// Put indexes and replacement boxes, in picture pixels.
+        boxes: Vec<(usize, [kumochi_scene::Finite; 4])>,
+    },
 }
 
 /// What one input produced.
@@ -419,6 +428,7 @@ enum Job {
         run: RunId,
         call: CallId,
         record: Box<Record>,
+        hints: Vec<(usize, kumochi_scene::Text)>,
         step_position: Option<u32>,
         wait_for_clear: bool,
     },
@@ -476,6 +486,13 @@ struct Pending {
 }
 
 enum Wait {
+    Locate {
+        run: RunId,
+        call: CallId,
+        record: Box<Record>,
+        step_position: Option<u32>,
+        cancel: Arc<tokio::sync::Notify>,
+    },
     Lookup {
         run: RunId,
         call: CallId,
@@ -821,6 +838,7 @@ impl Drawing {
             Input::ThreadDeleted { thread } => self.deleted(thread, &mut out),
             Input::Written { serial, reply } => self.written(serial, reply, &mut out)?,
             Input::Prepared { serial, outcome } => self.prepared(serial, outcome, &mut out)?,
+            Input::Located { serial, boxes } => self.located(serial, boxes, &mut out)?,
         }
         self.release_held(&mut out);
         self.pump(&mut out);
@@ -875,7 +893,7 @@ impl Drawing {
             .pending
             .as_ref()
             .is_some_and(|pending| match &pending.wait {
-                Wait::Lookup { run: owner, .. } => *owner == run,
+                Wait::Lookup { run: owner, .. } | Wait::Locate { run: owner, .. } => *owner == run,
                 Wait::Step(write) | Wait::Prepare { step: write, .. } => write.run == run,
                 Wait::Cut { .. } => false,
             });
@@ -1087,11 +1105,27 @@ impl Drawing {
                 Job::Record {
                     run,
                     call,
-                    record,
+                    mut record,
+                    hints,
                     step_position,
                     ..
                 } => {
-                    self.record(run, &call, *record, step_position, out);
+                    if let Some(job) = self.locate(run, &call, &mut record, hints) {
+                        self.pending = Some(Pending {
+                            serial: self.serial,
+                            in_flight: true,
+                            wait: Wait::Locate {
+                                run,
+                                call,
+                                record,
+                                step_position,
+                                cancel: job.cancel(),
+                            },
+                        });
+                        out.effects.push(Effect::LocateMarks(job));
+                    } else {
+                        self.record(run, &call, *record, step_position, out);
+                    }
                 }
                 Job::Reject { run, call, error } => {
                     if let Some(at) = self.open_call(run, &call) {
@@ -1152,7 +1186,7 @@ impl Drawing {
             .take_if(|pending| {
                 pending.in_flight
                     && pending.serial == serial
-                    && !matches!(pending.wait, Wait::Prepare { .. })
+                    && !matches!(pending.wait, Wait::Prepare { .. } | Wait::Locate { .. })
             })
             .ok_or(Stale)?;
         match (pending.wait, reply) {
@@ -1181,7 +1215,9 @@ impl Drawing {
             }
             (Wait::Lookup { run, call, .. }, _) => self.store_failed(run, &call, out),
             (Wait::Step(write), _) => self.store_failed(write.run, &write.call, out),
-            (Wait::Prepare { .. }, _) => unreachable!("a preparation is never a write"),
+            (Wait::Prepare { .. } | Wait::Locate { .. }, _) => {
+                unreachable!("a preparation is never a write")
+            }
         }
         let closed = self.closed;
         self.calls.retain(|call| call.run > closed || !call.done);
@@ -1222,6 +1258,7 @@ impl fmt::Debug for Input {
             Self::ThreadDeleted { .. } => "ThreadDeleted",
             Self::Written { .. } => "Written",
             Self::Prepared { .. } => "Prepared",
+            Self::Located { .. } => "Located",
         })
     }
 }

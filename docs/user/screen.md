@@ -44,8 +44,8 @@ While **Kumo can see what you see** is on in **Settings → Privacy** (the switc
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
-notifications and windows running as administrator. Kumochi doesn't look for or hide anything
-in it, so turn the setting off, or move what you don't want sent out of view, before you hold.
+notifications and windows running as administrator. Kumochi doesn't detect or hide sensitive
+information, so turn the setting off, or move what you don't want sent out of view, before you hold.
 The setting is only for holds: with it off, you can still
 [include your screen](#include-your-screen) in a message you type.
 The setting starts on, unless you had turned off the earlier setting that shared one window.
@@ -62,9 +62,10 @@ system prompt. If there's no row to drag, **Allow** brings up that prompt the fi
 the list after that.
 A hold or a message never makes Kumochi ask. macOS may still show its own reminder that Kumochi
 can record the screen. Until it's allowed, a hold still sends your words, and the peek says
-"Screen not included: Kumochi isn't allowed to record the screen". macOS may offer to quit and
-reopen Kumochi when you change this switch. You can choose **Later** and try a screenshot first. If
-it isn't included, quit and reopen Kumochi. The Mac also needs
+"Screen not included: Kumochi isn't allowed to record the screen".
+
+When you turn this switch on, macOS may offer to quit and reopen Kumochi. You can choose **Later**
+and try a screenshot first. If it isn't included, quit and reopen Kumochi. The Mac also needs
 [Input Monitoring](shortcut.md#on-a-mac), which the talk shortcut already uses.
 
 If you turn Screen Recording off while Kumochi is open, macOS can go on telling Kumochi it's
@@ -114,7 +115,15 @@ something is part of the answer: where a control is, which of several to pick, w
 next. Asked what's wrong with something, it names the cause, marks what shows it one step at a
 time and ends with the fix. Asked only what something is or says, or to explain or rewrite it,
 it answers in words: asked what you are pointing at, it names the thing where your line gathers
-most, without marking it. The marks do not take clicks: a click reaches the app underneath.
+most, without marking it.
+
+When the model names words to mark, Kumochi uses your computer's text recognition to find
+them near the spot the model chose. For this it keeps a sharper black-and-white copy of
+the same screenshot in memory on your computer until the answer ends. It never sends that
+copy or saves or shares the text it finds. If it can't find one clear match quickly, the
+mark stays where the model put it.
+
+The marks do not take clicks: a click reaches the app underneath.
 Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
 app, switching apps, another hold, turning screen sharing off, locking the session (on a Mac, only
 once it sleeps) or losing the connection clears the marks.
@@ -140,10 +149,11 @@ Not checked yet: HDR and exclusive fullscreen.
 
 Kumochi hasn't been tried on real hardware with more than one display, on Windows or on a Mac. That
 includes displays at different scales, mirrored or rotated ones, and plugging one in or out while
-Kumochi runs. It is built to be careful: when it can't be sure which display you pointed at, it takes
-no screenshot and says so, and when the displays change, it clears its marks. If a screenshot shows the
-wrong display, a mark or drawing lands in the wrong place, or Kumochi's dock goes missing, please tell
-us with [**Report a problem**](troubleshooting.md#report-a-problem), and say how your displays are
+Kumochi runs. If Kumochi can't tell which display you pointed at, it says so. If it notices a display
+change while taking a screenshot, it discards the screenshot without sending it. When the displays
+change, Kumochi clears its marks. If a screenshot shows the wrong display, a mark or drawing lands
+in the wrong place, or Kumochi's dock goes missing, please tell us with
+[**Report a problem**](troubleshooting.md#report-a-problem), and say how your displays are
 arranged and which one is the main one.
 
 ## What happens to a screenshot
@@ -151,7 +161,8 @@ arranged and which one is the main one.
 - It goes only to the model you chose: the one the chat or task shows.
 - [Your own server](local-chat.md#what-a-local-model-can-do) needs a separate yes first, and can
   keep or forward it.
-- Kumochi never saves it to a file. It holds it in memory until the reply ends.
+- Kumochi keeps the screenshot and the sharper black-and-white copy for marks in memory
+  until the reply ends. It never saves either to a file or sends the sharper copy.
 - It stays with that reply: if Kumo uses tools, the follow-up requests can send it again. Later
   messages never carry it.
 - With Claude Code, it goes through Claude Code's own process first, which may keep a copy
