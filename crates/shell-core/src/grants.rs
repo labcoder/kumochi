@@ -85,7 +85,7 @@ pub enum How {
     Settings,
 }
 
-/// What the helper says beside the pane.
+/// What the helper says over the pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guide {
     None,
@@ -175,7 +175,7 @@ pub enum Effect {
     Show(AttemptId),
     /// The attempt ended: let go of everything it holds, without waiting.
     Release(AttemptId, End),
-    /// The helper beside System Settings, or none.
+    /// The helper over System Settings, or none.
     Helper(Option<(AttemptId, Grant, Guide)>),
     /// Tell a screen reader the grant is allowed now.
     Say(Grant),

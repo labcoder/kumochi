@@ -43,7 +43,7 @@ pub const REPLACE_EVERY: Duration = Duration::from_millis(500);
 pub const STILL_EVERY: Duration = Duration::from_millis(200);
 pub const MOVING_EVERY: Duration = Duration::from_millis(33);
 pub const MOVING_FOR: Duration = Duration::from_millis(300);
-/// How long a frame stays still before the helper first shows beside it.
+/// How long a frame stays still before the helper first shows over it.
 pub const SETTLE: Duration = Duration::from_millis(120);
 /// While the helper shows, the grant is read at most this often.
 pub const READ_EVERY: Duration = Duration::from_millis(500);
@@ -71,10 +71,9 @@ enum Stage {
 #[derive(Debug)]
 pub struct Follow {
     stage: Stage,
-    /// When to look next; none while the followed app isn't in front, while the helper has
-    /// nowhere to show, or after the end.
+    /// When to look next; none while the followed app isn't in front, or after the end.
     at: Option<Instant>,
-    /// Whether the followed app is in front: only then is a window shown beside.
+    /// Whether the followed app is in front: only then does the helper show over its window.
     front: bool,
     told: Option<Area>,
     /// Whether the helper said it shows where it was last told.
@@ -147,23 +146,15 @@ impl Follow {
         Some(Told::Gone)
     }
 
-    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. With
-    /// nowhere to show what was told, nothing is looked at until the app comes forward again or a
-    /// Show, which offers the place again; a later word that it shows looks again.
+    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. The
+    /// looks go on either way, so a window that changes is told again, and a helper that lost its
+    /// room gets it back with the window's.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "what the helper says is one yes or no"
     )]
-    pub fn visible(&mut self, now: Instant, shows: bool) {
+    pub fn visible(&mut self, shows: bool) {
         self.visible = shows && self.told.is_some();
-        if !matches!(self.stage, Stage::Tracking { .. }) || self.told.is_none() {
-            return;
-        }
-        if !shows {
-            self.at = None;
-        } else if self.at.is_none() && self.front {
-            self.at = Some(now);
-        }
     }
 
     /// Reduce Motion on or off, from now.
