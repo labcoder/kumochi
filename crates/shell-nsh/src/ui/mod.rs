@@ -19,6 +19,7 @@ pub(crate) mod motion;
 pub(crate) mod picker;
 pub(crate) mod question;
 pub(crate) mod radio;
+pub(crate) mod scroll;
 pub(crate) mod setting;
 pub(crate) mod switch;
 pub(crate) mod tab;

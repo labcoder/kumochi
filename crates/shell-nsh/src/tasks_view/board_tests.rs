@@ -2,6 +2,7 @@
 //! at 520: the columns under their tiles, Sleeping as a fourth, and the sidebar a task open brings.
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, SystemTime};
 
 use async_channel::Receiver;
 
@@ -12,9 +13,11 @@ use kumochi_shell_core::tasks::{Tally, wide};
 use kumochi_shell_core::threads::{Paging, Threads, Turn};
 use nsh_core::element::{Component, NoEvent, ReaderScrollEvent, Root, Scope, spawn};
 use nsh_core::geometry::point;
+use nsh_core::keymap::Modifiers;
+use nsh_core::time::Clock;
 use nsh_core::{
     Core, EllipsizeMode, EventKind, EventPayload, LiveRegion, MountItem, Points, PressEvent,
-    Size as Extent,
+    Size as Extent, WheelDelta, WheelEvent,
 };
 
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
@@ -696,6 +699,32 @@ fn offered(previous: Option<TaskEdge>, next: Option<TaskEdge>) -> (Paging, Pagin
     (paging, browse.task_paging().expect("Retry"))
 }
 
+/// The turns a real Browse offers on a page between two others, and on the one that replaces it.
+fn two_pages() -> (Paging, Paging) {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let mut land = |request| {
+        let _ = browse.requests();
+        let _ = browse.receive(
+            DataToShell::TaskPage {
+                request,
+                result: TaskResult::Window {
+                    tasks: Vec::new(),
+                    previous: Some(edge(9)),
+                    next: Some(edge(4)),
+                    totals: TaskTotals::default(),
+                },
+            },
+            0,
+        );
+        let paging = browse.task_paging().expect("a turn");
+        assert!(browse.turn_tasks(paging, Turn::More).is_some());
+        paging
+    };
+    (land(1), land(2))
+}
+
 fn paged(open: Open, paging: Paging) -> Cards {
     let cards = if open == Open::Overview {
         board_cards()
@@ -945,6 +974,13 @@ fn reader_scroll(
     )
 }
 
+/// One wheel or touchpad event over the list, which every backend sends whether or not it moves.
+fn wheel(core: &mut Core<TextEngine>, node: nsh_core::NodeId, delta: WheelDelta) {
+    let at = point(Points(10.0), Points(10.0));
+    let event = WheelEvent::new(at, at, delta, Modifiers::default());
+    let _ = core.component_event(node, EventKind::Wheel, &EventPayload::Wheel(event));
+}
+
 /// Mutation: turn on any reader movement, not only a signed one into the real end; or turn
 /// again while the turn's read is out.
 #[test]
@@ -1006,6 +1042,66 @@ fn a_reader_can_reach_the_next_edge_on_the_page_that_just_landed() {
         );
         assert!(core.reader_scrolled(node, 1, sample));
         assert_eq!(turned(SENT.take()), [(Open::Overview, paging, turn)]);
+    }
+}
+
+/// A page lands exactly at an edge, where pushing further moves nothing and only the wheel is
+/// heard. Mutations: turn for a scroll that began on the page before, for one moving away from
+/// the edge, or for none at all.
+#[test]
+fn a_new_scroll_against_the_edge_a_page_landed_at_turns_it() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (left, landed) = two_pages();
+    for (came, back, against) in [
+        (Turn::More, Turn::Previous, -1.0),
+        (Turn::Previous, Turn::More, 1.0),
+    ] {
+        for delta in [
+            WheelDelta::Lines(point(0.0, against)),
+            WheelDelta::Points(point(Points(0.0), Points(against))),
+        ] {
+            let (next, cards) = async_channel::unbounded();
+            NEXT.set(Some(cards));
+            let (mut core, mut items) =
+                mounted_at(paged(Open::Overview, left), 520.0, 360.0, Part::Overview);
+            let (node, scope) = list_reader(&items, "tasks:page");
+            let height = frame_of(&items, node).size.height;
+            let content = content_height(&items, node);
+            let edge = if came == Turn::More {
+                Points(0.0)
+            } else {
+                content - height
+            };
+            wheel(&mut core, node, delta);
+            let mut cards = paged(Open::Overview, landed);
+            cards.pager.as_mut().expect("a pager").reveal = Some(came);
+            next.try_send(cards).expect("the mounted tab listens");
+            super::edits_tests::settled(&mut core, &mut items);
+            let rest = reader_sample("tasks:page", scope, edge.0, 0.0, content.0, height.0);
+            assert!(core.reader_scrolled(node, 1, rest));
+            let _ = core.commit();
+            SENT.take();
+
+            clock.advance_to(clock.now() + Duration::from_millis(100));
+            wheel(&mut core, node, delta);
+            assert!(
+                SENT.take().is_empty(),
+                "a scroll still running from the last page turns nothing"
+            );
+            clock.advance_to(clock.now() + Duration::from_secs(1));
+            wheel(&mut core, node, delta);
+            assert_eq!(turned(SENT.take()), [(Open::Overview, landed, back)]);
+            let away = match delta {
+                WheelDelta::Lines(by) => WheelDelta::Lines(point(0.0, -by.y)),
+                WheelDelta::Points(by) => WheelDelta::Points(point(Points(0.0), -by.y)),
+            };
+            wheel(&mut core, node, away);
+            assert!(
+                SENT.take().is_empty(),
+                "away from the edge is a plain scroll"
+            );
+        }
     }
 }
 

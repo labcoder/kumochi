@@ -1,19 +1,23 @@
-//! Turning the shown task page from the reader's own scroll: reaching an edge of the list turns
-//! to the page beyond it, and the page that lands is revealed from the edge it continued.
+//! Turning the shown task page from the reader's own scroll: reaching an edge of the list, or
+//! pushing against one the page rests at, turns to the page beyond it, and the page that lands is
+//! revealed from the edge it continued.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_shell_core::tasks::Open;
-use kumochi_shell_core::threads::Turn;
-use nsh_core::Points;
+use kumochi_shell_core::threads::{Paging, Turn};
 use nsh_core::element::{
-    ElementRef, Owner, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
-    stored,
+    ElementRef, Interactive, Owner, ReaderScrollEvent, ScrollEvent, Scrollable, Signal, effect,
+    request_animation_frame, stored, watch_scroll,
 };
+use nsh_core::input::WHEEL_LATCH;
+use nsh_core::time::{Instant, now};
+use nsh_core::{Points, WheelEvent};
 
 use super::TasksState;
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::tasks::Cards;
+use crate::ui::scroll::{CLAMP, vertical};
 
 /// The next mount's reader scope: a native sample names the session it moved in, so a remount
 /// with new geometry starts a new one.
@@ -21,6 +25,26 @@ static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn next_scope() -> u64 {
     NEXT_SCOPE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The wheel or touchpad scroll going on: when it last moved, and the page it began on. The system's
+/// glide after a swipe is heard just as fingers are, so only a scroll that began on the shown page
+/// may push against its edge.
+#[derive(Clone, Copy, Default)]
+struct Push {
+    last: Option<Instant>,
+    page: Option<Paging>,
+}
+
+impl Push {
+    /// Takes the next event, heard at `at` over `shown`: whether its scroll began on that page.
+    fn began_on(&mut self, shown: Option<Paging>, at: Instant) -> bool {
+        let paused = |last: Instant| (at - last).as_secs_f64() * 1000.0 >= WHEEL_LATCH;
+        if self.last.replace(at).is_none_or(paused) {
+            self.page = shown;
+        }
+        (shown.zip(self.page)).is_some_and(|(shown, page)| !shown.landed_since(page))
+    }
 }
 
 /// A mounted list's reader seam: the scope its native samples carry.
@@ -39,8 +63,9 @@ impl Seam {
     /// Binds `list`'s reader scroll. At its end it turns to the page after, at its start to the
     /// page before, while `placed` says the shown target owns those turns. The pump holds each
     /// turn: a page turned once waits for its own read, and the page that lands is revealed
-    /// from the edge it continued.
-    pub(super) fn bind<S: Scrollable>(
+    /// from the edge it continued. A scroll that moves nothing sends no sample, so one against an
+    /// edge is heard from the wheel.
+    pub(super) fn bind<S: Scrollable + Interactive>(
         self,
         list: S,
         at: ElementRef,
@@ -76,14 +101,8 @@ impl Seam {
                 owner.run(|| drop(request_animation_frame(reveal)));
             }
         });
-        list.on_reader_scroll(Some(scope), move |event: &ReaderScrollEvent| {
-            if event.scope != scope || pending.get().is_some() {
-                return;
-            }
-            let Some(turn) = edge_of(event) else {
-                return;
-            };
-            if editing(state, cards) {
+        let turn = move |turn| {
+            if pending.get().is_some() || editing(state, cards) {
                 return;
             }
             let Some(pager) = cards.with(|c| c.pager.clone()) else {
@@ -95,6 +114,29 @@ impl Seam {
             if pager.offers(turn) {
                 send(TasksInput::Page(pager, turn));
             }
+        };
+        let (view, push) = (stored(ScrollEvent::default()), stored(Push::default()));
+        watch_scroll(
+            move || at.node(),
+            move |now| {
+                view.replace(*now);
+            },
+        );
+        let pushed = turn.clone();
+        list.on_reader_scroll(Some(scope), move |event: &ReaderScrollEvent| {
+            if event.scope == scope
+                && let Some(edge) = edge_of(event)
+            {
+                turn(edge);
+            }
+        })
+        .on_wheel(move |event: &WheelEvent| {
+            let shown = cards.with_untracked(|c| c.pager.as_ref().map(|pager| pager.paging));
+            if push.with(|push| push.began_on(shown, now()))
+                && let Some(edge) = vertical(event).and_then(|delta| edge(&view.get(), delta))
+            {
+                pushed(edge);
+            }
         })
     }
 }
@@ -102,17 +144,28 @@ impl Seam {
 /// The edge a committed reader movement entered, if any: a signed displacement into the real
 /// end of an overflowing list, with installed geometry to trust its offset.
 fn edge_of(event: &ReaderScrollEvent) -> Option<Turn> {
-    if !event.offset_installed || !event.geometry_available || event.size.height.0 <= 0.0 {
+    if !event.offset_installed || !event.geometry_available {
         return None;
     }
-    let end = event.content_size.height.0 - event.size.height.0;
-    if end <= 0.0 || event.delta.y.0 == 0.0 {
+    let view = ScrollEvent {
+        offset: event.offset,
+        content_size: event.content_size,
+        size: event.size,
+        ..ScrollEvent::default()
+    };
+    edge(&view, event.delta.y)
+}
+
+/// The edge of an overflowing list that a scroll by `delta` is at and heads past, if any.
+fn edge(view: &ScrollEvent, delta: Points) -> Option<Turn> {
+    let end = view.content_size.height.0 - view.size.height.0;
+    if view.size.height.0 <= 0.0 || end <= 0.0 {
         return None;
     }
-    if event.delta.y.0 > 0.0 && event.offset.y.0 >= end {
+    if delta.0 > 0.0 && view.offset.y.0 + CLAMP >= end {
         return Some(Turn::More);
     }
-    if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
+    if delta.0 < 0.0 && view.offset.y.0 <= CLAMP {
         return Some(Turn::Previous);
     }
     None
