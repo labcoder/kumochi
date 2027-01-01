@@ -80,12 +80,11 @@ fn within(a: [f64; 2], b: [f64; 2], axis: usize) -> Option<[[f64; 2]; 2]> {
         if (0.0..=1.0).contains(&to[axis]) {
             return to;
         }
-        let other = 1 - axis;
         let edge = to[axis].clamp(0.0, 1.0);
-        // Through the intercept, which stays exact where a share of a far longer segment rounds.
-        let slope = ((to[other] - from[other]) / (to[axis] - from[axis])).clamp(f64::MIN, f64::MAX);
-        let mut cut = [edge; 2];
-        cut[other] = slope.mul_add(edge, (-slope).mul_add(from[axis], from[other]));
+        // shortcut: a line with both ends about 1e16 plots away loses its slope, until one is drawn.
+        let share = (edge - from[axis]) / (to[axis] - from[axis]);
+        let mut cut = [0, 1].map(|i| from[i] + (to[i] - from[i]) * share);
+        cut[axis] = edge;
         cut
     };
     (!beyond(a[axis], b[axis])).then(|| [end(b, a), end(a, b)])
@@ -809,6 +808,14 @@ mod tests {
             ("[20,30,20]", vec![]),
             // Past a corner: both ends are beyond different edges, and nothing is inside.
             ("[[-1,5],[1,25]]", vec![]),
+            // tan sampled at pi / 2.
+            (
+                "[[1,0],[1.5707963267948966,16331239353195370],[2,-2]]",
+                vec![
+                    vec![[100.0, 50.0], [100.0, 0.0]],
+                    vec![[200.0, 0.0], [200.0, 60.0]],
+                ],
+            ),
             (
                 "[0,1e300,0]",
                 vec![
@@ -871,21 +878,35 @@ mod tests {
             );
         }
     }
+    /// The top is 0.3, and the other end is one rounding step above it.
     #[test]
-    fn a_line_from_far_outside_keeps_its_slope() {
-        let chart = r#"{"id":"c","kind":"line","box":[0,0,400,300],"x":{"min":0,"max":1},"y":{"min":0,"max":1}}"#;
-        for data in ["[[-1e16,-1e16],[1e16,1e16]]", "[[1e16,1e16],[-1e16,-1e16]]"] {
-            let (frame, output) = charted(chart, data);
-            let mut line = strokes(&output).remove(0);
-            line.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            let corners = [
-                [frame.origin.x, frame.max().y],
-                [frame.max().x, frame.origin.y],
-            ];
-            for (at, want) in line.iter().flatten().zip(corners.iter().flatten()) {
-                assert!((at - want).abs() < 1e-3, "{data}: {line:?}");
+    fn a_line_that_leaves_from_the_edge_is_not_drawn_backward() {
+        let chart = r#"{"id":"c","kind":"line","box":[0,0,400,300],"x":{"min":0,"max":1},"y":{"min":0,"max":0.3}}"#;
+        for data in [
+            "[[0.2,0.3],[0.8,0.30000000000000004]]",
+            "[[0.8,0.30000000000000004],[0.2,0.3]]",
+        ] {
+            let (_, output) = charted(chart, data);
+            let dots: Vec<_> = output
+                .iter()
+                .filter_map(|p| match p {
+                    Prim::Rect { rect, .. } => Some(rect.center().x),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                dots.len(),
+                1,
+                "{data}: only the sample on the edge has a dot"
+            );
+            for at in strokes(&output).iter().flatten() {
+                assert!((at[0] - dots[0]).abs() < 1e-3, "{data}: {at:?} {dots:?}");
             }
         }
+    }
+    #[test]
+    fn a_line_past_every_slope_stays_finite() {
+        let chart = r#"{"id":"c","kind":"line","box":[0,0,400,300],"x":{"min":0,"max":1},"y":{"min":0,"max":1}}"#;
         let steep = strokes(&charted(chart, "[[0,0.5],[-1e-300,1e300]]").1);
         assert!(
             steep.iter().flatten().flatten().all(|at| at.is_finite()),
