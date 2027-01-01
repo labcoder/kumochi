@@ -14,10 +14,10 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    LinkedSignal, ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable,
-    SharedString, Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect,
-    element_ref, font_scale, linked_signal, list, pixel_ratio, provide_context, px, relative,
-    request_animation_frame, signal, spawn, stored, timer, untracked, view, when,
+    ListLayout, Memo, Owner, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, font_scale,
+    list, pixel_ratio, provide_context, px, relative, request_animation_frame, signal, spawn,
+    stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -230,13 +230,6 @@ impl Conversation {
         page.tail = Tail::Newest;
         self.page.set(page);
         self.reading.set(Reading::Paused);
-    }
-
-    fn next_visit(self) -> u64 {
-        self.pace.with(|pace| {
-            pace.visits = pace.visits.wrapping_add(1);
-            pace.visits
-        })
     }
 
     fn shows_latest(self) -> bool {
@@ -653,6 +646,7 @@ impl RowPlace {
 enum Viewport {
     Measured,
     FollowingEnd(Size<Points>),
+    CheckingEnd(u64),
     NeedsMeasurement,
     /// A reader's sample reached rows no cell showed: the next row layout measures the place.
     Unseen,
@@ -720,7 +714,7 @@ struct List {
     visit: Memo<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
     delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
-    tag: Memo<String>,
+    jump: Signal<u64>,
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
@@ -887,7 +881,7 @@ impl List {
                             .filter(|(v, _)| Some(*v) == visit)
                             .map(|(_, state)| state)
                         {
-                            Some(Viewport::OffsetNotInstalled) => {}
+                            Some(Viewport::OffsetNotInstalled | Viewport::CheckingEnd(_)) => {}
                             Some(Viewport::NeedsMeasurement | Viewport::Unseen) => {
                                 self.remeasure();
                             }
@@ -1002,8 +996,20 @@ impl List {
             })
     }
 
-    fn rows(self, host: HostKind, reader: LinkedSignal<Option<u64>>) -> impl IntoElement {
+    fn reader_prefix(self) -> Memo<String> {
+        computed(move || {
+            format!(
+                "chat:{}:{}:",
+                self.visit.get().unwrap_or_default(),
+                self.jump.get()
+            )
+        })
+    }
+
+    fn rows(self, host: HostKind, mapping: Memo<Mapping>) -> impl IntoElement {
         let c = self.conversation;
+        let reader = self.reader_prefix();
+        let tag = computed(move || reader.with(|id| format!("{id}{}", mapping.get().generation())));
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -1022,7 +1028,7 @@ impl List {
                 },
             )
             .element_ref(&self.element)
-            .native_id(self.tag)
+            .native_id(tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -1080,9 +1086,11 @@ impl List {
                 }
             })
             .reader_focus(true)
-            .on_reader_scroll(reader.get(), move |event: &ReaderScrollEvent| {
-                if Some(event.scope) == reader.get_untracked() {
-                    self.scrolled(event);
+            .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
+                if Some(event.scope) == visit
+                    && reader.with_untracked(|id| event.host.starts_with(id))
+                {
+                    tag.with_untracked(|host| self.scrolled(event, host));
                 }
             })
             .on_wheel(move |event: &nsh_core::WheelEvent| {
@@ -1142,10 +1150,13 @@ pub(crate) fn content(
         }
         let visit = authority.get()?;
         submission.get();
-        Some((conversation.next_visit(), visit))
+        let id = conversation.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
+        });
+        Some((id, visit))
     });
     let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
-    let reader = linked_signal(move || visit.get());
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
     let question = computed(move || {
         let visit = scope.with(|scope| scope.as_ref().map(|(_, visit)| visit.clone()))?;
@@ -1162,22 +1173,13 @@ pub(crate) fn content(
         visit,
         viewport: stored(None),
         delta_basis: stored(None),
-        tag: computed(move || {
-            format!(
-                "chat:{}:{}",
-                visit.get().unwrap_or_default(),
-                mapping.get().generation()
-            )
-        }),
+        jump: signal(0),
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
         serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
-                if matches!(input, Input::Latest) {
-                    reader.set(Some(conversation.next_visit()));
-                }
                 send(visit, input);
             }
         })),
@@ -1202,7 +1204,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows(host, reader)),
+                .child(list.rows(host, mapping)),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),
