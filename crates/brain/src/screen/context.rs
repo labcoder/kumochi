@@ -8,6 +8,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use super::encode::{CaptureTransform, Encoded};
 use super::ink::InkBounds;
+use super::ocr::Detail;
 
 #[cfg(test)]
 mod tests;
@@ -22,39 +23,43 @@ pub(crate) struct ScreenContext {
     /// before they're freed.
     #[serde(skip)]
     dump: Option<crate::platform::DumpExclusion>,
-    #[serde(serialize_with = "jpeg_bytes")]
+    #[serde(serialize_with = "image_bytes")]
     jpeg: Zeroizing<Vec<u8>>,
     size: [u32; 2],
     transform: CaptureTransform,
     /// Where the pointer's path was painted, when one was.
     ink: Option<InkBounds>,
+    detail: Option<Detail>,
 }
 
 /// A [`ScreenContext`] as it arrives, before it's registered.
 #[derive(Deserialize)]
 struct Received {
-    #[serde(deserialize_with = "exact_jpeg")]
+    #[serde(deserialize_with = "exact_bytes")]
     jpeg: Zeroizing<Vec<u8>>,
     size: [u32; 2],
     transform: CaptureTransform,
     ink: Option<InkBounds>,
+    detail: Option<Detail>,
 }
 
 impl From<Received> for ScreenContext {
     fn from(received: Received) -> Self {
-        Self::sealed(received.jpeg, received.size, received.transform).with_ink(received.ink)
+        let mut context =
+            Self::sealed(received.jpeg, received.size, received.transform).with_ink(received.ink);
+        context.detail = received.detail;
+        context
     }
 }
 
-/// The JPEG as one byte string: the same bytes postcard writes for a list of bytes, so the wire
-/// doesn't change, read in one piece by [`exact_jpeg`].
-fn jpeg_bytes<S: Serializer>(jpeg: &Zeroizing<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bytes(jpeg)
+/// One byte string per buffer, so the receiver can allocate its exact length.
+pub(super) fn image_bytes<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes)
 }
 
 /// The JPEG copied once into a zeroing buffer of exactly its length; a list of bytes, which would
 /// grow its buffer as it went, is refused.
-fn exact_jpeg<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error> {
+fn exact_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error> {
     struct Exact;
 
     impl Visitor<'_> for Exact {
@@ -90,6 +95,11 @@ impl ScreenContext {
         self
     }
 
+    pub(super) fn with_detail(mut self, frame: &super::sanitize::SanitizedFrame<'_>) -> Self {
+        self.detail = Detail::pack(frame);
+        self
+    }
+
     /// Where the pointer's path was painted on the image, in image pixels, when that lies inside
     /// the image and gathers inside the painted rectangle; the worker's answer is checked here,
     /// before a model line can carry it.
@@ -119,7 +129,12 @@ impl ScreenContext {
 
     /// The image for the run that takes it: its buffer and dump registration move, with no copy.
     pub(crate) fn into_jpeg(mut self) -> crate::context::Jpeg {
-        crate::context::Jpeg::sealed(std::mem::take(&mut self.jpeg), self.size, self.dump.take())
+        crate::context::Jpeg::from_screen(
+            std::mem::take(&mut self.jpeg),
+            self.size,
+            self.dump.take(),
+            self.detail.take(),
+        )
     }
 
     /// A sealed 4x3 context around `jpeg`, for tests outside the screen module.
@@ -145,6 +160,7 @@ impl ScreenContext {
             size,
             transform,
             ink: None,
+            detail: None,
         }
     }
 
@@ -166,6 +182,7 @@ impl PartialEq for ScreenContext {
             && self.size == other.size
             && self.transform == other.transform
             && self.ink == other.ink
+            && self.detail == other.detail
     }
 }
 

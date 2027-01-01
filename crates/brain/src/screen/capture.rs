@@ -350,7 +350,9 @@ impl Screen {
         let ink = std::mem::take(&mut held.ink);
         let clean = sanitize(&mut self.frame, &MaskSet::new(capture))?;
         let (encoded, inked) = overview_inked(&clean, cap, &ink)?;
-        Ok(ScreenContext::new(encoded).with_ink(inked))
+        Ok(ScreenContext::new(encoded)
+            .with_ink(inked)
+            .with_detail(&clean))
     }
 
     pub(super) fn walk_job(

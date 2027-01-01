@@ -1,5 +1,4 @@
 use super::*;
-use crate::context::Jpeg;
 use crate::drawing::LocateJob;
 
 fn mark(bounds: [u32; 4], text: Option<&str>) -> Input {
@@ -44,6 +43,31 @@ async fn no_text_or_unavailable_recognition_preserves_the_model_box() {
     }
 }
 
+#[test]
+fn replay_keeps_the_label_but_not_the_named_words_or_their_box() {
+    let step = json!({"put":[{"callout":{"id":"note","text":"keep","target":{"box":[1,2,3,4],"text":"private-marker"}}}]});
+    let stored = |begin: &str| {
+        let args = String::from_utf8(envelope(begin, &[step.to_string()])).unwrap();
+        let stored = arguments(&stored_item(draw_item(&args)));
+        assert!(!stored.to_string().contains("private-marker"));
+        stored
+    };
+    let named = stored(&screen_begin("card", ""));
+    let label = &named["records"][1]["step"]["put"][0]["callout"];
+    assert_eq!(label["text"], "keep");
+    assert_eq!(label["target"], json!({"box":PLACEHOLDER_BOX}));
+    assert_eq!(stored(&begin("card", "marks")), json!({"records":[]}));
+}
+
+#[test]
+fn disabling_local_recognition_skips_the_wait_even_for_a_named_mark() {
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    drawing.tuning.mark_text = std::time::Duration::ZERO;
+    let out = Store::default().run(&mut drawing, mark([12, 3, 4, 5], Some("4172")));
+    assert!(job(&out).is_none());
+    assert_eq!(shown(&out), [12., 3., 4., 5.]);
+}
+
 #[tokio::test]
 async fn withdrawing_the_screen_prevents_a_late_match_from_drawing() {
     let mut drawing = told(Ok(Geometry::FIXTURE));
@@ -59,15 +83,16 @@ async fn withdrawing_the_screen_prevents_a_late_match_from_drawing() {
 #[tokio::test]
 #[ignore = "needs installed system text recognition; cargo test -p kumochi-brain --lib native_named_marks -- --ignored --nocapture"]
 async fn native_named_marks_land_on_the_digits_not_their_label() {
-    let card = include_bytes!("../../../screen/ocr/card0.jpg").as_slice();
-    let shifted = include_bytes!("../../../screen/ocr/card600.jpg").as_slice();
-    let sentence = include_bytes!("../../../screen/ocr/sentence.jpg").as_slice();
+    use crate::screen::ocr::tests::synthetic;
+    let card = &synthetic(include_bytes!("../../../screen/ocr/card.jpg"), 700);
+    let shifted = &synthetic(include_bytes!("../../../screen/ocr/card.jpg"), 1300);
+    let sentence = &synthetic(include_bytes!("../../../screen/ocr/sentence.jpg"), 700);
     let mut geometry = Geometry::FIXTURE;
     geometry.picture = [1113, 720];
     geometry.display.size = [3456, 2234];
     geometry.display.dpi = 192;
     let mut misses = 0;
-    for (bytes, wrong, [x, y, w, h]) in [
+    for (image, wrong, [x, y, w, h]) in [
         (card, [229, 148, 62, 12], [1078., 469., 51., 17.]),
         (card, [342, 153, 20, 8], [1078., 469., 51., 17.]),
         (shifted, [532, 153, 20, 8], [1678., 469., 51., 17.]),
@@ -77,18 +102,18 @@ async fn native_named_marks_land_on_the_digits_not_their_label() {
         (shifted, [558, 151, 34, 10], [1678., 469., 51., 17.]),
         (sentence, [266, 146, 21, 10], [922., 459., 79., 27.]),
     ] {
-        let image = Jpeg::sealed(
-            zeroize::Zeroizing::new(bytes.to_vec()),
-            geometry.picture,
-            None,
-        );
+        let input = mark(wrong, None);
         let mut drawing = told(Ok(geometry));
-        drawing.tuning.mark_text = std::time::Duration::from_millis(1000);
+        let mut store = Store::default();
+        let start = std::time::Instant::now();
+        let original = shown(&store.run(&mut drawing, input));
+        let unnamed = start.elapsed();
+        let mut drawing = told(Ok(geometry));
         let mut store = Store::default();
         let input = mark(wrong, Some("4172"));
         let start = std::time::Instant::now();
         let out = store.run(&mut drawing, input);
-        let found = job(&out).unwrap().resolve(Some(image)).await;
+        let found = job(&out).unwrap().resolve(Some(image.mark_image())).await;
         let out = store.run(&mut drawing, found);
         let [left, top, width, height] = shown(&out);
         let cx = (left + width / 2.) * 3456. / 1113.;
@@ -97,9 +122,23 @@ async fn native_named_marks_land_on_the_digits_not_their_label() {
             && (y..=y + h).contains(&cy)
             && width * 3456. / 1113. <= 2. * w
             && height * 2234. / 720. <= 2. * h;
-        eprintln!("hit={hit} args-to-commit={:?}", start.elapsed());
+        eprintln!(
+            "hit={hit} unnamed={unnamed:?} args-to-commit={:?}",
+            start.elapsed()
+        );
         misses += usize::from(!hit);
+        assert_ne!(original, [left, top, width, height]);
         assert_eq!(boxes(&stored_step(&store, 0, 0)), [PLACEHOLDER_BOX]);
     }
     assert_eq!(misses, 0);
+    for text in ["The", "missing"] {
+        let mut drawing = told(Ok(geometry));
+        let mut store = Store::default();
+        let out = store.run(&mut drawing, mark([229, 148, 62, 12], Some(text)));
+        let result = job(&out).unwrap().resolve(Some(card.mark_image())).await;
+        assert_eq!(
+            shown(&store.run(&mut drawing, result)),
+            [229., 148., 62., 12.]
+        );
+    }
 }

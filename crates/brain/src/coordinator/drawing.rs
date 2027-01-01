@@ -171,12 +171,12 @@ impl Coordinator {
         (self.screen_marks != ScreenMarks::Off).then(|| Screen::canvas(current.screen(), pictured))
     }
 
-    pub(crate) fn mark_image(&self, run: RunId) -> Option<crate::context::Jpeg> {
+    pub(crate) fn mark_image(&self, run: RunId) -> Option<crate::context::MarkImage> {
         let current = self.current.live().filter(|current| current.id == run)?;
         let Screen::Picture(image, ..) = current.screen()? else {
             return None;
         };
-        Some(image.clone())
+        Some(image.mark_image())
     }
 
     pub(crate) fn drawing_described(&mut self) {

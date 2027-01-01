@@ -1,22 +1,30 @@
 //! A named screen mark waits once, in record order, before ordinary admission.
 
-use std::{sync::Arc, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use kumochi_protocol::message::RunId;
 use kumochi_scene::{Record, Text, limits::MAX_SCREEN_MARKS, screen::box_target};
 use tokio::sync::{Notify, Semaphore, oneshot};
 
 use super::{Drawing, Input, Output, Shared, Stale, Wait};
-use crate::{context::Jpeg, engines::CallId, screen::ocr};
+use crate::{context::MarkImage, engines::CallId, screen::ocr};
 
 /// The model's targets. The runtime supplies the image from the same live run only.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LocateJob {
     pub(crate) run: RunId,
     serial: u64,
     hints: Vec<ocr::Hint>,
     cancel: Shared<Notify>,
     budget: Duration,
+}
+
+impl fmt::Debug for LocateJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocateJob")
+            .field("marks", &self.hints.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drawing {
@@ -93,7 +101,7 @@ impl LocateJob {
         Arc::clone(&self.cancel.0)
     }
 
-    pub(crate) async fn resolve(self, image: Option<Jpeg>) -> Input {
+    pub(crate) async fn resolve(self, image: Option<MarkImage>) -> Input {
         static SLOT: Semaphore = Semaphore::const_new(1);
         let (send, receive) = oneshot::channel();
         let deadline = tokio::time::Instant::now() + self.budget;
@@ -101,7 +109,7 @@ impl LocateJob {
             let started = std::thread::Builder::new()
                 .name("mark-text".into())
                 .spawn(move || {
-                    let boxes = ocr::locate(image, self.hints, || send.is_closed());
+                    let boxes = ocr::locate(&image, self.hints, || send.is_closed());
                     drop(slot);
                     drop(send.send(boxes));
                 });
@@ -142,19 +150,19 @@ mod tests {
         let cancel = Notify::new();
         let (send, receive) = oneshot::channel();
         let deadline = Instant::now() + Duration::from_millis(300);
-        assert!(wait(receive, &cancel, deadline).await.is_empty());
+        assert_eq!(wait(receive, &cancel, deadline).await, []);
         assert!(Instant::now() >= deadline);
         assert!(send.send(Vec::new()).is_err());
 
         let deadline = Instant::now() + Duration::from_secs(1);
         let (send, receive) = oneshot::channel();
         cancel.notify_one();
-        assert!(wait(receive, &cancel, deadline).await.is_empty());
+        assert_eq!(wait(receive, &cancel, deadline).await, []);
         assert!(send.is_closed() && Instant::now() < deadline);
 
         let (send, receive) = oneshot::channel();
         drop(send);
-        assert!(wait(receive, &cancel, deadline).await.is_empty());
+        assert_eq!(wait(receive, &cancel, deadline).await, []);
         assert!(Instant::now() < deadline);
     }
 }

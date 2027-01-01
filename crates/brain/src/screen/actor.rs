@@ -23,8 +23,8 @@ use crate::supervise::{Kind as _, read_request, write_sized};
 
 const QUEUE: usize = 16;
 const _: () = assert!(
-    JPEG_CAP + 4096 <= super::wire::MAX_REPLY_BYTES,
-    "a sealed reply, the JPEG plus well under 4 KiB, must fit the reply cap"
+    JPEG_CAP + super::ocr::DETAIL_CAP + 4096 <= super::wire::MAX_REPLY_BYTES,
+    "the JPEG, local detail and metadata must fit the reply cap"
 );
 
 /// A capture's input: its shell connection's epoch, then the hold's gesture or the typed turn

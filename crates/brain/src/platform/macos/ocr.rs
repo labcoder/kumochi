@@ -1,6 +1,5 @@
 //! Vision word ranges are UTF-16 and its normalized boxes start at bottom left.
 
-use image::GrayImage;
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{Encode, Encoding, msg_send};
@@ -8,7 +7,7 @@ use objc2_core_foundation::{CFString, CGRect};
 use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace};
 use zeroize::Zeroizing;
 
-use crate::screen::ocr::Word;
+use crate::screen::ocr::{Bitmap, Word};
 
 #[link(name = "Vision", kind = "framework")]
 unsafe extern "C" {}
@@ -24,7 +23,7 @@ unsafe impl Encode for Range {
     const ENCODING: Encoding = Encoding::Struct("_NSRange", &[usize::ENCODING, usize::ENCODING]);
 }
 
-pub(crate) fn recognize(image: &mut GrayImage) -> Option<Vec<Vec<Word>>> {
+pub(crate) fn recognize(image: &mut Bitmap) -> Option<Vec<Vec<Word>>> {
     let (width, height) = image.dimensions();
     let gray = CGColorSpace::new_device_gray()?;
     let stride = usize::try_from(width).ok()?;

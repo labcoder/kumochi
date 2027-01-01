@@ -704,7 +704,9 @@ pub(crate) use windows::local_app_data;
 #[cfg(windows)]
 pub(crate) use windows::ocr::recognize;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn recognize(_: &mut image::GrayImage) -> Option<Vec<Vec<crate::screen::ocr::Word>>> {
+pub(crate) fn recognize(
+    _: &mut crate::screen::ocr::Bitmap,
+) -> Option<Vec<Vec<crate::screen::ocr::Word>>> {
     None
 }
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -44,8 +44,8 @@ While **Kumo can see what you see** is on in **Settings → Privacy** (the switc
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
-notifications and windows running as administrator. Kumochi doesn't look for or hide anything
-in it, so turn the setting off, or move what you don't want sent out of view, before you hold.
+notifications and windows running as administrator. Kumochi doesn't detect or hide sensitive
+information, so turn the setting off, or move what you don't want sent out of view, before you hold.
 The setting is only for holds: with it off, you can still
 [include your screen](#include-your-screen) in a message you type.
 The setting starts on, unless you had turned off the earlier setting that shared one window.
@@ -110,7 +110,14 @@ something is part of the answer: where a control is, which of several to pick, w
 next. Asked what's wrong with something, it names the cause, marks what shows it one step at a
 time and ends with the fix. Asked only what something is or says, or to explain or rewrite it,
 it answers in words: asked what you are pointing at, it names the thing where your line gathers
-most, without marking it. The marks do not take clicks: a click reaches the app underneath.
+most, without marking it.
+
+When the model names words to mark, Kumochi uses your computer's text recognition to find
+them near the spot the model chose. It uses the same screenshot, without sending another
+picture or saving or sharing the text it finds. If it can't find one clear match quickly,
+the mark stays where the model put it.
+
+The marks do not take clicks: a click reaches the app underneath.
 Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
 app, switching apps, another hold, turning screen sharing off, locking the session (on a Mac, only
 once it sleeps) or losing the connection clears the marks.

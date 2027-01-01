@@ -1,13 +1,12 @@
 //! `WinRT` OCR on the recognition thread, using the user's preferred installed language.
 
-use image::GrayImage;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use zeroize::Zeroizing;
 
-use crate::screen::ocr::Word;
+use crate::screen::ocr::{Bitmap, Word};
 
 struct Apartment;
 impl Drop for Apartment {
@@ -17,7 +16,7 @@ impl Drop for Apartment {
     }
 }
 
-pub(crate) fn recognize(image: &mut GrayImage) -> Option<Vec<Vec<Word>>> {
+pub(crate) fn recognize(image: &mut Bitmap) -> Option<Vec<Vec<Word>>> {
     // SAFETY: this dedicated thread balances success with its apartment guard.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
