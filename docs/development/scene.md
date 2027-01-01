@@ -2376,8 +2376,8 @@ the plot rectangle, linear/log domains, categories, palette slot, bar group posi
 signed stack baselines and the series' allocated pie span and radius. A cut carries the existing
 Arc; attached preparation replaces it and charges each new plot once and each new
 series basis once. Detached updates reuse it without charging its payload again.
-One drawing path serves attached and detached series. Values outside a retained
-domain map to its boundary, so a detached update cannot refit the discarded chart.
+One drawing path serves attached and detached series. A detached update is cut at the
+retained domain, so it cannot refit the discarded chart.
 Pie updates redistribute their retained span; a formerly zero-total series that
 becomes positive gets a full-circle fallback because it had no allocated span. Its labels
 are placed without its former siblings'.
@@ -2388,12 +2388,18 @@ use an `anim` opacity track, not `set.opacity`, which the strict schema rejects.
 
 Charts prepare bar, line, area, scatter and pie geometry with measured nice-axis
 labels. Numeric point pairs retain their x coordinates; scalar points use indices.
-Function graphs use line charts with sampled `[x,y]` values in mathematical coordinates
-and explicit `x.min/max` and `y.min/max`: preparation maps positive y upward. The drawing
-prompt asks for radians, endpoints, zeros and extrema, not canvas-space Bézier controls.
+Function graphs use line charts with sampled `[x,y]` values in mathematical coordinates:
+preparation maps positive y upward. The drawing prompt asks for radians, endpoints, zeros and
+extrema, not canvas-space Bézier controls, and for no `min` or `max` unless the model means to
+crop, as for 1/x or tan, or to show exact periods.
 Line segments connect samples in order; separate series represent discontinuous branches
-such as 1/x across zero. Samples outside the domains map to their boundaries, so the model
-must choose in-range samples and correct values; Kumochi does not evaluate expressions.
+such as 1/x across zero. The model supplies the values; Kumochi does not evaluate expressions.
+An axis without `min` or `max` grows to hold every attached series. Adding one redraws the
+earlier series and the labels at the new scale in the step's first frame, with no motion between
+the two, and only the new series draws in.
+Past an explicit range nothing is drawn: a line is cut where it crosses the edge, at its own slope,
+and a sample outside has no dot. An area still fills to the edge under the part that is cut, and a
+bar is cut to the plot or, when it lies wholly outside, left out.
 Series draw in by default, without an explicit `enter`.
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
