@@ -1,8 +1,8 @@
 # Connections
 
-Open **Settings → Connections** to connect ChatGPT, Claude Code or an Anthropic API key. Welcome's
-**Connect** step has the same controls, except **Disconnect**. GitHub is connected from Settings
-only; see [GitHub connection](github.md).
+Open **Settings → Connections** to connect ChatGPT, an Anthropic API key or Claude Code (Windows only).
+Welcome's **Connect** step has the same controls except **Disconnect**. Connect [GitHub](github.md)
+in Settings only.
 
 ## ChatGPT
 
@@ -10,7 +10,7 @@ Choose **Continue with ChatGPT** to sign in using your browser. Finish there, th
 While it waits, **Cancel** stops the attempt and **Open again** replaces it. Once you've finished in
 the browser, the sign-in completes even if you press Cancel.
 
-The panel hides when your browser or Claude Code's window comes to the front. That doesn't cancel
+The panel hides when your browser or Claude Code (Windows only) comes forward. That doesn't cancel
 the sign-in; open Connections again to see it. In Welcome, **Finish later**, Esc or closing the
 window cancels a sign-in you started on its **Connect** step; continuing past it keeps it running.
 
@@ -69,7 +69,7 @@ Your sign-in is held in the system credential store, never in the settings file.
 
 ## Turning off Claude Code
 
-Kumochi looks for an installed Claude Code when it starts. To stop that, add this to
+On Windows, Kumochi looks for Claude Code when it starts. To stop that, add this to
 `config.toml` in `%APPDATA%\Kumochi` and restart Kumochi:
 
 ```toml
@@ -82,7 +82,7 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 ## Claude Code
 
-In Connections, look for **Via Claude Code**. This connection isn't available on a Mac yet. **Connect…** becomes
+On Windows, look for **Via Claude Code** in Connections. **Connect…** becomes
 available only after an installation is found and signed out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
 reason. If Claude Code doesn't start correctly, the question says so; update Claude Code or try
 again.
@@ -123,12 +123,10 @@ On Windows, Kumochi uses Claude Code's native install at `%USERPROFILE%\.local\b
 It doesn't search `PATH` or use an npm install. Kumochi needs to be able to read the installed
 version before it can use it.
 
-With **Kumo can see what you see** on in **Settings → Privacy**,
-releasing a screen hold sends a picture of the display under your pointer with your words to the
-Claude Code model you chose. If your version of Claude Code can't take it, that question fails;
-update Claude Code or try again.
+A [screenshot](screen.md) can go to your chosen Claude Code model with a hold or a typed message.
+If your version of Claude Code can't take it, that question fails; update Claude Code or try again.
 
-The picture goes through Claude Code, a local process on your computer. Kumochi passes it on
+The screenshot goes through Claude Code, a local process on your computer. Kumochi passes it on
 standard input, not on the command line, and doesn't save it in chat history. Claude Code may keep
 a copy in the question's private temporary folder, which Kumochi tries to remove once the process
 stops; that cleanup can be delayed or fail. Kumochi can't guarantee what copies Claude Code or its
@@ -160,9 +158,9 @@ models without installing a new version. Turning off updates keeps the last list
 first check, Kumochi knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
 saved default the key doesn't offer stays your default, and replies that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
-and their messages go to Anthropic with that key. A [screenshot](screen.md) goes only to a model the
-key's list says accepts pictures. If the reply uses tools, it goes again in each follow-up round, up
-to eight in all, and Anthropic bills for it each time.
+and their messages go to Anthropic with that key. A [screenshot](screen.md) can go only to a model
+the key's list says accepts images. If the reply uses tools, the screenshot can go again in each
+follow-up round, up to eight in all. Anthropic bills for it each time.
 
 Fable 5.2, Opus 5.6 and Fable 5.1 work only where Anthropic keeps your prompts and its replies for at
 least 30 days. An ordinary Anthropic account already allows that. If your organization or workspace

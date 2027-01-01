@@ -28,10 +28,10 @@ names are optional; press Enter or leave the field to save an edit. **Connect** 
 sign in with ChatGPT, connect Claude Code on Windows, add an Anthropic API key, or continue without
 one. A sign-in you start there keeps running when you continue; **Finish later** cancels it only
 while the page is still **Connect**.
-On Mac, **Permissions** shows whether the microphone, Input Monitoring and Screen Recording are
-allowed: Input Monitoring so the talk shortcut can work while you're in another app, Screen
-Recording so a hold or a message can include a screenshot. You can **Continue** without allowing
-them and come back to them in Settings. On Windows, microphone privacy stays on **Voice**.
+On a Mac, **Permissions** shows microphone access for talking and Input Monitoring for the
+shortcut. [Screenshots](screen.md) need both Input Monitoring and Screen Recording, even when
+you type. You can **Continue** without granting access and come back to Settings later.
+On Windows, microphone privacy stays on **Voice**.
 **Voice** lets you choose how
 you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
@@ -142,7 +142,7 @@ or pictures in the anchor or the helper folder.
 
 ## The guide
 
-- [Connections](accounts.md): ChatGPT, Claude Code, an Anthropic API key, deleting your data
+- [Connections](accounts.md): ChatGPT, Claude Code on Windows, an Anthropic API key, deleting your data
 - [A model on your computer](local-chat.md)
 - [The shortcut and the dock](shortcut.md), with what Esc does
 - [Chat](chat.md) and attaching images

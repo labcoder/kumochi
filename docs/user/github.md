@@ -1,7 +1,7 @@
 # GitHub and issues
 
 Ask Kumochi to draft a GitHub issue and it saves it on this computer for you to review. Nothing is
-filed until you confirm, and no screenshot or attachment is sent.
+filed until you confirm. Kumochi sends no screenshots or attachments to GitHub.
 
 ## Connect
 
@@ -21,9 +21,9 @@ over if GitHub refuses it.
 
 ## Draft and file
 
-Drafting works with ChatGPT and Claude Code; Anthropic key models can't yet. Check your repository
-list in Connections first: a draft made before Kumochi knows the account and repository isn't moved
-to them later.
+ChatGPT and models using your Anthropic API key can draft an issue's title and body for your
+approval. On Windows, Claude Code can too. Check your repository list in Connections first:
+a draft made before Kumochi knows the account and repository isn't moved to them later.
 
 The saved card shows the title, body, repository and account. **Review to file…** shows exactly
 what will be filed, and **File issue** files it. GitHub reads mentions, links and Markdown in it.
