@@ -11,14 +11,12 @@ use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
 use crate::ui::control::RING_REACH;
+use crate::ui::scroll::{self, CLAMP};
 
 use super::pictures::Place;
 use super::{
     Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport, same_width,
 };
-
-/// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
-const CLAMP: f32 = 0.5;
 
 /// How far before an edge a moving reader's page is asked for, once each time they come this near.
 /// A page takes 20 to 30 ms, in which the hardest flick logged on a Mac covered 512 points. A page
@@ -405,14 +403,11 @@ impl List {
     // shortcut: a notch the composer's scroll still owns is heard here too, and at a clamp under
     // the pointer it loads one page; ask the engine which view a notch moved if that is seen.
     pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
-        let (x, y) = event.delta.xy();
         if self.accepts(visit)
-            && !event.modifiers.ctrl
-            && !event.modifiers.shift
-            && y.abs() > x.abs()
+            && let Some(y) = scroll::vertical(event)
         {
             self.press(None);
-            self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
+            self.send(Input::Heading(ScrollIntent::for_motion(y).edge()));
             let (serial, ..) = self.serial.get();
             request_animation_frame(move |_| {
                 if self.accepts(visit) && self.serial.get().0 == serial {
