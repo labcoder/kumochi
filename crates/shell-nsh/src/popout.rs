@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::navigation::Focus;
 use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab, WindowReport};
 use nsh_base::theme;
 use nsh_core::JsonValue;
@@ -635,6 +636,14 @@ impl Popout {
             if let Some(window) = self.window.borrow().as_ref() {
                 window.set(hosting());
                 window.focus();
+                // The box takes the text focus in the batch that gives its window the keyboard:
+                // a key between the two reaches a window with no field to hear it. Its field
+                // is the draft's by now, since a box not yet admitted is made again at once.
+                let mut at = mounted.header.navigation.get_untracked();
+                let landing = self.focus_landing.get().map(FieldLanding::target);
+                if landing.is_some_and(|landing| at.land(landing) == Focus::Composer) {
+                    mounted.field.focus();
+                }
             }
         }
         self.life.set(Some(Life {

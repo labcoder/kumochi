@@ -785,8 +785,8 @@ fn a_receipt_cannot_cross_quit_or_a_removed_mount() {
 }
 
 /// A tray Settings pick that reuses the parked window admits it on a visible sample, takes the
-/// keyboard then, and lands its row on the window's later focus. Mutation: land on admission, or
-/// drop the landing a visible sample leaves waiting.
+/// keyboard then, and lands its row on the window's later focus. Mutation: land on admission,
+/// focus the message box whatever the landing, or drop the landing a visible sample leaves waiting.
 #[test]
 fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
     let (mut core, (actions, reports), host) = park();
@@ -798,9 +798,13 @@ fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
     reply(&mut core, marker, Sight::Visible.reply(serial));
     report(&reports, b, WindowReport::Shown);
     let admitting = core.commit().expect("the admitting batch");
-    assert!(!admitting.items.iter().any(
-        |item| matches!(item, MountItem::Command { id, command: Command::Focus } if *id == row)
-    ));
+    assert!(!admitting.items.iter().any(|item| matches!(
+        item,
+        MountItem::Command {
+            command: Command::Focus,
+            ..
+        }
+    )));
     assert_eq!(
         asked(Some(admitting), host),
         [Asked::Activating(true), Asked::Focus]
@@ -813,4 +817,37 @@ fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
     assert_eq!(window_landing(&mut core, &actions), (Tab::Settings, None));
     assert_eq!(row_focus(&mut core, row), 1);
     assert!(reports.is_empty());
+}
+
+/// Open as window gives the message box the text focus in the batch that gives its window the
+/// keyboard: a key that reached the window before its box had the text focus was dropped
+/// (OSC-2175). Mutation: leave the box to the window's later focus report.
+#[test]
+fn a_chat_window_focuses_its_box_in_the_batch_that_takes_the_keyboard() {
+    let (mut core, (actions, reports), host) = park();
+    let b = successor();
+    let field = Rc::new(Cell::new(None));
+    let read = Rc::clone(&field);
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.ask(WindowAsk::Show {
+            generation: b,
+            landing: Landing::Tab(Tab::Chat),
+        });
+        read.set(popout.mounted.borrow().as_ref().map(|m| m.field.node()));
+    });
+    let field = field
+        .get()
+        .flatten()
+        .expect("the parked window keeps its box");
+    let (marker, serial) = sample(core.commit(), &[host], &[]);
+    reply(&mut core, marker, Sight::Visible.reply(serial));
+    report(&reports, b, WindowReport::Shown);
+    let admitting = core.commit().expect("the admitting batch");
+    assert!(admitting.items.iter().any(
+        |item| matches!(item, MountItem::Command { id, command: Command::Focus } if *id == field)
+    ));
+    assert_eq!(
+        asked(Some(admitting), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
 }

@@ -2153,8 +2153,12 @@ old panel. The pop-out takes the keyboard only once admitted. It activates the a
 the host: it is declared non-activating, a parked window comes back with `show`, and `admit` makes
 it activating and focuses it as a new or reused window becomes the host, before it reports `Shown`,
 while the dock is still in front; a hide makes it non-activating again. Until then keys stay with
-the dock's box, which still writes the draft and hands it over with them. A restore the OS or the
-shortcut makes asks for no focus; a tray or peek reopen of a window that is still the host, shown
+the dock's box, which still writes the draft and hands it over with them. A landing that asks for
+the message box (Chat, a new task) focuses it in that same batch, after the window, so the text
+focus moves with the keyboard: left to the window's focus report and `focus_box`'s frame, a key in
+between reached a window with no field to hear it and was dropped (OSC-2175). The field is the
+draft's by then, since a box not yet admitted is made again in the update that moves it, and a
+field that isn't mounted takes no focus. A restore the OS or the shortcut makes asks for no focus; a tray or peek reopen of a window that is still the host, shown
 or minimized, focuses it at once, since its box still writes. On Windows a tray pick opens it in
 front: the menu's owner keeps the foreground the tray's click gave it until the window takes it,
 or for at most its own five seconds. The pump returns it at once if there is no window ask; the
@@ -2162,7 +2166,9 @@ Popout returns it at dispatch if it refuses that menu's ask without opening or s
 pick whose window is never admitted hides at its deadline without returning it, so the owner's
 five seconds end it (a shortcut). Later window reports do not return a menu handoff. Focus still never gates
 `Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
-field focus then waits for the first real focus. A tray open that reuses a shown window selects its
+field focus then waits for the first real focus. A message box focused at admission keeps its text
+focus in the window behind, as any window left behind keeps its field, and its landing still
+waits. A tray open that reuses a shown window selects its
 tab at once. On a previously parked host, matching focus proof lands the field; a matching
 visible-only sample lets a later focused State land it instead. Before the sample, State can still
 report minimize and restore but cannot spend or cancel the field request. After proof, a later
