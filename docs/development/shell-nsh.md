@@ -2154,8 +2154,8 @@ the host: it is declared non-activating, a parked window comes back with `show`,
 it activating and focuses it as a new or reused window becomes the host, before it reports `Shown`,
 while the dock is still in front; a hide makes it non-activating again. Until then keys stay with
 the dock's box, which still writes the draft and hands it over with them. A landing that asks for
-the message box (Chat, a new task) focuses it in that same batch, after the window, so the text
-focus moves with the keyboard: left to the window's focus report and `focus_box`'s frame, a key in
+the message box, which is Chat for a window that becomes the host, focuses it in that same batch,
+after the window, so the text focus moves with the keyboard: left to the window's focus report and `focus_box`'s frame, a key in
 between reached a window with no field to hear it and was dropped (OSC-2175). The field is the
 draft's by then, since a box not yet admitted is made again in the update that moves it, and a
 field that isn't mounted takes no focus. A restore the OS or the shortcut makes asks for no focus; a tray or peek reopen of a window that is still the host, shown
