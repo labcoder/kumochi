@@ -46,7 +46,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 ptts = { version = "=0.6.0", default-features = false, features = ["hf"] }
 ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # hooks: the progress handler that stops a purge's copy.
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "functions", "hooks"] }
 # Tool schemas, from the structs that parse each tool's arguments.
