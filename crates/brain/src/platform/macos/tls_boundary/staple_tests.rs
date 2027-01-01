@@ -255,7 +255,7 @@ impl Pki {
             &CertificateDer::from(self.leaf.as_slice()),
             &self.issuer,
             self.at(),
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &crate::platform::tls_provider().signature_verification_algorithms,
         )
     }
 }

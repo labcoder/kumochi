@@ -11,17 +11,17 @@ use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, Error, Signa
 use super::trust::Fixture;
 
 pub(super) fn build(#[cfg(test)] fixture: Option<Fixture>) -> Result<ClientConfig, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::platform::tls_provider();
     let verifier = Verifier {
         signatures: provider.signature_verification_algorithms,
         #[cfg(test)]
         fixture,
     };
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let mut config = crate::platform::tls_provider::client(builder);
     if cfg!(target_os = "macos") {
         config.resumption = rustls::client::Resumption::disabled();
     }

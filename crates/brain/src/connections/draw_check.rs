@@ -12,6 +12,7 @@ mod tests;
 
 use std::env::VarError;
 use std::io::Write as _;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use kumochi_protocol::Secret;
@@ -29,7 +30,7 @@ use super::clock::{Clock as _, SystemClock};
 use super::error::VaultError;
 use super::marks_check::{account_refusal, outcome};
 use super::model::budget::Budget;
-use super::model::conn::{ModelClient, Tls};
+use super::model::conn::{Connect, ModelClient, Tls};
 use super::model::error::Failure;
 use super::model::sse::SseEvent;
 use super::model::{ResponsesBody, stream};
@@ -68,6 +69,23 @@ const PROMPTS: [(&str, &str); 3] = [
 struct Built {
     body: ResponsesBody,
     bytes: usize,
+}
+
+struct MeasuredTls {
+    tls: Tls,
+    first_group: OnceLock<rustls::NamedGroup>,
+}
+
+impl Connect for MeasuredTls {
+    type Io = crate::platform::NativeStream;
+
+    async fn connect(&self) -> std::io::Result<Self::Io> {
+        let stream = self.tls.connect().await?;
+        if let Some(group) = stream.get_ref().1.negotiated_key_exchange_group() {
+            self.first_group.get_or_init(|| group.name());
+        }
+        Ok(stream)
+    }
 }
 
 fn prepare() -> Option<Vec<(&'static str, Built)>> {
@@ -326,7 +344,10 @@ pub fn run() -> u8 {
     ) else {
         return Outcome::NoClient.code();
     };
-    let client = ModelClient::new(tls);
+    let client = ModelClient::new(MeasuredTls {
+        tls,
+        first_group: OnceLock::new(),
+    });
     let budget = Budget::limited(Some(limit));
     let code = runtime.block_on(async {
         let (mut attempted, mut drawn) = (0, 0);
@@ -354,7 +375,8 @@ pub fn run() -> u8 {
             attempted += usize::from(!matches!(result, Err(Failure::Spent)));
             let (text, ok) = line(at + 1, name, built.bytes, result, &reply, ms);
             drawn += usize::from(ok);
-            if writeln!(out, "{text}").is_err() {
+            let first_kx = client.connect.first_group.get();
+            if writeln!(out, "{text} first_kx={first_kx:?}").is_err() {
                 return STOPPED;
             }
             if let Some(code) = stop(result) {

@@ -79,17 +79,15 @@ impl Server {
             .self_signed(&key)
             .expect("valid voice fixture");
         let root = cert.der().to_vec();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("valid voice fixture")
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        )
-        .expect("valid voice fixture");
+        let config = rustls::ServerConfig::builder_with_provider(crate::platform::tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("valid voice fixture")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .expect("valid voice fixture");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("valid voice fixture");
         let base = Url::parse(&format!(
             "https://{}/",
