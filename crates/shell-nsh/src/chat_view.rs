@@ -718,7 +718,6 @@ struct List {
     height: Signal<Points>,
     active: Memo<bool>,
     visit: Memo<Option<u64>>,
-    reader: LinkedSignal<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
     delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
     tag: Memo<String>,
@@ -1003,12 +1002,11 @@ impl List {
             })
     }
 
-    fn rows(self, host: HostKind) -> impl IntoElement {
+    fn rows(self, host: HostKind, reader: LinkedSignal<Option<u64>>) -> impl IntoElement {
         let c = self.conversation;
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
-            let reader = self.reader.get();
             provide_context(answer::picture::Screen {
                 list: self.element,
                 active: self.active,
@@ -1082,8 +1080,8 @@ impl List {
                 }
             })
             .reader_focus(true)
-            .on_reader_scroll(reader, move |event: &ReaderScrollEvent| {
-                if Some(event.scope) == reader {
+            .on_reader_scroll(reader.get(), move |event: &ReaderScrollEvent| {
+                if Some(event.scope) == reader.get_untracked() {
                     self.scrolled(event);
                 }
             })
@@ -1147,6 +1145,7 @@ pub(crate) fn content(
         Some((conversation.next_visit(), visit))
     });
     let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
+    let reader = linked_signal(move || visit.get());
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
     let question = computed(move || {
         let visit = scope.with(|scope| scope.as_ref().map(|(_, visit)| visit.clone()))?;
@@ -1161,7 +1160,6 @@ pub(crate) fn content(
         height: signal(px(0.0)),
         active,
         visit,
-        reader: linked_signal(move || visit.get()),
         viewport: stored(None),
         delta_basis: stored(None),
         tag: computed(move || {
@@ -1177,6 +1175,9 @@ pub(crate) fn content(
         serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
+                if matches!(input, Input::Latest) {
+                    reader.set(Some(conversation.next_visit()));
+                }
                 send(visit, input);
             }
         })),
@@ -1201,7 +1202,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows(host)),
+                .child(list.rows(host, reader)),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),

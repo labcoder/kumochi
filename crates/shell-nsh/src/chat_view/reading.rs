@@ -269,22 +269,20 @@ impl List {
             return;
         }
         let c = self.conversation;
-        if self.reader.get_untracked() != Some(event.scope) {
-            return;
-        }
         let Some(current) = self.current_mapping() else {
             return;
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
-        let toward = ScrollIntent::for_motion(event.delta.y).edge();
-        let same_host = self.tag.with_untracked(|tag| event.host.as_str() == tag);
         if !event.offset_installed {
-            return self.after_uninstalled(current, toward, same_host);
+            return self.after_uninstalled(current, event);
         }
-        self.send(Input::Heading(toward));
+        self.send(Input::Heading(
+            ScrollIntent::for_motion(event.delta.y).edge(),
+        ));
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
-        let same_layout = current == mapping && same_host;
+        let same_layout =
+            current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
             let intent = if same_layout
@@ -370,7 +368,9 @@ impl List {
     /// jump can interrupt a held swipe under the new scope and still put the list at the end;
     /// a relative adjustment for a growing answer keeps the reader's movement. Measure the
     /// row a frame later when the cells that came into view are bound.
-    fn after_uninstalled(self, mapping: Mapping, toward: HistoryEdge, same_host: bool) {
+    fn after_uninstalled(self, mapping: Mapping, event: &ReaderScrollEvent) {
+        let same_host = self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        let toward = ScrollIntent::for_motion(event.delta.y).edge();
         let read = move || {
             self.send(Input::Heading(toward));
             self.pause(mapping);
@@ -673,7 +673,6 @@ impl List {
             return;
         }
         let c = self.conversation;
-        self.reader.set(Some(c.next_visit()));
         self.invalidate();
         self.delta_basis.replace(None);
         let newest = c.page.with_untracked(|page| page.tail == Tail::Newest);
