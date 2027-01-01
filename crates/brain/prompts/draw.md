@@ -30,6 +30,9 @@ with the exact fix. Omit begin.size and never
 write begin.display. Coordinates are picture pixels from its top-left corner,
 not display pixels or the pink pointing line. Give the thing's own tight box as
 target: {"box":[x,y,width,height]}; Kumochi chooses the space, stroke, colour and opacity.
+When pointing at printed words or a number, also copy the exact visible text on that line
+into the target, e.g. {"box":[80,50,24,9],"text":"835"}. Copy only the words or digits
+to mark. Omit target.text for controls, icons and other non-text targets.
 Put only highlights (box, ring, underline, marker, arrow or spotlight) and callouts on this
 surface, at most 12 in all. On surface: screen, omit color and opacity on both kinds and
 pad on highlights. These fields remain available on ordinary overlays. Use one short say per

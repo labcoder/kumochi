@@ -134,21 +134,34 @@ const WRITTEN: &[&str] = &["id", "v", "surface"];
 ///
 /// # Errors
 /// When it isn't one well-formed step.
-pub(super) fn step(bytes: &[u8]) -> Result<Vec<u8>, StepError> {
+pub(super) fn step(
+    bytes: &[u8],
+    hints: &mut Vec<(usize, crate::Text)>,
+) -> Result<Vec<u8>, StepError> {
     let mut envelope = super::decode::<DrawStep>(bytes)?;
     let step = &mut envelope.step;
     fix(step, "step");
-    each(step, "put", |op| {
+    each(step, "put", |index, op| {
         let mut op = from_str::<Fields>(op).ok().filter(|op| op.0.len() == 1)?;
         let (kind, fields) = op.0.first_entry()?.remove_entry();
         if !puts(&kind) {
             return None;
         }
-        let fields = fixed(fields.get(), &kind)?;
-        op.0.insert(kind, fields);
+        let mut fields = from_str::<Fields>(fields.get()).ok()?;
+        if matches!(kind.as_str(), "highlight" | "callout")
+            && let Some(target) = fields.0.get_mut("target")
+            && let Ok(mut boxed) = from_str::<Fields>(target.get())
+            && boxed.0.contains_key("box")
+            && let Some(text) = boxed.0.remove("text")
+        {
+            hints.push((index, from_str(text.get()).ok()?));
+            *target = raw(&boxed);
+        }
+        fix(&mut fields, &kind);
+        op.0.insert(kind, raw(&fields));
         Some(raw(&op))
     });
-    each(step, "set", |change| fixed(change, "set"));
+    each(step, "set", |_, change| fixed(change, "set"));
     if let Some(start) = step.0.get_mut("start")
         && let Some(read) = fixed(start.get(), "start")
     {
@@ -181,12 +194,16 @@ pub(super) fn begin(bytes: &[u8]) -> Result<Vec<u8>, StepError> {
 }
 
 /// Rewrites each entry of the list `field`, leaving one that `read` doesn't recognise.
-fn each(step: &mut Fields, field: &str, read: impl Fn(&str) -> Option<Box<RawValue>>) {
+fn each(
+    step: &mut Fields,
+    field: &str,
+    mut read: impl FnMut(usize, &str) -> Option<Box<RawValue>>,
+) {
     if let Some(list) = step.0.get_mut(field)
         && let Ok(mut items) = from_str::<Vec<Box<RawValue>>>(list.get())
     {
-        for item in &mut items {
-            if let Some(read) = read(item.get()) {
+        for (index, item) in items.iter_mut().enumerate() {
+            if let Some(read) = read(index, item.get()) {
                 *item = read;
             }
         }
