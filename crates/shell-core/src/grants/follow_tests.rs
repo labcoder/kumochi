@@ -253,7 +253,7 @@ fn the_grant_is_due_a_read_twice_a_second_only_while_the_helper_shows() {
     follow.scanned(start, Some(&[window(7, SETTINGS)]));
     assert!(!follow.due(start), "not shown yet");
     let mut follow = shown(start);
-    follow.visible(start, true);
+    follow.visible(true);
     let due: Vec<u64> = (0..=10)
         .map(|tick| 1000 + tick * 200)
         .filter(|&after| follow.due(ms(start, after)))
@@ -276,22 +276,21 @@ fn show_looks_again_for_a_window_never_found() {
     assert_eq!(follow.show(ms(start, 5000), true), None);
     assert_eq!(follow.next(), Some((ms(start, 5000), Look::Scan)));
     let mut tracked = shown(start);
-    tracked.visible(ms(start, 140), true);
+    tracked.visible(true);
     let before = tracked.next();
     assert_eq!(tracked.show(ms(start, 5000), true), None);
     assert_eq!(tracked.next(), before);
 }
 
 /// Show offers a refused place again: the follow takes the window up afresh and tells the same
-/// place once it's still; a second refusal stops the looks again, and a place that shows on the
-/// next Show makes the grant due. Mutation: rearm the looks on Show without telling the place
-/// again, which looks five times a second with no helper.
+/// place once it's still; a place refused again is due no read, and one that shows on the next
+/// Show makes the grant due. Mutation: keep what was told across a Show, so a still window's
+/// refused place is never offered again.
 #[test]
 fn show_offers_a_refused_place_again() {
     let start = Instant::now();
     let mut follow = shown(start);
-    follow.visible(ms(start, 140), false);
-    assert_eq!(follow.next(), None);
+    follow.visible(false);
     for (at, shows) in [(1000, false), (2000, true)] {
         assert_eq!(follow.show(ms(start, at), true), Some(Told::Anchor(None)));
         assert_eq!(
@@ -302,10 +301,8 @@ fn show_offers_a_refused_place_again() {
             follow.looked(ms(start, at + 120), Some(window(7, SETTINGS))),
             Some(Told::Anchor(Some(SETTINGS)))
         );
-        follow.visible(ms(start, at + 130), shows);
+        follow.visible(shows);
         assert_eq!(follow.due(ms(start, at + 130)), shows);
-        let next = shows.then(|| (ms(start, at + 153), Look::Window(7)));
-        assert_eq!(follow.next(), next, "refused again: nothing looked at");
     }
 }
 
@@ -362,20 +359,20 @@ fn the_grant_is_due_a_read_only_once_the_helper_says_it_shows() {
     let start = Instant::now();
     let mut follow = shown(start);
     assert!(!follow.due(ms(start, 200)), "told, but not shown");
-    follow.visible(start, false);
+    follow.visible(false);
     assert!(!follow.due(ms(start, 300)), "no room or refused");
-    follow.visible(start, true);
+    follow.visible(true);
     assert!(follow.due(ms(start, 400)));
     assert_eq!(
         follow.looked(ms(start, 1000), Some(window(7, MOVED))),
         Some(Told::Anchor(Some(MOVED)))
     );
     assert!(!follow.due(ms(start, 1000)), "moved, not shown there yet");
-    follow.visible(start, true);
+    follow.visible(true);
     assert!(follow.due(ms(start, 1033)));
     follow.behind(ms(start, 1100));
-    follow.visible(start, true);
-    assert!(!follow.due(ms(start, 1700)), "nothing to show beside");
+    follow.visible(true);
+    assert!(!follow.due(ms(start, 1700)), "nothing to show over");
 }
 
 /// With Reduce Motion the helper doesn't move with the window: it hides at the first move and
@@ -502,18 +499,43 @@ fn a_replacement_found_behind_another_app_waits_for_the_front() {
     );
 }
 
-/// A helper with nowhere to show what it was told, no room or a refused open, stops the looks
-/// until System Settings comes forward again; its word that it shows looks again. Mutation: keep
-/// looking five times a second for a helper that can't show.
+/// A window pulled down until the helper has no room over it, then back up, gets its helper
+/// back: the looks go on while the helper can't show, slowly while the window is still, so the
+/// frame with room is told. Mutation: stop the looks at the helper's word that it doesn't show.
 #[test]
-fn with_nowhere_to_show_nothing_is_looked_at_until_the_front() {
+fn a_window_that_loses_the_helper_s_room_and_regains_it_is_told_again() {
+    use crate::grants::place::place;
+
+    const DISPLAY: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        width: 1728.0,
+        height: 1084.0,
+    };
+    const HELPER: [f32; 2] = [484.0, 112.0];
+    let low = Area {
+        y: 800.0,
+        ..SETTINGS
+    };
     let start = Instant::now();
     let mut follow = shown(start);
-    follow.visible(ms(start, 140), false);
-    assert_eq!(follow.next(), None);
-    follow.visible(ms(start, 150), true);
-    assert_eq!(follow.next(), Some((ms(start, 150), Look::Window(7))));
-    follow.visible(ms(start, 160), false);
-    assert_eq!(follow.front(ms(start, 1000)), Some(Told::Anchor(None)));
-    assert_eq!(follow.next(), Some((ms(start, 1000), Look::Window(7))));
+    follow.visible(true);
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(window(7, low))),
+        Some(Told::Anchor(Some(low)))
+    );
+    assert_eq!(place(low, HELPER, &[DISPLAY]), None, "no room");
+    follow.visible(false);
+    assert_eq!(follow.next(), Some((ms(start, 233), Look::Window(7))));
+    assert_eq!(follow.looked(ms(start, 600), Some(window(7, low))), None);
+    assert_eq!(
+        follow.next(),
+        Some((ms(start, 800), Look::Window(7))),
+        "slowly while it's still"
+    );
+    assert_eq!(
+        follow.looked(ms(start, 800), Some(window(7, SETTINGS))),
+        Some(Told::Anchor(Some(SETTINGS)))
+    );
+    assert!(place(SETTINGS, HELPER, &[DISPLAY]).is_some(), "room again");
 }

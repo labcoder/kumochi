@@ -60,7 +60,8 @@ drag, **Allow Input Monitoring…** opens the same list with a small helper over
 window: drag Kumochi's row from it up into the list if Kumochi isn't listed. macOS may take the row
 wherever you let go over that window, the helper included, and ask for Touch ID or your password;
 press **Esc** before you let go to change your mind. You can also use **+** to add the app. Then
-turn on the switch. **Not now** closes the helper. If macOS can still show its own prompt, use
+turn on the switch. If the helper covers **+** and **−**, make the window taller or choose **Not
+now**, which closes the helper. If macOS can still show its own prompt, use
 **Ask macOS instead** when offered, or **Allow Input Monitoring…** when there's no row to drag.
 If Kumochi couldn't check the grant, the row offers **Open Settings** and **Check again**, which
 only rereads it.

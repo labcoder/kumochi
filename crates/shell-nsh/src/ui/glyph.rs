@@ -26,8 +26,17 @@ const MARK_WIDTH: f32 = 1.2;
 
 /// Strokes a path authored in a 20 by 20 box at the requested point size.
 pub(crate) fn path(data: &str, side: f32, ink: AdaptiveColor) -> Painter {
+    line(data, side, ink, 1.7)
+}
+
+/// [`path`] in a heavier line, for a glyph that leads what's beside it.
+pub(crate) fn heavy(data: &str, side: f32, ink: AdaptiveColor) -> Painter {
+    line(data, side, ink, 2.4)
+}
+
+fn line(data: &str, side: f32, ink: AdaptiveColor, width: f32) -> Painter {
     let scale = side / 20.0;
-    pen(ink, 1.7).scale(scale, scale).stroke_svg(data)
+    pen(ink, width).scale(scale, scale).stroke_svg(data)
 }
 
 pub(crate) fn eye(shown: impl Fn() -> bool + 'static) -> CanvasView {

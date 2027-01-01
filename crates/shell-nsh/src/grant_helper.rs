@@ -27,7 +27,7 @@ use nsh_core::{AccessibilityRole, Cursor, JsonValue};
 
 use crate::platform::grants_view;
 use crate::platform::shell::NativeEvent;
-use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_INK, GrantReport};
+use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_FILL, GRANT_TILE_INK, GrantReport};
 use crate::ui::button::{Kind, compact};
 use crate::ui::glyph;
 use crate::ui::text::body;
@@ -273,16 +273,14 @@ fn line(wanted: Wanted) -> String {
 }
 
 /// Kumochi's row, as a row of the list over it, under the name the list will show for this
-/// edition: the slot stays, and the native view over it draws the icon and the name, which leave
-/// with a drag and come back when it ends.
+/// edition: the native view in the slot draws the row's fill, and on it the icon and the name,
+/// which leave with a drag and come back when it ends. The fill is `secondary` over the card's
+/// `background` as one opaque colour, so the drag's picture carries it over any pane.
 fn row(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
+    let channels = |Rgba { r, g, b, a }: Rgba| JsonValue::from(vec![r, g, b, a]);
     view()
         .relative()
         .h(px(ROW))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().secondary)
         .cursor(Cursor::Grab)
         .accessible(true)
         .role(AccessibilityRole::Image)
@@ -292,9 +290,12 @@ fn row(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
                 .absolute()
                 .inset_0()
                 .accessibility_elements_hidden(true)
-                .prop(GRANT_TILE_INK, || {
-                    let Rgba { r, g, b, a } = color(theme().foreground).into();
-                    JsonValue::from(vec![r, g, b, a])
+                .prop(GRANT_TILE_INK, move || {
+                    channels(color(theme().foreground).into())
+                })
+                .prop(GRANT_TILE_FILL, move || {
+                    let card: Rgba = color(theme().background).into();
+                    channels(card.blend(color(theme().secondary).into()))
                 })
                 .on_native_event(move |event: &TileEvent| {
                     if event.name.as_ref() == GRANT_TILE_ENDED {
@@ -311,10 +312,10 @@ fn row(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
 fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
     let row = (wanted.guide == Guide::Tile).then(|| row(wanted, natives.clone()));
     let not_now =
-        compact(catalog().get(Text::ShortcutNotNow), Kind::Quiet, || false).on_press(move || {
+        compact(catalog().get(Text::ShortcutNotNow), Kind::Link, || false).on_press(move || {
             drop(natives.try_send(NativeEvent::GrantNotNow(wanted.attempt)));
         });
-    let arrow = canvas(|| glyph::path(glyph::UP, 20.0, theme().primary))
+    let arrow = canvas(|| glyph::heavy(glyph::UP, 20.0, theme().primary))
         .size(px(20.0))
         .accessibility_elements_hidden(true);
     view()

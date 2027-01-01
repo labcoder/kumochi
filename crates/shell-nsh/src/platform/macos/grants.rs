@@ -423,7 +423,7 @@ impl Follower {
             }
             Some(Wake::Quit(_)) => None,
             Some(Wake::Visible(shows)) => {
-                self.follow.visible(now, shows);
+                self.follow.visible(shows);
                 None
             }
             Some(Wake::Motion(on)) => {
@@ -777,7 +777,7 @@ fn keys_route(
     }
 }
 
-/// What the helper says beside the other apps' pane. From macOS 27.3 the person adds the app with
+/// What the helper says over the other apps' pane. From macOS 27.3 the person adds the app with
 /// the pane's own button, so no tile is prepared; before, the pane may not list the app yet.
 fn control_guide(pane: ControlPane, tile: impl FnOnce() -> bool) -> Guide {
     if pane == ControlPane::Override {

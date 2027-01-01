@@ -368,19 +368,23 @@ stays alive until AppKit ends its session; the helper never takes focus or tries
 Settings forward. The row is not a button.
 The same result is available through the system pane's **+** control and the originating row
 still offers **Ask macOS instead** when available. Showing or clicking the row does not start
-a drag; native pointer movement does.
+a drag; the pointer going 4 points from where it pressed does, so a click that slips is no drop.
 
-The native view draws the row itself: the app's icon and the edition's name, laid out as System Settings
-draws a row of its list, the name in the theme's `foreground`, which the helper passes as a prop.
+The native view draws the row itself: its fill, and on it the app's icon and the edition's name,
+laid out as System Settings draws a row of its list. The helper passes the theme's colours as
+props: `foreground` for the name, and for the fill `secondary` over the card's `background` as one
+opaque colour, so the name reads the same over whatever pane the drag crosses.
 While the drag lasts the helper's window ignores the pointer, so the drag is over System Settings
 even where the helper lies: AppKit springs a window that isn't key forward, and its app with it,
 when a drag rests over it, which would put Kumochi in front of the list.
 So a row let go over the helper is let go over the pane under it. On macOS 26.5 the Accessibility
 pane took a row let go below its list as a drop, and asked for Touch ID or the password; the other
 panes weren't measured. **Esc** ends a drag in hand without a drop.
-A drag takes a picture of the view as it shows, hands it to AppKit as the drag's picture at the
-row's own frame, and hides the icon and the name, so the row lifts out from where it lay and its
-slot stays empty. They come back when AppKit ends the session, wherever the drag ended. The helper
+A drag takes a picture of the view as it shows, fill included, and hands it to AppKit as the drag's
+picture at the row's own frame. AppKit may start no session, as for a button already let go: then
+nothing changes and the next drag starts afresh. As a session begins, the row hides its icon and
+name and the window lets the pointer through, so the row lifts out from where it lay and its slot
+stays empty. Both come back when AppKit ends the session, wherever the drag ended. The helper
 adds no animation of its own: a drag nothing took slides home as AppKit animates it, and with
 Reduce Motion it doesn't slide.
 
@@ -462,13 +466,15 @@ system's window list give them:
 
 Kumochi knows the window's frame and nothing of what the pane draws, so the helper can't tell where
 a list ends. In System Settings' usual window it covers what lies under the first list. A list
-longer than the window scrolls under the helper: its last rows and its **+** and **−** are covered
-once scrolled to the end, the pane still takes the drop there ("The pump" above), and a taller
-window moves the helper down with it. **Not now** takes the helper away.
+that reaches the window's bottom ends under the helper, scrolled to its end or just short enough
+not to scroll: its last rows and its **+** and **−** are covered. The pane still takes the drop
+there ("The pump" above), a taller window moves the helper down with it, and **Not now** takes the
+helper away.
 
 A window on no display, one too short or too narrow, an area smaller than the helper, or bounds
 or a size that aren't numbers give no helper, and a display whose bounds aren't numbers is never
-chosen. The row in Kumochi has every control, so no helper loses nothing.
+chosen. The row in Kumochi has every control, so no helper loses nothing. The follow keeps looking
+at a window whose helper has no room, so the helper comes back when the window has room again.
 
 ## Following the window
 
@@ -482,7 +488,7 @@ never a title, an owner name or pixels. Times come in as `Instant`s, so the test
 | Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
 | Behind, minimized or another Space | One look at the followed window, then none, except a lost window's bounded scans; a window found then is kept, not shown | `front`, or Show System Settings, which look at once |
-| Told, but the helper can't show there (no room, a refused open) | None | `front`, Show System Settings, or the helper's word that it shows |
+| Told, but the helper can't show there (no room, a refused open) | That window still, at the same rates | A frame that changes is told and placed again; `front` or Show System Settings offers a still window's place again |
 | System Settings quit | None | `Gone`, told once, from any stage |
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to
@@ -502,7 +508,8 @@ or a refused open, reads nothing.
 attempt it's for and its guide; the follow's `Anchor` says where System Settings' window is.
 While both are there and `place` finds room, the helper shows there. Every guide draws the same
 card: an arrow up at the list, one line on what to do, with room for two in a longer language,
-and **Not now**, a quiet button that ends the attempt the helper shows for.
+and **Not now**, a link and the quietest thing on the card, which ends the attempt the helper
+shows for.
 
 | Guide | The line | Under it |
 | --- | --- | --- |

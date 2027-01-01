@@ -429,7 +429,7 @@ its consent rules are that machine's:
   alert doesn't leave it looking broken. One made while System Settings is open leaves that
   handoff open, with **Show System Settings** and **Not now**.
 - **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
-  shows, when its window takes focus again and while the helper sits beside System Settings,
+  shows, when its window takes focus again and while the helper lies over System Settings,
   never per frame and never from a page that doesn't draw it. The message box's screen button
   waits on this row, so the pump reads it once as the box starts to show that button, with its
   visit or as the offer appears in one, and again as the button's window takes focus, never as

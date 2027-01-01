@@ -85,7 +85,7 @@ pub enum How {
     Settings,
 }
 
-/// What the helper says beside the pane.
+/// What the helper says over the pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guide {
     None,

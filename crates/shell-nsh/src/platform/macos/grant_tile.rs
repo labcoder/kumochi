@@ -1,13 +1,14 @@
-//! Kumochi's row in the permission helper: the app's icon and name, as a row of System Settings'
-//! list shows them. A drag lifts them out as its picture and carries a reference to the running
-//! bundle; they come back when the drag ends. How it fits: docs/development/permissions.md.
+//! Kumochi's row in the permission helper: the app's icon and name on the row's fill, as a row of
+//! System Settings' list shows them. A drag lifts them out as its picture and carries a reference
+//! to the running bundle; they come back when the drag ends. How it fits:
+//! docs/development/permissions.md.
 
 #![expect(
     unsafe_code,
     reason = "the AppKit drag view, image and loaded executable identity"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -21,8 +22,9 @@ use nsh_platform_macos::objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use nsh_platform_macos::objc2_app_kit::{
-    NSApplication, NSColor, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEvent, NSImage, NSImageView, NSResponder, NSTextField, NSView,
+    NSApplication, NSBezierPath, NSColor, NSDragOperation, NSDraggingContext, NSDraggingItem,
+    NSDraggingSession, NSDraggingSource, NSEvent, NSImage, NSImageView, NSResponder, NSTextField,
+    NSView,
 };
 use nsh_platform_macos::objc2_foundation::{
     NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string,
@@ -30,7 +32,7 @@ use nsh_platform_macos::objc2_foundation::{
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
 use rustix::fs::{Mode, fstat, open};
 
-use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_INK};
+use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_FILL, GRANT_TILE_INK};
 
 mod identity;
 use identity::{DIRECTORY, FileId};
@@ -118,22 +120,32 @@ impl NativeComponent for TileView {
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         let channel = |index| value?.get(index)?.as_f64();
-        if name == GRANT_TILE_INK
-            && let (Some(r), Some(g), Some(b), Some(a)) =
-                (channel(0), channel(1), channel(2), channel(3))
-        {
-            let ink = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
-            self.0.ivars().name.setTextColor(Some(&ink));
+        let (Some(r), Some(g), Some(b), Some(a)) = (channel(0), channel(1), channel(2), channel(3))
+        else {
+            return;
+        };
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+        match name {
+            GRANT_TILE_INK => self.0.ivars().name.setTextColor(Some(&color)),
+            GRANT_TILE_FILL => {
+                self.0.ivars().fill.replace(Some(color));
+                self.0.setNeedsDisplay(true);
+            }
+            _ => {}
         }
     }
 }
 
 struct Parts {
     context: ComponentContext,
+    /// The row's fill, which the drag's picture carries so the name reads over any pane.
+    fill: RefCell<Option<Retained<NSColor>>>,
     /// The icon and the name, which a drag hides until it ends.
     lifts: Retained<NSView>,
     icon: Retained<NSImageView>,
     name: Retained<NSTextField>,
+    /// Where in the window the button went down on the row.
+    pressed: Cell<Option<NSPoint>>,
 }
 
 /// The icon's side and where it and the name start in points, which puts them where System
@@ -141,6 +153,11 @@ struct Parts {
 const ICON: f64 = 24.0;
 const ICON_X: f64 = 6.0;
 const NAME_X: f64 = 36.0;
+/// The radius of the row's corners, in points.
+const RADIUS: f64 = 8.0;
+/// How far the pointer goes from its press before the row is dragged, in points: a click that
+/// slips isn't a drag, which let go over the pane would be a drop.
+const SLIP: f64 = 4.0;
 
 define_class!(
     // SAFETY: matches the NSView ancestry and its AppKit event signatures.
@@ -153,11 +170,21 @@ define_class!(
     // SAFETY: NSView conforms through NSObject.
     unsafe impl NSObjectProtocol for Tile {}
 
-    // SAFETY: both callbacks use AppKit's signatures and run on the main thread.
+    // SAFETY: the callbacks use AppKit's signatures and run on the main thread.
     unsafe impl NSDraggingSource for Tile {
         #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
         fn operations(&self, _session: &NSDraggingSession, context: NSDraggingContext) -> NSDragOperation {
             operations(context)
+        }
+
+        // A drag resting over a window that isn't key springs it forward, and its app with it:
+        // until this one ends, the helper's window lets the pointer through to System Settings.
+        #[unsafe(method(draggingSession:willBeginAtPoint:))]
+        fn will_begin(&self, _session: &NSDraggingSession, _point: NSPoint) {
+            if let Some(window) = self.window() {
+                window.setIgnoresMouseEvents(true);
+            }
+            self.ivars().lifts.setHidden(true);
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
@@ -188,8 +215,22 @@ define_class!(
         // The row is one drag surface: its icon and name take no press of their own.
         #[unsafe(method_id(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
-            self.mouse_inRect(point, self.frame())
-                .then(|| Retained::into_super(self.retain()))
+            // SAFETY: NSView's own answer for the same point, which is this view or one in it.
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            hit.map(|_| Retained::into_super(self.retain()))
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _dirty: NSRect) {
+            if let Some(fill) = self.ivars().fill.borrow().as_deref() {
+                fill.setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                    self.bounds(),
+                    RADIUS,
+                    RADIUS,
+                )
+                .fill();
+            }
         }
 
         // NSH sizes the row up from nothing, which springs and struts don't come back from.
@@ -199,11 +240,16 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &NSEvent) {}
+        fn mouse_down(&self, event: &NSEvent) {
+            self.ivars().pressed.set(Some(event.locationInWindow()));
+        }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            self.drag(event);
+            let pressed = self.ivars().pressed.get();
+            if pressed.is_some_and(|pressed| slipped(pressed, event.locationInWindow())) {
+                self.drag(event);
+            }
         }
     }
 );
@@ -225,9 +271,11 @@ impl Tile {
         lifts.addSubview(&name);
         let view = Self::alloc(mtm).set_ivars(Parts {
             context,
+            fill: RefCell::default(),
             lifts,
             icon,
             name,
+            pressed: Cell::default(),
         });
         // SAFETY: initializes the allocated NSView subclass.
         let view: Retained<Self> = unsafe { msg_send![super(view), init] };
@@ -285,21 +333,31 @@ impl Tile {
         unsafe {
             item.setDraggingFrame_contents(self.bounds(), Some(&picture));
         }
-        DRAGGING.with_borrow_mut(|dragging| *dragging = Some(self.retain()));
-        let session = self.beginDraggingSessionWithItems_event_source(
-            &NSArray::from_retained_slice(&[item]),
-            event,
-            ProtocolObject::from_ref(self),
-        );
+        let items = NSArray::from_retained_slice(&[item]);
+        let source: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(self);
+        DRAGGING.set(Some(self.retain()));
+        // SAFETY: the binding's selector and arguments. Only the return differs: AppKit answers
+        // nil for a drag it doesn't start, which the binding's return would abort on.
+        let session: Option<Retained<NSDraggingSession>> = unsafe {
+            msg_send![
+                self,
+                beginDraggingSessionWithItems: &*items,
+                event: event,
+                source: source,
+            ]
+        };
+        let Some(session) = session else {
+            // Nothing began, so nothing will end it: the next drag starts afresh.
+            DRAGGING.take();
+            return;
+        };
         // A drag that isn't taken slides its picture home, unless Reduce Motion is on.
         session.setAnimatesToStartingPositionsOnCancelOrFail(!reduce_motion());
-        // A drag resting over a window that isn't key springs it forward, and its app with it:
-        // until this one ends, the helper's window lets the pointer through to System Settings.
-        if let Some(window) = self.window() {
-            window.setIgnoresMouseEvents(true);
-        }
-        self.ivars().lifts.setHidden(true);
     }
+}
+
+fn slipped(pressed: NSPoint, now: NSPoint) -> bool {
+    (now.x - pressed.x).hypot(now.y - pressed.y) >= SLIP
 }
 
 fn operations(context: NSDraggingContext) -> NSDragOperation {

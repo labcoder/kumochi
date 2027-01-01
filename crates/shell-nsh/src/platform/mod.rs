@@ -785,8 +785,10 @@ pub(crate) const DOCK_MARKER: &str = "shell/marker";
 /// Kumochi's row in the permission helper, which a drag lifts.
 pub(crate) const GRANT_TILE: &str = "shell/grant-tile";
 pub(crate) const GRANT_TILE_ENDED: &str = "ended";
-/// The tile's prop for the colour of its name: red, green, blue and alpha, each 0 to 1.
+/// The tile's props for the colours of its name and of its fill: red, green, blue and alpha, each
+/// 0 to 1.
 pub(crate) const GRANT_TILE_INK: &str = "ink";
+pub(crate) const GRANT_TILE_FILL: &str = "fill";
 
 /// The quit question's marker, which its window mounts.
 pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
