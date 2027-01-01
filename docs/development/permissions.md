@@ -375,6 +375,9 @@ draws a row of its list, the name in the theme's `foreground`, which the helper 
 While the drag lasts the helper's window ignores the pointer, so the drag is over System Settings
 even where the helper lies: AppKit springs a window that isn't key forward, and its app with it,
 when a drag rests over it, which would put Kumochi in front of the list.
+So a row let go over the helper is let go over the pane under it. On macOS 26.5 the Accessibility
+pane took a row let go below its list as a drop, and asked for Touch ID or the password; the other
+panes weren't measured. **Esc** ends a drag in hand without a drop.
 A drag takes a picture of the view as it shows, hands it to AppKit as the drag's picture at the
 row's own frame, and hides the icon and the name, so the row lifts out from where it lay and its
 slot stays empty. They come back when AppKit ends the session, wherever the drag ended. The helper
@@ -460,8 +463,8 @@ system's window list give them:
 Kumochi knows the window's frame and nothing of what the pane draws, so the helper can't tell where
 a list ends. In System Settings' usual window it covers what lies under the first list. A list
 longer than the window scrolls under the helper: its last rows and its **+** and **−** are covered
-once scrolled to the end, any row still showing takes the drop, and a taller window moves the
-helper down with it. **Not now** takes the helper away.
+once scrolled to the end, the pane still takes the drop there ("The pump" above), and a taller
+window moves the helper down with it. **Not now** takes the helper away.
 
 A window on no display, one too short or too narrow, an area smaller than the helper, or bounds
 or a size that aren't numbers give no helper, and a display whose bounds aren't numbers is never

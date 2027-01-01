@@ -57,8 +57,9 @@ its window isn't enough. Until you allow it, Kumochi says it needs Input Monitor
 Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** or **Open Settings**.
 **Open Settings** opens Input Monitoring in System Settings. If Kumochi can show its own row to
 drag, **Allow Input Monitoring…** opens the same list with a small helper over the bottom of that
-window: drag Kumochi's row from it up into the list if Kumochi isn't listed. You can also use **+**
-to add the app. Then turn on the switch. **Not now** closes the helper. If macOS can still show its
+window: drag Kumochi's row from it up into the list if Kumochi isn't listed. macOS may take the row
+wherever you let go over that window, the helper included, and ask for Touch ID or your password;
+press **Esc** before you let go to change your mind. You can also use **+** to add the app. Then turn on the switch. **Not now** closes the helper. If macOS can still show its
 own prompt, use **Ask macOS instead** when offered, or **Allow Input Monitoring…** when there's no
 row to drag.
 If Kumochi couldn't check the grant, the row offers **Open Settings** and **Check again**, which
