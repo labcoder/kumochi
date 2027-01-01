@@ -3533,9 +3533,10 @@ A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed mov
 list's real end turns to the page after it, and one at its start turns back. A page lands exactly
 at an edge, where pushing further moves nothing and sends no sample, so there the wheel's own
 event (`on_wheel`, a mouse's or a touchpad's) turns it. That event doesn't tell fingers from the
-system's glide, so a push counts only if its scroll began on the shown page: after
-`WHEEL_LATCH` without one, as the engine tells one scroll from the next. Keys send no wheel, so a
-key against the edge turns nothing. A scroll waits while an editor or a question holds words, or a
+system's glide, so a push counts only if its scroll began on the shown page, and against where the
+reveal puts that page until the list reports its place. A new scroll starts after `WHEEL_LATCH`
+without an event, as the engine tells one scroll from the next. Keys send no wheel, so a key
+against the edge turns nothing. A scroll waits while an editor or a question holds words, or a
 failed page offers Retry.
 
 Both a scroll and a button send the same turn. Browse accepts it once from the shown page.

@@ -76,6 +76,8 @@ impl Seam {
     ) -> S {
         let Self { scope } = self;
         let (owner, pending) = (Owner::current(), stored(None));
+        // Where the list is, for the wheel: as last reported, or where the last reveal puts it.
+        let (view, push) = (stored(ScrollEvent::default()), stored(Push::default()));
         let shown = move |c: &Cards| {
             let pager = c.pager.as_ref().filter(|pager| placed(pager.open))?;
             Some((pager.paging, pager.reveal))
@@ -87,9 +89,17 @@ impl Seam {
             if cards.with_untracked(shown).map(|(p, _)| p) != Some(page) || editing(state, cards) {
                 return;
             }
+            // The report comes later, and never comes if the page before was left at this very
+            // place, so until then the old one would stand for the new page.
             match turn {
-                Turn::More => at.scroll_to_offset(Points(0.0), false),
-                Turn::Previous => at.scroll_to_end(false),
+                Turn::More => {
+                    view.with(|view| view.offset.y = Points(0.0));
+                    at.scroll_to_offset(Points(0.0), false);
+                }
+                Turn::Previous => {
+                    view.with(|view| view.offset.y = end(view));
+                    at.scroll_to_end(false);
+                }
                 Turn::Retry => {}
             }
         };
@@ -115,7 +125,6 @@ impl Seam {
                 send(TasksInput::Page(pager, turn));
             }
         };
-        let (view, push) = (stored(ScrollEvent::default()), stored(Push::default()));
         watch_scroll(
             move || at.node(),
             move |now| {
@@ -156,9 +165,14 @@ fn edge_of(event: &ReaderScrollEvent) -> Option<Turn> {
     edge(&view, event.delta.y)
 }
 
+/// The offset a list rests at its end at; not above zero for one that fits.
+fn end(view: &ScrollEvent) -> Points {
+    view.content_size.height - view.size.height
+}
+
 /// The edge of an overflowing list that a scroll by `delta` is at and heads past, if any.
 fn edge(view: &ScrollEvent, delta: Points) -> Option<Turn> {
-    let end = view.content_size.height.0 - view.size.height.0;
+    let end = end(view).0;
     if view.size.height.0 <= 0.0 || end <= 0.0 {
         return None;
     }
