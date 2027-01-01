@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::Focus;
 use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab, WindowReport};
 use nsh_base::theme;
 use nsh_core::JsonValue;
@@ -24,6 +23,7 @@ use nsh_core::element::{
 use nsh_core::time;
 
 use crate::platform::app::{APP_SHOWN_BY, app_window_attributes, ask};
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
 use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
@@ -105,6 +105,7 @@ impl ShortcutRestore {
 struct Mounted {
     header: Header,
     field: ElementRef,
+    editor: BoxEditor,
     marker: ElementRef,
     reused: Cell<bool>,
     writer: Cell<Option<u64>>,
@@ -636,14 +637,6 @@ impl Popout {
             if let Some(window) = self.window.borrow().as_ref() {
                 window.set(hosting());
                 window.focus();
-                // The box takes the text focus in the batch that gives its window the keyboard:
-                // a key between the two reaches a window with no field to hear it. Its field
-                // is the draft's by now, since a box not yet admitted is made again at once.
-                let mut at = mounted.header.navigation.get_untracked();
-                let landing = self.focus_landing.get().map(FieldLanding::target);
-                if landing.is_some_and(|landing| at.land(landing) == Focus::Composer) {
-                    mounted.field.focus();
-                }
             }
         }
         self.life.set(Some(Life {
@@ -700,6 +693,12 @@ impl Popout {
             mounted
                 .header
                 .navigate(Some(mounted.field), self.view, |n| n.land(landing));
+            // The window has the keyboard now, so Chat's box takes the text focus in this turn,
+            // as the panel's does: `navigate`'s frame is for a field about to be made again, as
+            // a new task's is, and a key in it reached a window with no field to hear it.
+            if landing == Landing::Tab(Tab::Chat) && !mounted.editor.held() {
+                mounted.field.focus();
+            }
         }
     }
 
@@ -735,9 +734,11 @@ impl Popout {
             .get()
             .map_or(Landing::Tab(Tab::Chat), FieldLanding::target);
         let header = Header::mounted(self.view.selected(landing), Some(self.focus_landing));
+        let editor = BoxEditor::new(self.view.editors());
         let mounted = Rc::new(Mounted {
             header,
             field,
+            editor,
             marker,
             reused: Cell::default(),
             writer: Cell::default(),
@@ -772,7 +773,7 @@ impl Popout {
         let contents = Mount {
             header,
             field,
-            editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
+            editor,
             state,
             mood: Some(self.mood),
             settings: Some(self.settings),

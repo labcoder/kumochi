@@ -581,6 +581,11 @@ impl BoxEditor {
         self.held.replace(false)
     }
 
+    /// Whether its field is about to be made again.
+    pub(crate) fn held(self) -> bool {
+        self.held.get()
+    }
+
     /// The field that shows the box is torn down: it leaves while its state still lives, then
     /// lets that state go.
     pub(crate) fn unmount(self) {
