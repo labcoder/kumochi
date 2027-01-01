@@ -2622,3 +2622,224 @@ fn a_late_write_lands_only_at_the_generation_it_names() {
         }]
     ));
 }
+
+/// The taker's native field for a late join that changes its text, which both desktops show the
+/// same way: the selection mapped through the join, then keys typed over the selection. ASCII.
+/// It says nothing of where a takeover leaves the caret, which the desktops differ on: each case
+/// names its own.
+struct Native {
+    editor: BoxEditor,
+    text: String,
+    selection: (u32, u32),
+}
+
+impl Native {
+    /// The field of a box that took its words, with `selection`.
+    fn of(editor: BoxEditor, selection: (u32, u32)) -> Self {
+        editor.delivery.with(|d| d.bound = true);
+        Self {
+            editor,
+            text: editor.draft.get_untracked(),
+            selection,
+        }
+    }
+
+    /// Shows the box's staged write, as the field does at its turn.
+    fn show(&mut self) {
+        let value = self.editor.value()();
+        let stage = value.stage.clone().expect("a staged write");
+        assert!(stage.claim());
+        self.selection = stage.join.expect("a join").selection(self.selection);
+        self.text.clone_from(&value.text);
+        self.editor.delivered(nsh_core::InputWrite {
+            stamp: value.stamp,
+            shown: true,
+        });
+    }
+
+    fn types(&mut self, keys: &str) {
+        for key in keys.chars() {
+            let (start, end) = self.selection;
+            let at = |unit: u32| usize::try_from(unit).unwrap();
+            self.text
+                .replace_range(at(start)..at(end), &key.to_string());
+            self.selection = (start + 1, start + 1);
+            let edit = nsh_core::StampedEdit {
+                text: self.text.clone(),
+                stamp: self.editor.stamp(),
+                splice: Some(InputSplice {
+                    start,
+                    end,
+                    inserted: 1,
+                }),
+            };
+            assert!(self.editor.native_edit(&edit), "{key:?}");
+        }
+    }
+}
+
+/// The panel leaves `base` and the window takes it. The window's field, its caret at `caret`,
+/// types `first`, then the panel's late texts arrive one by one and are shown, then the field
+/// types `then`.
+fn typed_across_a_move(base: &str, caret: u32, first: &str, late: &[&str], then: &str) -> String {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited(base));
+    let window = desk.mount();
+    desk.show(window, 1);
+    let left = panel.stamp();
+    let mut field = Native::of(window, (caret, caret));
+    field.types(first);
+    for text in late {
+        assert!(!panel.edited_at(text, left));
+        desk.settle();
+        field.show();
+        desk.settle();
+    }
+    field.types(then);
+    assert_eq!(
+        window.draft.get_untracked(),
+        field.text,
+        "the box and its field agree"
+    );
+    field.text
+}
+
+/// A key the panel heard after it left was pressed before any key of the window's, so the
+/// window's next keys go behind it: a caret where late words go in ends past them (OSC-2171: on
+/// the Windows desk a "9" pressed 5 ms after the click read 13 places late, "006 0070 0071
+/// 00972"). Mutation: leave the caret in front of a late key that lands at it.
+#[test]
+fn a_late_key_reads_before_what_the_taker_types_next() {
+    // The caret at the end, nothing typed yet: the case seen.
+    assert_eq!(
+        typed_across_a_move("006", 3, "", &["0069"], " 0070"),
+        "0069 0070"
+    );
+    // Two late keys.
+    assert_eq!(
+        typed_across_a_move("006", 3, "", &["0069", "0069 "], "0070"),
+        "0069 0070"
+    );
+    // A late Backspace takes its letter, and the caret follows the text.
+    assert_eq!(typed_across_a_move("0069", 4, "", &["006"], "8"), "0068");
+    assert_eq!(typed_across_a_move("0069", 4, " ", &["006"], "0"), "006 0");
+}
+
+/// Late words that replace others aren't typed at a place, so a caret in front of the replaced
+/// words stays in front of the new ones and the window's own run of keys stays whole, whenever
+/// the late words arrive. Mutation: move a caret past a replacement that starts at it ("aXyzc",
+/// "ayXzc").
+#[test]
+fn a_late_replacement_leaves_the_takers_keys_together() {
+    // The panel's "b" became "X"; the window, its caret in front of "b", types "yz".
+    for (first, then) in [("", "yz"), ("y", "z"), ("yz", "")] {
+        assert_eq!(
+            typed_across_a_move("abc", 1, first, &["aXc"], then),
+            "ayzXc",
+            "{first:?}"
+        );
+    }
+}
+
+/// Chat comes back to the dock it left for the window. The dock's field takes keys at once, on
+/// the words it left with, before its box takes the draft back. They reach the window as late
+/// words but were pressed after the window's own, so they stay behind them. Mutation: put late
+/// words in front of the taker's at the same place ("acb").
+#[test]
+fn a_key_on_the_returning_dock_follows_the_windows_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("a"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    let mut field = Native::of(window, (1, 1));
+    field.types("b");
+    panel.dock_opening(Some(SlotKey::Kumo));
+    assert!(panel.dock_hears(SlotKey::Kumo));
+    assert!(!panel.edited("ac"));
+    desk.settle();
+    field.show();
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "abc");
+    desk.show(panel, 0);
+    assert_eq!(panel.draft.get_untracked(), "abc");
+}
+
+/// The same with the caret away from the end. A late key at the caret, with text after it, still
+/// goes in front of the next key; one elsewhere leaves the caret on its letters; and a selection
+/// that ends where late words go in doesn't grow to take them. Mutation: as the first.
+#[test]
+fn a_late_key_keeps_the_takers_caret_and_selection_on_their_letters() {
+    let moved = |base: &str, selection, late: &str| {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited(base));
+        let window = desk.mount();
+        desk.show(window, 1);
+        let mut field = Native::of(window, selection);
+        assert!(!panel.edited_at(late, panel.stamp()));
+        desk.settle();
+        field.show();
+        desk.settle();
+        let selection = field.selection;
+        field.types("9");
+        (selection, field.text)
+    };
+    // The panel's caret was after "00", and so is the window's.
+    assert_eq!(
+        moved("00 0070", (2, 2), "006 0070"),
+        ((3, 3), "0069 0070".to_owned())
+    );
+    // The window's caret is in front of where the late key goes.
+    assert_eq!(moved("06", (1, 1), "060"), ((1, 1), "0960".to_owned()));
+    // A selection up to the late key's place stays as it is, and typing replaces only it.
+    assert_eq!(moved("006", (0, 3), "0060"), ((0, 3), "90".to_owned()));
+    // One that starts there keeps its letters.
+    assert_eq!(
+        moved("00 70", (2, 5), "006 70"),
+        ((3, 6), "0069".to_owned())
+    );
+}
+
+/// The window composes as the late key is on its way: the late write waits for the composition
+/// to end, joins behind what it left at the same place, as behind any typing of the window's,
+/// and the caret ends past it. Mutation: as the first ("006x09").
+#[test]
+fn a_late_key_that_waited_for_a_composition_leaves_the_caret_past_it() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("006"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    let mut field = Native::of(window, (3, 3));
+    window.begin_composition();
+    assert!(!panel.edited_at("0069", panel.stamp()));
+    desk.settle();
+    // Neither desktop's field says what a composition replaced.
+    field.text.push('x');
+    field.selection = (4, 4);
+    assert!(!window.native_edit(&nsh_core::StampedEdit {
+        text: field.text.clone(),
+        stamp: window.stamp(),
+        splice: None,
+    }));
+    assert!(window.end_composition());
+    field.show();
+    desk.settle();
+    field.types("0");
+    assert_eq!(field.text, "006x90");
+    assert_eq!(window.draft.get_untracked(), "006x90");
+}
