@@ -30,9 +30,7 @@ with the exact fix. Omit begin.size and never
 write begin.display. Coordinates are picture pixels from its top-left corner,
 not display pixels or the pink pointing line. Give the thing's own tight box as
 target: {"box":[x,y,width,height]}; Kumochi chooses the space, stroke, colour and opacity.
-When pointing at printed words or a number, also copy the exact visible text on that line
-into the target, e.g. {"box":[80,50,24,9],"text":"835"}. Copy only the words or digits
-to mark. Omit target.text for controls, icons and other non-text targets.
+For text, copy exact words or digits to target.text.
 Put only highlights (box, ring, underline, marker, arrow or spotlight) and callouts on this
 surface, at most 12 in all. On surface: screen, omit color and opacity on both kinds and
 pad on highlights. These fields remain available on ordinary overlays. Use one short say per
@@ -51,6 +49,8 @@ For "Which button saves a PDF?":
 ```json
 {"records":[{"begin":{"scene":"control-mark","surface":"screen","alt":"Export as a PDF"}},{"step":{"id":"point","say":"Use Export to save a PDF.","put":[{"highlight":{"id":"control","target":{"box":[40,60,120,30]},"style":"box"}}]}},{"end":{}}]}
 ```
+For a number or phrase, include just the visible digits or words to mark on one line:
+{"box":[80,50,24,9],"text":"835"}. Omit target.text for controls, icons and other non-text targets.
 
 Show one thing, or one comparison whose parts need to be seen together, in a single step.
 Build a larger drawing, or anything the user has to follow in order, in 3 to 6 steps, in the
