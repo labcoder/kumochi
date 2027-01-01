@@ -14,6 +14,7 @@ use std::{
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
+use objc2_core_graphics::CGDirectDisplayID;
 use objc2_foundation::NSNotificationCenter;
 use objc2_quartz_core::CAMetalLayer;
 
@@ -166,6 +167,7 @@ fn a_configured_layer_lets_its_acquire_time_out_and_stays_clear() {
 fn a_cover_changes_nothing_and_its_restore_puts_nothing_back() {
     let window = Window {
         visual: Visual(CAMetalLayer::new()),
+        main: 1,
         opened: Opened {
             origin: [0, 0],
             scale: 1.0,
@@ -180,25 +182,43 @@ fn a_cover_changes_nothing_and_its_restore_puts_nothing_back() {
     assert!(window.restore(0));
 }
 
-#[test]
-fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
-    let lane = STAGE.with_borrow(|remote| Arc::clone(remote.lane()));
-    let window = |opened| Window {
+/// A window opened over display `main`, which read as `opened`, with its first read still due.
+fn over((main, opened): (CGDirectDisplayID, Opened)) -> Window {
+    Window {
         visual: Visual(CAMetalLayer::new()),
+        main,
         opened,
         gone: true,
         retiring: None,
         screens: unread(STAGE.with_borrow(Remote::screens)),
+    }
+}
+
+/// Another display of the same size and scale can become the main one, and marks would then land
+/// on the old one. Mutation: compare only the size and scale.
+#[test]
+fn a_host_has_moved_when_an_identical_display_becomes_the_main_one() {
+    // None where Core Graphics reads none, as on a headless runner.
+    let Some((main, opened)) = display() else {
+        return;
     };
+    assert!(!over((main, opened)).moved());
+    assert!(over((main.wrapping_add(1), opened)).moved());
+}
+
+#[test]
+fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
+    let lane = STAGE.with_borrow(|remote| Arc::clone(remote.lane()));
     // No display reads as this, so each read reports a move.
-    let elsewhere = window(Opened {
+    let unlike = Opened {
         origin: [0, 0],
         scale: 7.0,
         size: [1, 1],
         excluded: None,
-    });
+    };
+    let elsewhere = over((1, unlike));
     // The display as it reads now; none where Core Graphics reads none, as on a headless runner.
-    let here = display().map(window);
+    let here = display().map(over);
     let first = (elsewhere.moved(), here.as_ref().map(Window::moved));
     let unchanged = elsewhere.moved();
     let _observer = panel::screens(lane);

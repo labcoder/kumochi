@@ -392,6 +392,8 @@ fn run(
                                 Err(Failure::Refused(Refusal::Stale))
                             } else if !ink.valid_for(point) {
                                 Err(Failure::Refused(Refusal::Invalid))
+                            } else if display.is_none() {
+                                Err(Failure::Refused(Refusal::DisplayChanged))
                             } else {
                                 admitted
                             };

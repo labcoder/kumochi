@@ -828,7 +828,7 @@ fn fixture(
     ))
     .expect("fixture signing key");
     let certified = rustls::sign::CertifiedKey::new(vec![leaf.der().clone()], signing_key);
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::platform::tls_provider();
     let server = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[version])
         .expect("fixture protocols")
@@ -861,7 +861,7 @@ async fn handshake(
     name: &'static str,
     case: Peer,
     version: &'static rustls::SupportedProtocolVersion,
-) -> Result<(), rustls::Error> {
+) -> Result<rustls::NamedGroup, rustls::Error> {
     let (root, server) = fixture(case, version);
     connect_peer(
         name,
@@ -875,9 +875,15 @@ async fn connect_peer(
     name: &'static str,
     root: Option<CertificateDer<'_>>,
     server: rustls::ServerConfig,
-) -> Result<(), rustls::Error> {
+) -> Result<rustls::NamedGroup, rustls::Error> {
+    use rustls::client::{ClientSessionMemoryCache, ClientSessionStore as _, Resumption};
+
     let _shared = SHARED_BOUNDARY.lock().await;
-    let config = fixture_config(root);
+    let mut config = fixture_config(root);
+    let name = ServerName::try_from(name).expect("fixture name");
+    let previous = Arc::new(ClientSessionMemoryCache::new(1));
+    previous.set_kx_hint(name.clone(), rustls::NamedGroup::X25519);
+    config.resumption = Resumption::store(previous);
     let (client, peer) = tokio::io::duplex(16 * 1024);
     let peer = tokio::spawn(async move {
         tokio_rustls::TlsAcceptor::from(Arc::new(server))
@@ -889,7 +895,7 @@ async fn connect_peer(
         None,
         connect::handshake(
             tokio_rustls::TlsConnector::from(Arc::new(config)),
-            ServerName::try_from(name).expect("fixture name"),
+            name,
             || Ok(async { Ok(client) }),
         ),
     )
@@ -903,12 +909,20 @@ async fn connect_peer(
             .map(|error| *error)
             .expect("rustls proof error"));
     }
-    let _peer = peer
+    let peer = peer
         .await
         .expect("peer settled")
         .expect("peer completed TLS");
     drop(result);
-    Ok(())
+    let connection = peer.get_ref().1;
+    assert_eq!(
+        connection.handshake_kind(),
+        Some(rustls::HandshakeKind::Full)
+    );
+    Ok(connection
+        .negotiated_key_exchange_group()
+        .expect("full handshake")
+        .name())
 }
 
 #[cfg(windows)]
@@ -920,7 +934,10 @@ async fn tls_requires_the_leaf_name_native_chain_and_handshake_key() {
     use rustls::{CertificateError, Error};
 
     let tls13 = &rustls::version::TLS13;
-    assert_eq!(handshake("localhost", Peer::Valid, tls13).await, Ok(()));
+    assert_eq!(
+        handshake("localhost", Peer::Valid, tls13).await,
+        Ok(rustls::NamedGroup::X25519MLKEM768)
+    );
     assert_eq!(
         handshake("wrong.invalid", Peer::Valid, tls13).await,
         Err(Error::InvalidCertificate(CertificateError::NotValidForName))

@@ -2552,14 +2552,21 @@ End goes to Latest, retiring any older in-flight request. A tall row keeps its r
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
-window, can't count that depth: the message is another height there. It shows the message's
-top, or the depth a size it kept for the row gives, and counts the place anew only from a size
-the row's cell reports in this visit: the message may have changed height since an earlier one.
+window, can't count that depth: the message is another height there. Until the cell reports,
+even a short message is placed by share. Chat gives `scroll_to_index` that share as the
+alignment and subtracts the same share of the viewport height. This puts the chosen part of
+the row at the top even before its cell reports.
+An open list does this on the width change itself: the old depth can put the message outside
+the rendered rows. This scroll ends a wheel's glide, unlike holding a row as others land above it.
+Only a size the cell reports in this visit sets the new depth in points: the message may have
+changed height since an earlier visit. If a short message still fits the old depth at the same
+text size, Chat puts it back at that depth.
 A cell's first report can be the frame of the row it showed before, so that one waits a frame
 and counts only if nothing has moved the list; a later report counts at once. A reused cell
 that reports its own frame after the old one, and an open list taking a new width or text
-size, are counted before the next frame in the mounted tests. One step to a much wider list
-can leave the row unbound before its cell reports, and then nothing is counted (OSC-2165).
+size, are counted before the next frame in the mounted tests. A live edge drag is different:
+NativeShell can defer wrapping distant paragraphs within a visible answer, so its height mixes
+two widths and the paragraph at the top can still move (OSC-2168).
 Widths are the same within 0.51 of a device pixel (`same_width`): a row's frame is on whole
 pixels and the list's width less its sides isn't, and rounding puts them up to half a pixel and
 a 128th apart (a 684-pixel list at 114 DPI). At such a tie the next whole pixel width counts as
@@ -2573,7 +2580,11 @@ visit before took no press.
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the end when needed (OSC-1747). End and Latest change the press number in the list's bound
+`native_id`, so earlier samples can't undo the jump. This keeps the cells, controls and visit
+that owns page requests. On the Mac and with mouse wheels and keys the command stops the glide.
+Windows precision touchpads can send further momentum as new wheel deltas (OSC-2174).
+A send accepted for this conversation takes it to Latest too:
 the pump returns history to its newest page, keeping a first read already underway. The list
 starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
 detach it. Typed, pictured and repeated messages count when queued, speech when the released
@@ -3536,8 +3547,14 @@ page." (a polite live region) and Retry, which sends that read again with a new 
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
 A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
-list's real end turns to the page after it, and one at its start turns back. A scroll waits
-while an editor or a question holds words, or a failed page offers Retry.
+list's real end turns to the page after it, and one at its start turns back. A page lands exactly
+at an edge, where pushing further moves nothing and sends no sample, so there the wheel's own
+event (`on_wheel`, a mouse's or a touchpad's) turns it. That event doesn't tell fingers from the
+system's glide, so a push counts only if its scroll began on the shown page, and against where the
+reveal puts that page until the list reports its place. A new scroll starts after `WHEEL_LATCH`
+without an event, as the engine tells one scroll from the next. Keys send no wheel, so a key
+against the edge turns nothing. A scroll waits while an editor or a question holds words, or a
+failed page offers Retry.
 
 Both a scroll and a button send the same turn. Browse accepts it once from the shown page.
 The pump keeps its seek until that page lands, then asks the list to show the start for More
@@ -5883,6 +5900,11 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat pauses 
 viewport afresh instead of trusting the sample. A receipt of the mounted host whose offset
 wasn't installed says which way the reader went, not where the list is: a scroll of the list's
 own or a command still on its way decides that, and Chat resumes following on no such receipt.
+While following the newest page, Chat checks where the list actually went before detaching.
+A Mac trackpad can finish a held move with the new host id just before the jump takes effect:
+the jump still puts the viewport at the end. A fresh swipe during a growing answer moves it
+away from the end even with the list's relative adjustment pending. If a row lands first or
+the end can't be measured, Chat pauses and measures again with the new rows.
 After either kind Chat looks at the list one frame later, when the rows that came into view are
 bound, if nothing has moved it meanwhile; a swipe that stops there sends no later sample.
 The ordinary coalesced `on_scroll` is unchanged.

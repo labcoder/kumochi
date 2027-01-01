@@ -513,6 +513,14 @@ model connectors, voice and update downloads, update checks and HTTPS previews. 
 and macOS rustls checks the leaf name and handshake signatures, and the system decides trust
 at each full handshake. Neither uses a fallback bundle or accepts an unverified chain.
 
+Every HTTPS client in the brain uses the same rustls provider. For TLS 1.3 it offers
+`X25519MLKEM768` first (ring's X25519 plus `ml-kem`'s ML-KEM-768, [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html))
+and X25519 in the same ClientHello, even if a previous connection used only one of them.
+A host without hybrid support can choose X25519 without another round trip. As of December
+2026 `github.com` and `api.github.com` still do, so the GitHub sign-in token doesn't yet
+get the hybrid protection. TLS 1.2 keeps its classical exchanges. If a network drops the
+larger ClientHello, the brain doesn't retry with a smaller, classical-only offer.
+
 On Windows, `platform/windows/tls.rs` gives `CertGetCertificateChain` the peer's certificates
 in a temporary memory store, not as trust anchors. The current user's chain engine applies
 machine and user trust, dates, server authentication and explicit distrust (including

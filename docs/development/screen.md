@@ -344,8 +344,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   its own: it depends on the arrangement and the largest scale, so when a display leaves,
   another can take over its rectangle. So the release names its display by Quartz's ID, and the
   first read, before anything is asked of the system, refuses `DisplayChanged` unless the display
-  under the point has that ID. A release that names none is refused the same way. A point on a
-  mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
+  under the point has that ID. A point on a mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
   picture of a mirrored display has its mode's pixel size hasn't been measured, and capture of
   one waits on that measurement. A display that can't be captured refuses only its own points. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
@@ -611,15 +610,16 @@ its name can't be the one sent. It checks the point again once the frame has arr
 fullest name read so far, the release's included, so a read that missed the path can't let a
 replacement on the same device pass. Two names are
 compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
-that one side couldn't read, never loses a screenshot. A release with no name
-takes the monitor that holds the point.
+that one side couldn't read, never loses a screenshot. On both systems the worker refuses
+`DisplayChanged` for a release with no name before it captures anything: nothing says the monitor
+there is still the one pointed at.
 
 Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
 for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold
 lists them on the blocking pool as it starts, and the release takes the name of the listed monitor
 that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
-can't be read or doesn't come leaves the release without a name, not without its picture. Any change
-of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
+can't be read or doesn't come leaves the release without a name, so the worker refuses it and the
+peek says the display changed. Any change of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
 with the list. A typed press with the screen ticked reads the monitors as its box posts it, before and after its pointer, and is
 refused when the two reads differ. It sends the fuller of the two names. That is NativeShell's engine
 thread, which the pump and the peek's layout share, so the read stays on the thread the pump made it on; one read of a

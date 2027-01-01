@@ -3385,7 +3385,7 @@ fn a_frozen_line_goes_with_a_release_that_waited_for_its_monitors() {
 }
 
 /// Monitors or a name that can't be read, or a list that doesn't come, leave the release without a
-/// name and never without its picture. Mutations: refuse a release with no list, or with no name;
+/// name, and the shell still asks: the screen worker refuses it and says why. Mutations: refuse a release with no list, or with no name;
 /// wait with no end.
 #[test]
 fn a_release_whose_monitors_cannot_be_read_still_sends_its_picture() {

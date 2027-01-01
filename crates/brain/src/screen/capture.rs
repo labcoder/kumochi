@@ -77,7 +77,7 @@ pub(crate) trait Capturer {
     /// pointer included, and returns the monitor's physical bounds. Check `deadline` before
     /// sampling and while waiting; a wake clock that pauses during sleep cannot stand in for its
     /// stamp. `display` is the monitor the shell read under `point`: a capture refuses unless it is
-    /// the one there. macOS also refuses a release that names none.
+    /// the one there. The worker has already refused a release that names none.
     /// `phase` is the job's: macOS commits on it right before it submits the screenshot, so a
     /// job the worker ended meanwhile takes none. Windows waits for no callback and ignores it.
     /// `excluded` is the stamp the shell took once Kumochi's windows were kept out of capture, and
