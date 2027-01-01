@@ -800,8 +800,9 @@ fn the_licenses_are_closed_on_each_visit() {
 /// and as they close, the page stays where it is.
 #[test]
 fn opening_the_licenses_scrolls_only_where_they_do_not_fit() {
-    for (scale, scrolls) in [(1.0, false), (2.25, true)] {
+    for (scale, height, scrolls) in [(1.0, 1800.0, false), (2.25, 600.0, true)] {
         let (mut page, mut items) = Page::open(&LIVE());
+        page.core.set_viewport(size(px(520.0), px(height)));
         page.core.set_font_scale(scale);
         items.extend(page.settle());
         let (line, _) = licenses(&items).expect("the line shows");
