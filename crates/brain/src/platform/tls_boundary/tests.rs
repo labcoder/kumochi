@@ -828,7 +828,7 @@ fn fixture(
     ))
     .expect("fixture signing key");
     let certified = rustls::sign::CertifiedKey::new(vec![leaf.der().clone()], signing_key);
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::platform::tls_provider();
     let server = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[version])
         .expect("fixture protocols")

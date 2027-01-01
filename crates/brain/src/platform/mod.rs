@@ -369,6 +369,7 @@ mod settings;
 mod shell_process;
 pub(crate) mod speech_wire;
 mod tls_control;
+mod tls_provider;
 mod trust_roots;
 #[cfg(unix)]
 mod unix;
@@ -636,6 +637,7 @@ pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };
+pub(crate) use tls_provider::provider as tls_provider;
 #[cfg(all(windows, test))]
 pub(crate) use trust_roots::OFFLINE_ROOT;
 #[cfg(test)]

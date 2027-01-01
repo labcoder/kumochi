@@ -15,7 +15,7 @@ fn server_with_chain(peer: &Pki, chain: &[&[u8]], staple: Vec<u8>) -> rustls::Se
         .chain(chain.iter().copied())
         .map(|cert| CertificateDer::from(cert.to_vec()))
         .collect();
-    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ServerConfig::builder_with_provider(crate::platform::tls_provider())
         .with_safe_default_protocol_versions()
         .expect("fixture protocols")
         .with_no_client_auth()
