@@ -170,6 +170,9 @@ define_class!(
                 }
             });
             if source.is_some() {
+                if let Some(window) = self.window() {
+                    window.setIgnoresMouseEvents(false);
+                }
                 self.ivars().lifts.setHidden(false);
                 self.ivars().context.emit(GRANT_TILE_ENDED, JsonValue::Null);
             }
@@ -213,9 +216,6 @@ impl Tile {
                 .applicationIconImage()
                 .as_deref(),
         );
-        // An image view takes dropped images unless told not to, and under a drag held still
-        // AppKit brings a window that takes drops forward, and Kumochi with it.
-        icon.unregisterDraggedTypes();
         let name = NSTextField::labelWithString(
             &NSString::from_str(ProductIdentity::ACTIVE.display_name),
             mtm,
@@ -293,6 +293,11 @@ impl Tile {
         );
         // A drag that isn't taken slides its picture home, unless Reduce Motion is on.
         session.setAnimatesToStartingPositionsOnCancelOrFail(!reduce_motion());
+        // A drag resting over a window that isn't key springs it forward, and its app with it:
+        // until this one ends, the helper's window lets the pointer through to System Settings.
+        if let Some(window) = self.window() {
+            window.setIgnoresMouseEvents(true);
+        }
         self.ivars().lifts.setHidden(true);
     }
 }

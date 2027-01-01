@@ -372,8 +372,9 @@ a drag; native pointer movement does.
 
 The native view draws the row itself: the app's icon and the edition's name, laid out as System Settings
 draws a row of its list, the name in the theme's `foreground`, which the helper passes as a prop.
-The icon's image view is unregistered as a drop target: AppKit registers one for dropped images, and
-brings a window that takes drops forward, and its app with it, when a drag rests over it.
+While the drag lasts the helper's window ignores the pointer, so the drag is over System Settings
+even where the helper lies: AppKit springs a window that isn't key forward, and its app with it,
+when a drag rests over it, which would put Kumochi in front of the list.
 A drag takes a picture of the view as it shows, hands it to AppKit as the drag's picture at the
 row's own frame, and hides the icon and the name, so the row lifts out from where it lay and its
 slot stays empty. They come back when AppKit ends the session, wherever the drag ended. The helper
