@@ -1,15 +1,16 @@
 # Your screen
 
 A screenshot can go with a message in two ways: the screen button on a message you type, or
-letting go of a hold to talk while screen sharing is on. Kumo can then answer about what you see,
-and [mark things](#marks-on-your-screen) on your screen.
+letting go of a hold to talk while screen sharing is on. The model must accept images.
+Kumo can then answer about what you see. With a cloud model, he can also
+[mark things](#marks-on-your-screen) on your screen.
 
 ## Include your screen
 
-The screen button beside the model's name sends one screenshot with your next typed
+The screen button beside the model's name can add one screenshot to your next typed
 message. Press it, and a **Your screen** tag shows above your words; hover over the tag to see which
-model the screenshot goes to. Press the button again, or **×** on the tag, to take it off. The button
-itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
+model can get the screenshot. Press the button again, or **×** on the tag, to take it off.
+Kumochi captures the display under your pointer when you send, not when you press the button.
 
 It's for that message only: the next one goes without your screen unless you include it again.
 Everything visible on that display is in the screenshot, including passwords and notifications.
@@ -41,7 +42,7 @@ isn't allowed, nothing is sent and your words stay.
 ## When you hold to talk
 
 While **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
-assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
+assistant's name), a hold to talk can send your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
 notifications and windows running as administrator. Kumochi doesn't detect or hide sensitive
@@ -88,7 +89,7 @@ Nothing is captured while you hold. If you cancel before you let go, nothing is 
 you let go, the screenshot may already have reached the model, even if no answer shows yet.
 Changing the model during the hold cancels the hold.
 
-A task with its own model sends the screenshot to that model. Only your words go if Kumochi can't
+In a task, only its chosen model can get the screenshot. Your words go alone if Kumochi can't
 confirm that the model takes screenshots, or if what you say is going to a task's **Needs you**
 reply or **Carry on**.
 
@@ -109,7 +110,7 @@ during the hold. Turning the setting off while a screenshot is waiting to be sen
 
 ## Marks on your screen
 
-Kumochi can point at things in that picture with marks and short labels over
+With a cloud model and a screenshot, Kumochi can point things out with marks and short labels over
 your desktop as it answers. It marks when you ask it to, and without being asked when finding
 something is part of the answer: where a control is, which of several to pick, what to press
 next. Asked what's wrong with something, it names the cause, marks what shows it one step at a
@@ -158,14 +159,14 @@ arranged and which one is the main one.
 
 ## What happens to a screenshot
 
-- It goes only to the model you chose: the one the chat or task shows.
+- It can go only to the model you chose: the one the chat or task shows.
 - [Your own server](local-chat.md#what-a-local-model-can-do) needs a separate yes first, and can
   keep or forward it.
 - Kumochi keeps the screenshot and the sharper black-and-white copy for marks in memory
   until the reply ends. It never saves either to a file or sends the sharper copy.
 - It stays with that reply: if Kumo uses tools, the follow-up requests can send it again. Later
   messages never carry it.
-- With Claude Code, it goes through Claude Code's own process first, which may keep a copy
-  ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)).
+- On Windows, [Claude Code](accounts.md#pictures-with-claude-code) handles the screenshot itself
+  and may keep a copy.
 - In chat history, a small screen icon under your message means a screenshot may have gone with it.
   A missing icon doesn't prove none was sent while a reply is still running.

@@ -58,8 +58,8 @@ server's other models under **Other models**.
 - **Screenshots are off until you allow them.** Choose **Settings → Models → Let this
   model see screenshots**. You can turn it on only when the server confirms that model can read
   screenshots. Change the address or model and you'll need to allow them again. You can always
-  turn a saved choice off. On a Mac, Kumochi also needs macOS's Screen Recording permission
-  before it can take any screenshot ([Your screen](screen.md#when-you-hold-to-talk)).
+  turn a saved choice off. On a Mac, [screenshots](screen.md) also need Input Monitoring and
+  Screen Recording, even when you type.
 - With permission, you can [include your screen](screen.md#include-your-screen) or [attach images](chat.md#attach-images),
   not both. [Holding to talk](screen.md#when-you-hold-to-talk) also needs screen sharing on in Privacy.
   Without permission a hold sends only your words. If the server can't confirm support again before
