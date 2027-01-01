@@ -1193,9 +1193,7 @@ grant-ask-macos = Ask macOS instead
 # The helper over System Settings, under the pane's list: for a pane with a list Kumochi can be
 # added to, for one that takes Kumochi's row dragged from the helper, and for one with a switch only.
 grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with +.
-grant-helper-drag-keys = Drag { $app } to the list to allow Input Monitoring.
-grant-helper-drag-screen = Drag { $app } to the list to allow Screen Recording.
-grant-helper-drag-control = Drag { $app } to the list to let it use other apps.
+grant-helper-drag = Drag { $app } to the list, or turn it on there.
 grant-helper-switch = Turn on { $app } in the list.
 # For a pane where macOS has the person add the app and then choose what it may use.
 grant-helper-choose = Press +, pick { $app }, then choose which apps it may use.

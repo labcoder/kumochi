@@ -261,18 +261,14 @@ fn areas() -> Vec<Area> {
         .collect()
 }
 
-/// What to do in the pane, for `wanted`'s guide and row.
+/// What to do in the pane, for `wanted`'s guide.
 fn line(wanted: Wanted) -> String {
-    let strings = catalog();
-    strings.with_app(match (wanted.guide, wanted.grant) {
-        (Guide::None, _) => return String::new(),
-        (Guide::List, _) => Text::GrantHelperList,
-        (Guide::Switch, _) => Text::GrantHelperSwitch,
-        (Guide::Choose, _) => Text::GrantHelperChoose,
-        (Guide::Tile, Grant::Screen) => Text::GrantHelperDragScreen,
-        (Guide::Tile, Grant::Control) => Text::GrantHelperDragControl,
-        // The microphone's pane takes no dragged app, so the machine never guides it to one.
-        (Guide::Tile, Grant::Keys | Grant::Microphone) => Text::GrantHelperDragKeys,
+    catalog().with_app(match wanted.guide {
+        Guide::None => return String::new(),
+        Guide::List => Text::GrantHelperList,
+        Guide::Switch => Text::GrantHelperSwitch,
+        Guide::Choose => Text::GrantHelperChoose,
+        Guide::Tile => Text::GrantHelperDrag,
     })
 }
 

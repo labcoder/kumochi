@@ -989,9 +989,7 @@ texts! {
     GrantCheckAgain => "grant-check-again",
     GrantAskMacos => "grant-ask-macos",
     GrantHelperList => "grant-helper-list",
-    GrantHelperDragKeys => "grant-helper-drag-keys",
-    GrantHelperDragScreen => "grant-helper-drag-screen",
-    GrantHelperDragControl => "grant-helper-drag-control",
+    GrantHelperDrag => "grant-helper-drag",
     GrantHelperSwitch => "grant-helper-switch",
     GrantHelperChoose => "grant-helper-choose",
     // Delete everything

@@ -161,67 +161,56 @@ fn the_helper_says_what_to_do_and_not_now_ends_its_attempt() {
     ));
 }
 
-/// A pane that takes a drag gets Kumochi's row, named for a screen reader, under a line that
-/// names the permission asked for; the row reports only its drag ending. Mutations: one line for
-/// every permission; a row no screen reader can name; report any native event as a drop.
+/// A pane that takes a drag gets Kumochi's row, named for a screen reader, under the line that
+/// says to drag it or turn it on; the row reports only its drag ending. Mutations: no line over
+/// the row; a row no screen reader can name; report any native event as a drop.
 #[test]
-fn the_row_is_named_under_its_permission_s_line_and_reports_only_its_drag_ending() {
-    for (grant, line) in [
-        (
-            Grant::Keys,
-            "Drag Kumochi to the list to allow Input Monitoring.",
-        ),
-        (
-            Grant::Screen,
-            "Drag Kumochi to the list to allow Screen Recording.",
-        ),
-        (
-            Grant::Control,
-            "Drag Kumochi to the list to let it use other apps.",
-        ),
-    ] {
-        let shown = Wanted {
-            grant,
-            guide: Guide::Tile,
-            ..wanted(Some(SETTINGS))
-        };
-        let (mut core, items, told) = panel(shown);
-        let labels = texts(&items);
-        assert!(labels.iter().any(|label| label == line), "{labels:?}");
-        assert!(
-            items
-                .iter()
-                .any(|item| matches!(item, MountItem::ViewProps { props, .. }
-                if props.accessibility.accessible == Some(true)
-                    && props.accessibility.label.as_deref()
-                        == Some(ProductIdentity::ACTIVE.display_name))),
-            "the row's name"
-        );
-        let tile = items
+fn the_row_is_named_under_the_drag_s_line_and_reports_only_its_drag_ending() {
+    let shown = Wanted {
+        guide: Guide::Tile,
+        ..wanted(Some(SETTINGS))
+    };
+    let (mut core, items, told) = panel(shown);
+    let labels = texts(&items);
+    assert!(
+        labels
             .iter()
-            .find_map(|item| match item {
-                MountItem::Component { id, name } if name.as_ref() == GRANT_TILE => Some(*id),
-                _ => None,
-            })
-            .expect("native drag tile");
-        assert!(items.iter().any(|item| {
-            matches!(item, MountItem::Frame { id, frame } if *id == tile && frame.size.width.0 >= 400.0 && frame.size.height.0 >= 36.0)
-        }), "the native row fills its slot");
-        let event = |name: &str| EventPayload::Native {
-            name: name.into(),
-            data: nsh_core::JsonValue::Null,
-        };
-        core.component_event(tile, EventKind::NativeEvent, &event("unrelated"));
-        assert!(matches!(
-            told.try_recv(),
-            Err(async_channel::TryRecvError::Empty)
-        ));
-        assert!(core.component_event(tile, EventKind::NativeEvent, &event(GRANT_TILE_ENDED)));
-        assert!(matches!(
-            told.try_recv(),
-            Ok(NativeEvent::Grant(GrantReport::Dropped(id))) if id == shown.attempt
-        ));
-    }
+            .any(|label| label == "Drag Kumochi to the list, or turn it on there."),
+        "{labels:?}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.accessible == Some(true)
+                && props.accessibility.label.as_deref()
+                    == Some(ProductIdentity::ACTIVE.display_name))),
+        "the row's name"
+    );
+    let tile = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Component { id, name } if name.as_ref() == GRANT_TILE => Some(*id),
+            _ => None,
+        })
+        .expect("native drag tile");
+    assert!(items.iter().any(|item| {
+        matches!(item, MountItem::Frame { id, frame } if *id == tile && frame.size.width.0 >= 400.0 && frame.size.height.0 >= 36.0)
+    }), "the native row fills its slot");
+    let event = |name: &str| EventPayload::Native {
+        name: name.into(),
+        data: nsh_core::JsonValue::Null,
+    };
+    core.component_event(tile, EventKind::NativeEvent, &event("unrelated"));
+    assert!(matches!(
+        told.try_recv(),
+        Err(async_channel::TryRecvError::Empty)
+    ));
+    assert!(core.component_event(tile, EventKind::NativeEvent, &event(GRANT_TILE_ENDED)));
+    assert!(matches!(
+        told.try_recv(),
+        Ok(NativeEvent::Grant(GrantReport::Dropped(id))) if id == shown.attempt
+    ));
 }
 
 /// Every guide's line is whole in the two lines its window has room for, in either language.
