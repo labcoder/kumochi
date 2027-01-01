@@ -311,7 +311,8 @@ semantic admission still refuses them.
   parser accepts one. The overlay-only parser and complete-call admission without a screen
   canvas both use the same typed check to refuse it at `put[i].target`.
   A model can add `target.text` beside the box to name the exact visible words. This is
-  different from a callout's own label. `DrawRecord` keeps it by `put` index for the retry
+  different from a callout's own label. A hint that isn't a string of at most 400
+  characters is dropped without losing the box. `DrawRecord` keeps a valid hint by `put` index for the retry
   hash and [local matching](screen.md#finding-named-words) before admission. Only the
   resulting box enters the scene. Neither stored form retains the hint or the coordinates.
 - **The stamp.** `begin.display` (the display's physical origin and size and its DPI) is

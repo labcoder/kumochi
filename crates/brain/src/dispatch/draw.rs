@@ -266,6 +266,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_unreadable_optional_hint_keeps_the_same_plain_box() {
+        let plain = r#"{"records":[{"step":{"put":[{"highlight":{"id":"h","target":{"box":[1,2,3,4]}}}]}}]}"#;
+        let expected = validate(plain.as_bytes()).unwrap();
+        for value in [json!(null), json!(4172), json!("a".repeat(401))] {
+            let hint = plain.replace("\"box\"", &format!("\"text\":{value},\"box\""));
+            let actual = validate(hint.as_bytes()).expect("the box is still valid");
+            assert_eq!(actual.hash, expected.hash);
+            assert_eq!(actual.records.records, expected.records.records);
+        }
+    }
+
+    #[test]
     fn a_named_box_distinguishes_retries_without_putting_the_words_in_a_scene() {
         let args = r#"{"records":[
             {"begin":{"surface":"screen","scene":"card","alt":"Number"}},

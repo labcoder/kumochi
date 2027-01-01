@@ -4,7 +4,8 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use kumochi_protocol::message::RunId;
 use kumochi_scene::{Record, Text, limits::MAX_SCREEN_MARKS, screen::box_target};
-use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::time::Instant;
 
 use super::{Drawing, Input, Output, Shared, Stale, Wait};
 use crate::{context::MarkImage, engines::CallId, screen::ocr};
@@ -67,7 +68,7 @@ impl Drawing {
     pub(super) fn located(
         &mut self,
         serial: u64,
-        boxes: ocr::Located,
+        boxes: Vec<ocr::Located>,
         out: &mut Output,
     ) -> Result<(), Stale> {
         let pending = self
@@ -103,15 +104,23 @@ impl LocateJob {
 
     pub(crate) async fn resolve(self, image: Option<MarkImage>) -> Input {
         static SLOT: Semaphore = Semaphore::const_new(1);
-        let (send, receive) = oneshot::channel();
-        let deadline = tokio::time::Instant::now() + self.budget;
+        let (send, receive) = mpsc::channel(MAX_SCREEN_MARKS);
+        let deadline = Instant::now() + self.budget;
         if let (Some(image), Ok(slot)) = (image, SLOT.try_acquire()) {
             let started = std::thread::Builder::new()
                 .name("mark-text".into())
                 .spawn(move || {
-                    let boxes = ocr::locate(&image, self.hints, || send.is_closed());
-                    drop(slot);
-                    drop(send.send(boxes));
+                    let _slot = slot;
+                    for hint in self.hints {
+                        if send.is_closed() || Instant::now() >= deadline {
+                            break;
+                        }
+                        if let Some(found) = ocr::locate(&image, hint)
+                            && (Instant::now() >= deadline || send.try_send(found).is_err())
+                        {
+                            break;
+                        }
+                    }
                 });
             if started.is_err() {
                 tracing::warn!("the text recognition thread didn't start");
@@ -128,39 +137,47 @@ impl LocateJob {
 }
 
 async fn wait(
-    result: oneshot::Receiver<ocr::Located>,
+    mut result: mpsc::Receiver<ocr::Located>,
     cancel: &Notify,
-    deadline: tokio::time::Instant,
-) -> ocr::Located {
-    tokio::select! {
-        biased;
-        () = cancel.notified() => Vec::new(),
-        () = tokio::time::sleep_until(deadline) => Vec::new(),
-        boxes = result => boxes.unwrap_or_default(),
+    deadline: Instant,
+) -> Vec<ocr::Located> {
+    let mut boxes = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.notified() => return Vec::new(),
+            found = result.recv() => match found {
+                Some(found) => boxes.push(found),
+                None => return boxes,
+            },
+            () = tokio::time::sleep_until(deadline) => return boxes,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::Instant;
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_recognizer_cannot_hold_a_mark_or_revive_it_later() {
         let cancel = Notify::new();
-        let (send, receive) = oneshot::channel();
+        let (send, receive) = mpsc::channel(1);
         let deadline = Instant::now() + Duration::from_millis(300);
-        assert_eq!(wait(receive, &cancel, deadline).await, []);
+        let first = (1, [kumochi_scene::Finite::try_from(5.).unwrap(); 4]);
+        send.try_send(first).unwrap();
+        assert_eq!(wait(receive, &cancel, deadline).await, [first]);
         assert!(Instant::now() >= deadline);
-        assert!(send.send(Vec::new()).is_err());
+        assert!(send.try_send(first).is_err());
 
         let deadline = Instant::now() + Duration::from_secs(1);
-        let (send, receive) = oneshot::channel();
+        let (send, receive) = mpsc::channel(1);
+        send.try_send(first).unwrap();
         cancel.notify_one();
         assert_eq!(wait(receive, &cancel, deadline).await, []);
         assert!(send.is_closed() && Instant::now() < deadline);
 
-        let (send, receive) = oneshot::channel();
+        let (send, receive) = mpsc::channel(1);
         drop(send);
         assert_eq!(wait(receive, &cancel, deadline).await, []);
         assert!(Instant::now() < deadline);

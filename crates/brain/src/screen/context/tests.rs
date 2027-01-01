@@ -13,7 +13,6 @@ const TRANSFORM: CaptureTransform = CaptureTransform {
     },
     dpi: 96,
     overview_size: [4, 3],
-    crop: None,
 };
 
 fn context(jpeg: Vec<u8>) -> ScreenContext {

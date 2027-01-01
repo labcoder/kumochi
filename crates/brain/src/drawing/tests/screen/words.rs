@@ -69,6 +69,41 @@ fn disabling_local_recognition_skips_the_wait_even_for_a_named_mark() {
 }
 
 #[tokio::test]
+async fn later_steps_and_the_end_of_the_reply_wait_for_a_named_mark() {
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    store.run(&mut drawing, streamed("one", 0, &screen_begin("card", "")));
+    let first = step(
+        r#"{"id":"one","put":[{"highlight":{"id":"a","target":{"box":[1,2,3,4],"text":"word"}}}]}"#,
+    );
+    let held = store.run(&mut drawing, streamed("one", 1, &first));
+    let locate = job(&held).unwrap();
+    assert!(drawing.pending_for(RunId(1)));
+    let next = step(r#"{"id":"two","put":[{"highlight":{"id":"b","target":{"box":[5,6,7,8]}}}]}"#);
+    let queued = store.run(&mut drawing, streamed("one", 2, &next));
+    drawing.close_reply_text(held_key());
+    assert!(queued.effects.is_empty() && store.scenes.is_empty());
+    let out = store.run(&mut drawing, locate.resolve(None).await);
+    let order: Vec<_> = out
+        .effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::SceneStepCommit { step, .. }) => Some(Some(boxes(step)[0])),
+            Effect::DrawingReplyText {
+                end: crate::drawing::TextEnd::Closed,
+                ..
+            } => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [Some([1., 2., 3., 4.]), Some([5., 6., 7., 8.]), None]
+    );
+    assert!(!drawing.pending_for(RunId(1)));
+}
+
+#[tokio::test]
 async fn withdrawing_the_screen_prevents_a_late_match_from_drawing() {
     let mut drawing = told(Ok(Geometry::FIXTURE));
     let mut store = Store::default();
@@ -101,6 +136,10 @@ async fn native_named_marks_land_on_the_digits_not_their_label() {
         (card, [327, 148, 41, 11], [1078., 469., 51., 17.]),
         (shifted, [558, 151, 34, 10], [1678., 469., 51., 17.]),
         (sentence, [266, 146, 21, 10], [922., 459., 79., 27.]),
+        (card, [340, 148, 26, 10], [1078., 469., 51., 17.]),
+        (shifted, [545, 148, 22, 10], [1678., 469., 51., 17.]),
+        (sentence, [291, 146, 27, 10], [922., 459., 79., 27.]),
+        (sentence, [307, 149, 27, 10], [922., 459., 79., 27.]),
     ] {
         let input = mark(wrong, None);
         let mut drawing = told(Ok(geometry));

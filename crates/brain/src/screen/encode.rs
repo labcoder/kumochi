@@ -1,4 +1,4 @@
-//! Portable overview resampling and native focus crops, exclusively from sanitized pixels.
+//! Portable overview resampling, exclusively from sanitized pixels.
 
 use std::io::Write;
 
@@ -11,11 +11,10 @@ use zeroize::Zeroizing;
 use super::capture::Failure;
 use super::ink::{InkBounds, ReleaseInk, paint, paint_visible};
 use super::mask::Completeness;
-use super::sanitize::{SanitizedFrame, intersection};
+use super::sanitize::SanitizedFrame;
 use super::wire::{CaptureId, Refusal};
 
 const OVERVIEW_LIMIT: [u32; 2] = [1280, 720];
-const CROP_LIMIT: [u32; 2] = [1024, 576];
 const JPEG_QUALITY: u8 = 85;
 const ENCODE_FAULT: i32 = -2_147_467_259;
 /// The largest JPEG the worker hands out; one over refuses, with no further downscale.
@@ -28,7 +27,6 @@ pub(crate) struct CaptureTransform {
     pub(crate) display: PhysicalRect,
     pub(crate) dpi: u32,
     pub(crate) overview_size: [u32; 2],
-    pub(crate) crop: Option<PhysicalRect>,
 }
 
 #[cfg_attr(
@@ -80,14 +78,6 @@ impl CaptureTransform {
             ((f64::from(point.0[axis]) - f64::from(self.display.origin[axis])) * 96.0
                 / f64::from(self.dpi)) as f32
         }))
-    }
-
-    pub(crate) fn crop_to_physical(self, point: PhysicalPoint) -> Option<PhysicalPoint> {
-        let crop = self.crop?;
-        Some(PhysicalPoint([
-            crop.origin[0].saturating_add(point.0[0]),
-            crop.origin[1].saturating_add(point.0[1]),
-        ]))
     }
 }
 
@@ -145,29 +135,7 @@ pub(crate) fn overview_inked(
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
     let (meta, _) = frame.image();
     let size = overview_size(meta.display.size);
-    encode(frame, meta.display, size, None, cap, ink)
-}
-
-/// Clips and centres a native-pixel window no larger than 1024×576, without scaling.
-///
-/// # Errors
-/// `Invalid` for an empty intersection; a numeric fault if JPEG encoding fails.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "production callers do not request focus crops")
-)]
-pub(crate) fn crop(frame: &SanitizedFrame<'_>, region: PhysicalRect) -> Result<Encoded, Failure> {
-    let (meta, _) = frame.image();
-    let region = crop_rect(region, meta.display).ok_or(Refusal::Invalid)?;
-    encode(
-        frame,
-        region,
-        region.size,
-        Some(region),
-        JPEG_CAP,
-        &ReleaseInk::default(),
-    )
-    .map(|(encoded, _)| encoded)
+    encode(frame, meta.display, size, cap, ink)
 }
 
 fn overview_size(size: [u32; 2]) -> [u32; 2] {
@@ -180,19 +148,6 @@ fn overview_size(size: [u32; 2]) -> [u32; 2] {
     } else {
         [(w * OVERVIEW_LIMIT[1] / h).max(1), OVERVIEW_LIMIT[1]]
     }
-}
-
-fn crop_rect(region: PhysicalRect, display: PhysicalRect) -> Option<PhysicalRect> {
-    let mut rect = intersection(region, display)?;
-    for (axis, limit) in CROP_LIMIT.into_iter().enumerate() {
-        let size = rect.size[axis].min(limit);
-        let centred = i64::from(rect.origin[axis]) + i64::from((rect.size[axis] - size) / 2);
-        let last = i64::from(display.origin[axis]) + i64::from(display.size[axis] - size);
-        rect.origin[axis] = i32::try_from(centred.clamp(i64::from(display.origin[axis]), last))
-            .expect("crop is inside a captured display");
-        rect.size[axis] = size;
-    }
-    Some(rect)
 }
 
 /// Writes into a buffer made with its whole capacity, so the JPEG is never copied by a
@@ -222,7 +177,6 @@ fn encode(
     frame: &SanitizedFrame<'_>,
     region: PhysicalRect,
     size: [u32; 2],
-    crop: Option<PhysicalRect>,
     cap: usize,
     ink: &ReleaseInk,
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
@@ -258,7 +212,6 @@ fn encode(
             display: meta.display,
             dpi: meta.dpi,
             overview_size: overview_size(meta.display.size),
-            crop,
         },
     };
     Ok((encoded, inked))

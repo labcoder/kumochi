@@ -148,7 +148,6 @@ impl ScreenContext {
             display,
             dpi: 96,
             overview_size: [4, 3],
-            crop: None,
         };
         Self::sealed(Zeroizing::new(jpeg.to_vec()), [4, 3], transform)
     }

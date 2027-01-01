@@ -449,7 +449,7 @@ async fn play(
             })
         );
         let (id, seal) = rig.next().await;
-        let Request::Seal(key) = seal else {
+        let Request::Seal(key, crate::screen::MarkDetail::Pack) = seal else {
             panic!("not a seal: {seal:?}")
         };
         let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));
@@ -876,7 +876,7 @@ async fn off_mid_send(at: At, save: Gate) -> OffMidSend {
             })
         );
         let (id, seal) = rig.next().await;
-        let Request::Seal(key) = seal else {
+        let Request::Seal(key, crate::screen::MarkDetail::Pack) = seal else {
             panic!("not a seal: {seal:?}")
         };
         let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));

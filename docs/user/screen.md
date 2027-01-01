@@ -113,9 +113,10 @@ it answers in words: asked what you are pointing at, it names the thing where yo
 most, without marking it.
 
 When the model names words to mark, Kumochi uses your computer's text recognition to find
-them near the spot the model chose. It uses the same screenshot, without sending another
-picture or saving or sharing the text it finds. If it can't find one clear match quickly,
-the mark stays where the model put it.
+them near the spot the model chose. For this it keeps a sharper black-and-white copy of
+the same screenshot in memory on your computer until the answer ends. It never sends that
+copy or saves or shares the text it finds. If it can't find one clear match quickly, the
+mark stays where the model put it.
 
 The marks do not take clicks: a click reaches the app underneath.
 Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
@@ -142,7 +143,8 @@ Not checked yet: displays at different scales, multiple monitors, HDR and exclus
 - It goes only to the model you chose: the one the chat or task shows.
 - [Your own server](local-chat.md#what-a-local-model-can-do) needs a separate yes first, and can
   keep or forward it.
-- Kumochi never saves it to a file. It holds it in memory until the reply ends.
+- Kumochi keeps the screenshot and the sharper black-and-white copy for marks in memory
+  until the reply ends. It never saves either to a file or sends the sharper copy.
 - It stays with that reply: if Kumo uses tools, the follow-up requests can send it again. Later
   messages never carry it.
 - With Claude Code, it goes through Claude Code's own process first, which may keep a copy

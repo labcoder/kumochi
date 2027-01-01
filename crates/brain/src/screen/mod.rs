@@ -65,3 +65,9 @@ pub(crate) use wire::FrameMeta;
 #[cfg(debug_assertions)]
 pub use wire::WorkerFault;
 pub(crate) use wire::{CaptureId, Refusal};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum MarkDetail {
+    Skip,
+    Pack,
+}

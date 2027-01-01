@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::context::MarkImage;
 
 pub(crate) type Hint = (usize, [Finite; 4], Text);
-pub(crate) type Located = Vec<(usize, [Finite; 4])>;
+pub(crate) type Located = (usize, [Finite; 4]);
 pub(crate) type Bitmap = ImageBuffer<Luma<u8>, ExcludedBytes>;
 
 pub(crate) struct Word {
@@ -64,20 +64,26 @@ impl fmt::Debug for Detail {
 }
 
 impl Detail {
-    pub(super) fn pack(frame: &super::sanitize::SanitizedFrame<'_>) -> Option<Self> {
-        let (meta, bgra) = frame.image();
-        let [w, h] = meta.display.size;
+    fn sampling([w, h]: [u32; 2]) -> Option<([u32; 2], usize)> {
         let stride = (1..=3).find(|&s| {
             usize::try_from((w.div_ceil(s) * h.div_ceil(s)).div_ceil(4))
                 .is_ok_and(|len| len <= DETAIL_CAP)
         })?;
-        let size = [w.div_ceil(stride), h.div_ceil(stride)];
+        Some((
+            [w.div_ceil(stride), h.div_ceil(stride)],
+            usize::try_from(stride).ok()?,
+        ))
+    }
+
+    pub(super) fn pack(frame: &super::sanitize::SanitizedFrame<'_>) -> Option<Self> {
+        let (meta, bgra) = frame.image();
+        let [w, _] = meta.display.size;
+        let (size, stride) = Self::sampling(meta.display.size)?;
         let len = usize::try_from((size[0] * size[1]).div_ceil(4)).ok()?;
         let mut detail = Self {
             size,
             pixels: ExcludedBytes::zeroed(len).ok()?,
         };
-        let stride = usize::try_from(stride).ok()?;
         let rows = bgra
             .as_chunks::<4>()
             .0
@@ -100,7 +106,8 @@ impl Detail {
         clippy::cast_possible_truncation,
         reason = "both axes are bounded by the 8192 pixel display; round the search area out to whole pixels"
     )]
-    fn crop(&self, picture: [u32; 2], [x, y, width, height]: [f32; 4]) -> Option<Crop> {
+    fn crop(&self, picture: [u32; 2], suggested: [f32; 4]) -> Option<Crop> {
+        let [x, y, width, height] = suggested;
         let [cols, rows] = self.size;
         if self
             .size
@@ -141,6 +148,9 @@ impl Detail {
             image,
             origin: [left as f32, top as f32],
             scale,
+            full: [cols as f32, rows as f32],
+            picture: picture.map(|n| n as f32),
+            suggested,
         })
     }
 }
@@ -149,85 +159,127 @@ struct Crop {
     image: Bitmap,
     origin: [f32; 2],
     scale: [f32; 2],
+    full: [f32; 2],
+    picture: [f32; 2],
+    suggested: [f32; 4],
 }
 
 impl Crop {
-    fn find(&mut self, text: &str) -> Option<[Finite; 4]> {
-        let lines = crate::platform::recognize(&mut self.image)?;
-        let [left, top, right, bottom] = unique(&lines, text)?;
-        if !(0. <= left
-            && left < right
-            && f64::from(right) <= f64::from(self.image.width())
-            && 0. <= top
-            && top < bottom
-            && f64::from(bottom) <= f64::from(self.image.height()))
+    fn project(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let [sx, sy] = self.scale;
+        [
+            (self.origin[0] + x) / sx,
+            (self.origin[1] + y) / sy,
+            w / sx,
+            h / sy,
+        ]
+    }
+
+    fn find(&self, lines: &[Vec<Word>], text: &str) -> Option<[Finite; 4]> {
+        let [left, top, right, bottom] = unique(lines, text)?;
+        for (axis, start, end, limit) in [
+            (0, left, right, self.image.width()),
+            (1, top, bottom, self.image.height()),
+        ] {
+            if start < 0.
+                || (start == 0. && self.origin[axis] > 0.)
+                || f64::from(end) > f64::from(limit)
+                || (f64::from(end) >= f64::from(limit) && self.origin[axis] + end < self.full[axis])
+            {
+                return None;
+            }
+        }
+        let [x, y, w, h] = self.project([left, top, right - left, bottom - top]);
+        let [width, height] = self.picture;
+        let w = w.min(width - x);
+        let h = h.min(height - y);
+        if !(x >= 0. && y >= 0. && w > 0. && h > 0. && x + w <= width && y + h <= height) {
+            return None;
+        }
+        let [ax, ay, aw, ah] = self.suggested;
+        let overlaps = |[l, t, width, height]: [f32; 4]| {
+            l < ax + aw && l + width > ax && t < ay + ah && t + height > ay
+        };
+        let beside = x <= ax + aw + 3. && x + w + 3. >= ax && y < ay + ah && y + h > ay;
+        if !beside
+            && !lines.iter().flatten().any(|word| {
+                word.text.chars().any(char::is_alphanumeric) && overlaps(self.project(word.bounds))
+            })
         {
             return None;
         }
-        let [x, y] = self.origin;
-        let [sx, sy] = self.scale;
-        Some(
-            [
-                (x + left) / sx,
-                (y + top) / sy,
-                (right - left) / sx,
-                (bottom - top) / sy,
-            ]
-            .map(|v| Finite::try_from(v).expect("inside picture")),
-        )
+        Some([x, y, w, h].map(|v| Finite::try_from(v).expect("inside picture")))
     }
 }
 
-pub(crate) fn locate(image: &MarkImage, hints: Vec<Hint>, stopped: impl Fn() -> bool) -> Located {
-    hints
-        .into_iter()
-        .take_while(|_| !stopped())
-        .filter_map(|(index, bounds, text)| {
-            let mut crop = {
-                let image = image.upgrade()?;
-                let (detail, size) = image.detail()?;
-                detail.crop(size, bounds.map(Finite::get))?
-            };
-            if stopped() {
-                return None;
-            }
-            Some((index, crop.find(text.as_str())?))
-        })
-        .collect()
+pub(crate) fn locate(image: &MarkImage, (index, bounds, text): Hint) -> Option<Located> {
+    let mut crop = {
+        let image = image.upgrade()?;
+        let (detail, size) = image.detail()?;
+        detail.crop(size, bounds.map(Finite::get))?
+    };
+    let lines = crate::platform::recognize(&mut crop.image)?;
+    Some((index, crop.find(&lines, text.as_str())?))
+}
+
+fn separator(ch: char) -> bool {
+    !ch.is_alphanumeric() && !matches!(ch, '\u{300}'..='\u{36f}')
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> + Clone {
+    text.chars()
+        .filter(|&ch| !separator(ch))
+        .flat_map(char::to_lowercase)
+}
+
+fn folded(chars: impl Iterator<Item = char> + Clone) -> Zeroizing<String> {
+    let len = chars.clone().map(char::len_utf8).sum();
+    let mut text = Zeroizing::new(String::with_capacity(len));
+    text.extend(chars);
+    text
+}
+
+fn whole(text: &str) -> impl Iterator<Item = char> {
+    text.trim_matches(separator)
+        .chars()
+        .flat_map(char::to_lowercase)
 }
 
 fn unique(lines: &[Vec<Word>], text: &str) -> Option<[f32; 4]> {
-    let parts: Vec<_> = text.split_whitespace().collect();
-    if parts.is_empty() {
+    if !text.chars().any(char::is_alphanumeric) {
         return None;
     }
+    let parts: Vec<_> = text.split_whitespace().collect();
+    let needle = folded(letters(text));
     let mut found = None;
     for line in lines {
-        for words in line.windows(parts.len()) {
-            if !words.iter().zip(&parts).all(|(word, &part)| {
-                word.text.as_str() == part
-                    || word.text.strip_suffix(['.', ',', ';', ':', '!', '?']) == Some(part)
-            }) {
-                continue;
-            }
-            if found.is_some() {
+        let runs = folded(line.iter().flat_map(|word| letters(&word.text)));
+        let Some(at) = runs.find(needle.as_str()) else {
+            continue;
+        };
+        if found.is_some() || runs.rfind(needle.as_str()) != Some(at) {
+            return None;
+        }
+        let words = line.windows(parts.len()).find(|words| {
+            words
+                .iter()
+                .zip(&parts)
+                .all(|(word, part)| whole(&word.text).eq(whole(part)))
+        })?;
+        let mut rect = [f32::INFINITY, f32::INFINITY, 0.0, 0.0];
+        for word in words {
+            let [x, y, w, h] = word.bounds;
+            if !word.bounds.iter().all(|value| value.is_finite()) || w <= 0.0 || h <= 0.0 {
                 return None;
             }
-            let mut rect = [f32::INFINITY, f32::INFINITY, 0.0, 0.0];
-            for word in words {
-                let [x, y, w, h] = word.bounds;
-                if !word.bounds.iter().all(|value| value.is_finite()) || w <= 0.0 || h <= 0.0 {
-                    return None;
-                }
-                rect = [
-                    rect[0].min(x),
-                    rect[1].min(y),
-                    rect[2].max(x + w),
-                    rect[3].max(y + h),
-                ];
-            }
-            found = Some(rect);
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x + w),
+                rect[3].max(y + h),
+            ];
         }
+        found = Some(rect);
     }
     found
 }

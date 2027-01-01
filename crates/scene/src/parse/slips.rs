@@ -154,7 +154,9 @@ pub(super) fn step(
             && boxed.0.contains_key("box")
             && let Some(text) = boxed.0.remove("text")
         {
-            hints.push((index, from_str(text.get()).ok()?));
+            if let Ok(text) = from_str(text.get()) {
+                hints.push((index, text));
+            }
             *target = raw(&boxed);
         }
         fix(&mut fields, &kind);

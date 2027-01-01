@@ -8,6 +8,7 @@ use kumochi_protocol::frame;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use serde::{Deserialize, Serialize};
 
+use super::MarkDetail;
 use super::capture::{Capturer, Deadline, Failure, JobPhase, Screen};
 use super::client::Holds as Kind;
 use super::context::ScreenContext;
@@ -130,7 +131,7 @@ pub(crate) enum Request {
         ink: PointerPath,
     },
     /// The held frame's one image, as captured; the frame is released whatever the answer.
-    Seal(Key),
+    Seal(Key, MarkDetail),
     Drop(Key),
     Retire(Owner),
     DisplayVisible {
@@ -439,7 +440,7 @@ fn run(
                     Request::Elements { key, target } => Some((key, target)),
                     #[cfg(debug_assertions)]
                     Request::Fault(_) => None,
-                    Request::Seal(key) => {
+                    Request::Seal(key, detail) => {
                         if expires.is_none()
                             || current != Some(key)
                             || capturing.is_some()
@@ -448,10 +449,12 @@ fn run(
                             send(id, Reply::Refused(Refusal::Stale))?;
                         } else {
                             let deadline = expires.take().expect("a live capture has a deadline");
-                            match screen.seal(key.capture, JPEG_CAP).and_then(|context| {
-                                deadline.tighten(now()).ok_or(Refusal::Expired)?;
-                                Ok(context)
-                            }) {
+                            match screen
+                                .seal(key.capture, JPEG_CAP, detail)
+                                .and_then(|context| {
+                                    deadline.tighten(now()).ok_or(Refusal::Expired)?;
+                                    Ok(context)
+                                }) {
                                 Ok(context) => send(id, Reply::Sealed(key, context))?,
                                 Err(error) => send(id, failed(error))?,
                             }

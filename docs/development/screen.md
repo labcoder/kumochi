@@ -485,20 +485,19 @@ Rust's visibility rules enforce this boundary; no test checks it.
 
 The overview uses exact area weights (a box filter), rounding channel averages to the nearest
 byte with halves upward. It fits within 1280×720, preserves the aspect ratio to integer-pixel
-rounding, and never enlarges. The focus crop clips to the display, then centres a native-pixel
-window within that intersection, capped at 1024×576; it never scales. Empty intersections are
-refused. Both encode RGB JPEG at quality 85 through `image`, with no platform encoder.
+rounding, and never enlarges. It encodes RGB JPEG at quality 85 through `image`, with no
+platform encoder.
 
-`CaptureTransform` carries the display origin, DPI, overview size and optional crop rectangle.
+`CaptureTransform` carries the display origin, DPI and overview size.
 Overview coordinates scale per axis to physical desktop pixels; logical coordinates subtract
 the display origin and multiply by 96/DPI. Inverse overview mapping rounds to the nearest pixel
-(halves away from zero). Crop coordinates add the crop origin. Coordinate spaces have distinct
+(halves away from zero). Coordinate spaces have distinct
 protocol types; physical-to-overview mapping refuses points outside the display. External
 floating-point coordinates must be validated as finite by their first parser. Image Debug
 output contains only dimensions, byte counts and mask generations,
 and encoding errors expose only a fixed numeric code, never pixels or foreign error text.
 
-Only a hold's seal calls them, with an empty mask set. Nothing here captures another frame.
+The seal encodes the overview with an empty mask set. Nothing here captures another frame.
 
 ## Finding named words
 
@@ -509,7 +508,9 @@ pixel. It takes every pixel up to 8,294,400 pixels, then every second or third r
 to stay under 2,073,600 bytes. This is a separate byte string in the private worker reply,
 not in the JPEG, its data URL, a shell message or the store. It shares the JPEG's lifetime;
 the last owner drops both. `ExcludedBytes` wipes the packed pixels and the single unpacked
-crop on drop, including on errors.
+crop on drop, including on errors. The system recognizer makes its own copies of pixels
+and words that Kumochi can't wipe or exclude from dumps. Setting `mark_text_ms` to zero
+requests a plain seal: no detail is packed and the step doesn't wait.
 
 Only a live screen step with a named box starts recognition. The drawing queue holds that
 step before admission. A dedicated thread borrows the picture weakly and unpacks one region
@@ -520,13 +521,19 @@ without searching the whole screen for a common word.
 
 WinRT uses the user's preferred installed recognition language. Vision detects the language
 automatically, without spelling correction. Both adapters supply lines with top-left word
-rectangles. Match one unique sequence of whole words on one line, case and digits exact,
-allowing a trailing sentence punctuation mark. Convert its bounds back per axis to picture
-pixels. Only boxes leave the thread. No recognized text is sent, logged or stored.
+rectangles. Count occurrences of the named letters and digits on each line, ignoring case
+and separators but keeping accents. Even a substring in another word or number counts.
+Move only for one occurrence in the region, on whole words apart from surrounding
+punctuation. Refuse a match cut by a region edge unless it's the picture edge. If no
+word overlaps the original box, the match must be on the same row within three picture
+pixels. Map its bounds per axis, clamping width and height to the remaining picture,
+and keep the original box if the result still doesn't fit. Only boxes leave the thread.
+No recognized text is sent, logged or stored.
 
 The wait ends on cancellation, channel close or one deadline for the step
-(`tuning.drawing.mark_text_ms`, 300 ms by default). A busy worker, missing picture or
-language, failure, timeout, ambiguity or no match keeps the original box. A cancelled step
+(`tuning.drawing.mark_text_ms`, 300 ms by default). Each finished box is sent immediately;
+the deadline keeps those already received. A busy worker, missing picture or language,
+failure, timeout, ambiguity or no match keeps the original box for that mark. A cancelled step
 never draws. A native call may finish later, but its result is discarded; a single permit
 prevents work piling up behind it. No new capture, permission or model request is involved.
 
