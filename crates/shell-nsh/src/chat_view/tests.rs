@@ -2565,10 +2565,10 @@ fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
     }
 }
 
-/// Chat stays open as its list takes one width after another, as someone drags the window's edge
-/// inside a tall message, at four screen scales, then a new text size: each commit shows the
-/// same share of it, before any further frame. At 114 DPI a row is half a pixel wider than the
-/// list less its sides at every width. Mutations: set the share a frame after every new size;
+/// Chat stays open through small steps and a single jump from 520 to 900 pixels and back.
+/// At four screen scales and two viewport heights the first layout shows the same share of the
+/// message. At 114 DPI a row is half a pixel wider than the list less its sides at every width.
+/// Mutations: scroll by the old depth until the cell reports; set the share a frame late;
 /// tell a row's first layout by whether the list holds a size for it, which a new text size
 /// clears; take a row's width for the list's column only when the two are equal to the last bit,
 /// or under half a pixel apart.
@@ -2576,12 +2576,22 @@ fn a_place_in_a_tall_message_is_the_same_share_of_it_at_another_width() {
 fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once() {
     let share = |m: &Mounted| m.position().offset.0 / m.tall_row_height();
     let no_texts: &[f32] = &[];
-    for (ratio, pixels, texts) in [
-        (1.0, [520.0, 640.0, 900.0, 700.0, 480.0], &[1.5, 2.0][..]),
-        (1.0, [520.0, 900.0, 520.0, 900.0, 480.0], no_texts),
-        (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], no_texts),
-        (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], no_texts),
-        (1.1875, [684.0, 800.0, 1070.0, 830.0, 684.0], &[1.5][..]),
+    for (ratio, pixels, height, texts) in [
+        (
+            1.0,
+            [520.0, 640.0, 900.0, 700.0, 480.0],
+            240.0,
+            &[1.5, 2.0][..],
+        ),
+        (1.0, [520.0, 900.0, 520.0, 900.0, 480.0], 360.0, no_texts),
+        (1.25, [642.0, 800.0, 1125.0, 875.0, 600.0], 240.0, no_texts),
+        (1.5, [770.0, 960.0, 1350.0, 1050.0, 720.0], 240.0, no_texts),
+        (
+            1.1875,
+            [684.0, 800.0, 1070.0, 830.0, 684.0],
+            240.0,
+            &[1.5][..],
+        ),
     ] {
         let mut m = Mounted::ending_at(1, 1025);
         show_at(&mut m, ratio, 480.0 * ratio);
@@ -2589,7 +2599,12 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
         let shown = read_into_the_tall_message(&mut m, 0.75);
         let before = share(&m);
         for pixels in pixels {
-            show_at(&mut m, ratio, pixels);
+            set_text_size(
+                &mut m,
+                1.0,
+                ratio,
+                Size::new(px(pixels / ratio), px(height)),
+            );
             m.flush(Frames::Hold);
             assert_eq!(
                 m.position().index,
@@ -2603,7 +2618,7 @@ fn each_new_size_of_an_open_list_shows_the_same_share_of_a_tall_message_at_once(
             );
         }
         for &text in texts {
-            let extent = Size::new(Points(pixels[4] / ratio), Points(240.0));
+            let extent = Size::new(Points(pixels[4] / ratio), Points(height));
             set_text_size(&mut m, text, ratio, extent);
             m.flush(Frames::Hold);
             let (now, after) = (m.position(), share(&m));
@@ -3531,18 +3546,64 @@ fn a_short_message_that_unwraps_at_a_new_width_stays_in_view() {
 
 const SHORT_ROW: &str = "You: Row 999 with";
 
+#[test]
+fn a_wider_parked_window_reopens_inside_the_short_message_the_panel_showed() {
+    let extent = |width| Size::new(px(width), px(240.0));
+    for share in [0.8, 0.4] {
+        let mut m = Mounted::mount::<true>(1, 1000);
+        m.change(Change::UseSecond);
+        resize_text(&mut m, 2.25, extent(900.0));
+        read_short_message(&mut m, 2.25, share);
+        let wide = m.row_height(SHORT_ROW);
+        m.scroll(m.end());
+        apply_reader_inputs(&mut m);
+        m.change(Change::UseFirst);
+        resize_text(&mut m, 2.25, extent(480.0));
+        read_short_message(&mut m, 2.25, share);
+        let shown = m.position();
+        assert_eq!(
+            shown.offset.0 > wide,
+            share > 0.5,
+            "only the deeper place unwraps past the top"
+        );
+        m.changes
+            .try_send(Change::UseSecond)
+            .expect("mounted change receiver");
+        m.core.set_viewport(extent(900.0));
+        m.flush(Frames::Hold);
+        m.core.run_frame(nsh_core::time::now());
+        m.flush(Frames::Hold);
+        assert_eq!(m.position().index, shown.index, "first restored frame");
+        m.settle();
+        let depth = if shown.offset.0 > wide {
+            share * wide
+        } else {
+            shown.offset.0
+        };
+        let now = m.position();
+        assert!(
+            now.index == shown.index && (now.offset.0 - depth).abs() <= 1.0,
+            "at {share} of the panel row, expected {depth} points in the window, saw {now:?}"
+        );
+    }
+}
+
 /// A list at a text size and width, read to four fifths of the message before its last.
 fn reading_a_short_message((text, width): (f32, f32)) -> Mounted {
     let mut m = Mounted::ending_at(1, 1000);
     resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+    read_short_message(&mut m, text, 0.8);
+    m
+}
+
+fn read_short_message(m: &mut Mounted, text: f32, share: f32) {
     m.scroll(m.end() - m.position().offset.0 - 12.0 * text);
     m.reading(INSIDE);
-    let on = 0.8 * m.row_height(SHORT_ROW) - m.position().offset.0;
+    let on = share * m.row_height(SHORT_ROW) - m.position().offset.0;
     m.scroll(m.physical_sample().offset.y.0 + on);
     assert_eq!(m.reading(INSIDE).event, EventId(999), "the short message");
-    let (_, past) = short_message_past(&m);
-    assert!((past - 0.8).abs() <= 0.01, "fixture at {past}");
-    m
+    let (_, past) = short_message_past(m);
+    assert!((past - share).abs() <= 0.01, "fixture at {past}");
 }
 
 /// The row at the list's top, and the share of the short message over it.

@@ -2546,12 +2546,15 @@ End goes to Latest, retiring any older in-flight request. A tall row keeps its r
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
-window, can't count that depth: the message is another height there. For a place kept by share,
-Chat gives `scroll_to_index` that share as the alignment and subtracts the same share of the
-viewport height. This puts the chosen part of the row at the top even before its cell reports.
+window, can't count that depth: the message is another height there. Until the cell reports,
+even a short message is placed by share. Chat gives `scroll_to_index` that share as the
+alignment and subtracts the same share of the viewport height. This puts the chosen part of
+the row at the top even before its cell reports.
 An open list does this on the width change itself: the old depth can put the message outside
-the rendered rows. Only a size the cell reports in this visit sets the new depth in points:
-the message may have changed height since an earlier visit.
+the rendered rows. This scroll ends a wheel's glide, unlike holding a row as others land above it.
+Only a size the cell reports in this visit sets the new depth in points: the message may have
+changed height since an earlier visit. If a short message still fits the old depth at the same
+text size, Chat puts it back at that depth.
 A cell's first report can be the frame of the row it showed before, so that one waits a frame
 and counts only if nothing has moved the list; a later report counts at once. A reused cell
 that reports its own frame after the old one, and an open list taking a new width or text

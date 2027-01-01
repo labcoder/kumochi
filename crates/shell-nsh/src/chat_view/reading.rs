@@ -92,15 +92,11 @@ impl List {
                 if let Some(index) = index.and_then(|i| u32::try_from(i).ok()) {
                     self.delta_basis.replace(None);
                     self.track_viewport(Viewport::Measured);
-                    let (at, depth) = match self.reflow(anchor, self.column_width()) {
-                        Some(p) if p.by_fraction => {
-                            let share = percentage(p.fraction);
-                            (share, share.of(self.height.get_untracked()))
-                        }
-                        Some(_) if !self.sizes.with(|sizes| sizes.contains_key(&key)) => {
-                            (percentage(0.0), px(0.0))
-                        }
-                        _ => (percentage(0.0), px(anchor.offset)),
+                    let (at, depth) = if let Some(p) = self.reflow(anchor, self.column_width()) {
+                        let share = percentage(p.fraction);
+                        (share, share.of(self.height.get_untracked()))
+                    } else {
+                        (percentage(0.0), px(anchor.offset))
                     };
                     self.element.scroll_to_index(index, at, -depth, false);
                 }
@@ -108,6 +104,7 @@ impl List {
         }
     }
 
+    /// The passage to place by share until its cell reports at this width and text size.
     fn reflow(self, anchor: HistoryAnchor, width: Points) -> Option<Passage> {
         let mut passage = self.conversation.passage.get()?;
         let text = untracked(font_scale);
@@ -169,8 +166,8 @@ impl List {
         Some((index, px(-place.in_column(width, untracked(font_scale)).0)))
     }
 
-    /// Holds a row as others land above it without ending a wheel's glide. A rewrapping message
-    /// needs its share in this commit too: the old depth can put its cell outside the list's window.
+    /// Holding a row as others land above it keeps a wheel's glide. Rewrapping stops it: the
+    /// old depth can put the message outside the list's window before its cell reports.
     pub(super) fn hold(self) -> bool {
         let Reading::At(anchor) = self.conversation.reading.get_untracked() else {
             return false;
@@ -178,10 +175,7 @@ impl List {
         if let Some((index, from_top)) = self.held_row() {
             self.delta_basis.replace(None);
             self.element.keep_index(index, from_top);
-        } else if self
-            .reflow(anchor, self.column_width())
-            .is_some_and(|p| p.by_fraction)
-        {
+        } else if self.reflow(anchor, self.column_width()).is_some() {
             self.restore();
         } else {
             return false;
