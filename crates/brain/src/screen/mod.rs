@@ -37,8 +37,6 @@ pub(crate) use client::{CaptureDeadline, Closed, MAX_TTL};
 #[cfg(test)]
 pub(crate) use client::{Holds, hold_frame, release_next};
 pub(crate) use context::ScreenContext;
-#[cfg(windows)]
-pub(crate) use elements::PAGE_CLASS;
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use elements::WalkJob;
 pub use elements::{Availability, Cut, Element, ElementId, ElementTarget, ElementTree};

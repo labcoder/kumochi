@@ -9,13 +9,10 @@ use super::capture::Failure;
 use super::mask::Completeness;
 #[cfg(test)]
 use super::mask::MaskSet;
-
 pub(crate) use super::mask::{MaskSink, Unavailable};
 use super::wire::CaptureId;
 
 const NAMED_MIN: usize = 20;
-#[cfg(windows)]
-pub(crate) const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 
 /// Which top-level window supplies the control view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
