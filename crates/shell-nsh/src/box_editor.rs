@@ -1075,6 +1075,10 @@ fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
     Some([&ours[..start], inserted, &ours[end..]].concat())
 }
 
+// shortcut: the places come from comparing texts, so a letter typed in front of the same letter
+// reads as typed behind it and can tie with what the other side typed there, which then splits
+// the pair ("ax", a late "x" before the "x", the taker's "!" at the end: "ax!x"). Join by the
+// fields' edit ranges if a late key, a moved caret and a repeated letter ever meet on the desk.
 fn join(base: &str, ours: &str, theirs: &str) -> Option<(String, InputSplice)> {
     let (start, end, inserted) = joining(base, ours, theirs)?;
     let units = |s: &str| u32::try_from(s.encode_utf16().count()).ok();

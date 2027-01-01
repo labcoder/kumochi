@@ -5724,8 +5724,10 @@ is rejected after the final edit and composition end. The view can cancel a stag
 native claim, even when a mount or its result is in transit. Only the composer decides whether
 to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
 UTF-16 units. Both native editors map the live selection through it as part of the same edit,
-not in a later selection command. A join is one undoable edit; an ordinary replacement still
-resets history so Undo cannot reach another draft. Unstaged fields do not request results.
+not in a later selection command (`InputSplice::selection`): a caret where joined words only go
+in ends past them, one in front of words they replace stays in front, and a selection that ends
+there stays as it is. A join is one undoable edit; an ordinary replacement still resets history
+so Undo cannot reach another draft. Unstaged fields do not request results.
 
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a

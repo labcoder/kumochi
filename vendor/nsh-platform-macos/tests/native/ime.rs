@@ -492,11 +492,12 @@ fn staged_join(window: &NSWindow, root: &NSView) {
         reported("draft", "edit 9 !a😀日本z") == 1
     });
     field.setSelectedRange(NSRange::new(7, 0));
+    // A caret where the joined words go in ends past them: the next key follows them.
     shown(root, 10, "!a😀日本z!", insert(7));
-    assert_eq!(field.selectedRange(), NSRange::new(7, 0));
-    assert_eq!(commit(window, "y"), "!a😀日本zy!");
+    assert_eq!(field.selectedRange(), NSRange::new(8, 0));
+    assert_eq!(commit(window, "y"), "!a😀日本z!y");
     until("the edit used the joined stamp", || {
-        reported("draft", "edit 10 !a😀日本zy!") == 1
+        reported("draft", "edit 10 !a😀日本z!y") == 1
     });
 }
 
