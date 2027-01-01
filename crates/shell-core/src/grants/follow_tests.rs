@@ -34,12 +34,12 @@ fn shown(start: Instant) -> Follow {
     assert_eq!(follow.scanned(start, Some(&[window(7, SETTINGS)])), None);
     for after in [33, 66, 99] {
         assert_eq!(
-            follow.looked(ms(start, after), Some(window(7, SETTINGS))),
+            follow.looked(ms(start, after), Some(&[window(7, SETTINGS)])),
             None
         );
     }
     assert_eq!(
-        follow.looked(ms(start, 132), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 132), Some(&[window(7, SETTINGS)])),
         Some(Told::Anchor(Some(SETTINGS)))
     );
     follow
@@ -51,7 +51,9 @@ fn the_window_is_the_largest_ordered_in_one_at_the_normal_layer() {
     let start = Instant::now();
     let mut follow = Follow::new(start);
     assert_eq!(follow.next(), Some((start, Look::Scan)));
+    // Beside the window: one lying over it hides the helper, which has its own test.
     let small = Area {
+        x: 100.0,
         width: 200.0,
         height: 100.0,
         ..SETTINGS
@@ -85,11 +87,11 @@ fn the_helper_shows_once_the_frame_is_still_and_looks_slow_down_after_it() {
     let mut follow = shown(start);
     assert_eq!(follow.next(), Some((ms(start, 165), Look::Window(7))));
     assert_eq!(
-        follow.looked(ms(start, 165), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 165), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(
-        follow.looked(ms(start, 300), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 300), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(follow.next(), Some((ms(start, 500), Look::Window(7))));
@@ -100,14 +102,20 @@ fn the_helper_shows_once_the_frame_is_still_and_looks_slow_down_after_it() {
 fn a_moving_window_is_told_at_each_change_and_looked_at_quickly() {
     let start = Instant::now();
     let mut follow = shown(start);
-    follow.looked(ms(start, 400), Some(window(7, SETTINGS)));
+    follow.looked(ms(start, 400), Some(&[window(7, SETTINGS)]));
     assert_eq!(
-        follow.looked(ms(start, 600), Some(window(7, MOVED))),
+        follow.looked(ms(start, 600), Some(&[window(7, MOVED)])),
         Some(Told::Anchor(Some(MOVED)))
     );
     assert_eq!(follow.next(), Some((ms(start, 633), Look::Window(7))));
-    assert_eq!(follow.looked(ms(start, 633), Some(window(7, MOVED))), None);
-    assert_eq!(follow.looked(ms(start, 900), Some(window(7, MOVED))), None);
+    assert_eq!(
+        follow.looked(ms(start, 633), Some(&[window(7, MOVED)])),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 900), Some(&[window(7, MOVED)])),
+        None
+    );
     assert_eq!(follow.next(), Some((ms(start, 1100), Look::Window(7))));
 }
 
@@ -161,10 +169,10 @@ fn a_replacement_window_is_followed_by_its_own_id() {
     let mut follow = shown(start);
     follow.looked(
         ms(start, 200),
-        Some(Window {
+        Some(&[Window {
             id: 8,
             ..window(7, SETTINGS)
-        }),
+        }]),
     );
     assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
     assert_eq!(
@@ -173,7 +181,7 @@ fn a_replacement_window_is_followed_by_its_own_id() {
     );
     assert_eq!(follow.next(), Some((ms(start, 233), Look::Window(9))));
     assert_eq!(
-        follow.looked(ms(start, 320), Some(window(9, MOVED))),
+        follow.looked(ms(start, 320), Some(&[window(9, MOVED)])),
         Some(Told::Anchor(Some(MOVED)))
     );
 }
@@ -189,24 +197,24 @@ fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
         ..window(7, SETTINGS)
     };
     assert_eq!(
-        follow.looked(ms(start, 200), Some(minimized)),
+        follow.looked(ms(start, 200), Some(&[minimized])),
         Some(Told::Anchor(None))
     );
     assert_eq!(follow.next(), None);
     assert_eq!(follow.front(ms(start, 1000)), None);
     assert_eq!(follow.next(), Some((ms(start, 1000), Look::Window(7))));
     assert_eq!(
-        follow.looked(ms(start, 1000), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 1000), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(
-        follow.looked(ms(start, 1120), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 1120), Some(&[window(7, SETTINGS)])),
         Some(Told::Anchor(Some(SETTINGS)))
     );
     assert_eq!(follow.behind(ms(start, 1200)), Some(Told::Anchor(None)));
     assert_eq!(follow.next(), Some((ms(start, 1200), Look::Window(7))));
     assert_eq!(
-        follow.looked(ms(start, 1200), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 1200), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(follow.next(), None);
@@ -230,7 +238,7 @@ fn a_window_whose_bounds_arent_numbers_is_never_followed() {
     assert_eq!(finding.next(), Some((ms(start, 100), Look::Scan)));
     let mut follow = shown(start);
     assert_eq!(
-        follow.looked(ms(start, 200), Some(broken)),
+        follow.looked(ms(start, 200), Some(&[broken])),
         Some(Told::Anchor(None))
     );
     assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
@@ -294,11 +302,11 @@ fn show_offers_a_refused_place_again() {
     for (at, shows) in [(1000, false), (2000, true)] {
         assert_eq!(follow.show(ms(start, at), true), Some(Told::Anchor(None)));
         assert_eq!(
-            follow.looked(ms(start, at), Some(window(7, SETTINGS))),
+            follow.looked(ms(start, at), Some(&[window(7, SETTINGS)])),
             None
         );
         assert_eq!(
-            follow.looked(ms(start, at + 120), Some(window(7, SETTINGS))),
+            follow.looked(ms(start, at + 120), Some(&[window(7, SETTINGS)])),
             Some(Told::Anchor(Some(SETTINGS)))
         );
         follow.visible(shows);
@@ -322,7 +330,7 @@ fn show_and_the_workspace_agree_on_the_front_in_either_order() {
         if show_first {
             assert_eq!(follow.show(ms(start, 300), true), None);
             assert_eq!(
-                follow.looked(ms(start, 300), Some(window(7, SETTINGS))),
+                follow.looked(ms(start, 300), Some(&[window(7, SETTINGS)])),
                 None
             );
             assert_eq!(
@@ -336,11 +344,11 @@ fn show_and_the_workspace_agree_on_the_front_in_either_order() {
             assert_eq!(follow.show(ms(start, 310), true), None);
         }
         assert_eq!(
-            follow.looked(ms(start, 400), Some(window(7, SETTINGS))),
+            follow.looked(ms(start, 400), Some(&[window(7, SETTINGS)])),
             None
         );
         assert_eq!(
-            follow.looked(ms(start, 520), Some(window(7, SETTINGS))),
+            follow.looked(ms(start, 520), Some(&[window(7, SETTINGS)])),
             Some(Told::Anchor(Some(SETTINGS))),
             "show first: {show_first}"
         );
@@ -364,7 +372,7 @@ fn the_grant_is_due_a_read_only_once_the_helper_says_it_shows() {
     follow.visible(true);
     assert!(follow.due(ms(start, 400)));
     assert_eq!(
-        follow.looked(ms(start, 1000), Some(window(7, MOVED))),
+        follow.looked(ms(start, 1000), Some(&[window(7, MOVED)])),
         Some(Told::Anchor(Some(MOVED)))
     );
     assert!(!follow.due(ms(start, 1000)), "moved, not shown there yet");
@@ -383,16 +391,19 @@ fn with_reduce_motion_the_helper_hides_while_the_window_moves() {
     let mut follow = shown(start);
     follow.reduce_motion(true);
     assert_eq!(
-        follow.looked(ms(start, 200), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 200), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(
-        follow.looked(ms(start, 400), Some(window(7, MOVED))),
+        follow.looked(ms(start, 400), Some(&[window(7, MOVED)])),
         Some(Told::Anchor(None))
     );
-    assert_eq!(follow.looked(ms(start, 433), Some(window(7, MOVED))), None);
     assert_eq!(
-        follow.looked(ms(start, 520), Some(window(7, MOVED))),
+        follow.looked(ms(start, 433), Some(&[window(7, MOVED)])),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 520), Some(&[window(7, MOVED)])),
         Some(Told::Anchor(Some(MOVED)))
     );
 }
@@ -407,16 +418,16 @@ fn show_looks_again_at_a_window_no_longer_looked_at() {
         on_screen: false,
         ..window(7, SETTINGS)
     };
-    follow.looked(ms(start, 200), Some(minimized));
+    follow.looked(ms(start, 200), Some(&[minimized]));
     assert_eq!(follow.next(), None);
     assert_eq!(follow.show(ms(start, 900), true), None);
     assert_eq!(follow.next(), Some((ms(start, 900), Look::Window(7))));
     assert_eq!(
-        follow.looked(ms(start, 900), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 900), Some(&[window(7, SETTINGS)])),
         None
     );
     assert_eq!(
-        follow.looked(ms(start, 1020), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 1020), Some(&[window(7, SETTINGS)])),
         Some(Told::Anchor(Some(SETTINGS)))
     );
 }
@@ -485,17 +496,75 @@ fn a_replacement_found_behind_another_app_waits_for_the_front() {
             None
         );
         assert_eq!(
-            follow.looked(ms(start, after), Some(window(9, MOVED))),
+            follow.looked(ms(start, after), Some(&[window(9, MOVED)])),
             None
         );
     }
     assert_eq!(follow.next(), None, "kept, not looked at");
     assert_eq!(follow.front(ms(start, 2000)), None);
     assert_eq!(follow.next(), Some((ms(start, 2000), Look::Window(9))));
-    assert_eq!(follow.looked(ms(start, 2000), Some(window(9, MOVED))), None);
     assert_eq!(
-        follow.looked(ms(start, 2120), Some(window(9, MOVED))),
+        follow.looked(ms(start, 2000), Some(&[window(9, MOVED)])),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 2120), Some(&[window(9, MOVED)])),
         Some(Told::Anchor(Some(MOVED)))
+    );
+}
+
+/// A sheet over System Settings' window, as macOS's password sheet is, hides the helper, which
+/// returns once the sheet is gone and the frame is still. The list gives no window's kind, only
+/// where it lies, so the process's second window beside the followed one hides nothing, nor does
+/// one that isn't ordered in or sits at another layer. Mutations: show over a sheet; stop the
+/// looks while it's up; hide for any second window.
+#[test]
+fn a_window_of_the_process_over_the_followed_one_hides_the_helper_until_it_s_gone() {
+    // 260 by 306, in the middle of the window, as the sheet was seen.
+    const SHEET: Area = Area {
+        x: 727.5,
+        y: 347.0,
+        width: 260.0,
+        height: 306.0,
+    };
+    let start = Instant::now();
+    let mut follow = shown(start);
+    let main = window(7, SETTINGS);
+    let beside = window(
+        8,
+        Area {
+            x: SETTINGS.x + SETTINGS.width + 20.0,
+            ..SETTINGS
+        },
+    );
+    let ordered_out = Window {
+        on_screen: false,
+        ..window(9, SHEET)
+    };
+    let above = Window {
+        layer: 3,
+        ..window(10, SHEET)
+    };
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(&[above, main, beside, ordered_out])),
+        None,
+        "nothing lies over it"
+    );
+    let sheet = window(11, SHEET);
+    assert_eq!(
+        follow.looked(ms(start, 400), Some(&[sheet, main])),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(
+        follow.next(),
+        Some((ms(start, 600), Look::Window(7))),
+        "looked at still, for the sheet going"
+    );
+    assert_eq!(follow.looked(ms(start, 600), Some(&[sheet, main])), None);
+    assert_eq!(follow.looked(ms(start, 800), Some(&[main])), None);
+    assert_eq!(
+        follow.looked(ms(start, 920), Some(&[main])),
+        Some(Told::Anchor(Some(SETTINGS)))
     );
 }
 
@@ -521,20 +590,20 @@ fn a_window_that_loses_the_helper_s_room_and_regains_it_is_told_again() {
     let mut follow = shown(start);
     follow.visible(true);
     assert_eq!(
-        follow.looked(ms(start, 200), Some(window(7, low))),
+        follow.looked(ms(start, 200), Some(&[window(7, low)])),
         Some(Told::Anchor(Some(low)))
     );
     assert_eq!(place(low, HELPER, &[DISPLAY]), None, "no room");
     follow.visible(false);
     assert_eq!(follow.next(), Some((ms(start, 233), Look::Window(7))));
-    assert_eq!(follow.looked(ms(start, 600), Some(window(7, low))), None);
+    assert_eq!(follow.looked(ms(start, 600), Some(&[window(7, low)])), None);
     assert_eq!(
         follow.next(),
         Some((ms(start, 800), Look::Window(7))),
         "slowly while it's still"
     );
     assert_eq!(
-        follow.looked(ms(start, 800), Some(window(7, SETTINGS))),
+        follow.looked(ms(start, 800), Some(&[window(7, SETTINGS)])),
         Some(Told::Anchor(Some(SETTINGS)))
     );
     assert!(place(SETTINGS, HELPER, &[DISPLAY]).is_some(), "room again");

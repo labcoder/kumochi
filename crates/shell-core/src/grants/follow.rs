@@ -1,7 +1,9 @@
 //! Following another app's window through the system's window list, as pure rules over the samples
-//! a platform takes: which window, when to look next, and what the helper is told. It scans the
-//! list only to find a window or replace a lost one, both bounded; looks at one window otherwise,
-//! slowly while it's still; tells only changes; and ends on the window, not on its process.
+//! a platform takes: which window, when to look next, and what the helper is told. Every look
+//! reads the process's windows: to find a window or replace a lost one, both bounded, and to
+//! follow the one it found, slowly while it's still. It tells only changes, hides the helper while
+//! another of the process's windows lies over the followed one, and ends on the window, not on
+//! its process.
 
 use std::time::{Duration, Instant};
 
@@ -17,12 +19,12 @@ pub struct Window {
     pub on_screen: bool,
 }
 
-/// What the platform reads next.
+/// What the process's windows are read for next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// Every window of the process.
+    /// A window to follow.
     Scan,
-    /// That one window, if it's still listed.
+    /// That one window, if it's still listed, and any other lying over it.
     Window(u32),
 }
 
@@ -200,7 +202,7 @@ impl Follow {
                     changed: now,
                     shown: false,
                 };
-                self.looked(now, Some(window))
+                self.looked(now, windows)
             }
             (Stage::Finding { scans }, None) => {
                 self.missed(
@@ -228,8 +230,12 @@ impl Follow {
         }
     }
 
-    /// A look's answer: the followed window, or none when it's no longer listed.
-    pub fn looked(&mut self, now: Instant, window: Option<Window>) -> Option<Told> {
+    /// A look's answer: the process's windows, or none when the list is unavailable. The followed
+    /// one is lost when it's no longer among them. Another ordered-in normal-layer window lying
+    /// over it, as a sheet of its own does, hides the helper; the looks go on, slowly, and the
+    /// helper waits for the window to settle once the other is gone. The list gives no window's
+    /// kind, so a second window counts by where it lies: over the followed one or beside it.
+    pub fn looked(&mut self, now: Instant, windows: Option<&[Window]>) -> Option<Told> {
         let Stage::Tracking {
             id,
             frame,
@@ -239,14 +245,22 @@ impl Follow {
         else {
             return None;
         };
-        let Some(window) = window.filter(|w| w.id == id && w.layer == 0 && w.bounds.is_finite())
-        else {
+        let all = windows.unwrap_or_default();
+        let followed = |w: &&Window| w.id == id && w.layer == 0 && w.bounds.is_finite();
+        let Some(&window) = all.iter().find(followed) else {
             self.stage = Stage::Replacing { scans: 0 };
             self.at = Some(now);
             return self.tell(None);
         };
-        if !window.on_screen || !self.front {
-            self.at = None;
+        let covered = all.iter().any(|other| {
+            other.id != id
+                && other.layer == 0
+                && other.on_screen
+                && other.bounds.overlap(window.bounds) > 0.0
+        });
+        if !window.on_screen || !self.front || covered {
+            // Only a covered window is looked at still, for the other one going.
+            self.at = (window.on_screen && self.front).then_some(now + STILL_EVERY);
             self.stage = Stage::Tracking {
                 id,
                 frame: None,
