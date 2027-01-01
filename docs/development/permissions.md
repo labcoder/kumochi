@@ -380,8 +380,11 @@ when a drag rests over it, which would put Kumochi in front of the list.
 So a row let go over the helper is let go over the pane under it. On macOS 26.5 the Accessibility
 pane took a row let go below its list as a drop, and asked for Touch ID or the password; the other
 panes weren't measured. **Esc** ends a drag in hand without a drop.
-A drag takes a picture of the view as it shows, fill included, and hands it to AppKit as the drag's
-picture at the row's own frame. AppKit may start no session, as for a button already let go: then
+A drag takes a picture of the icon and the name on their fill, as wide as they are with their
+padding and no wider, with the fill's round corners: on macOS 26.5 a picture as wide as the row
+was shrunk to under half and faded at one end. AppKit gets it as the drag's picture where the icon
+and the name lay, or centered under the pointer when the row was grabbed past them, so it is
+always under the pointer. AppKit may start no session, as for a button already let go: then
 nothing changes and the next drag starts afresh. As a session begins, the row hides its icon and
 name and the window lets the pointer through, so the row lifts out from where it lay and its slot
 stays empty. Both come back when AppKit ends the session, wherever the drag ended. The helper
@@ -480,16 +483,27 @@ at a window whose helper has no room, so the helper comes back when the window h
 
 `grants::follow::Follow` holds the rules for following that window, as pure code over samples a
 platform takes. The platform reads only the process id, window id, layer, bounds and on-screen flag,
-never a title, an owner name or pixels. Times come in as `Instant`s, so the tests need no sleeps.
+never a title, an owner name or pixels. Every look is one read of the window list, kept to System
+Settings' own windows; on the reference Mac, with 118 windows listed, it took about 1 ms. Times
+come in as `Instant`s, so the tests need no sleeps.
 
 | Stage | Looks | Ends |
 | --- | --- | --- |
 | Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
-| Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Tracking one window id | The process's windows, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Covered: another ordered-in normal-layer window of the process lies over the tracked one, as a sheet does | The process's windows, 5 a second | The other window gone: the helper shows again once the frame has been still for 120 ms |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
 | Behind, minimized or another Space | One look at the followed window, then none, except a lost window's bounded scans; a window found then is kept, not shown | `front`, or Show System Settings, which look at once |
 | Told, but the helper can't show there (no room, a refused open) | That window still, at the same rates | A frame that changes is told and placed again; `front` or Show System Settings offers a still window's place again |
 | System Settings quit | None | `Gone`, told once, from any stage |
+
+macOS puts its password sheet in the middle of System Settings' window, and in a window under 546
+points tall the helper would lie over the sheet's buttons. So the helper hides while another
+ordered-in normal-layer window of System Settings lies over the tracked one, and returns when it's
+gone. The list tells where a window is, not what it is: a sheet, a file chooser and any other
+window over the pane all hide the helper, and a window beside it doesn't. While it's hidden the
+grant isn't read, so after a drop that macOS let through the helper shows once more for the read
+that ends the handoff.
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to
 the front. After that, each change of frame is told as it happens; with Reduce Motion the helper

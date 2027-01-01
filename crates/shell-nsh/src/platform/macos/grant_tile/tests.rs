@@ -39,6 +39,24 @@ fn a_press_becomes_a_drag_four_points_away() {
     }
 }
 
+/// The drag's picture is narrower than the row, so a row grabbed past its name would leave the
+/// picture behind the pointer. Mutation: always start the picture where the icon and name lay.
+#[test]
+fn the_picture_lies_under_the_pointer_wherever_the_row_was_grabbed() {
+    let (picture, row) = (110.0, 460.0);
+    assert!(
+        under(40.0, picture, row).abs() < f64::EPSILON,
+        "on the name"
+    );
+    for pointer in [111.0, 230.0, 400.0, 459.0] {
+        let start = under(pointer, picture, row);
+        assert!(
+            (start..=start + picture).contains(&pointer) && start + picture <= row,
+            "{pointer}: {start}"
+        );
+    }
+}
+
 fn stage(bundle: &Path) -> FileId {
     let macos = bundle.join("Contents/MacOS");
     fs::create_dir_all(&macos).expect("a fixture bundle");

@@ -146,6 +146,8 @@ struct Parts {
     name: Retained<NSTextField>,
     /// Where in the window the button went down on the row.
     pressed: Cell<Option<NSPoint>>,
+    /// While the drag's picture is taken: the fill is drawn under what lifts, and no wider.
+    lifting: Cell<bool>,
 }
 
 /// The icon's side and where it and the name start in points, which puts them where System
@@ -153,6 +155,8 @@ struct Parts {
 const ICON: f64 = 24.0;
 const ICON_X: f64 = 6.0;
 const NAME_X: f64 = 36.0;
+/// Past the name's end in the drag's picture, in points.
+const NAME_END: f64 = 12.0;
 /// The radius of the row's corners, in points.
 const RADIUS: f64 = 8.0;
 /// How far the pointer goes from its press before the row is dragged, in points: a click that
@@ -223,13 +227,14 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             if let Some(fill) = self.ivars().fill.borrow().as_deref() {
+                let filled = if self.ivars().lifting.get() {
+                    self.lifted()
+                } else {
+                    self.bounds()
+                };
                 fill.setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-                    self.bounds(),
-                    RADIUS,
-                    RADIUS,
-                )
-                .fill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(filled, RADIUS, RADIUS)
+                    .fill();
             }
         }
 
@@ -276,6 +281,7 @@ impl Tile {
             icon,
             name,
             pressed: Cell::default(),
+            lifting: Cell::default(),
         });
         // SAFETY: initializes the allocated NSView subclass.
         let view: Retained<Self> = unsafe { msg_send![super(view), init] };
@@ -302,12 +308,24 @@ impl Tile {
         ));
     }
 
-    /// The row as it shows now, for the drag to carry.
+    /// What a drag lifts out of the row: the icon and the name with their padding. macOS shrinks
+    /// a picture as wide as the row and fades one end of it.
+    fn lifted(&self) -> NSRect {
+        let mut lifted = self.bounds();
+        let name = self.ivars().name.fittingSize().width;
+        lifted.size.width = lifted.size.width.min(NAME_X + name + NAME_END);
+        lifted
+    }
+
+    /// The icon and the name as they show now, on the fill with its round corners, for the drag
+    /// to carry.
     fn picture(&self) -> Option<Retained<NSImage>> {
-        let bounds = self.bounds();
-        let pixels = self.bitmapImageRepForCachingDisplayInRect(bounds)?;
-        self.cacheDisplayInRect_toBitmapImageRep(bounds, &pixels);
-        let picture = NSImage::initWithSize(NSImage::alloc(), bounds.size);
+        let lifted = self.lifted();
+        let pixels = self.bitmapImageRepForCachingDisplayInRect(lifted)?;
+        self.ivars().lifting.set(true);
+        self.cacheDisplayInRect_toBitmapImageRep(lifted, &pixels);
+        self.ivars().lifting.set(false);
+        let picture = NSImage::initWithSize(NSImage::alloc(), lifted.size);
         picture.addRepresentation(&pixels);
         Some(picture)
     }
@@ -329,9 +347,12 @@ impl Tile {
             NSDraggingItem::alloc(),
             ProtocolObject::from_ref(&**url),
         );
+        let mut frame = self.lifted();
+        let pointer = self.convertPoint_fromView(event.locationInWindow(), None);
+        frame.origin.x = under(pointer.x, frame.size.width, self.bounds().size.width);
         // SAFETY: AppKit accepts an NSImage as the dragging item's frame contents.
         unsafe {
-            item.setDraggingFrame_contents(self.bounds(), Some(&picture));
+            item.setDraggingFrame_contents(frame, Some(&picture));
         }
         let items = NSArray::from_retained_slice(&[item]);
         let source: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(self);
@@ -353,6 +374,17 @@ impl Tile {
         };
         // A drag that isn't taken slides its picture home, unless Reduce Motion is on.
         session.setAnimatesToStartingPositionsOnCancelOrFail(!reduce_motion());
+    }
+}
+
+/// Where along a row `row` wide a picture `picture` wide starts, so that it lies under a pointer
+/// at `pointer`: where the icon and the name lay when the row was grabbed on them, else centered
+/// on the pointer, and never past the row's end.
+fn under(pointer: f64, picture: f64, row: f64) -> f64 {
+    if pointer <= picture {
+        0.0
+    } else {
+        (pointer - picture / 2.0).min(row - picture)
     }
 }
 

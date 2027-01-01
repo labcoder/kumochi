@@ -29,7 +29,7 @@ impl Area {
     }
 
     /// How much of `self` lies in `other`; zero when they don't meet.
-    fn overlap(self, other: Self) -> f32 {
+    pub(super) fn overlap(self, other: Self) -> f32 {
         let width = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
         let height = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0.0);
         width * height
