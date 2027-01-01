@@ -11,7 +11,7 @@ fn display(id: u64, point: PhysicalPoint, ink: Vec<PhysicalPoint>) -> Request {
         key: key(id),
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point,
-        display: None,
+        display: NAMED,
         excluded: 5,
         ink: PointerPath(ink),
     }
@@ -31,7 +31,7 @@ fn visible_display(id: u64, end: i32) -> Request {
         key: key(id),
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point: PhysicalPoint([-3, 1]),
-        display: None,
+        display: NAMED,
         excluded: 5,
         ink: VisibleTrail {
             display: DisplayRef(DISPLAY),
@@ -101,6 +101,28 @@ fn a_release_s_display_reaches_the_capturer() {
         rig.send(id, &request);
         assert_eq!(rig.reply(), (id, Reply::Refused(Refusal::DisplayChanged)));
     }
+    rig.finish();
+}
+
+/// A release the shell couldn't name a display for could mean any that has the point by now, so it
+/// takes no screenshot on either system. Mutation: capture whatever is under the point.
+#[test]
+fn a_release_that_names_no_display_is_refused_before_capture() {
+    let rig = Rig::start(None, None, None);
+    let mut opaque = display(1, PhysicalPoint([1, 1]), Vec::new());
+    let mut visible = visible_display(2, -1);
+    for request in [&mut opaque, &mut visible] {
+        let (Request::Display { display, .. } | Request::DisplayVisible { display, .. }) = request
+        else {
+            unreachable!("a display capture");
+        };
+        *display = None;
+    }
+    for (id, request) in [(1, opaque), (2, visible)] {
+        rig.send(id, &request);
+        assert_eq!(rig.reply(), (id, Reply::Refused(Refusal::DisplayChanged)));
+    }
+    assert!(rig.sampled.try_recv().is_err(), "nothing was captured");
     rig.finish();
 }
 

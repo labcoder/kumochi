@@ -12,7 +12,7 @@ use windows::{
     Win32::{
         Foundation::{
             COLORREF, CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
-            LRESULT, POINT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+            LRESULT, POINT, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Graphics::{
             Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo},
@@ -35,13 +35,13 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
                 GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
-                HWND_TOPMOST, IsWindow, IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
-                MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-                RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-                SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
-                WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                GetWindowRect, HWND_TOPMOST, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
+                MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+                QS_ALLINPUT, RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos,
+                WDA_EXCLUDEFROMCAPTURE, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WM_DESTROY,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -410,10 +410,22 @@ impl Window {
         self.opened
     }
 
-    /// Whether the primary monitor no longer reads as it did at open. It costs three system reads,
-    /// so the stage asks only after a dispatch noted a display change or a wait slept.
+    /// Whether the primary monitor no longer reads as it did at open, or the window is no longer
+    /// over it: another one that reads the same can become the primary. It costs four system
+    /// reads, so the stage asks only after a dispatch noted a display change or a wait slept.
     pub(crate) fn moved(&self) -> bool {
-        display() != Some(self.opened)
+        display() != Some(self.opened) || self.strayed()
+    }
+
+    /// Whether the window reads at another place than it was made at. One that can't be read is
+    /// gone, which the dispatch notes.
+    fn strayed(&self) -> bool {
+        let mut rect = RECT::default();
+        self.hwnd.is_some_and(|hwnd| {
+            // SAFETY: reads a window's rectangle into a writable one; a dead handle fails.
+            unsafe { GetWindowRect(hwnd, &raw mut rect) }
+                .is_ok_and(|()| [rect.left, rect.top] != self.opened.origin)
+        })
     }
 
     /// Places the window directly behind `behind`, or topmost with none, without activating it,
@@ -584,8 +596,8 @@ pub(crate) mod probe {
                     GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST,
                     IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, MSG, PM_NOREMOVE,
                     PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN,
-                    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-                    SetWindowDisplayAffinity, SetWindowPos, WINDOW_DISPLAY_AFFINITY,
+                    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                    SendMessageW, SetWindowDisplayAffinity, SetWindowPos, WINDOW_DISPLAY_AFFINITY,
                     WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
                     WS_EX_TOOLWINDOW, WS_POPUP,
                 },
@@ -713,6 +725,13 @@ pub(crate) mod probe {
         // SAFETY: a live window of this thread, and a live window or a sentinel for where it goes.
         let moved = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) };
         moved.expect("placed");
+    }
+
+    /// Moves a window of this thread a pixel aside, as Windows could when its monitors change.
+    pub(crate) fn shift(hwnd: HWND) {
+        let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
+        // SAFETY: a live window of this thread, whose order stays as it is.
+        unsafe { SetWindowPos(hwnd, None, 1, 0, 0, 0, flags) }.expect("moved");
     }
 
     /// The window's layered attributes, alpha and flags; none when they were never set.
