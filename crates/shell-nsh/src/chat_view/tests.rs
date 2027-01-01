@@ -661,13 +661,9 @@ impl Mounted {
             .expect("marked conversation host");
         let (.., y) = self.first_row();
         ReaderScrollEvent {
-            scope: host
-                .strip_prefix("chat:")
-                .and_then(|tag| tag.split_once(':'))
-                .expect("mounted chat visit and mapping")
-                .0
-                .parse()
-                .expect("numeric chat visit"),
+            scope: self.scroll_behavior[&list]
+                .reader_scope
+                .expect("mounted reader"),
             offset_installed: false,
             geometry_available: true,
             host: host.to_owned(),
@@ -2716,6 +2712,115 @@ fn a_swipe_sample_that_arrives_after_a_keys_scroll_does_not_follow_the_end() {
     );
 }
 
+/// A queued move, or the last move drained by the command itself, must not undo the jump.
+/// Mutations: accept a pre-jump sample; drop every swipe while a scroll is still pending.
+#[test]
+fn end_and_latest_retire_an_earlier_swipe_but_not_one_during_the_next_line() {
+    enum Delivery {
+        BeforeCommit,
+        Queued,
+        Interrupted,
+    }
+    const LATEST: &str = "Kumo is answering ↓";
+    for (button, distance, movement) in [
+        (false, 20.0, 10.0),
+        (true, 300.0, -10.0),
+        (false, 1600.0, -10.0),
+    ] {
+        for delivery in [
+            Delivery::BeforeCommit,
+            Delivery::Queued,
+            Delivery::Interrupted,
+        ] {
+            let mut m = Mounted::new(1);
+            stream(&mut m, "an answer");
+            m.change(Change::Publish);
+            let list = m.list();
+            m.scroll(m.end() - distance);
+            apply_reader_inputs(&mut m);
+            if distance > 1000.0 {
+                assert!(!m.words().contains(&"an answer"), "the answer is not bound");
+            }
+            let before = m.applied.get(&list).copied().unwrap_or_default();
+            let mut old = m.unmarked_sample(movement, Geometry::Available);
+            if button {
+                assert!(m.core.component_event(
+                    m.button(LATEST).expect("reading above the answer"),
+                    EventKind::Press,
+                    &EventPayload::Press(PressEvent::default()),
+                ));
+            } else {
+                let mut key = KeyEvent::default();
+                key.key = "End".into();
+                assert!(
+                    m.core
+                        .component_event(list, EventKind::KeyDown, &EventPayload::Key(key))
+                );
+            }
+            if !matches!(delivery, Delivery::BeforeCommit) {
+                apply_reader_inputs(&mut m);
+            }
+            if matches!(delivery, Delivery::Interrupted) {
+                old = ReaderScrollEvent {
+                    offset: old.offset,
+                    ..m.unmarked_sample(movement, Geometry::Unavailable)
+                };
+            }
+            m.core.reader_scrolled(list, before, old);
+            apply_reader_inputs(&mut m);
+            m.change(Change::Publish);
+            assert_eq!(m.button(LATEST), None, "the earlier swipe arrived late");
+            let end = m.end();
+            assert!((m.physical_sample().offset.y.0 - end).abs() <= 1.0);
+
+            let after = m.applied.get(&list).copied().unwrap_or_default();
+            let fresh = m.unmarked_sample(-80.0, Geometry::Available);
+            stream(&mut m, "\na new line");
+            m.change(Change::Publish);
+            assert!(m.end() > end && (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0);
+            assert!(m.applied[&list] > after);
+            if matches!(delivery, Delivery::Queued) {
+                m.unmarked_gesture(-80.0, Geometry::Available);
+            } else {
+                assert!(m.core.reader_scrolled(list, after, fresh));
+            }
+            m.flush(Frames::Hold);
+            assert!(m.button(LATEST).is_some(), "the new swipe stops following");
+            apply_reader_inputs(&mut m);
+            assert!((m.end() - m.physical_sample().offset.y.0 - 80.0).abs() <= 1.0);
+        }
+    }
+}
+
+#[test]
+fn a_swipe_during_growth_still_leaves_the_end_when_the_stored_row_lands_first() {
+    let mut m = stored(&[(PageEventKind::User, &"A line to read.\n".repeat(50))]);
+    stream(&mut m, "An answer");
+    m.change(Change::Publish);
+    m.key("End");
+    apply_reader_inputs(&mut m);
+    let list = m.list();
+    let before = m.applied[&list];
+    let fresh = m.unmarked_sample(-80.0, Geometry::Available);
+    stream(&mut m, "\na new line");
+    m.change(Change::Publish);
+    assert!(m.applied[&list] > before);
+    assert!(m.core.reader_scrolled(list, before, fresh));
+    store_answer(&mut m, RunId(7), 2, "An answer\na new line");
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.button("Latest ↓").is_some(), "the reader left the end");
+}
+
+/// Rebuilding the list to retire old input took the focused control away with its cell.
+#[test]
+fn end_keeps_the_focused_control_in_an_answer_that_stays_in_view() {
+    let (mut m, copy) = focused_live_code();
+    m.key("End");
+    assert_eq!(m.control("Copy code"), Some(copy));
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
 /// Reads up from near the end until a row measured over the view makes the list scroll by itself:
 /// the count applied before that scroll, the sample that met it and how far the list moved.
 fn meet_a_scroll_of_the_lists_own(m: &mut Mounted) -> (u32, ReaderScrollEvent, Points) {
@@ -2802,7 +2907,12 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     m.change(Change::Publish);
     assert_eq!(m.window(), (1, 200));
     assert!(!m.words().contains(&"Offscreen answer"));
+    let list = m.list();
+    let before = m.applied[&list];
+    let old = m.unmarked_sample(10.0, Geometry::Available);
     m.press("Kumo is answering ↓");
+    m.core.reader_scrolled(list, before, old);
+    m.settle();
     let input = m.sent().expect("Latest requests the true end");
     assert!(matches!(input, Input::Latest));
     m.chat.fixture_input(&input);

@@ -258,29 +258,24 @@ impl List {
         }
     }
 
-    pub(super) fn scrolled(self, event: &ReaderScrollEvent) {
+    pub(super) fn scrolled(self, event: &ReaderScrollEvent, host: &str) {
         if !self.active.get_untracked() || event.delta.y.0 == 0.0 {
             return;
         }
         let c = self.conversation;
-        if self.visit.get_untracked() != Some(event.scope) {
-            return;
-        }
         let Some(current) = self.current_mapping() else {
             return;
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
+        if !event.offset_installed {
+            return self.after_uninstalled(current, event, host);
+        }
         self.send(Input::Heading(
             ScrollIntent::for_motion(event.delta.y).edge(),
         ));
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
-        if !event.offset_installed {
-            self.pause(current);
-            return self.after_uninstalled(event);
-        }
-        let same_layout =
-            current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        let same_layout = current == mapping && event.host == host;
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
             let intent = if same_layout
@@ -362,14 +357,44 @@ impl List {
     }
 
     /// A sample whose offset the engine didn't install says only which way the reader went: a
-    /// scroll of the list's own or a command still on its way decides where the list is. After
-    /// one of the mounted host the list is looked at a frame later, when the rows that came into
-    /// view are bound, since a swipe that stops there sends no later sample.
-    fn after_uninstalled(self, event: &ReaderScrollEvent) {
-        if self.tag.with_untracked(|tag| event.host.as_str() == tag) {
-            self.a_frame_later(Self::remeasure);
+    /// scroll of the list's own or a command still on its way decides where the list is. A
+    /// jump can interrupt a held swipe under the new host id and still put the list at the end;
+    /// a relative adjustment for a growing answer keeps the reader's movement. Measure the
+    /// row a frame later when the cells that came into view are bound.
+    fn after_uninstalled(self, mapping: Mapping, event: &ReaderScrollEvent, host: &str) {
+        let same_host = event.host == host;
+        let toward = ScrollIntent::for_motion(event.delta.y).edge();
+        let read = move |mapping| {
+            self.send(Input::Heading(toward));
+            self.pause(mapping);
+            if same_host {
+                self.a_frame_later(Self::remeasure);
+            } else {
+                self.track_viewport(Viewport::OffsetNotInstalled);
+            }
+        };
+        if same_host && self.following_newest() {
+            let visit = self.visit.get_untracked();
+            let serial = self.serial.get().0;
+            self.track_viewport(Viewport::CheckingEnd(serial));
+            let checking = self.viewport.get();
+            let end = self.measure_end();
+            spawn(async move {
+                let at_end = end.await;
+                if !self.accepts(visit) || self.viewport.get() != checking {
+                    return;
+                }
+                let current = self.current_mapping();
+                if at_end == Some(true) && self.serial.get().0 == serial && current == Some(mapping)
+                {
+                    self.track_viewport(self.followed_viewport());
+                    self.remember_end();
+                } else {
+                    read(current.unwrap_or(mapping));
+                }
+            });
         } else {
-            self.track_viewport(Viewport::OffsetNotInstalled);
+            read(mapping);
         }
     }
 
@@ -652,6 +677,7 @@ impl List {
             return;
         }
         let c = self.conversation;
+        self.jump.update(|jump| *jump = jump.wrapping_add(1));
         self.invalidate();
         self.delta_basis.replace(None);
         let newest = c.page.with_untracked(|page| page.tail == Tail::Newest);
@@ -666,6 +692,21 @@ impl List {
             self.element.scroll_to_end(false);
         }
         c.reading.set(Reading::Following);
+    }
+
+    fn measure_end(self) -> impl Future<Output = Option<bool>> {
+        let height = self.height.get_untracked();
+        let (viewport, bottom) = (self.element.measure(), self.bottom.get().end.measure());
+        async move {
+            let (viewport, bottom) = (viewport.await?, bottom.await?);
+            (height.0 > 0.0
+                && viewport.frame.size.height == height
+                && bottom.frame.size.height.0 > 0.0)
+                .then_some(
+                    bottom.page.y.0 + bottom.frame.size.height.0
+                        <= viewport.page.y.0 + height.0 + CLAMP,
+                )
+        }
     }
 
     /// Measures where the list has settled and which of its edges are in view, then acts if
@@ -687,8 +728,8 @@ impl List {
         let (serial, ..) = self.serial.get();
         let measured = self.element.measure_scroll_position();
         let must = toward == HistoryEdge::Newer;
-        let end = (must || c.page.with_untracked(|p| p.older || p.newer))
-            .then(|| (self.element.measure(), self.bottom.get().end.measure()));
+        let end =
+            (must || c.page.with_untracked(|p| p.older || p.newer)).then(|| self.measure_end());
         spawn(async move {
             let position = measured.await;
             let mut at = Edges {
@@ -696,18 +737,11 @@ impl List {
                     .is_some_and(|pos| pos.index == 0 && pos.offset.0 <= CLAMP - LIST_TOP),
                 newer: false,
             };
-            if let Some((viewport, bottom)) = end {
-                match (viewport.await, bottom.await) {
-                    (Some(viewport), Some(bottom))
-                        if height.0 > 0.0
-                            && viewport.frame.size.height == height
-                            && bottom.frame.size.height.0 > 0.0 =>
-                    {
-                        at.newer = bottom.page.y.0 + bottom.frame.size.height.0
-                            <= viewport.page.y.0 + height.0 + CLAMP;
-                    }
-                    _ if must => return,
-                    _ => {}
+            if let Some(end) = end {
+                match end.await {
+                    Some(visible) => at.newer = visible,
+                    None if must => return,
+                    None => {}
                 }
             }
             if self.active.get_untracked()
