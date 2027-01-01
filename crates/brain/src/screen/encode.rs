@@ -14,7 +14,7 @@ use super::mask::Completeness;
 use super::sanitize::{SanitizedFrame, intersection};
 use super::wire::{CaptureId, Refusal};
 
-const OVERVIEW_LIMIT: [u32; 2] = [1280, 720];
+pub(super) const OVERVIEW_LIMIT: [u32; 2] = [1280, 720];
 const CROP_LIMIT: [u32; 2] = [1024, 576];
 const JPEG_QUALITY: u8 = 85;
 const ENCODE_FAULT: i32 = -2_147_467_259;

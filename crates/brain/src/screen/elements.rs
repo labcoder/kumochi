@@ -9,8 +9,13 @@ use super::capture::Failure;
 use super::mask::Completeness;
 #[cfg(test)]
 use super::mask::MaskSet;
+
 pub(crate) use super::mask::{MaskSink, Unavailable};
 use super::wire::CaptureId;
+
+const NAMED_MIN: usize = 20;
+#[cfg(windows)]
+pub(crate) const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 
 /// Which top-level window supplies the control view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,7 +600,7 @@ fn walk_tree<S: ElementSource>(
     }
     // A sparse page may hide fields the walk can't see, so every page needs NAMED_MIN names.
     // shortcut: a large page the walk cuts short refuses too; set the rule from M6's real pages.
-    complete &= named.iter().all(|&count| count >= super::ocr::NAMED_MIN);
+    complete &= named.iter().all(|&count| count >= NAMED_MIN);
     Ok((
         tree,
         if complete {

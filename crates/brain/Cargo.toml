@@ -120,6 +120,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGImage",
     "CGWindow",
     "libc",
+    "objc2",
 ] }
 
 [target.'cfg(windows)'.dependencies]

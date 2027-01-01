@@ -18,10 +18,6 @@ mod ink;
 )]
 mod mask;
 mod native;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "OCR waits for the study after P3 (OSC-775)")
-)]
 pub(crate) mod ocr;
 mod reader;
 mod sanitize;
@@ -41,6 +37,8 @@ pub(crate) use client::{CaptureDeadline, Closed, MAX_TTL};
 #[cfg(test)]
 pub(crate) use client::{Holds, hold_frame, release_next};
 pub(crate) use context::ScreenContext;
+#[cfg(windows)]
+pub(crate) use elements::PAGE_CLASS;
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use elements::WalkJob;
 pub use elements::{Availability, Cut, Element, ElementId, ElementTarget, ElementTree};
@@ -60,8 +58,6 @@ pub(crate) use ink::{InkBounds, ReleaseInk};
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use mask::MaskSet;
 pub use mask::Unavailable;
-#[cfg(windows)]
-pub(crate) use ocr::PAGE_CLASS;
 #[cfg(all(test, windows))]
 pub(crate) use reader::Walk;
 #[cfg(windows)]
