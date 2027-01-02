@@ -44,7 +44,7 @@ impl Domain {
             value
         }
     }
-    fn ticks(self) -> Vec<f64> {
+    pub(super) fn ticks(self) -> Vec<f64> {
         let step = tick_step(self, TickBounds::Inside);
         let first = (self.min / step).ceil();
         (0..7)

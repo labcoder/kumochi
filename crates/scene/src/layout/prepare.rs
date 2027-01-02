@@ -944,6 +944,11 @@ fn patch(source: &Op, change: &Change) -> Op {
                 series.data = value.clone();
             }
         }
+        Op::Chart(chart) => {
+            if let Some(value) = &change.title {
+                chart.title = Some(value.clone());
+            }
+        }
         _ => {}
     }
     if let Some(color) = &change.color {

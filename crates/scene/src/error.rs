@@ -330,6 +330,7 @@ fn known_field(key: &str) -> bool {
             | "cells"
             | "emphasis"
             | "data"
+            | "marks"
             | "in"
             | "delay"
             | "at_word"

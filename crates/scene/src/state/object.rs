@@ -2,7 +2,7 @@ use crate::{
     ErrorCode, FieldPath, Finite, Handle, Ms, Step, StepError, WireId,
     error::DimensionRange,
     limits::MAX_OBJECT_DEPTH,
-    record::{Anchor, Change, KeyValue, Op, Track},
+    record::{Anchor, Change, ChartKind, KeyValue, Op, Track},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -349,6 +349,13 @@ pub(super) fn validate_op(
             return Err(fail(field, ErrorCode::OutOfRange));
         }
     }
+    if let Op::Series(series) = op
+        && !series.marks.is_empty()
+        && let Some(chart) = v.parent.and_then(|id| objects[id].work.chart)
+        && matches!(chart.kind, ChartKind::Bar | ChartKind::Pie)
+    {
+        return Err(fail("marks", ErrorCode::PropertyNotOwned));
+    }
     validate_dimensions(op, &prefix, step)
 }
 
@@ -574,6 +581,7 @@ fn validate_change(
         ),
         (change.cells.is_some(), kind == Kind::Row, "cells"),
         (change.data.is_some(), kind == Kind::Series, "data"),
+        (change.title.is_some(), kind == Kind::Chart, "title"),
         (change.emphasis.is_some(), kind == Kind::Row, "emphasis"),
         (change.info.is_some(), kind == Kind::Solid, "info"),
         (change.color.is_some(), kind != Kind::View3d, "color"),

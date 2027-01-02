@@ -66,6 +66,8 @@ pub(crate) struct Work {
     pub chart: Option<Chart>,
     pub chart_owner: Option<WireId>,
     pub data: Option<Data>,
+    /// A series' labelled points, each a dot charged as a mark.
+    pub labels: usize,
     pub link: Option<Arc<crate::mermaid::Link>>,
     pub path: Option<PathWork>,
     pub extent: f32,
@@ -84,10 +86,12 @@ pub(crate) struct Work {
     pub halo: bool,
 }
 impl Work {
-    /// What admission charges: its usage, with the segments its halo strokes again twice.
+    /// What admission charges: its usage, with its labelled points as marks and the segments its
+    /// halo strokes again twice.
     pub(super) fn charged(&self) -> Usage {
         Usage {
             segments: self.usage.segments * if self.halo { 2 } else { 1 },
+            marks: self.usage.marks + self.labels,
             ..self.usage
         }
     }
@@ -201,9 +205,7 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
                 work.extent = rect_extent(b).map_err(|code| fail("box", code))?;
             }
         }
-        Op::Row(r) => {
-            work.cells = r.cells.len();
-        }
+        Op::Row(r) => work.cells = r.cells.len(),
         Op::Chart(r) => {
             work.chart = Some(Chart {
                 kind: r.kind,
@@ -219,6 +221,7 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
             work.chart_owner.clone_from(&r.parent);
             work.data = Some(Data::Put(index));
             work.usage.marks = r.data.len();
+            work.labels = r.marks.len();
         }
         Op::Node(_) | Op::Edge(_) => {}
         Op::View3d(r) => {

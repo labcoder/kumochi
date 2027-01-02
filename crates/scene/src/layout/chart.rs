@@ -1,4 +1,5 @@
 mod axis;
+mod marks;
 mod pie;
 
 use super::{
@@ -394,7 +395,12 @@ pub(super) fn place(
                     .and_then(|o| o.chart_basis.clone())
                 {
                     // shortcut: clips to the frozen domain, until a standalone refit exists.
-                    let drawing = draw(series, &basis, build)?;
+                    let mut drawing = draw(series, &basis, build)?;
+                    marks::draw(
+                        &[(series, &*basis)],
+                        std::slice::from_mut(&mut drawing),
+                        build,
+                    )?;
                     install(
                         state,
                         id.clone(),
@@ -598,11 +604,13 @@ fn reflow(
             })
             .collect()
     } else {
-        series
+        let parts: Vec<_> = series.iter().copied().zip(&allotted).collect();
+        let mut drawings = parts
             .iter()
-            .zip(&allotted)
             .map(|(series, basis)| draw(series, basis, build))
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, _>>()?;
+        marks::draw(&parts, &mut drawings, build)?;
+        drawings
     };
     install(
         state,

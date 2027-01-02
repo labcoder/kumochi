@@ -103,7 +103,7 @@ const CONTENT: &[(&str, &str, Rule)] = &[
     // On an edge, a head could reverse the link.
     ("head", "line arrow", Rule::Word(known::<Head>, &[])),
     ("label", "shape node edge axis set", Rule::Label),
-    ("title", "begin diagram table chart", Rule::Label),
+    ("title", "begin diagram table chart set", Rule::Label),
     ("name", "series", Rule::Label),
     ("cols", "table", Rule::Label),
     ("categories", "chart", Rule::Label),

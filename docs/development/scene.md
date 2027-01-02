@@ -2406,6 +2406,27 @@ Past an explicit range nothing is drawn: a line is cut where it crosses the edge
 and a sample outside has no dot. An area still fills to the edge under the part that is cut, and a
 bar is cut to the plot or, when it lies wholly outside, left out.
 Series draw in by default, without an explicit `enter`.
+
+A line, area or scatter series can label up to 12 points: `"marks":[[0,0,"(0, 0)"]]`, each x, y and
+words in the chart's numbers (`layout::chart::marks`). Each has a dot in the series' color, charged
+as a chart mark, and stays on its point because every series is laid out again when the axes or the
+host's width change. Marks never stretch an axis. One outside the range is left out, and a bar or pie
+chart refuses them at `put[i].series.marks` (`PropertyNotOwned`). Words go in a spot around their
+dot, inside the plot and clear of every line, dot and other words of the chart's series. Among those
+a spot with no line between it and the dot comes first, then one off the grid lines, then the
+nearest. With no clear spot only the dot is drawn. A detached series places its words without its
+former siblings'. `set` changes a series' data but not its marks: remove the series and put a new
+one.
+
+`set.title` gives a chart a new title, so a step that adds a curve can keep the title true. Nothing
+else takes it (`KindChanged`).
+
+Stored steps are JSON, where a series without `marks` and a change without `title` leave the field
+out, so steps saved before either still decode and steps that use neither keep their old form. An
+older build refuses a present one as an unknown field; on recovery it skips and clears that scene.
+Neither the layout version nor the drawing record version changes. Postcard always carries both,
+between the two processes of one build only, and the pipe tap records no drawing frame.
+
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
