@@ -139,6 +139,11 @@ fn the_chip_names_an_offered_choice_and_asks_for_another_once_none_offers_it() {
         Chip::PickAnother,
         "the same slug on another connection isn't offered"
     );
+    assert_eq!(
+        chip(&settings, Some(&choice("gpt-a", High, LocalChat))),
+        Chip::PickAnother,
+        "a saved local default never reads as the cloud model"
+    );
     settings.set_models(ChatGpt, vec![info("gpt-b", "Terra", &[Low, High])]);
     assert_eq!(chip(&settings, Some(&luna)), Chip::PickAnother, "withdrawn");
 }
@@ -214,13 +219,18 @@ fn a_model_press_picks_it_and_stays_open_keeping_the_level_or_the_nearest_below(
 #[test]
 fn the_first_pick_with_nothing_chosen_starts_low() {
     let settings = offered();
-    let mut picker = Picker::open(&settings, None);
-    assert_eq!(picker.highlight(&settings), None);
-    assert_eq!(
-        picker.press_model(&settings, 2, Click::Single),
-        stays(choice("opus", Medium, ClaudeCode)),
-        "Opus's lowest is Medium"
-    );
+    for (row, first) in [
+        (0, choice("gpt-a", Low, ChatGpt)),
+        // Opus lists no Low.
+        (2, choice("opus", Medium, ClaudeCode)),
+    ] {
+        let mut picker = Picker::open(&settings, None);
+        assert_eq!(picker.highlight(&settings), None);
+        assert_eq!(
+            picker.press_model(&settings, row, Click::Single),
+            stays(first)
+        );
+    }
 }
 
 #[test]

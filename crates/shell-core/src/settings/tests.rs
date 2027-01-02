@@ -413,11 +413,6 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
             None,
         ),
         (
-            Save::DefaultModel(model.connection, model.model.clone()),
-            SettingsOp::SetDefaultModel(model),
-            None,
-        ),
-        (
             Save::FrameRate(rate),
             SettingsOp::SetMaxFrameRate(rate),
             None,
@@ -460,6 +455,13 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
         );
         assert_eq!(controls.try_recv(), Ok(ControlToBrain::Settings(op)));
     }
+    assert!(state.send_model_choice(model.clone(), |op| {
+        link.send_control(&first, ControlToBrain::Settings(op))
+    }));
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetDefaultModel(model)))
+    );
     assert!(state.field(Field::User).saving);
     assert!(state.field(Field::Assistant).saving);
     assert_eq!(state.max_frame_rate_choice(), Some(rate));

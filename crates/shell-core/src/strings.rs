@@ -913,7 +913,6 @@ texts! {
     MaxFrameRate => "settings-max-frame-rate",
     MaxFrameRateHelp => "settings-max-frame-rate-help",
     FrameRateAutomatic => "settings-frame-rate-automatic",
-    ModelOnConnection => "settings-model-on-connection",
 
     // Shortcut
     ShortcutSection => "shortcut-section",
@@ -1474,14 +1473,6 @@ impl Strings {
         args.set("model", model);
         args.set("effort", self.get(effort));
         self.format("model-effort", Some(&args))
-    }
-
-    /// A model row whose name another connection's model shares, with its connection's name.
-    pub fn model_on(&self, model: &str, connection: &str) -> String {
-        let mut args = FluentArgs::new();
-        args.set("model", model);
-        args.set("connection", connection);
-        self.format(Text::ModelOnConnection.id(), Some(&args))
     }
 
     /// A function key's keycap.

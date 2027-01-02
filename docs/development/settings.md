@@ -158,20 +158,18 @@ the settings model, which keeps one per connection and drops them on disconnect.
 whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
 doesn't say, and after a disconnect. An attached image goes only to a model that does
 ([custody](custody.md#an-attached-image)). Core presents
-the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
-catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
-moving rows or showing the same slug on two connections doesn't change what's checked. General
-also keeps keyboard focus on the same connection and slug as rows move within a link generation.
-The host asks Core to send
-`SetDefaultModel` with the newest choice's wanted effort on the same connection, else `Low`.
-NativeShell's model picker sends a whole choice, its level included, with `send_model_choice`.
-The brain resolves the actual request effort at admission; this layer doesn't rewrite
+the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code, then the local model for
+default picks) and preserves each catalog's model ranking. A choice is matched by connection and slug, so
+moving rows or showing the same slug on two connections doesn't change what's picked. A default pick sends
+the whole choice, its level included, with `send_model_choice`; a chat's own pick goes through
+`Runs::set_model`. The brain resolves the actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
 **Picker** (`crates/shell-core/src/picker.rs`): the model and thinking picker, the one popover both the
 message box's chip and Settings › Models open. `Picker` holds one open popover's search, what it
 has picked and where the keys are; its host draws `rows` (the catalogs in the order above,
-filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. NativeShell pairs the
+filtered by name or slug), each connection's under its heading, so a billed key's models are never
+taken for a plan's, and `levels`, and sends each `Outcome`'s choice. NativeShell pairs the
 popover background with its semantic foreground for choice labels and ticks in both appearances.
 Hover and keyboard highlight change the fill, not the ink. The levels are always
 the picked model's, never the highlighted one's, so they can't change under a pointer on its way

@@ -1001,7 +1001,6 @@ settings-max-frame-rate = Max frame rate
 settings-max-frame-rate-help = Limits how fast drawings on your screen animate. { $assistant } has his own setting.
 settings-frame-rate-automatic = Automatic
 settings-frame-rate-now = Drawing at { $fps } frames a second on this display.
-settings-model-on-connection = { $model } ({ $connection })
 settings-saving = Saving…
 settings-working-quit-warning = Ask before quitting during a task
 settings-working-quit-warning-help = Quitting interrupts the task.

@@ -954,7 +954,6 @@ settings-max-frame-rate = Máximo de fotogramas
 settings-max-frame-rate-help = Limita la velocidad con que se animan los dibujos en tu pantalla. { $assistant } tiene su propio ajuste.
 settings-frame-rate-automatic = Automático
 settings-frame-rate-now = Dibuja a { $fps } fotogramas por segundo en esta pantalla.
-settings-model-on-connection = { $model } ({ $connection })
 settings-saving = Guardando…
 settings-working-quit-warning = Preguntar antes de salir durante una tarea
 settings-working-quit-warning-help = Salir interrumpe la tarea.

@@ -1,8 +1,8 @@
 //! Settings save dispatch and the native work that surrounds a save.
 
 use kumochi_protocol::message::{
-    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, DockWidth, ErrorKey,
-    KumoRate, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
+    AssistantName, Backdrop, ControlToBrain, DockPosition, DockWidth, ErrorKey, KumoRate, Look,
+    MaxFrameRate, MicrophoneId, SpokenLanguage, SttUnload,
 };
 
 use super::{
@@ -16,7 +16,6 @@ use crate::strings::Text;
 pub enum Save {
     Name(Field),
     RenameAssistant(AssistantName),
-    DefaultModel(ConnectionKind, ModelSlug),
     FrameRate(MaxFrameRate),
     DockPosition(DockPosition),
     Taskbar(TaskbarChoice),
@@ -104,14 +103,11 @@ impl Settings {
 
         let send = |op| send(pair, op);
         let rename = matches!(save, Save::RenameAssistant(_));
-        let always_notify = !matches!(save, Save::DefaultModel(..) | Save::FrameRate(_));
+        let always_notify = !matches!(save, Save::FrameRate(_));
         let mut after = None;
         let queued = match save {
             Save::Name(field) => self.save(field, send),
             Save::RenameAssistant(name) => self.send_assistant(name, send),
-            Save::DefaultModel(connection, model) => {
-                self.send_default_model(connection, model, send)
-            }
             Save::FrameRate(rate) => self.send_max_frame_rate(rate, send),
             Save::Appearance(change) => self.send_appearance(change, send),
             Save::DockPosition(position) => self.send_dock_position(position, send),
