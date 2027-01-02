@@ -30,9 +30,10 @@ audit](#source-package-notices), or a clean-machine check of Windows warnings an
 The repository owner can select **Actions → Release → Run workflow → Unsigned** on `main`.
 The owner must also be the one who starts a rerun. Other requests stop before a build.
 It runs the rehearsal above and the existing Windows installer check on the same Setup.
-After all checks pass, it verifies the checksum again and uploads `package/Kumochi-Setup.exe`
-and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
-can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
+After the checks on Setup pass, it verifies the checksum again and uploads `package/Kumochi-Setup.exe`
+and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Use it only from a green run: the
+[saved-key check](#stage-a-signed-draft) is a job of its own and doesn't hold the upload back. Anyone
+signed in to GitHub can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
 
 The run also compiles the Mac app exactly as Signed does, so a broken Mac release build shows
 before signing. It uploads no Mac files: unsigned, the brain can't start.
@@ -73,8 +74,9 @@ Windows and the Mac app build side by side, read-only and without secrets.
 
 - **Windows** builds the speech kit without the shared cache, hashes Setup and matching
   symbols before testing, then hands off only these unsigned files as a one-day public
-  artifact, separate from the test pictures. A Linux job with no checkout compares them with
-  both build hashes before staging them in this run's draft.
+  artifact, separate from the test pictures. Beside it, a job with its own Gate build checks that
+  uninstalling removes a real saved key. Once both pass, a Linux job with no checkout compares the
+  files with both build hashes before staging them in this run's draft.
 - **Mac** checks the notices, requires Release speech and both public update keys, and compiles.
   It hands off one tar of the [unsigned programs and their symbols](mac-dev-bundle.md#building-first-signing-later),
   which keeps the executable bits. This public artifact lasts 30 days, as long as GitHub
