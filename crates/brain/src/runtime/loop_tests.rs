@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use super::{PATIENCE, duplex, patient_brain_with};
+use super::{PATIENCE, connect, duplex, patient_brain_with};
 use crate::context::InputItem;
 use crate::coordinator::{Input, SendKey};
 use crate::engines::{
@@ -91,9 +91,7 @@ async fn a_called_round_is_stored_and_the_next_round_replays_it() {
     let scratch = Scratch::new("loop");
     let (seen, mut inputs) = mpsc::unbounded_channel();
     let mut brain = patient_brain_with(&scratch, Box::new(Rounds { seen }));
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("go").await;
         let (run, _) = shell.state().await;
         assert_eq!(shell.state().await, (run, Phase::Answering));
@@ -106,9 +104,8 @@ async fn a_called_round_is_stored_and_the_next_round_replays_it() {
             }
         );
         assert_eq!(shell.data().await, DataToShell::RunEnd { run });
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 
@@ -246,9 +243,7 @@ async fn a_model_draft_commits_and_replays_with_a_correlated_card_without_http()
         http_attempts.fetch_add(1, Ordering::SeqCst);
         Err(crate::connections::http_client::HttpError::Configuration)
     });
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("draft this locally").await;
         assert_eq!(shell.state().await, (RunId(1), Phase::Thinking));
         assert_eq!(shell.thread, Some(ThreadId(2)));
@@ -297,13 +292,8 @@ async fn a_model_draft_commits_and_replays_with_a_correlated_card_without_http()
                 status: IssueCardsStatus::Complete,
             }
         );
-        drop(shell);
-    };
-    let (ended, ()) = timeout(PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("the draft round and card read finish");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
@@ -527,9 +517,7 @@ async fn a_model_draft_binds_the_committed_default_not_the_account_views_default
         http_attempts.fetch_add(1, Ordering::SeqCst);
         Err(crate::connections::http_client::HttpError::Configuration)
     });
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         let Some(ControlToShell::GitHub(GitHubView::Connected { default, .. })) =
             shell.control().await
         else {
@@ -594,13 +582,8 @@ async fn a_model_draft_binds_the_committed_default_not_the_account_views_default
                 status: IssueCardsStatus::Complete,
             }
         );
-        drop(shell);
-    };
-    let (ended, ()) = timeout(PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("model, draft and correlated card finish");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
@@ -658,9 +641,7 @@ async fn a_known_unavailable_proposal_reaches_the_model_as_refusal_without_a_dra
         http_attempts.fetch_add(1, Ordering::SeqCst);
         Err(crate::connections::http_client::HttpError::Configuration)
     });
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         let Some(ControlToShell::GitHub(GitHubView::Connected { repos, .. })) =
             shell.control().await
         else {
@@ -683,13 +664,8 @@ async fn a_known_unavailable_proposal_reaches_the_model_as_refusal_without_a_dra
             }
         );
         assert_eq!(shell.data().await, DataToShell::RunEnd { run: RunId(1) });
-        drop(shell);
-    };
-    let (ended, ()) = timeout(PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("the refused call finishes normally");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(attempts.load(Ordering::SeqCst), 0);

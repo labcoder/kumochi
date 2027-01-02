@@ -19,7 +19,7 @@ use kumochi_protocol::voice::VoicePart;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, mpsc, watch};
 
-use super::{Brain, Ended, Shell, duplex};
+use super::{Brain, Ended, Shell, connect, duplex};
 use crate::coordinator::Input;
 #[cfg(windows)]
 use crate::platform::sherpa::tests::stage_root;
@@ -50,21 +50,6 @@ pub(crate) fn test_speech(held: std_mpsc::Receiver<()>) -> runtime_voice::Speech
     let (reports, heard) = Reports::new();
     let (stt, _) = crate::voice::stt::held_for_runtime(reports, held);
     ((Some(stt), heard), absent())
-}
-
-async fn connect<T>(
-    brain: &mut Brain,
-    client: impl AsyncFnOnce(&mut Shell<tokio::io::DuplexStream>) -> T,
-) -> (Ended, T) {
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), async move {
-            client(&mut shell).await
-        })
-    })
-    .await
-    .expect("voice session ends in time")
 }
 
 /// Returns the owner's idle terminal report without applying it to the installer.
@@ -889,11 +874,9 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
         &scratch,
         "talk_back = true\ninstalled = [\"spoken-replies\"]",
     );
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         assert_eq!(
-            opening(&mut shell).await,
+            opening(shell).await,
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Loading,
@@ -911,14 +894,9 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
                 gpu: None,
             }))
         );
-        assert!(spoke(&mut shell).await, "ready with talk-back on speaks");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
+        assert!(spoke(shell).await, "ready with talk-back on speaks");
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(loads.load(Ordering::SeqCst), 1);
@@ -955,10 +933,8 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
         if offered {
             offer_languages(&mut brain);
         }
-        let ((control, data), mut shell) = duplex();
-        let mut tap = Tap::from_env();
-        let client = async {
-            let view = opening(&mut shell).await;
+        let (ended, ()) = connect(&mut brain, async |shell| {
+            let view = opening(shell).await;
             assert_eq!(
                 view.multilingual,
                 offered.then_some(PartState::NotInstalled)
@@ -980,17 +956,12 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
                 ) {}
             }
             assert_eq!(
-                spoke(&mut shell).await,
+                spoke(shell).await,
                 speaks,
                 "{language}, then {changed:?}, offered {offered}"
             );
-            drop(shell);
-        };
-        let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-            tokio::join!(brain.serve(control, data, &mut tap), client)
         })
-        .await
-        .expect("voice session completes in time");
+        .await;
         assert_eq!(ended, Ended::Lost);
         if !offered {
             let sample = brain.preview_sentence().map(|(_, language)| language);
@@ -1013,10 +984,8 @@ async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply
     let mut brain = test_support::brain(&scratch, "400 text Hello there.");
     let (release, _) = attach_tts(&mut brain, None, held_fetch().0);
     offer_languages(&mut brain);
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opening(&mut shell).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opening(shell).await;
         release.send(()).expect("the load waits");
         assert!(matches!(
             shell.control().await,
@@ -1040,13 +1009,8 @@ async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply
             }
         }
         assert_eq!(samples, 240, "the English voice says all of it");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -1597,11 +1561,9 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
     );
     let (fetcher, _results) = held_fetch();
     let (mut brain, _release, loads) = attached_at(&scratch, Some(models), fetcher);
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         assert_eq!(
-            opening(&mut shell).await,
+            opening(shell).await,
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Failed {
@@ -1612,10 +1574,9 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
                 gpu: None,
             }
         );
-        assert!(!spoke(&mut shell).await, "nothing loaded speaks");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert!(!spoke(shell).await, "nothing loaded speaks");
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(loads.load(Ordering::SeqCst), 0);
@@ -1625,13 +1586,8 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
 async fn an_install_fetches_loads_commits_and_then_speaks() {
     let scratch = Scratch::new("voice-install");
     let (mut brain, release, loads, fetched) = attached(&scratch, "");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        assert_eq!(
-            opening(&mut shell).await.spoken_replies,
-            PartState::NotInstalled
-        );
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        assert_eq!(opening(shell).await.spoken_replies, PartState::NotInstalled);
         shell
             .send(&ControlToBrain::Settings(SettingsOp::InstallVoice(
                 VoicePart::SpokenReplies,
@@ -1646,17 +1602,9 @@ async fn an_install_fetches_loads_commits_and_then_speaks() {
         assert_eq!(shell.control().await, Some(voice(PartState::Loading)));
         release.send(()).expect("the load waits");
         assert_eq!(shell.control().await, Some(voice(PartState::Ready)));
-        assert!(
-            spoke(&mut shell).await,
-            "the first install turns talk-back on"
-        );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
+        assert!(spoke(shell).await, "the first install turns talk-back on");
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let saved = voice_on_disk(&scratch);
@@ -1672,10 +1620,8 @@ async fn an_install_fetches_loads_commits_and_then_speaks() {
 async fn a_talk_back_choice_made_during_an_install_wins() {
     let scratch = Scratch::new("voice-install-choice");
     let (mut brain, release, _, fetched) = attached(&scratch, "");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opening(&mut shell).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opening(shell).await;
         shell
             .send(&ControlToBrain::Settings(SettingsOp::InstallVoice(
                 VoicePart::SpokenReplies,
@@ -1699,14 +1645,9 @@ async fn a_talk_back_choice_made_during_an_install_wins() {
         }
         release.send(()).expect("the load waits");
         assert_eq!(shell.control().await, Some(voice(PartState::Ready)));
-        assert!(!spoke(&mut shell).await, "the user turned talk-back off");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
+        assert!(!spoke(shell).await, "the user turned talk-back off");
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let saved = voice_on_disk(&scratch);
@@ -1814,10 +1755,8 @@ async fn talk_back_choice_survives_spoken_replies_install_repair_remove_and_rest
         let (mut brain, release, loads) =
             attached_at(&scratch, Some(models), Arc::<HeldFetch>::clone(&fetch));
         assert_eq!(brain.config.view().talk_back, expected);
-        let ((control, data), mut shell) = duplex();
-        let mut tap = Tap::from_env();
-        let client = async {
-            assert_eq!(opening(&mut shell).await.spoken_replies, PartState::Loading);
+        let (ended, ()) = connect(&mut brain, async |shell| {
+            assert_eq!(opening(shell).await.spoken_replies, PartState::Loading);
             release.send(()).expect("the restarted owner waits");
             assert_eq!(shell.control().await, Some(voice(PartState::Ready)));
             shell.send(&remove()).await;
@@ -1832,13 +1771,8 @@ async fn talk_back_choice_survives_spoken_replies_install_repair_remove_and_rest
                         if got == answer && view.talk_back == expected)
                 );
             }
-            drop(shell);
-        };
-        let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-            tokio::join!(brain.serve(control, data, &mut tap), client)
         })
-        .await
-        .expect("removal completes");
+        .await;
         assert_eq!(ended, Ended::Lost);
         brain.close().await;
         assert!(!folder.exists(), "removal deleted the model files");
@@ -1856,10 +1790,8 @@ async fn talk_back_choice_survives_spoken_replies_install_repair_remove_and_rest
 async fn a_cancelled_install_goes_back_and_the_next_fetches_once_the_first_ends() {
     let scratch = Scratch::new("voice-install-cancel");
     let (mut brain, _release, loads, fetched) = attached(&scratch, "");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opening(&mut shell).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opening(shell).await;
         let install = ControlToBrain::Settings(SettingsOp::InstallVoice(VoicePart::SpokenReplies));
         shell.send(&install).await;
         assert_eq!(shell.control().await, Some(voice(PartState::Verifying)));
@@ -1887,13 +1819,8 @@ async fn a_cancelled_install_goes_back_and_the_next_fetches_once_the_first_ends(
                 installed: false,
             }))
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(loads.load(Ordering::SeqCst), 0);
@@ -1923,14 +1850,12 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
         (absent(), absent(), absent(), absent()),
         shared,
     );
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         let unavailable = PartState::Failed {
             key: ErrorKey::VoiceUnavailable,
             installed: false,
         };
-        assert_eq!(opening(&mut shell).await.spoken_replies, unavailable);
+        assert_eq!(opening(shell).await.spoken_replies, unavailable);
         shell
             .send(&ControlToBrain::Settings(SettingsOp::InstallVoice(
                 VoicePart::SpokenReplies,
@@ -1943,13 +1868,8 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
             shell.unaccounted().await.expect("readable"),
             Some(ControlToShell::Settings { answer: true, .. })
         ));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .expect("voice session completes in time");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(
@@ -2684,14 +2604,12 @@ async fn a_refused_removal_keeps_the_part_speaking_and_its_files() {
     let root = stage_root("voice-remove-refused");
     let (mut brain, release, folder) = removable(&scratch, &root);
     let gate = brain.hold_config_write();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opening(&mut shell).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opening(shell).await;
         release.send(()).expect("the load waits");
         assert_eq!(shell.control().await, Some(voice(PartState::Ready)));
         shell.send(&remove()).await;
-        assert!(spoke(&mut shell).await, "served while the intent is held");
+        assert!(spoke(shell).await, "served while the intent is held");
         gate.send(Gate::Panic).expect("the write waits on the gate");
         assert!(matches!(
             shell.unaccounted().await.expect("readable"),
@@ -2701,9 +2619,8 @@ async fn a_refused_removal_keeps_the_part_speaking_and_its_files() {
             shell.unaccounted().await.expect("readable"),
             Some(ControlToShell::Settings { answer: true, .. })
         ));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert!(folder.is_dir());
@@ -2723,10 +2640,8 @@ async fn a_removal_answers_with_its_intent_then_deletes_and_finishes() {
     let scratch = Scratch::trusted("voice-remove");
     let root = stage_root("voice-remove");
     let (mut brain, release, folder) = removable(&scratch, &root);
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opening(&mut shell).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opening(shell).await;
         release.send(()).expect("the load waits");
         assert_eq!(shell.control().await, Some(voice(PartState::Ready)));
         shell.send(&remove()).await;
@@ -2745,10 +2660,9 @@ async fn a_removal_answers_with_its_intent_then_deletes_and_finishes() {
             ),
             "the removal's last write"
         );
-        assert!(!spoke(&mut shell).await, "removed parts don't speak");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert!(!spoke(shell).await, "removed parts don't speak");
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert!(!folder.exists(), "the part's folder is deleted");
@@ -3173,17 +3087,10 @@ async fn an_activate_queued_behind_a_refused_removal_still_lands() {
     assert_eq!(saved.get("removing"), None);
     assert_eq!(saved["talk_back"], toml::Value::Boolean(false));
     assert!(folder.is_dir());
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        assert_eq!(opening(&mut shell).await.spoken_replies, PartState::Ready);
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        assert_eq!(opening(shell).await.spoken_replies, PartState::Ready);
     })
-    .await
-    .expect("the shell sees the part");
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }

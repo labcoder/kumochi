@@ -1158,13 +1158,84 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
     assert!(named(&mounted, "First reply 🙂 immediately"));
 }
 
+fn speech_frontier(
+    clock: &nsh_core::time::Clock,
+    run: RunId,
+) -> impl Fn(&mut Mounted, Option<u32>, Option<u32>, bool, &[u32]) + '_ {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    move |m, started, finished, silent, unspoken| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    }
+}
+
+fn stored_reply(run: RunId, first: &str, first_end: u32, second_end: u32) -> Mounted {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: first.into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: first_end,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: second_end,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    mounted
+}
+
 /// While speech paces a reply, its reveals change the text but not the name a screen reader
 /// reads, even when the reveal completes the text; once speech opens the run, the whole text is
 /// named again. An ordinary gap between segments doesn't count as a skip.
 #[test]
 fn a_paced_reply_is_not_announced_until_speech_opens_it() {
     use kumochi_protocol::message::SegmentId;
-    use kumochi_shell_core::speaker::Frontier;
 
     let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
@@ -1207,28 +1278,7 @@ fn a_paced_reply_is_not_announced_until_speech_opens_it() {
         })
         .expect("the live text is mounted");
     let name = |m: &Mounted| writing_name(m, id);
-    let frontier = |m: &mut Mounted,
-                    started: Option<u32>,
-                    finished: Option<u32>,
-                    silent: bool,
-                    unspoken: &[u32]| {
-        m.chat.fixture_update(|_, runs| {
-            runs.frontier(
-                Frontier {
-                    run,
-                    started: started.map(SegmentId),
-                    finished: finished.map(SegmentId),
-                    silent,
-                    heard: false,
-                    unspoken: unspoken_bits(unspoken),
-                },
-                Instant::now(),
-            );
-        });
-        m.change(Change::Publish);
-        clock.advance_to(clock.now() + Duration::from_millis(500));
-        m.flush(Frames::Hold);
-    };
+    let frontier = speech_frontier(&clock, run);
     assert_eq!(name(&mounted), Some("Kumo: ".into()));
     frontier(&mut mounted, Some(0), None, false, &[]);
     assert_eq!(&mounted.text[&id].text, "One. \u{fffc}");
@@ -1269,73 +1319,11 @@ fn a_paced_reply_is_not_announced_until_speech_opens_it() {
 /// row) is named by its own shown text, not by its paced rich document.
 #[test]
 fn a_stored_part_is_named_by_what_was_shown() {
-    use kumochi_protocol::message::{SegmentId, Tool, Work};
-    use kumochi_shell_core::speaker::Frontier;
-
     let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
-    let mut mounted = Mounted::new(0);
-    mounted.chat.fixture_update(|threads, _| {
-        reply(threads, &older(None), 997..=999, None);
-    });
     let run = RunId(7);
-    mounted.chat.fixture_update(|_, runs| {
-        runs.apply_state(run, MAIN, Phase::Answering, None);
-        for message in [
-            DataToShell::ReplySpeech { run, spoken: true },
-            DataToShell::AssistantText {
-                run,
-                delta: "First. ".into(),
-            },
-            DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(0),
-                text_end: 7,
-            },
-            DataToShell::Work {
-                run,
-                work: Work::CallStarted {
-                    call: 0,
-                    tool: Tool::Draw,
-                },
-            },
-            DataToShell::AssistantText {
-                run,
-                delta: "Second.".into(),
-            },
-            DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(1),
-                text_end: 14,
-            },
-        ] {
-            runs.apply_data(message, 1);
-        }
-    });
-    mounted.change(Change::Publish);
-    mounted.flush(Frames::Hold);
-    let frontier = |m: &mut Mounted,
-                    started: Option<u32>,
-                    finished: Option<u32>,
-                    silent: bool,
-                    unspoken: &[u32]| {
-        m.chat.fixture_update(|_, runs| {
-            runs.frontier(
-                Frontier {
-                    run,
-                    started: started.map(SegmentId),
-                    finished: finished.map(SegmentId),
-                    silent,
-                    heard: false,
-                    unspoken: unspoken_bits(unspoken),
-                },
-                Instant::now(),
-            );
-        });
-        m.change(Change::Publish);
-        clock.advance_to(clock.now() + Duration::from_millis(500));
-        m.flush(Frames::Hold);
-    };
+    let mut mounted = stored_reply(run, "First. ", 7, 14);
+    let frontier = speech_frontier(&clock, run);
     frontier(&mut mounted, Some(0), None, false, &[]);
     assert_eq!(
         kumo_names(&mounted),
@@ -1366,73 +1354,11 @@ fn a_stored_part_is_named_by_what_was_shown() {
 /// its segment had no audio. The live part stays at the speaker.
 #[test]
 fn a_silent_stored_part_is_named_by_its_drawn_text() {
-    use kumochi_protocol::message::{SegmentId, Tool, Work};
-    use kumochi_shell_core::speaker::Frontier;
-
     let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
-    let mut mounted = Mounted::new(0);
-    mounted.chat.fixture_update(|threads, _| {
-        reply(threads, &older(None), 997..=999, None);
-    });
     let run = RunId(7);
-    mounted.chat.fixture_update(|_, runs| {
-        runs.apply_state(run, MAIN, Phase::Answering, None);
-        for message in [
-            DataToShell::ReplySpeech { run, spoken: true },
-            DataToShell::AssistantText {
-                run,
-                delta: "**First.** ".into(),
-            },
-            DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(0),
-                text_end: 11,
-            },
-            DataToShell::Work {
-                run,
-                work: Work::CallStarted {
-                    call: 0,
-                    tool: Tool::Draw,
-                },
-            },
-            DataToShell::AssistantText {
-                run,
-                delta: "Second.".into(),
-            },
-            DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(1),
-                text_end: 18,
-            },
-        ] {
-            runs.apply_data(message, 1);
-        }
-    });
-    mounted.change(Change::Publish);
-    mounted.flush(Frames::Hold);
-    let frontier = |m: &mut Mounted,
-                    started: Option<u32>,
-                    finished: Option<u32>,
-                    silent: bool,
-                    unspoken: &[u32]| {
-        m.chat.fixture_update(|_, runs| {
-            runs.frontier(
-                Frontier {
-                    run,
-                    started: started.map(SegmentId),
-                    finished: finished.map(SegmentId),
-                    silent,
-                    heard: false,
-                    unspoken: unspoken_bits(unspoken),
-                },
-                Instant::now(),
-            );
-        });
-        m.change(Change::Publish);
-        clock.advance_to(clock.now() + Duration::from_millis(500));
-        m.flush(Frames::Hold);
-    };
+    let mut mounted = stored_reply(run, "**First.** ", 11, 18);
+    let frontier = speech_frontier(&clock, run);
     frontier(&mut mounted, Some(1), Some(1), false, &[0]);
     assert_eq!(
         kumo_names(&mounted),

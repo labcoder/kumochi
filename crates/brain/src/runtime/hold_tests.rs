@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 
-use super::{Brain, Ended, Shell, duplex};
+use super::{Brain, Ended, Shell, connect, duplex};
 use crate::runtime::{Seen, voice};
 use crate::store::Store;
 use crate::tap::Tap;
@@ -1100,11 +1100,9 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
     );
     let (send, mut requests) = mpsc::unbounded_channel();
     brain.engine = Box::new(Requested(send));
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opened(&mut shell).await;
-        commit_hold_model(&mut shell, task, &choice).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opened(shell).await;
+        commit_hold_model(shell, task, &choice).await;
         shell
             .send(&ControlToBrain::VoiceHoldRecognized {
                 gesture: G,
@@ -1112,10 +1110,10 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
                 selection: 1,
             })
             .await;
-        status(&mut shell, HoldStatus::Admitted).await;
-        packet(&mut shell, 16_000, 0, true, vec![105, -5]).await;
-        release_source(&mut shell, 1).await;
-        status(&mut shell, HoldStatus::Transcribing).await;
+        status(shell, HoldStatus::Admitted).await;
+        packet(shell, 16_000, 0, true, vec![105, -5]).await;
+        release_source(shell, 1).await;
+        status(shell, HoldStatus::Transcribing).await;
         assert_eq!(decoded.recv().await, Some(()));
         release.send(()).unwrap();
         let (run, phase) = shell.state().await;
@@ -1129,13 +1127,8 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
         assert_eq!(shell.read_to_end(run).await, "selected answer".len());
         assert_eq!(shell.state().await, (run, Phase::Answering));
         assert_eq!(shell.state().await, (run, Phase::Done));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(ended, Ended::Lost);
     let request = requests.try_recv().unwrap();
     assert_eq!(request.thread, task);
@@ -1168,10 +1161,6 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
 /// the task's exact choice, but the offer, arm and release still follow the default, so today the
 /// screen hold goes on as voice with no capture, and says the screen wasn't ready.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one refused screen hold through the running brain"
-)]
 async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_choice_as_voice() {
     use crate::context::InputItem;
     use crate::runtime::hold::tests::{screen_hold, set};
@@ -1210,12 +1199,10 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
     ));
     let (send, mut requests) = mpsc::unbounded_channel();
     brain.engine = Box::new(Requested(send));
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         // Its notice is the brain's current revision, of the offer that is off for the default.
-        recognize_screen_recipient(&mut shell, Some(task), &exact, AudioSession::Legacy).await;
-        status(&mut shell, HoldStatus::Admitted).await;
+        recognize_screen_recipient(shell, Some(task), &exact, AudioSession::Legacy).await;
+        status(shell, HoldStatus::Admitted).await;
         shell.send(&screen_hold::release(G, 100, 200, 2)).await;
         assert_eq!(
             shell.control().await,
@@ -1224,9 +1211,9 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
                 reason: CaptureFailure::Unavailable,
             })
         );
-        packet(&mut shell, 16_000, 0, true, vec![105, -5]).await;
-        release_source(&mut shell, 1).await;
-        status(&mut shell, HoldStatus::Transcribing).await;
+        packet(shell, 16_000, 0, true, vec![105, -5]).await;
+        release_source(shell, 1).await;
+        status(shell, HoldStatus::Transcribing).await;
         assert_eq!(decoded.recv().await, Some(()));
         release.send(()).unwrap();
         let (run, phase) = shell.state().await;
@@ -1247,13 +1234,8 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         assert_eq!(shell.read_to_end(run).await, "selected answer".len());
         assert_eq!(shell.state().await, (run, Phase::Answering));
         assert_eq!(shell.state().await, (run, Phase::Done));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), client)
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(ended, Ended::Lost);
     let request = requests.try_recv().unwrap();
     assert_eq!(request.thread, task);
@@ -1850,14 +1832,12 @@ async fn held_words_go_out_up_to_their_bound_and_are_never_cut() {
         let words: &'static str = Box::leak("w".repeat(len).into_boxed_str());
         let scratch = Scratch::new("hold-words-bound");
         let (mut brain, release, mut decoded, _) = input(&scratch, vec![108, -17], words).await;
-        let ((control, data), mut shell) = duplex();
-        let mut tap = Tap::from_env();
-        let client = async {
-            opened(&mut shell).await;
-            recognize(&mut shell).await;
-            packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
-            release_source(&mut shell, 1).await;
-            status(&mut shell, HoldStatus::Transcribing).await;
+        let (ended, ()) = connect(&mut brain, async |shell| {
+            opened(shell).await;
+            recognize(shell).await;
+            packet(shell, 16_000, 0, true, vec![108, -17]).await;
+            release_source(shell, 1).await;
+            status(shell, HoldStatus::Transcribing).await;
             assert_eq!(decoded.recv().await, Some(()));
             release.send(()).unwrap();
             let (run, _) = shell.state().await;
@@ -1866,9 +1846,8 @@ async fn held_words_go_out_up_to_their_bound_and_are_never_cut() {
             }
             shell.hold_stored(G).await;
             shell.read_to_end(run).await;
-            drop(shell);
-        };
-        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        })
+        .await;
         assert_eq!(ended, Ended::Lost);
         brain.close().await;
         assert_eq!(users(&scratch), [words], "the turn keeps every word");
@@ -1887,18 +1866,16 @@ async fn a_held_new_task_keeps_the_app_named_for_its_own_hold() {
         let scratch = Scratch::new("hold-app");
         let (mut brain, release, mut decoded, _) =
             input(&scratch, vec![108, -17], "linked words").await;
-        let ((control, data), mut shell) = duplex();
-        let mut tap = Tap::from_env();
-        let client = async {
-            opened(&mut shell).await;
-            recognize(&mut shell).await;
-            packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
+        let (ended, ()) = connect(&mut brain, async |shell| {
+            opened(shell).await;
+            recognize(shell).await;
+            packet(shell, 16_000, 0, true, vec![108, -17]).await;
             for (gesture, name) in names {
                 let app = kumochi_protocol::message::AppName::new(name).expect("a name");
                 shell.send(&ControlToBrain::HoldApp { gesture, app }).await;
             }
-            release_source(&mut shell, 1).await;
-            status(&mut shell, HoldStatus::Transcribing).await;
+            release_source(shell, 1).await;
+            status(shell, HoldStatus::Transcribing).await;
             assert_eq!(decoded.recv().await, Some(()));
             release.send(()).unwrap();
             let (run, _) = shell.state().await;
@@ -1906,9 +1883,8 @@ async fn a_held_new_task_keeps_the_app_named_for_its_own_hold() {
             let task = shell.thread.expect("the new task").0;
             assert_eq!(super::linked_app(&scratch, task).as_deref(), stored);
             shell.read_to_end(run).await;
-            drop(shell);
-        };
-        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        })
+        .await;
         assert_eq!(ended, Ended::Lost);
         brain.close().await;
     }
@@ -1922,11 +1898,9 @@ async fn a_held_new_task_keeps_an_app_named_before_the_hold_was_ready() {
     let (mut brain, release, mut decoded, _) =
         input(&scratch, vec![108, -17], "linked words").await;
     let read = brain.hold_store(|op| matches!(op, crate::coordinator::StoreOp::ReadHold(_)));
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        opened(&mut shell).await;
-        recognize_for(&mut shell, G).await;
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        opened(shell).await;
+        recognize_for(shell, G).await;
         let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
         shell
             .send(&ControlToBrain::HoldApp { gesture: G, app })
@@ -1938,10 +1912,10 @@ async fn a_held_new_task_keeps_an_app_named_before_the_hold_was_ready() {
             Some(ControlToShell::ScreenOfferAnswered(_))
         ) {}
         read.send(()).unwrap();
-        status(&mut shell, HoldStatus::Admitted).await;
-        packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
-        release_source(&mut shell, 1).await;
-        status(&mut shell, HoldStatus::Transcribing).await;
+        status(shell, HoldStatus::Admitted).await;
+        packet(shell, 16_000, 0, true, vec![108, -17]).await;
+        release_source(shell, 1).await;
+        status(shell, HoldStatus::Transcribing).await;
         assert_eq!(decoded.recv().await, Some(()));
         release.send(()).unwrap();
         let (run, _) = shell.state().await;
@@ -1950,9 +1924,8 @@ async fn a_held_new_task_keeps_an_app_named_before_the_hold_was_ready() {
         let stored = super::linked_app(&scratch, task);
         assert_eq!(stored.as_deref(), Some("Notes"));
         shell.read_to_end(run).await;
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }

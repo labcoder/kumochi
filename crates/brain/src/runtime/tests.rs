@@ -786,6 +786,21 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
     }
 }
 
+async fn connect<T>(
+    brain: &mut Brain,
+    client: impl AsyncFnOnce(&mut Shell<DuplexStream>) -> T,
+) -> (Ended, T) {
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), async move {
+            client(&mut shell).await
+        })
+    })
+    .await
+    .expect("session ends in time")
+}
+
 /// Pipes with small buffers, so a writer the shell doesn't drain blocks at once.
 fn duplex() -> ((DuplexStream, DuplexStream), Shell<DuplexStream>) {
     let (control, control_client) = tokio::io::duplex(DUPLEX_BUFFER);
@@ -950,9 +965,7 @@ async fn submit_numbers_reach_refusals_and_only_the_first_run_state_in_fifo_orde
 
     let scratch = Scratch::new("submit-origins");
     let mut brain = test_support::brain(&scratch, "5000 text late");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         assert_eq!(shell.scenes().await, []);
         for (turn, text) in [(73, " "), (91, "accepted")] {
             let message = DataToBrain::TextSubmit {
@@ -996,9 +1009,8 @@ async fn submit_numbers_reach_refusals_and_only_the_first_run_state_in_fifo_orde
                 origin: None,
             })
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -1131,9 +1143,7 @@ async fn a_step_finished_after_stop_never_reaches_the_shell_or_the_store() {
 async fn a_runs_data_is_complete_at_its_run_end_not_at_its_done() {
     let scratch = Scratch::new("runend");
     let mut brain = test_support::brain(&scratch, "0 text a\n0 step one\n0 text b");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("go").await;
         // Done can arrive on control before any of the data is read: the pipes aren't ordered.
         let (run, _) = shell.state().await;
@@ -1168,9 +1178,8 @@ async fn a_runs_data_is_complete_at_its_run_end_not_at_its_done() {
                 DataToShell::RunEnd { run },
             ]
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -1179,9 +1188,7 @@ async fn a_runs_data_is_complete_at_its_run_end_not_at_its_done() {
 async fn new_turns_wait_while_the_shell_is_behind_on_data() {
     let scratch = Scratch::new("turn-gate");
     let mut brain = test_support::brain(&scratch, "0 fill 960000");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("one").await;
         let (first, _) = shell.state().await;
         // Answering comes with the text, which leaves far more queued than the cap.
@@ -1194,9 +1201,8 @@ async fn new_turns_wait_while_the_shell_is_behind_on_data() {
         assert!((300_000..960_000).contains(&read), "{read} bytes");
         assert_eq!(shell.state().await, (first, Phase::Interrupted));
         assert_eq!(shell.state().await.1, Phase::Thinking);
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -1402,18 +1408,15 @@ async fn engine_events_wait_while_the_shell_is_behind_on_data() {
     let scratch = Scratch::new("behind");
     let fill = "0 fill 240000\n0 fill 240000\n0 fill 240000\n0 fill 240000";
     let mut brain = test_support::brain(&scratch, fill);
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("one").await;
         let (run, _) = shell.state().await;
         assert_eq!(shell.state().await, (run, Phase::Answering));
         // Past the cap the engine's last text and its Done wait, so the unread data stalls the
         // run instead of finishing it.
         assert_eq!(shell.state().await, (run, Phase::Interrupted));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(outcomes(&scratch), [outcome("interrupted", "view_stalled")]);
@@ -1423,9 +1426,7 @@ async fn engine_events_wait_while_the_shell_is_behind_on_data() {
 async fn a_stale_stop_never_drops_a_finished_runs_data() {
     let scratch = Scratch::new("stale-stop");
     let mut brain = test_support::brain(&scratch, "0 fill 240000\n0 fill 240000");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("go").await;
         let (run, _) = shell.state().await;
         assert_eq!(shell.state().await, (run, Phase::Answering));
@@ -1433,9 +1434,8 @@ async fn a_stale_stop_never_drops_a_finished_runs_data() {
         // Esc after Done: stale, so the text still queued behind the unread pipe stays.
         shell.stop(run).await;
         assert_eq!(shell.read_to_end(run).await, 480_000);
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -1445,9 +1445,7 @@ async fn a_stale_stop_never_drops_a_finished_runs_data() {
 async fn a_shell_that_stops_reading_data_ends_the_run_as_stalled() {
     let scratch = Scratch::new("stalled");
     let mut brain = test_support::brain(&scratch, "0 fill 240000\n0 fill 240000\n5000 step late");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.submit("go").await;
         let started = tokio::time::Instant::now();
         let (run, _) = shell.state().await;
@@ -1455,9 +1453,8 @@ async fn a_shell_that_stops_reading_data_ends_the_run_as_stalled() {
         assert_eq!(shell.state().await, (run, Phase::Interrupted));
         let after = started.elapsed();
         assert!(after >= super::data::STALL, "stalled after {after:?}");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(outcomes(&scratch), [outcome("interrupted", "view_stalled")]);
@@ -1582,9 +1579,7 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
     let scratch = Scratch::new("typed-screen-dormant");
     let mut brain = test_support::brain(&scratch, "0 text a");
     brain.holds.refuse_typed_screens();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         assert_eq!(shell.scenes().await, []);
         let message = DataToBrain::TextSubmit {
             turn: 1,
@@ -1616,9 +1611,8 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
                 reason: CaptureFailure::Cancelled,
             })
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
