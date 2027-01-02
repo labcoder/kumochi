@@ -361,28 +361,19 @@ pub(super) fn admit_placed_panel(
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
 ) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
-    let position = if let Some(permit) = permit {
-        let held = DOCK.take();
-        let g = held.as_ref().and_then(|ui| ui.confirmed);
-        DOCK.set(held);
-        let Some(g) = g else {
-            return Ok(None);
-        };
-        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
-            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
-        }
-        g.position
-    } else {
-        position
-    };
-    Ok(admit_panel(ticket, position))
+    let at = DockGeometry::panel_position(ticket, position, permit, confirmed)?;
+    Ok(at.and_then(|at| admit_panel(ticket, at)))
 }
 
-pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
+fn confirmed() -> Option<DockGeometry> {
     let held = DOCK.take();
     let geometry = held.as_ref().and_then(|ui| ui.confirmed);
     DOCK.set(held);
-    geometry.filter(|g| g.panel == Some(ticket) && g.preview.is_none())
+    geometry
+}
+
+pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
+    confirmed().filter(|g| g.panel == Some(ticket) && g.preview.is_none())
 }
 
 #[derive(Debug, PartialEq, Eq)]

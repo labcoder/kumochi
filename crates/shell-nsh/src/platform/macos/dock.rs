@@ -216,18 +216,8 @@ pub(super) fn admit_placed_panel(
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
 ) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
-    let position = if let Some(permit) = permit {
-        let Some(g) = PLACED.get() else {
-            return Ok(None);
-        };
-        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
-            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
-        }
-        g.position
-    } else {
-        position
-    };
-    Ok(admit_panel(ticket, position))
+    let at = DockGeometry::panel_position(ticket, position, permit, || PLACED.get())?;
+    Ok(at.and_then(|at| admit_panel(ticket, at)))
 }
 
 /// The geometry the placed dock confirms for the typing panel's opening `ticket`.
