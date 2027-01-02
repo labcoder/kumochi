@@ -76,7 +76,6 @@ impl<M: TextEngine> Core<M> {
         self.measure_runs.clear();
         for _ in 0..MAX_VIRTUAL_ROUNDS {
             let watched = self.sync_watches();
-            let extent_changed = std::mem::take(&mut self.extent_changed);
             // Stopping, texts have no height, and more rounds would only make
             // the rows that seem to fit.
             //
@@ -84,7 +83,7 @@ impl<M: TextEngine> Core<M> {
             // set its theme) is made in this batch too.
             settled = self.text_engine.stopping()
                 || !self.bind_virtual_lists()
-                && !extent_changed
+                && !std::mem::take(&mut self.extent_changed)
                 && !watched
                 && !std::mem::take(&mut self.cull_made)
                 && !std::mem::take(&mut self.placeholders_resized)
