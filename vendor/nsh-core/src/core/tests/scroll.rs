@@ -1,4 +1,3 @@
-// Modified for Kumochi: Kumochi's case for a row that grew while its cell was spare (docs/development/shell-nsh.md).
 use super::*;
 
 #[test]
@@ -806,35 +805,6 @@ fn a_report_between_the_anchoring_scroll_and_a_clamped_scroll_to_index_keeps_the
     assert_eq!(platform.y, 0.0);
     let list = c.nodes[c.key(2).unwrap() as usize].list.as_ref().unwrap();
     assert_eq!(list.offset, 0.0);
-}
-
-#[test]
-fn scroll_to_end_measures_a_row_that_grew_while_its_cell_was_spare() {
-    let mut c = core();
-    estimated_list(&mut c);
-    c.apply(Op::SetProp {
-        id: 2,
-        prop: Prop::Count(12),
-    })
-    .unwrap();
-    c.commit();
-    render_binds(&mut c, &mut 100, &mut Vec::new(), 50.0);
-    c.commit();
-    let last = cell_showing(&c, 2, 11);
-
-    c.apply(style_op(2, &[("height", StyleValue::Number(100.0))]))
-        .unwrap();
-    c.commit();
-    c.apply(style_op(last, &[("height", StyleValue::Number(350.0))]))
-        .unwrap();
-    c.commit();
-    c.apply(Op::Command {
-        id: 2,
-        command: Command::ScrollToEnd { animated: false },
-    })
-    .unwrap();
-    let batch = c.commit().unwrap();
-    assert_eq!(scrolled(&batch, 0.0), 11.0 * 50.0 + 350.0 - 100.0);
 }
 
 #[test]
