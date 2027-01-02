@@ -5818,7 +5818,7 @@ good and never showed its failure line. Of the vendored tests, CI runs this back
 startup (`gfx::startup_tests` and `app_window::tests::startup_`, including software device
 handoff, first show and missed paints), reader
 samples (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
-(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
+(`keyboard::tests::a_modal_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
