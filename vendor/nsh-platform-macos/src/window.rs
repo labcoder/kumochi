@@ -1,4 +1,4 @@
-// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
+// Modified for Kumochi: window state and owned sheet teardown (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -66,7 +66,7 @@ use objc2_app_kit::{
     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
     NSRunningApplication, NSScreen, NSScreenSaverWindowLevel, NSStatusWindowLevel, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
     NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_graphics::kCGDesktopIconWindowLevel;
@@ -304,9 +304,7 @@ fn make_window(
                 defer: false
             ]
         };
-        let panel: Retained<NSWindow> = Retained::into_super(Retained::into_super(panel));
-        own_ordering(&panel);
-        panel
+        Retained::into_super(Retained::into_super(panel))
     } else {
         new_window(
             mtm,
@@ -347,16 +345,7 @@ pub(crate) fn new_window(
             defer: defer
         ]
     };
-    let window: Retained<NSWindow> = Retained::into_super(window);
-    own_ordering(&window);
-    window
-}
-
-/// Turns AppKit's own animation of `window` coming and going off: the app draws that itself, and
-/// while AppKit's runs too, the window server holds this thread's layer commits back, 65 to 100 ms
-/// at a time on a 120 Hz display.
-fn own_ordering(window: &NSWindow) {
-    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    Retained::into_super(window)
 }
 
 /// Sets whether `window` may become key, when it is one of NSH's.
