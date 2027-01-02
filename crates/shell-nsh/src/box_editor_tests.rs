@@ -2852,15 +2852,18 @@ fn a_key_heard_through_a_refused_return_reads_once() {
 }
 
 /// The key the dock heard while it waited is the last one, and its return is refused, once or
-/// twice. Chat has it when the dock does come back, behind the window's own and once (OSC-2182).
+/// twice. Chat has it when the dock does come back, behind the window's own and once (OSC-2182),
+/// also when the panel opened on another tab before, which sends its field the words again.
 /// Mutations: drop it with the refused entry ("kumo abcX"); hold it for the next one too ("kumo
-/// abcXdd").
+/// abcXdd"); know the words only by the stamp they were left at.
 #[test]
 fn the_last_key_before_a_refused_return_stays_in_chat() {
-    for (heard, left) in [
-        (&[Some("kumo abcd")][..], "kumo abcXd"),
-        (&[Some("kumo abcd"), None], "kumo abcXd"),
-        (&[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
+    for (resent, heard, left) in [
+        (false, &[Some("kumo abcd")][..], "kumo abcXd"),
+        (false, &[Some("kumo abcd"), None], "kumo abcXd"),
+        (false, &[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
+        (true, &[Some("kumo abcd")], "kumo abcXd"),
+        (true, &[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
@@ -2871,6 +2874,10 @@ fn the_last_key_before_a_refused_return_stays_in_chat() {
         let window = desk.mount();
         desk.show(window, 1);
         assert!(window.edited("kumo abcX"));
+        if resent {
+            // The panel opened on another tab meanwhile.
+            panel.dock_opening(None);
+        }
         let shown = panel.stamp();
         panel.dock_opening(Some(SlotKey::Kumo));
         desk.host = Host(0);
@@ -2886,8 +2893,60 @@ fn the_last_key_before_a_refused_return_stays_in_chat() {
             assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
         }
         desk.show(panel, 0);
-        assert_eq!(panel.draft.get_untracked(), left, "{heard:?}");
+        assert_eq!(panel.draft.get_untracked(), left, "{resent} {heard:?}");
     }
+}
+
+/// A key on the field the entry emptied isn't an edit of the words it left, and never replaces them,
+/// before the refusal or after. Mutation: forward every key the wait held.
+#[test]
+fn a_refused_return_forwards_nothing_typed_on_its_emptied_field() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, window, _) = back_to_the_dock(&mut desk);
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    for phase in [Phase::Waiting, Phase::Gone] {
+        assert_eq!(panel.phase.get_untracked(), phase);
+        assert!(!panel.edited("x"));
+        desk.settle();
+        assert_eq!(window.draft.get_untracked(), "kumo abc", "{phase:?}");
+    }
+}
+
+/// The dock left a task, whose words its field is sent again as it opens on Chat. A key on them
+/// while the entry waits reaches neither draft. Mutation: count any stamp since the leave as Chat's.
+#[test]
+fn a_refused_return_forwards_nothing_typed_on_a_tasks_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let task = SlotKey::Task(ThreadId(2));
+    let _ = desk.custody.intent(Shown::Detail(task));
+    let panel = desk.mount();
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert!(panel.edited("task"));
+    let _ = desk.custody.intent(Shown::Chat);
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("kumo abc"));
+    panel.follow(None);
+    panel.dock_opening(Some(SlotKey::Kumo));
+    let resent = panel.stamp();
+    let stale = desk.custody.pane();
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    panel.follow(Some((SlotKey::Kumo, stale)));
+    assert!(!panel.edited_at("task secret", resent));
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+    assert_eq!(window.draft.get_untracked(), "kumo abc");
+    let _ = desk.custody.intent(Shown::Detail(task));
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "task");
 }
 
 /// The same with a field that still shows the words it sent: they don't come back with the key,

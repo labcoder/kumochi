@@ -109,9 +109,9 @@ pub(crate) struct BoxEditor {
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     /// Beside it, whether they were typed before the keys of the box that took the draft.
     left: Stored<Option<(Source, Typed)>>,
-    /// The stamp the field showed as it left, and the slot it left: an edit on it is late words
-    /// while the box is gone.
-    left_stamp: Stored<(u64, Option<SlotKey>)>,
+    /// The stamp the field showed as it left, the one that then emptied it, and the slot it left.
+    /// Those between sent the same words again: an edit on any is late words for that draft.
+    left_stamp: Stored<(u64, u64, Option<SlotKey>)>,
     /// The sent words a clear took off the draft as the box left, which its field still shows, and
     /// what the field's edits since made of them.
     unshown: Stored<Option<(String, Sent)>>,
@@ -355,7 +355,7 @@ impl BoxEditor {
                 stored(None),
                 stored(false),
                 signal(false),
-                stored((0, None)),
+                stored((0, 0, None)),
                 stored(Vec::new()),
                 stored(Vec::new()),
                 stored((0, String::new())),
@@ -520,8 +520,12 @@ impl BoxEditor {
         self.erased.replace(None);
         self.posted.with(Vec::clear);
         self.reminder.set(None);
+        if self.shows_left.get_untracked() {
+            self.left_stamp
+                .with(|(_, end, _)| *end = self.written.get_untracked() + 1);
+        }
         self.shows_left.set(false);
-        if self.left_stamp.get().1 != Some(slot) {
+        if self.left_stamp.get().2 != Some(slot) {
             self.own_from.replace(self.written.get_untracked() + 1);
         }
         self.anchor.replace(None);
@@ -601,7 +605,7 @@ impl BoxEditor {
         self.left.replace(Some((source, Typed::Before)));
         let slot = self.entered.get().map(|(slot, _)| slot);
         self.left_stamp
-            .replace((self.written.get_untracked(), slot));
+            .replace((self.written.get_untracked(), u64::MAX, slot));
         self.shows_left.set(true);
         self.post(BoxInput::Leave { source, words });
     }
@@ -776,16 +780,20 @@ impl BoxEditor {
     }
 
     fn slot_at(self, stamp: u64, phase: Phase) -> Option<SlotKey> {
-        let (left_stamp, left_slot) = self.left_stamp.get();
         if phase == Phase::Gone || stamp < self.own_from.get() {
-            (stamp == left_stamp || phase == Phase::Gone && stamp == self.stamp())
-                .then_some(left_slot)
-                .flatten()
+            let (.., slot) = self.left_stamp.get();
+            slot.filter(|_| self.on_left(stamp))
         } else if stamp <= self.stamp() {
             self.entered.get().map(|(slot, _)| slot)
         } else {
             None
         }
+    }
+
+    /// Whether `stamp` is one of the words the field left with.
+    fn on_left(self, stamp: u64) -> bool {
+        let (from, end, _) = self.left_stamp.get();
+        (from..end).contains(&stamp)
     }
 
     fn dock_allows(self, stamp: u64, phase: Phase) -> bool {
@@ -814,10 +822,9 @@ impl BoxEditor {
             }
             return false;
         }
-        let (left_stamp, _) = self.left_stamp.get();
         let base = self.saw(stamp, text);
         if phase == Phase::Gone || stamp < self.own_from.get() {
-            if newest || stamp == left_stamp {
+            if self.on_left(stamp) {
                 self.unshown_edited(base.as_deref(), text, splice);
                 self.late(text);
             }
@@ -828,7 +835,7 @@ impl BoxEditor {
         }
         if phase == Phase::Waiting {
             if let Some(base) = base {
-                if stamp == left_stamp {
+                if self.on_left(stamp) {
                     self.unshown_edited(Some(&base), text, splice);
                 }
                 self.waited.with(|waited| match waited.last_mut() {
@@ -957,9 +964,8 @@ impl BoxEditor {
     /// The wait for a takeover ended without one: what the field it left heard meanwhile goes to
     /// the draft it left, once.
     fn forward_waited(self) {
-        let (left_stamp, _) = self.left_stamp.get();
         for (stamp, _, text) in self.waited.with(std::mem::take) {
-            if stamp == left_stamp {
+            if self.on_left(stamp) {
                 self.late(&text);
             }
         }
