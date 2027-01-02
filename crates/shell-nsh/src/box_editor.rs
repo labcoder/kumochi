@@ -84,7 +84,8 @@ pub(crate) struct BoxEditor {
     /// was made on.
     seen: Stored<(u64, String)>,
     /// Edits the field made while the box waited for its takeover: each stamp's words before the
-    /// first and after the last, merged onto the takeover's words when it lands.
+    /// first and after the last, merged onto the takeover's words when it lands. With no takeover
+    /// they go to the draft the field left (`forward_waited`).
     waited: Stored<Vec<(u64, String, String)>>,
     /// The words the field's edits under an old stamp are merged from: what it showed there, and
     /// the draft the first of them was merged onto, until a write sets the draft. Each later edit
@@ -108,9 +109,9 @@ pub(crate) struct BoxEditor {
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     /// Beside it, whether they were typed before the keys of the box that took the draft.
     left: Stored<Option<(Source, Typed)>>,
-    /// The stamp the field showed as it left, and the slot it left: an edit on it is late words
-    /// while the box is gone.
-    left_stamp: Stored<(u64, Option<SlotKey>)>,
+    /// The stamp the field showed as it left, the one that then emptied it, and the slot it left.
+    /// Those between sent the same words again: an edit on any is late words for that draft.
+    left_stamp: Stored<(u64, u64, Option<SlotKey>)>,
     /// The sent words a clear took off the draft as the box left, which its field still shows, and
     /// what the field's edits since made of them.
     unshown: Stored<Option<(String, Sent)>>,
@@ -270,6 +271,7 @@ impl Editors {
             Entered::Stale => {
                 self.forget(id);
                 editor.phase.set(Phase::Gone);
+                editor.forward_waited();
             }
         }
     }
@@ -353,7 +355,7 @@ impl BoxEditor {
                 stored(None),
                 stored(false),
                 signal(false),
-                stored((0, None)),
+                stored((0, 0, None)),
                 stored(Vec::new()),
                 stored(Vec::new()),
                 stored((0, String::new())),
@@ -518,11 +520,14 @@ impl BoxEditor {
         self.erased.replace(None);
         self.posted.with(Vec::clear);
         self.reminder.set(None);
+        if self.shows_left.get_untracked() {
+            self.left_stamp
+                .with(|(_, end, _)| *end = self.written.get_untracked() + 1);
+        }
         self.shows_left.set(false);
-        if self.left_stamp.get().1 != Some(slot) {
+        if self.left_stamp.get().2 != Some(slot) {
             self.own_from.replace(self.written.get_untracked() + 1);
         }
-        self.waited.with(Vec::clear);
         self.anchor.replace(None);
         self.draft.set(String::new());
         self.write();
@@ -551,6 +556,7 @@ impl BoxEditor {
         let Some(Some(id)) = self.id.try_with(Option::take) else {
             return;
         };
+        self.forward_waited();
         let at = self.at.get();
         let words = untracked(|| self.draft.try_get()).unwrap_or_default();
         match at {
@@ -599,7 +605,7 @@ impl BoxEditor {
         self.left.replace(Some((source, Typed::Before)));
         let slot = self.entered.get().map(|(slot, _)| slot);
         self.left_stamp
-            .replace((self.written.get_untracked(), slot));
+            .replace((self.written.get_untracked(), u64::MAX, slot));
         self.shows_left.set(true);
         self.post(BoxInput::Leave { source, words });
     }
@@ -774,16 +780,20 @@ impl BoxEditor {
     }
 
     fn slot_at(self, stamp: u64, phase: Phase) -> Option<SlotKey> {
-        let (left_stamp, left_slot) = self.left_stamp.get();
         if phase == Phase::Gone || stamp < self.own_from.get() {
-            (stamp == left_stamp || phase == Phase::Gone && stamp == self.stamp())
-                .then_some(left_slot)
-                .flatten()
+            let (.., slot) = self.left_stamp.get();
+            slot.filter(|_| self.on_left(stamp))
         } else if stamp <= self.stamp() {
             self.entered.get().map(|(slot, _)| slot)
         } else {
             None
         }
+    }
+
+    /// Whether `stamp` is one of the words the field left with.
+    fn on_left(self, stamp: u64) -> bool {
+        let (from, end, _) = self.left_stamp.get();
+        (from..end).contains(&stamp)
     }
 
     fn dock_allows(self, stamp: u64, phase: Phase) -> bool {
@@ -812,11 +822,13 @@ impl BoxEditor {
             }
             return false;
         }
-        let (left_stamp, _) = self.left_stamp.get();
         let base = self.saw(stamp, text);
+        if stamp == self.left_stamp.get().0 {
+            self.unshown_edited(base.as_deref(), text, splice);
+        }
         if phase == Phase::Gone || stamp < self.own_from.get() {
-            if newest || stamp == left_stamp {
-                self.late(base.as_deref(), text, splice);
+            if self.on_left(stamp) {
+                self.late(stamp, text);
             }
             if !newest {
                 self.write();
@@ -948,17 +960,36 @@ impl BoxEditor {
         self.written.get_untracked()
     }
 
-    /// The field's whole text, heard after the editor left: late words for the draft it left. Sent
-    /// words the box's clear took come off while they're still whole, as any clear takes them;
-    /// changed in part, they stay with the rest.
-    fn late(self, before: Option<&str>, text: &str, splice: Option<InputSplice>) {
-        let rest = self.unshown.with(|unshown| {
-            let (sent, fate) = unshown.as_mut()?;
+    /// The wait for a takeover ended without one: what the field it left heard meanwhile goes to
+    /// the draft it left, once.
+    fn forward_waited(self) {
+        for (stamp, _, text) in self.waited.with(std::mem::take) {
+            if self.on_left(stamp) {
+                self.late(stamp, &text);
+            }
+        }
+    }
+
+    /// The field made `text` of `before`, still showing the sent words a clear took as it left.
+    fn unshown_edited(self, before: Option<&str>, text: &str, splice: Option<InputSplice>) {
+        self.unshown.with(|unshown| {
             let before = before.unwrap_or_default();
-            if splice.is_some() || before != text {
+            if let Some((_, fate)) = unshown
+                && (splice.is_some() || before != text)
+            {
                 let splice = splice.filter(|edit| fits(before, text, *edit));
                 *fate = fate.after(units(before), splice);
             }
+        });
+    }
+
+    /// The field's whole text, heard after the editor left: late words for the draft it left. Sent
+    /// words the box's clear took come off while they're still whole, as any clear takes them;
+    /// changed in part, they stay with the rest. Words sent again after the leave are without them.
+    fn late(self, stamp: u64, text: &str) {
+        let first = stamp == self.left_stamp.get().0;
+        let rest = self.unshown.with(|unshown| {
+            let (sent, fate) = unshown.as_ref().filter(|_| first)?;
             let rest = text.strip_prefix(sent.as_str())?.trim_start();
             matches!(fate, Sent::Whole(_)).then_some(rest)
         });

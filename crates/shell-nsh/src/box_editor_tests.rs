@@ -2851,12 +2851,216 @@ fn a_key_heard_through_a_refused_return_reads_once() {
     assert_eq!(panel.draft.get_untracked(), "kumo abcde");
 }
 
-/// The returning dock hears a key, then opens a task instead, before its entry or once the window
-/// has been asked for the draft. Chat keeps the key, behind the window's. Mutation: hold the key
-/// for the dock's own takeover.
+/// The key the dock heard while it waited is the last one, and its return is refused, once or
+/// twice. Chat has it when the dock does come back, behind the window's own and once (OSC-2182),
+/// also when the panel opened on another tab before, which sends its field the words again.
+/// Mutations: drop it with the refused entry ("kumo abcX"); hold it for the next one too ("kumo
+/// abcXdd"); know the words only by the stamp they were left at.
+#[test]
+fn the_last_key_before_a_refused_return_stays_in_chat() {
+    for (resent, heard, left) in [
+        (false, &[Some("kumo abcd")][..], "kumo abcXd"),
+        (false, &[Some("kumo abcd"), None], "kumo abcXd"),
+        (
+            false,
+            &[Some("kumo abcd"), Some("kumo abcde")],
+            "kumo abcXde",
+        ),
+        (true, &[Some("kumo abcd")], "kumo abcXd"),
+        (
+            true,
+            &[Some("kumo abcd"), Some("kumo abcde")],
+            "kumo abcXde",
+        ),
+    ] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("kumo abc"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert!(window.edited("kumo abcX"));
+        if resent {
+            // The panel opened on another tab meanwhile.
+            panel.dock_opening(None);
+        }
+        let shown = panel.stamp();
+        panel.dock_opening(Some(SlotKey::Kumo));
+        desk.host = Host(0);
+        for text in heard {
+            let stale = desk.custody.pane();
+            let _ = desk.custody.intent(Shown::Overview);
+            let _ = desk.custody.intent(Shown::Chat);
+            panel.follow(Some((SlotKey::Kumo, stale)));
+            if let Some(text) = text {
+                assert!(!panel.edited_at(text, shown));
+            }
+            desk.settle();
+            assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+        }
+        desk.show(panel, 0);
+        assert_eq!(panel.draft.get_untracked(), left, "{resent} {heard:?}");
+    }
+}
+
+/// A key on the field the entry emptied isn't an edit of the words it left, and never replaces them,
+/// before the refusal or after. Mutation: forward every key the wait held.
+#[test]
+fn a_refused_return_forwards_nothing_typed_on_its_emptied_field() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, window, _) = back_to_the_dock(&mut desk);
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    for phase in [Phase::Waiting, Phase::Gone] {
+        assert_eq!(panel.phase.get_untracked(), phase);
+        assert!(!panel.edited("x"));
+        desk.settle();
+        assert_eq!(window.draft.get_untracked(), "kumo abc", "{phase:?}");
+    }
+}
+
+/// The dock left a task, whose words its field is sent again as it opens on Chat. A key on them
+/// while the entry waits reaches neither draft. Mutation: count any stamp since the leave as Chat's.
+#[test]
+fn a_refused_return_forwards_nothing_typed_on_a_tasks_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let task = SlotKey::Task(ThreadId(2));
+    let _ = desk.custody.intent(Shown::Detail(task));
+    let panel = desk.mount();
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert!(panel.edited("task"));
+    let _ = desk.custody.intent(Shown::Chat);
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("kumo abc"));
+    panel.follow(None);
+    panel.dock_opening(Some(SlotKey::Kumo));
+    let resent = panel.stamp();
+    let stale = desk.custody.pane();
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    panel.follow(Some((SlotKey::Kumo, stale)));
+    assert!(!panel.edited_at("task secret", resent));
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+    assert_eq!(window.draft.get_untracked(), "kumo abc");
+    let _ = desk.custody.intent(Shown::Detail(task));
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "task");
+}
+
+/// The same with a field that still shows the words it sent: they don't come back with the key,
+/// unless an edit typed them again. Mutation: forward the key without what it replaced.
+#[test]
+fn a_key_kept_through_a_refused_entry_brings_no_sent_words() {
+    let cases = [("a picnic!", 8, 1, "!"), ("a picnics", 0, 9, "a picnics")];
+    for (text, start, inserted, left) in cases {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new, clear) = new_task_sent(&mut desk, "a picnic", CLOUD);
+        desk.editors.told(clear);
+        let shown = field.stamp();
+        let _ = desk.custody.intent(Shown::Overview);
+        let stale = desk.custody.pane();
+        let _ = desk.custody.intent(Shown::Detail(new));
+        field.follow(Some((new, stale)));
+        assert!(!field.native_edit(&nsh_core::StampedEdit {
+            text: text.into(),
+            stamp: shown,
+            splice: Some(InputSplice {
+                start,
+                end: 8,
+                inserted,
+            }),
+        }));
+        desk.settle();
+        assert_eq!(field.phase.get_untracked(), Phase::Gone, "refused");
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), left);
+    }
+}
+
+/// The box left before its field showed a clear. The words it's sent again are already without the
+/// sent ones, so a key on those takes nothing more off; a key queued from the stamp it left at still
+/// has them, and leaves them behind. Mutations: take the sent words off every late text ("pple!");
+/// forget them once the words are sent again ("a apple").
+#[test]
+fn sent_words_come_off_only_the_stamp_that_still_shows_them() {
+    for (queued, waits) in [(false, true), (false, false), (true, true), (true, false)] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (panel, older) = handed_back_with(&mut desk, "b", "a");
+        let shown = panel.stamp();
+        panel.delivery.with(|d| d.bound = true);
+        panel.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        let write = desk.custody.sent(permit, 1, "a".into()).clear.unwrap();
+        let sent = "a".into();
+        desk.editors.told(BoxTold::Clear { write, sent });
+        let typed = |stamp, text: &str, at, inserted| {
+            panel.native_edit(&nsh_core::StampedEdit {
+                text: text.into(),
+                stamp,
+                splice: Some(InputSplice {
+                    start: at,
+                    end: at,
+                    inserted,
+                }),
+            })
+        };
+        assert!(queued || typed(shown, "a apple", 1, 6));
+        let window = desk.mount();
+        desk.show(window, 1);
+        desk.host = Host(0);
+        if queued {
+            assert!(!typed(older, "bc", 1, 1));
+        } else {
+            panel.dock_opening(None);
+        }
+        let resent = panel.stamp();
+        assert!(resent > shown, "sent the words again");
+        if !queued {
+            panel.dock_opening(Some(SlotKey::Kumo));
+        }
+        if waits {
+            let stale = desk.custody.pane();
+            let _ = desk.custody.intent(Shown::Overview);
+            let _ = desk.custody.intent(Shown::Chat);
+            panel.follow(Some((SlotKey::Kumo, stale)));
+        }
+        let left = if queued {
+            assert!(!typed(shown, "a apple", 1, 6));
+            "apple"
+        } else {
+            assert!(!typed(resent, "apple!", 5, 1));
+            "apple!"
+        };
+        desk.settle();
+        assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+        assert_eq!(window.draft.get_untracked(), left, "{queued} {waits}");
+    }
+}
+
+/// The returning dock hears a key, then opens a task instead, before its entry, before the answer
+/// or once the window has been asked for the draft. Chat keeps the key, behind the window's.
+/// Mutations: hold the key for the dock's own takeover; drop it with the entry it waited on.
 #[test]
 fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
-    for asked in [false, true] {
+    for (waits, asked) in [(false, false), (false, true), (true, false)] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
@@ -2867,8 +3071,12 @@ fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
         desk.show(window, 1);
         assert!(window.edited("ab"));
         panel.dock_opening(Some(SlotKey::Kumo));
-        assert!(!panel.edited("ac"));
+        let shown = panel.stamp();
         desk.host = Host(0);
+        if waits {
+            panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+        }
+        assert!(!panel.edited_at("ac", shown));
         if asked {
             panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
             assert!(desk.round());
@@ -2878,11 +3086,11 @@ fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
         let _ = desk.custody.intent(Shown::Detail(task));
         panel.follow(Some((task, desk.custody.pane())));
         desk.settle();
-        assert_eq!(panel.draft.get_untracked(), "", "{asked}");
+        assert_eq!(panel.draft.get_untracked(), "", "{waits} {asked}");
         let _ = desk.custody.intent(Shown::Chat);
         let chat = desk.mount();
         desk.show(chat, 1);
-        assert_eq!(chat.draft.get_untracked(), "abc", "{asked}");
+        assert_eq!(chat.draft.get_untracked(), "abc", "{waits} {asked}");
     }
 }
 
