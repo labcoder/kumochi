@@ -158,10 +158,11 @@ the settings model, which keeps one per connection and drops them on disconnect.
 whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
 doesn't say, and after a disconnect. An attached image goes only to a model that does
 ([custody](custody.md#an-attached-image)). Core presents
-the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
-catalog's model ranking. A choice is matched by connection and slug, so moving rows or showing the
-same slug on two connections doesn't change what's picked. A pick sends the whole choice, its level
-included, with `send_model_choice`. The brain resolves the actual request effort at admission; this layer doesn't rewrite
+the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code, then the local model for
+default picks) and preserves each catalog's model ranking. A choice is matched by connection and slug, so
+moving rows or showing the same slug on two connections doesn't change what's picked. A default pick sends
+the whole choice, its level included, with `send_model_choice`; a chat's own pick goes through
+`Runs::set_model`. The brain resolves the actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
 **Picker** (`crates/shell-core/src/picker.rs`): the model and thinking picker, the one popover both the

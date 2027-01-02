@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode, LocalChat},
+    ConnectionKind::{self, ChatGpt, ClaudeCode, LocalChat},
     Effort::{self, High, Low, Max, Medium, XHigh},
     EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
 };
@@ -167,40 +167,6 @@ fn it_opens_on_the_current_choice_with_the_connections_in_a_fixed_order() {
 }
 
 #[test]
-fn catalog_arrival_does_not_order_providers_or_change_the_checked_model() {
-    let row = |slug| info(slug, slug, &[]);
-    let opened = |settings: &Settings| {
-        let picker = Picker::open(settings, Some(choice("shared", Low, ChatGpt)));
-        let rows: Vec<_> = picker
-            .rows(settings)
-            .iter()
-            .map(|(connection, model)| (*connection, model.slug.as_str().to_owned()))
-            .collect();
-        (rows, picker.highlight(settings))
-    };
-    let mut settings = Settings::default();
-    settings.set_models(ClaudeCode, vec![row("shared")]);
-    settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
-    settings.set_models(AnthropicKey, vec![row("key")]);
-    let mut rows = [
-        (ChatGpt, "z-first"),
-        (ChatGpt, "shared"),
-        (AnthropicKey, "key"),
-        (ClaudeCode, "shared"),
-    ]
-    .map(|(connection, slug)| (connection, slug.to_owned()))
-    .to_vec();
-    assert_eq!(opened(&settings), (rows.clone(), Some(1)));
-
-    settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
-    assert_eq!(opened(&settings), (rows.clone(), Some(1)));
-
-    settings.set_models(ChatGpt, vec![row("shared"), row("z-first")]);
-    rows.swap(0, 1);
-    assert_eq!(opened(&settings), (rows, Some(0)));
-}
-
-#[test]
 fn the_levels_follow_the_picked_model_never_the_highlight() {
     let settings = offered();
     let mut picker = Picker::open(&settings, Some(choice("gpt-a", Medium, ChatGpt)));
@@ -253,13 +219,18 @@ fn a_model_press_picks_it_and_stays_open_keeping_the_level_or_the_nearest_below(
 #[test]
 fn the_first_pick_with_nothing_chosen_starts_low() {
     let settings = offered();
-    let mut picker = Picker::open(&settings, None);
-    assert_eq!(picker.highlight(&settings), None);
-    assert_eq!(
-        picker.press_model(&settings, 2, Click::Single),
-        stays(choice("opus", Medium, ClaudeCode)),
-        "Opus's lowest is Medium"
-    );
+    for (row, first) in [
+        (0, choice("gpt-a", Low, ChatGpt)),
+        // Opus lists no Low.
+        (2, choice("opus", Medium, ClaudeCode)),
+    ] {
+        let mut picker = Picker::open(&settings, None);
+        assert_eq!(picker.highlight(&settings), None);
+        assert_eq!(
+            picker.press_model(&settings, row, Click::Single),
+            stays(first)
+        );
+    }
 }
 
 #[test]

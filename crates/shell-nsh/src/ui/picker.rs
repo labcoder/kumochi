@@ -384,7 +384,7 @@ fn choice_row(
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName, ModelSlug};
+    use kumochi_protocol::message::{ConnectionKind, ModelChoice, ModelInfo, ModelName, ModelSlug};
     use kumochi_shell_core::picker::Picker;
     use kumochi_shell_core::settings::Settings;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
@@ -460,6 +460,14 @@ mod tests {
         }
     }
 
+    fn model(slug: &str, name: &str) -> ModelInfo {
+        ModelInfo {
+            slug: ModelSlug::new(slug).expect("slug"),
+            display_name: ModelName::new(name).expect("name"),
+            supported_efforts: None,
+        }
+    }
+
     /// An open picker searched for a name that an API key and Claude Code both offer.
     struct SharedName;
 
@@ -469,11 +477,6 @@ mod tests {
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let chip = nsh_core::element::computed(|| {
-                let model = |slug, name| ModelInfo {
-                    slug: ModelSlug::new(slug).expect("slug"),
-                    display_name: ModelName::new(name).expect("name"),
-                    supported_efforts: None,
-                };
                 let mut settings = Settings::default();
                 settings.set_models(ConnectionKind::ChatGpt, vec![model("gpt-a", "Luna")]);
                 settings.set_models(
@@ -543,6 +546,49 @@ mod tests {
             .filter(|words| *words == "Luna" || rows.contains(words))
             .collect();
         assert_eq!(said, rows);
+    }
+
+    /// The tick is on the picked connection's row alone, where another offers the same model, and
+    /// stays with it when a catalog comes again in another order.
+    #[test]
+    fn catalog_arrival_does_not_order_providers_or_change_the_checked_model() {
+        use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
+        let row = |slug| model(slug, slug);
+        let mut settings = Settings::default();
+        settings.set_models(ClaudeCode, vec![row("shared")]);
+        settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
+        settings.set_models(AnthropicKey, vec![row("key")]);
+        let choice = ModelChoice {
+            model: row("shared").slug,
+            effort: Effort::Low,
+            connection: ChatGpt,
+        };
+        let picker = Picker::open(&settings, Some(choice));
+        let shown = |settings: &Settings| -> Vec<_> {
+            let groups = chip_shown(settings, Some(&picker))
+                .picker
+                .expect("open")
+                .groups;
+            (groups.into_iter())
+                .flat_map(|(connection, rows)| rows.into_iter().map(move |row| (connection, row)))
+                .map(|(connection, row)| (connection, row.name, row.picked))
+                .collect()
+        };
+        let mut rows = [
+            (ChatGpt, "z-first", false),
+            (ChatGpt, "shared", true),
+            (AnthropicKey, "key", false),
+            (ClaudeCode, "shared", false),
+        ]
+        .map(|(connection, name, picked)| (connection, name.to_owned(), picked));
+        assert_eq!(shown(&settings), rows);
+
+        settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
+        assert_eq!(shown(&settings), rows);
+
+        settings.set_models(ChatGpt, vec![row("shared"), row("z-first")]);
+        rows.swap(0, 1);
+        assert_eq!(shown(&settings), rows);
     }
 
     #[test]
