@@ -30,7 +30,7 @@ use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
 use crate::platform::claude::Run;
-use crate::platform::{Job, Launch, Stdio, claude};
+use crate::platform::{Job, Launch, Stdio, UserFolders, claude};
 use crate::recall::{Error as ControlError, control::Control};
 
 /// Jobs the lane holds before it refuses more; the core keeps one discovery out at a time.
@@ -39,7 +39,7 @@ pub(crate) const LANE_QUEUE: usize = 4;
 pub(crate) const VERSION_CAP: usize = 4 * 1024;
 /// `auth status --json`'s output cap.
 pub(crate) const STATUS_CAP: usize = 64 * 1024;
-/// stderr is read and dropped, up to this.
+/// stderr is read and none of it kept; a call that prints more than this fails.
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
 /// How long a call gets to start and exit [guess]. Ending it then takes up to the job's own
 /// bound to confirm empty, up to [`PIPE_GRACE`] for the root to finish exiting, and up to
@@ -63,15 +63,25 @@ impl Program {
     pub(super) fn prepare(
         &self,
         folders: &OwnedFolders,
+        user: Option<&UserFolders>,
         entry: &EntryPoint<'_>,
     ) -> Result<LaunchData, Failure> {
         let system = platform::system_env().map_err(|_| Failure::Spawn)?;
-        let mut data = policy::launch_data(folders, &system, entry);
+        let mut data = policy::launch_data(folders, &system, user, entry);
         if !self.prefix.is_empty() {
             data.args.splice(..0, self.prefix.iter().cloned());
         }
         Ok(data)
     }
+}
+
+/// The person's own folders `entry` is told of, read from the OS: every launch's on the Mac, and
+/// only a sign-in's on Windows.
+pub(super) fn user_folders(entry: &EntryPoint<'_>) -> Result<Option<UserFolders>, Failure> {
+    (platform::USER_FOLDERS_FOR_EVERY_LAUNCH || matches!(entry, EntryPoint::Login))
+        .then(platform::user_folders)
+        .transpose()
+        .map_err(|_| Failure::Spawn)
 }
 
 /// Everything the lane reads from outside it.
@@ -83,7 +93,8 @@ pub(crate) struct Host {
     pub(crate) vault_held: Arc<AtomicBool>,
     /// The enclosing Windows job or the Mac's held profile.
     pub(crate) parent: claude::Parent,
-    /// How `auth login` starts: on Windows it opens a console the user answers.
+    /// How `auth login` starts: on Windows it opens a console the user answers, and on the Mac
+    /// it gets pipes like every other call.
     pub(crate) console: Stdio,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
     pub(crate) terminate: fn(&Job) -> io::Result<()>,
@@ -478,9 +489,7 @@ impl Worker {
                     deadline: LOGIN_DEADLINE,
                     recheck: None,
                 };
-                let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
-                let entry = EntryPoint::Login { user: &user };
-                match self.call(&program, &folders.paths, &entry, login) {
+                match self.call(&program, &folders.paths, &EntryPoint::Login, login) {
                     Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
                         Err(error)
                     }
@@ -635,9 +644,10 @@ impl Worker {
         entry: &EntryPoint<'_>,
         how: Call<'_>,
     ) -> Result<Option<CallOutput>, Failure> {
-        let data = program.prepare(folders, entry)?;
-        let work = match *entry {
-            EntryPoint::Login { user } => &user.work,
+        let user = user_folders(entry)?;
+        let data = program.prepare(folders, user.as_ref(), entry)?;
+        let work = match &user {
+            Some(UserFolders::SignIn { work, .. }) => work,
             _ => &folders.work,
         };
         self.run_call(&program.exe, work, &data, how)
@@ -682,8 +692,8 @@ impl Worker {
                 }
             };
         drop(stdin);
-        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
-        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
+        let stdout = stdout.map(|pipe| drain(pipe, how.cap, how.cap));
+        let stderr = stderr.map(|pipe| drain(pipe, 0, STDERR_CAP));
         let exited = loop {
             let Ok(left) = remaining() else { break false };
             match run.exits_within(POLL.min(left)) {
@@ -763,7 +773,7 @@ fn owned_folders(base: &Path) -> Result<Folders, Failure> {
     Ok(Folders { paths, held })
 }
 
-/// A pipe read to its end: the first `cap` bytes, whether there were more, and whether a read
+/// A pipe read to its end: the bytes kept, whether it gave more than its cap, and whether a read
 /// failed before the end.
 #[derive(Default)]
 struct Drained {
@@ -786,15 +796,21 @@ fn output(stdout: Option<Drained>, stderr: Option<Drained>) -> Result<Vec<u8>, F
     Ok(stdout.bytes)
 }
 
-/// Reads `pipe` to its end on a thread, keeping at most `cap` bytes; the receiver gets them once
-/// it has ended.
-fn drain(mut pipe: impl Read + Send + 'static, cap: usize) -> std_mpsc::Receiver<Drained> {
+/// Reads `pipe` to its end on a thread, keeping its first `keep` bytes and no others; the
+/// receiver gets them once it has ended, and whether the pipe gave more than `cap`. A sign-in
+/// keeps none of either pipe, and no call keeps any of stderr: the link and the code Claude Code
+/// prints there are the person's.
+fn drain(
+    mut pipe: impl Read + Send + 'static,
+    keep: usize,
+    cap: usize,
+) -> std_mpsc::Receiver<Drained> {
     let (done, drained) = std_mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("claude-code-pipe".to_owned())
         .spawn(move || {
             let mut bytes = Vec::new();
-            let mut over = false;
+            let mut read_so_far = 0_usize;
             let mut broken = false;
             let mut chunk = [0; 4096];
             loop {
@@ -806,16 +822,15 @@ fn drain(mut pipe: impl Read + Send + 'static, cap: usize) -> std_mpsc::Receiver
                         break;
                     }
                     Ok(read) => {
-                        let room = (cap + 1).saturating_sub(bytes.len()).min(read);
+                        let room = keep.saturating_sub(bytes.len()).min(read);
                         bytes.extend_from_slice(&chunk[..room]);
-                        over |= bytes.len() > cap;
+                        read_so_far = read_so_far.saturating_add(read);
                     }
                 }
             }
-            bytes.truncate(cap);
             done.send(Drained {
                 bytes,
-                over,
+                over: read_so_far > cap,
                 broken,
             })
             .ok();

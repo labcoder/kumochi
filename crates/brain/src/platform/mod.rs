@@ -792,19 +792,52 @@ pub(crate) fn display_at(
     None
 }
 
-/// The folders only Claude Code's sign-in gets, so the browser it opens uses the user's real
-/// profile and doesn't start in a folder of Kumochi's.
+/// The person's own folders a Claude Code launch is told of, read from the OS and never from the
+/// brain's environment. Every other folder its environment names is Kumochi's.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UserFolders {
-    pub(crate) profile: std::path::PathBuf,
-    pub(crate) appdata: std::path::PathBuf,
-    pub(crate) local_appdata: std::path::PathBuf,
-    /// The working folder: the system's, where no one leaves project settings to be read.
-    pub(crate) work: std::path::PathBuf,
+pub(crate) enum UserFolders {
+    /// Windows, for a sign-in only, so the browser it opens uses the person's real profile and
+    /// doesn't start in a folder of Kumochi's.
+    #[cfg_attr(
+        not(any(test, windows)),
+        expect(
+            dead_code,
+            reason = "only Windows gives a sign-in the person's folders"
+        )
+    )]
+    SignIn {
+        profile: std::path::PathBuf,
+        appdata: std::path::PathBuf,
+        local_appdata: std::path::PathBuf,
+        /// The working folder: the system's, where no one leaves project settings to be read.
+        work: std::path::PathBuf,
+    },
+    /// macOS, for every launch: Claude Code keeps its sign-in in the login keychain, which it
+    /// reaches through the real home folder.
+    #[cfg_attr(
+        not(any(test, target_os = "macos")),
+        expect(dead_code, reason = "only the Mac gives a launch the real home folder")
+    )]
+    Home(std::path::PathBuf),
+}
+
+/// Whether every Claude Code launch is told of the person's own folders, as on the Mac, or only a
+/// sign-in, as on Windows.
+pub(crate) const USER_FOLDERS_FOR_EVERY_LAUNCH: bool = cfg!(target_os = "macos");
+
+/// The account's home, from the user database.
+///
+/// # Errors
+/// Fails when the user database can't name it; nothing is guessed from the environment.
+#[cfg(target_os = "macos")]
+pub(crate) fn user_folders() -> std::io::Result<UserFolders> {
+    kumochi_storage::account_home()
+        .map(UserFolders::Home)
+        .map_err(|_| std::io::ErrorKind::NotFound.into())
 }
 
 /// Without a native resolver, no folder is guessed from the environment.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn user_folders() -> std::io::Result<UserFolders> {
     Err(std::io::ErrorKind::Unsupported.into())
 }

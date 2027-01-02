@@ -29,7 +29,7 @@ impl Read for Script {
 const ANSWER: &[u8] = b"2.1.306 (Claude Code)\n";
 
 fn drained(pipe: Script) -> Option<super::Drained> {
-    drain(pipe, VERSION_CAP)
+    drain(pipe, VERSION_CAP, VERSION_CAP)
         .recv_timeout(Duration::from_secs(5))
         .ok()
 }
@@ -54,6 +54,28 @@ fn a_pipe_that_fails_after_a_whole_answer_fails_the_call() {
         Err(Failure::Pipe),
         "stderr"
     );
+}
+
+/// A sign-in's pipes, and every call's stderr, carry the link and the code Claude Code prints
+/// for the person: the lane reads them to their end and holds none of it.
+#[test]
+fn a_pipe_read_for_nothing_keeps_no_byte_and_still_counts_to_its_cap() {
+    let read = |keep, cap| {
+        drain(
+            Script::new([Ok(ANSWER.to_vec()), Ok(ANSWER.to_vec())]),
+            keep,
+            cap,
+        )
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the pipe ended")
+    };
+    let none = read(0, 2 * ANSWER.len());
+    assert!(none.bytes.is_empty() && none.bytes.capacity() == 0);
+    assert!(!none.over && !none.broken);
+    assert!(read(0, 2 * ANSWER.len() - 1).over, "one byte past the cap");
+    let some = read(4, 0);
+    assert_eq!(some.bytes, &ANSWER[..4]);
+    assert!(some.over);
 }
 
 #[test]

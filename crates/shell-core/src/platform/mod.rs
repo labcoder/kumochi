@@ -417,6 +417,29 @@ pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMen
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuOther;
 
+/// Claude Code's sign-in notes in this platform's words: the policy notice, before, during and
+/// what to do when the browser doesn't open. Windows signs in through a console window.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const CLAUDE_NOTES: [crate::strings::Text; 4] = [
+    crate::strings::Text::ClaudePolicyNotice,
+    crate::strings::Text::ClaudeBefore,
+    crate::strings::Text::ClaudeDuring,
+    crate::strings::Text::ClaudeFallback,
+];
+/// Claude Code's sign-in notes in this platform's words: the policy notice, before, during and
+/// what to do when the browser doesn't open. The Mac's sign-in has no window, shows no link and
+/// takes no pasted code.
+#[cfg(target_os = "macos")]
+pub(crate) const CLAUDE_NOTES: [crate::strings::Text; 4] = [
+    crate::strings::Text::ClaudePolicyNoticeMacos,
+    crate::strings::Text::ClaudeBeforeMacos,
+    crate::strings::Text::ClaudeDuringMacos,
+    crate::strings::Text::ClaudeFallbackMacos,
+];
+/// Whether the row says so when a sign-in ended by itself signed out. Only the Mac's does: it
+/// has no window the person closed, and a page that asked for a pasted code couldn't get one.
+pub(crate) const CLAUDE_SAYS_UNFINISHED: bool = cfg!(target_os = "macos");
+
 pub(crate) fn logging_data_dir() -> Result<std::path::PathBuf, crate::logging::LoggingError> {
     #[cfg(windows)]
     {

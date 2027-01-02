@@ -686,6 +686,98 @@ fn a_new_sign_in_cannot_inherit_an_old_cancels_cleanup_on_a_failed_status() {
     });
 }
 
+/// A connection found signed out on a lane that finds nothing, and what keeps the lane alive.
+/// Each test answers for the lane itself and queues no more jobs than the lane holds.
+#[cfg(target_os = "macos")]
+fn signed_out_on_a_lane(name: &str) -> (tokio::runtime::Runtime, Scratch, Claude) {
+    use crate::engines::claude_code::lane::macos_tests::host;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let scratch = Scratch::trusted(name);
+    crate::platform::owner_only_dir(scratch.dir()).unwrap();
+    let mut host = host(&scratch, &runtime);
+    host.find = Box::new(|| Err(FindError::NotFound));
+    let mut claude = status_out();
+    claude.lane = Some(Lane::start(host).unwrap());
+    claude.out = None;
+    claude.view = ClaudeCodeView::SignedOut { version: V };
+    (runtime, scratch, claude)
+}
+
+#[cfg(target_os = "macos")]
+fn answer(claude: &mut Claude, result: Result<Outcome, Failure>) {
+    let generation = claude.generation;
+    claude.done(Done { generation, result });
+}
+
+#[cfg(target_os = "macos")]
+const STATUS_OUT: Result<Outcome, Failure> = Ok(Outcome::Status {
+    version: V,
+    signed_in: false,
+});
+
+/// The Status that follows a sign-in's own end says it didn't finish, Connect is offered again
+/// from there, and the next look says plainly signed out.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_sign_in_that_ends_signed_out_says_it_didnt_finish_until_the_next_look() {
+    let (runtime, _scratch, mut claude) = signed_out_on_a_lane("claude-sign-in-unfinished");
+    claude.view = ClaudeCodeView::SigningIn;
+    claude.out = Some(Work::Login);
+    answer(&mut claude, Ok(Outcome::LoginEnded));
+    assert_eq!(claude.out, Some(Work::Status));
+    answer(&mut claude, STATUS_OUT);
+    let unfinished = ClaudeCodeView::SignInUnfinished { version: V };
+    assert_eq!(claude.view(), unfinished);
+    assert_eq!(claude.reason().key(), ErrorKey::ClaudeCodeSignedOut);
+
+    claude.op(ConnectionOp::FindClaudeCode);
+    assert_eq!(claude.out, Some(Work::Version));
+    answer(&mut claude, Ok(Outcome::Version(V)));
+    answer(&mut claude, STATUS_OUT);
+    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
+
+    claude.view = unfinished;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    assert_eq!(claude.out, Some(Work::Login));
+    assert_eq!(claude.view(), ClaudeCodeView::SigningIn);
+    runtime.block_on(async {
+        assert!(
+            claude
+                .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                .await
+        );
+    });
+}
+
+/// A Disconnect pressed while the sign-in's own Status is out starts a new generation, and the
+/// Status its find asks for owes no such line.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_status_a_newer_generation_asked_for_doesnt_say_the_sign_in_didnt_finish() {
+    let (runtime, _scratch, mut claude) = signed_out_on_a_lane("claude-sign-in-superseded");
+    claude.view = ClaudeCodeView::SigningIn;
+    claude.out = Some(Work::Status);
+    claude.sign_in_ended = true;
+    claude.op(ConnectionOp::DisconnectClaudeCode);
+    assert_eq!(claude.out, Some(Work::Disconnect));
+    answer(&mut claude, Ok(Outcome::Removed));
+    assert_eq!(claude.out, Some(Work::Version));
+    answer(&mut claude, Ok(Outcome::Version(V)));
+    answer(&mut claude, STATUS_OUT);
+    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
+    runtime.block_on(async {
+        assert!(
+            claude
+                .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                .await
+        );
+    });
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn a_full_lane_defers_the_replacement_status_without_repeating_version_or_losing_retry() {

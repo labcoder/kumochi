@@ -2,6 +2,7 @@
 
 #[cfg(not(target_os = "macos"))]
 use std::convert::Infallible;
+#[cfg(not(target_os = "macos"))]
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
@@ -190,6 +191,7 @@ pub fn run_installer(_: &Path, _: &std::fs::File, _: std::fs::File) -> io::Resul
 ///
 /// # Errors
 /// Returns `Unsupported` rather than inheriting or guessing values.
+#[cfg(not(target_os = "macos"))]
 pub fn system_env() -> io::Result<Vec<(OsString, OsString)>> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -236,6 +238,7 @@ mod tests {
                 .kind(),
             io::ErrorKind::Unsupported
         );
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             system_env().expect_err("no inherited environment").kind(),
             io::ErrorKind::Unsupported

@@ -133,7 +133,7 @@ impl Run {
         })
     }
 
-    /// No sign-in runs here yet: `user_folders` refuses it first.
+    /// A sign-in runs like every other call, in the guard's group.
     pub(crate) fn sign_in(lock: Arc<claude::Lock>) -> io::Result<Self> {
         Self::new(lock)
     }

@@ -80,8 +80,8 @@ pub(crate) enum EntryPoint<'a> {
     Version,
     /// `auth status --json`.
     Status,
-    /// `auth login`; C2 runs it with a console, giving it the user's own folders.
-    Login { user: &'a UserFolders },
+    /// `auth login`.
+    Login,
     /// One question.
     Question {
         /// The launch's `mcp.json`.
@@ -136,19 +136,20 @@ const SWITCHES: [(&str, &str); 11] = [
     ("CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "16384"),
 ];
 
-/// The arguments and environment for `entry`. `system` is `platform::system_env()` and a
-/// sign-in's user folders are `platform::user_folders()`: the only values not owned by Kumochi,
-/// read from the OS and never from the brain's environment.
+/// The arguments and environment for `entry`. `system` is `platform::system_env()` and `user`
+/// is `platform::user_folders()`: the only values not owned by Kumochi, read from the OS and
+/// never from the brain's environment.
 pub(crate) fn launch_data(
     folders: &OwnedFolders,
     system: &[(OsString, OsString)],
+    user: Option<&UserFolders>,
     entry: &EntryPoint<'_>,
 ) -> LaunchData {
     let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let args = match *entry {
         EntryPoint::Version => words(&["--version"]),
         EntryPoint::Status => words(&["auth", "status", "--json"]),
-        EntryPoint::Login { .. } => words(&["auth", "login"]),
+        EntryPoint::Login => words(&["auth", "login"]),
         EntryPoint::Question {
             mcp_config,
             allowed_tools,
@@ -189,43 +190,63 @@ pub(crate) fn launch_data(
             args
         }
     };
-    // The browser sign-in opens inherits these, so it must find the user's real profile there.
-    let (profile, appdata, local_appdata, temp) = match *entry {
-        EntryPoint::Login { user } => (
-            &user.profile,
-            &user.appdata,
-            &user.local_appdata,
-            &user.local_appdata.join("Temp"),
-        ),
-        _ => (
-            &folders.profile,
-            &folders.appdata,
-            &folders.local_appdata,
-            &folders.tmp,
-        ),
-    };
     let anthropic = folders.appdata.join(ANTHROPIC_DIR);
-    let owned = [
+    let user_temp;
+    // The variables each system's programs read for a user's folders, and whose folders they name.
+    let named = if let Some(UserFolders::Home(home)) = user {
+        // Only the home is the person's. Claude Code's settings stay in `CLAUDE_CONFIG_DIR`, and
+        // what it keeps by the XDG names and in `TMPDIR` stays in Kumochi's folders.
+        vec![
+            ("HOME", home),
+            ("XDG_CONFIG_HOME", &folders.appdata),
+            ("XDG_DATA_HOME", &folders.appdata),
+            ("XDG_CACHE_HOME", &folders.local_appdata),
+            ("XDG_STATE_HOME", &folders.local_appdata),
+            ("TMPDIR", &folders.tmp),
+        ]
+    } else {
+        // The browser a sign-in opens inherits these, so it must find the real profile there.
+        let (profile, appdata, local_appdata, temp) = match user {
+            Some(UserFolders::SignIn {
+                profile,
+                appdata,
+                local_appdata,
+                ..
+            }) => {
+                user_temp = local_appdata.join("Temp");
+                (profile, appdata, local_appdata, &user_temp)
+            }
+            _ => (
+                &folders.profile,
+                &folders.appdata,
+                &folders.local_appdata,
+                &folders.tmp,
+            ),
+        };
+        vec![
+            ("USERPROFILE", profile),
+            ("HOME", &folders.profile),
+            ("APPDATA", appdata),
+            ("LOCALAPPDATA", local_appdata),
+            ("TEMP", temp),
+            ("TMP", temp),
+        ]
+    };
+    let env = [
         ("CLAUDE_CONFIG_DIR", &folders.config),
         ("ANTHROPIC_CONFIG_DIR", &anthropic),
-        ("USERPROFILE", profile),
-        ("HOME", &folders.profile),
-        ("APPDATA", appdata),
-        ("LOCALAPPDATA", local_appdata),
-        ("TEMP", temp),
-        ("TMP", temp),
-        ("CLAUDE_CODE_TMPDIR", &folders.tmp),
-    ];
-    let env = owned
-        .into_iter()
-        .map(|(name, path)| (name.into(), path.into()))
-        .chain(
-            SWITCHES
-                .into_iter()
-                .map(|(name, value)| (name.into(), value.into())),
-        )
-        .chain(system.iter().cloned())
-        .collect();
+    ]
+    .into_iter()
+    .chain(named)
+    .chain([("CLAUDE_CODE_TMPDIR", &folders.tmp)])
+    .map(|(name, path)| (name.into(), path.into()))
+    .chain(
+        SWITCHES
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into())),
+    )
+    .chain(system.iter().cloned())
+    .collect();
     LaunchData { args, env }
 }
 

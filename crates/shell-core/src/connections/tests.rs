@@ -425,6 +425,62 @@ fn an_unusable_claude_code_says_why_and_a_missing_one_offers_another_look() {
     }
 }
 
+/// A sign-in that ended by itself signed out leaves the row as signed out does, so Connect can
+/// be reviewed and sent again. Only the Mac says it didn't finish: its sign-in has no window
+/// the person closed. Mutations: leave the view out of `signed_out`; say so on every platform.
+#[test]
+fn an_unfinished_sign_in_is_signed_out_again_and_the_mac_says_so() {
+    let now = Instant::now();
+    let provider = Provider::ClaudePlan;
+    let unfinished = ClaudeCodeView::SignInUnfinished { version: VERSION };
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, unfinished, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    let row = |model: &Connections| model.rows(now)[provider.index()].clone();
+    assert_eq!(row(&model).status, Status::Empty);
+    let said: Vec<_> = cfg!(target_os = "macos")
+        .then_some(Line::Claude(unfinished))
+        .into_iter()
+        .collect();
+    assert_eq!(row(&model).lines, said);
+    assert_eq!(row(&model).notes, []);
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(ActionKind::SignIn, Text::ClaudeReview)]
+    );
+    let review = action(&model, now, provider, ActionKind::SignIn);
+    assert!(!model.sign_in(&review, Surface::Settings, unexpected));
+    assert_eq!(row(&model).lines, [], "the review's notes replace it");
+    assert_eq!(row(&model).notes.len(), 4);
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::SignIn,
+            Surface::Settings
+        ),
+        [ControlToBrain::Connection(ConnectionOp::ConnectClaudeCode)]
+    );
+}
+
+/// The Mac's sign-in opens no window, shows no link and takes no pasted code, and Console
+/// sign-ins are refused there until one is seen: Windows' notes would promise all of them.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_macs_sign_in_notes_promise_no_window_and_no_console() {
+    let strings = crate::strings::Strings::english();
+    for text in super::CLAUDE_BEFORE.into_iter().chain(super::CLAUDE_DURING) {
+        let said = strings.get(text);
+        for absent in ["window", "Console", "this PC"] {
+            assert!(!said.contains(absent), "{text:?} says {absent}");
+        }
+    }
+}
+
 /// Mutation: keep giving the reason once a request couldn't be sent.
 #[test]
 fn a_claude_request_that_wasn_t_sent_gives_no_older_reason() {
@@ -1825,14 +1881,24 @@ fn claude_connect_reviews_the_notice_before_it_sends() {
     );
     let review = action(&model, now, provider, ActionKind::SignIn);
     assert!(!model.sign_in(&review, Surface::Settings, unexpected));
-    assert_eq!(
-        notes(&model),
+    let [policy, before, during, fallback] = if cfg!(target_os = "macos") {
+        [
+            Text::ClaudePolicyNoticeMacos,
+            Text::ClaudeBeforeMacos,
+            Text::ClaudeDuringMacos,
+            Text::ClaudeFallbackMacos,
+        ]
+    } else {
         [
             Text::ClaudePolicyNotice,
             Text::ClaudeBefore,
+            Text::ClaudeDuring,
             Text::ClaudeFallback,
-            Text::ClaudeDeadline
         ]
+    };
+    assert_eq!(
+        notes(&model),
+        [policy, before, fallback, Text::ClaudeDeadline]
     );
     assert_eq!(
         sign_ins(&model, now, provider),
@@ -1855,12 +1921,7 @@ fn claude_connect_reviews_the_notice_before_it_sends() {
     );
     assert_eq!(
         notes(&model),
-        [
-            Text::ClaudePolicyNotice,
-            Text::ClaudeDuring,
-            Text::ClaudeFallback,
-            Text::ClaudeDeadline
-        ]
+        [policy, during, fallback, Text::ClaudeDeadline]
     );
     assert_eq!(
         sign_ins(&model, now, provider),

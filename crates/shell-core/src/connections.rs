@@ -134,18 +134,14 @@ const KEY_NOTES: [Text; 4] = {
 };
 
 /// Claude Code's notes while its Connect is reviewed, and while it signs in.
-const CLAUDE_BEFORE: [Text; 4] = [
-    Text::ClaudePolicyNotice,
-    Text::ClaudeBefore,
-    Text::ClaudeFallback,
-    Text::ClaudeDeadline,
-];
-const CLAUDE_DURING: [Text; 4] = [
-    Text::ClaudePolicyNotice,
-    Text::ClaudeDuring,
-    Text::ClaudeFallback,
-    Text::ClaudeDeadline,
-];
+const CLAUDE_BEFORE: [Text; 4] = {
+    let [policy, before, _, fallback] = crate::platform::CLAUDE_NOTES;
+    [policy, before, fallback, Text::ClaudeDeadline]
+};
+const CLAUDE_DURING: [Text; 4] = {
+    let [policy, _, during, fallback] = crate::platform::CLAUDE_NOTES;
+    [policy, during, fallback, Text::ClaudeDeadline]
+};
 
 /// Which host pressed. Only Welcome's dismissal cancels a sign-in, and only one it asked for:
 /// Settings hides whenever the browser or Claude Code's window takes the foreground.
@@ -424,7 +420,7 @@ impl Connections {
                 Provider::ClaudePlan => (
                     match self.claude.view {
                         Some(ClaudeCodeView::SigningIn) => &CLAUDE_DURING,
-                        Some(ClaudeCodeView::SignedOut { .. }) if self.claude.connect_screen => {
+                        _ if self.claude.signed_out() && self.claude.connect_screen => {
                             &CLAUDE_BEFORE
                         }
                         _ => &[],
@@ -455,12 +451,20 @@ impl Connections {
     }
 
     /// Why Claude Code isn't connected, while nothing is asked of it and it isn't only signed out.
-    /// A request that couldn't be sent has its own notice; what came before it is no reason.
+    /// A request that couldn't be sent has its own notice; what came before it is no reason. A
+    /// sign-in that didn't finish is a reason where the platform says so, until Connect is
+    /// reviewed again.
     fn claude_reason(&self, status: Status) -> Vec<Line> {
         let reason = self.claude.view.filter(|view| {
             matches!(status, Status::Empty | Status::Failed)
                 && !self.claude.send_failed
-                && !matches!(view, ClaudeCodeView::SignedOut { .. })
+                && match view {
+                    ClaudeCodeView::SignedOut { .. } => false,
+                    ClaudeCodeView::SignInUnfinished { .. } => {
+                        crate::platform::CLAUDE_SAYS_UNFINISHED && !self.claude.connect_screen
+                    }
+                    _ => true,
+                }
         });
         reason.map(Line::Claude).into_iter().collect()
     }
@@ -807,9 +811,7 @@ impl Connections {
             (Provider::ClaudePlan, ActionKind::SignIn) if self.claude.connect_screen => {
                 Intent::Claude(ConnectionOp::ConnectClaudeCode)
             }
-            (Provider::ClaudePlan, ActionKind::SignIn)
-                if matches!(self.claude.view, Some(ClaudeCodeView::SignedOut { .. })) =>
-            {
+            (Provider::ClaudePlan, ActionKind::SignIn) if self.claude.signed_out() => {
                 Intent::ReviewClaude
             }
             (Provider::ClaudePlan, ActionKind::CancelSignIn) => {
@@ -920,7 +922,8 @@ impl Connections {
                 | Some(
                     ClaudeCodeView::NotFound
                     | ClaudeCodeView::TurnedOff
-                    | ClaudeCodeView::SignedOut { .. },
+                    | ClaudeCodeView::SignedOut { .. }
+                    | ClaudeCodeView::SignInUnfinished { .. },
                 ) => Empty,
                 Some(
                     ClaudeCodeView::Finding

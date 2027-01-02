@@ -47,12 +47,20 @@ impl ClaudeAccounts {
         true
     }
 
+    /// Found and not signed in, whether or not a sign-in just ended that way.
+    pub(crate) fn signed_out(&self) -> bool {
+        matches!(
+            self.view,
+            Some(ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SignInUnfinished { .. })
+        )
+    }
+
     pub fn disconnected(&mut self) {
         *self = Self::default();
     }
 
     pub fn open_connect(&mut self) {
-        if self.waiting.is_none() && matches!(self.view, Some(ClaudeCodeView::SignedOut { .. })) {
+        if self.waiting.is_none() && self.signed_out() {
             self.connect_screen = true;
         }
     }
@@ -62,9 +70,10 @@ impl ClaudeAccounts {
             return false;
         }
         match (self.view, op) {
-            (Some(ClaudeCodeView::SignedOut { .. }), ConnectionOp::ConnectClaudeCode) => {
-                self.connect_screen
-            }
+            (
+                Some(ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SignInUnfinished { .. }),
+                ConnectionOp::ConnectClaudeCode,
+            ) => self.connect_screen,
             (Some(ClaudeCodeView::SigningIn), ConnectionOp::CancelClaudeSignIn)
             | (
                 Some(ClaudeCodeView::Ready { .. } | ClaudeCodeView::FolderUnavailable),
@@ -75,6 +84,7 @@ impl ClaudeAccounts {
                     ClaudeCodeView::CleanupPending
                     | ClaudeCodeView::NotFound
                     | ClaudeCodeView::SignedOut { .. }
+                    | ClaudeCodeView::SignInUnfinished { .. }
                     | ClaudeCodeView::Unsupported(_)
                     | ClaudeCodeView::Failed
                     | ClaudeCodeView::FolderUnavailable
@@ -153,6 +163,10 @@ mod tests {
             (ClaudeCodeView::Finding, vec![]),
             (ClaudeCodeView::NotFound, vec![ConnectionOp::FindClaudeCode]),
             (OUT, vec![ConnectionOp::FindClaudeCode]),
+            (
+                ClaudeCodeView::SignInUnfinished { version: VERSION },
+                vec![ConnectionOp::FindClaudeCode],
+            ),
             (
                 ClaudeCodeView::SigningIn,
                 vec![ConnectionOp::CancelClaudeSignIn],

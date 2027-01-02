@@ -12,8 +12,10 @@ before it can run any of that work.
 The macOS adapter can verify an install and start a pinned image through a
 [one-shot group guard](processes.md#containment-tiers). `MAC_CLAUDE` in
 `platform/runtime_admission.rs` keeps **both** parent-bound attachment and bridge entry off,
-even with Claude Code enabled in config. Only tests start a stand-in. The real host still needs
-an isolated environment, direct sign-in and a check of how the CLI starts its helpers.
+even with Claude Code enabled in config. Only tests start a stand-in. The Mac's launch
+environment and its sign-in through the guard are written and stay behind that switch. The real
+host still needs Disconnect to remove the keychain entry a sign-in makes, a sweep of what a
+question leaves in the person's `~/Library/Caches`, and a trial from a signed build.
 Unlike a Windows job, the guard cannot reach children that leave the group.
 
 ## The bridge
@@ -225,6 +227,22 @@ run: there's no list of versions.
   test-executable layout. `auth login` gets the same values, and Kumochi sets no `BROWSER`:
   Claude Code opens the sign-in page itself, with `rundll32 url,OpenURL` on Windows, as a child of
   the launch. A browser that was closed inherits this environment.
+- **Environment on macOS (dormant).** The same builder, with the Mac's names. Every entry point,
+  a sign-in included, gets the person's real `HOME`, read from the user database
+  (`kumochi_storage::account_home`) and never from the brain's environment: Claude Code keeps
+  its sign-in in the login keychain and reaches it through the home folder. Everything else is
+  Kumochi's. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR` and `CLAUDE_CODE_TMPDIR` are as on
+  Windows, `TMPDIR` is `tmp`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are `appdata`, and
+  `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `local`. The switches are the same list. The one
+  system value is `PATH`, fixed at `/usr/bin:/bin:/usr/sbin:/sbin`: Claude Code finds
+  `security` there for its keychain entry. No `USER`, `SHELL` or `LANG` is passed.
+  Seen on the macOS builds of 2.1.248 and 2.1.319 with this environment, a scratch home and a
+  local stand-in for the API, signed out: no shell file in the home was sourced, no hook,
+  agent, skill or MCP server of the home's ran or was listed, and no `CLAUDE.md` or
+  `AGENTS.md` there reached the request. That run gave each XDG name its own folder and all
+  four stayed empty. With the real home a question leaves one MCP log under
+  `~/Library/Caches/claude-cli-nodejs/`, in a folder named after the launch's working folder,
+  which neither `CLAUDE_CONFIG_DIR` nor `XDG_CACHE_HOME` moves and nothing removes yet.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
   run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle
@@ -266,6 +284,17 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
 - The bridge config is created exclusively at 0600. The guard sets umask 077 before spawn.
   No Mac host starts the CLI or signs in. A real-account check of isolated sign-in and removal
   is required before enabling one.
+- **Sign-in (dormant)** runs `auth login` like Version and Status: the same guard and group,
+  three pipes, the lock and the environment above, in Kumochi's working folder. There is no
+  console. The lane closes its input at once and keeps nothing it prints, so the link and any
+  prompt reach no one: the person finishes in the browser Claude Code opens. A sign-in that
+  asks for a pasted code can't get one; it ends or runs to the five-minute limit, and the
+  Status after it says signed out. The view is then `SignInUnfinished`, which every shell
+  treats as `SignedOut`; the Mac's row also says the sign-in didn't finish, until Connect is
+  reviewed again or another look finds it plainly signed out. Windows sends the same view
+  and shows nothing more: its console is there to answer, and closing it is the person's own
+  act. Whether the browser stays open after Cancel ends the group hasn't been seen from a
+  signed build.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile
@@ -357,7 +386,8 @@ sequenceDiagram
   drains by itself, and the core finds again as soon as the lane takes a job off it, so a Retry
   after that is answered; Settings' Find tries at once. An op the drained lane takes reads
   `Finding` until it settles, never the stuck lane's `Unavailable`. stdout is capped at 4 KiB for
-  Version and 64 KiB for Status, stderr at 64 KiB (read and dropped); one byte more fails the call.
+  Version and 64 KiB for Status, stderr at 64 KiB; one byte more fails the call. The lane reads
+  stderr to its end and keeps none of it, and keeps none of a sign-in's stdout either.
   A read that fails before a pipe's end fails the call, whatever it read first; an interrupted
   read is retried.
 - **Time.** Version and Status each get 10 seconds [guess] to start and exit, including the
@@ -406,6 +436,9 @@ stateDiagram-v2
     SigningIn --> FolderUnavailable: folder refused
     SigningIn --> Disconnecting: Cancel, then a Status not signed in or failing
     SigningIn --> Ready: login ends, or Cancel after it saved a sign-in, then Status
+    SigningIn --> SignInUnfinished: login ends by itself, then a Status not signed in
+    SignInUnfinished --> SigningIn: Connect
+    SignInUnfinished --> Finding: Look again
     Ready --> Disconnecting: Disconnect
     SigningIn --> Disconnecting: Disconnect
     Disconnecting --> SignedOut: folder and marker gone, then Version and Status

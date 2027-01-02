@@ -34,7 +34,7 @@ pub(crate) fn profile_dir() -> io::Result<PathBuf> {
 /// The user's own profile, roaming and local application data folders and the Windows folder, as
 /// the shell knows them, never as the brain's environment says.
 pub(crate) fn user_folders() -> io::Result<UserFolders> {
-    Ok(UserFolders {
+    Ok(UserFolders::SignIn {
         profile: profile_dir()?,
         appdata: known_folder(FOLDERID_RoamingAppData)?,
         local_appdata: known_folder(FOLDERID_LocalAppData)?,
