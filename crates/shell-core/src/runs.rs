@@ -45,15 +45,6 @@ use crate::link::SendDenied;
 use crate::speaker::Frontier;
 use crate::voice;
 
-/// The most streamed answer text kept until history replaces it, from the end [guess].
-const TEXT_KEPT: usize = 4096;
-
-#[derive(Clone, Copy, Default)]
-enum AnswerText {
-    #[default]
-    Tail,
-    HistoryPrefix,
-}
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
 /// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding, with the model its
@@ -228,7 +219,8 @@ pub struct Shown {
     pub run: RunId,
     /// Its thread, when its run was the live one as it began showing.
     pub thread: Option<ThreadId>,
-    /// A bounded preview: the chat history keeps a prefix, the presence keeps the tail.
+    /// The answer's start, up to the history page's text budget. It only grows, so a row keeps its
+    /// place until its stored event arrives.
     pub text: String,
     pub cut: bool,
     pub done: bool,
@@ -271,7 +263,7 @@ impl Shown {
     }
 
     /// The kept text of the turn's part `part` (see [`turn::Turn::part`]), and whether the
-    /// retention cut it. Parts are only meaningful for the chat's kept prefix.
+    /// retention cut it.
     #[must_use]
     pub fn part(&self, part: usize) -> (&str, bool) {
         let range = self.turn.part(part);
@@ -424,7 +416,6 @@ pub enum Target {
 
 #[derive(Default)]
 pub struct Runs {
-    answer_text: AnswerText,
     pending_stops: BTreeMap<RunId, PendingStop>,
     /// First registrations on this pair whose ordered data end hasn't arrived yet.
     registrations: VecDeque<RunId>,
@@ -486,7 +477,6 @@ pub struct Runs {
     /// starts only once its turn is stored.
     durable: bool,
     shown: Option<Shown>,
-    detached_shown_thread: Option<ThreadId>,
     drawing: Drawing,
     /// The brain the last connection reached.
     incarnation: Option<Incarnation>,
@@ -534,18 +524,9 @@ impl fmt::Debug for Runs {
 }
 
 impl Runs {
-    /// A growing history row must keep its start in place until its stored event arrives.
-    pub fn for_chat_history() -> Self {
-        Self {
-            answer_text: AnswerText::HistoryPrefix,
-            ..Self::default()
-        }
-    }
-
     /// Retires this profile's named and as-yet unnamed output. Credit belongs to the old pair.
     pub fn retire_preview(&mut self) -> u32 {
         self.shown = None;
-        self.detached_shown_thread = None;
         self.fence = self.fence.max(self.answered);
         let mut credit = 0_u32;
         for (message, bytes) in self.held.drain(..) {
@@ -555,16 +536,6 @@ impl Runs {
             credit = credit.saturating_add(bytes);
         }
         credit
-    }
-
-    fn detach_preview(&mut self) {
-        if matches!(self.answer_text, AnswerText::HistoryPrefix) {
-            let _old_pair_credit = self.retire_preview();
-        } else if let Some(shown) = &mut self.shown {
-            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
-            shown.thread = None;
-            shown.done = false;
-        }
     }
 
     pub fn select_row(&mut self, row: &ThreadRow) -> bool {
@@ -1512,7 +1483,7 @@ impl Runs {
         }
         self.cancel_hold();
         self.hold_cancel = None;
-        self.detach_preview();
+        let _old_pair_credit = self.retire_preview();
         self.answered = RunId(0);
         self.answered_line = None;
         self.registrations.clear();
@@ -1524,9 +1495,6 @@ impl Runs {
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
         if !self.durable {
             self.back_to_kumo();
-        }
-        if let Some(shown) = &mut self.shown {
-            shown.run = RunId(0);
         }
         self.drawing.forget_runs();
     }
@@ -1722,17 +1690,10 @@ impl Runs {
         self.hold_cancel = None;
         self.connection = None;
         self.expression = None;
-        if let Some(main) = self.unconfirmed_main_chat_clear() {
-            let _ = self.discard_main_preview(main);
-        }
         self.clear.disconnected();
         self.erase.disconnected();
         self.reset_screen_offer();
-        self.detach_preview();
-        self.fence = self.fence.max(self.answered);
-        if let Some(shown) = &mut self.shown {
-            shown.pacing.stopped();
-        }
+        let _old_pair_credit = self.retire_preview();
         self.live = None;
         self.moved = None;
         self.replaced = None;
@@ -2042,25 +2003,17 @@ impl Runs {
     fn show(&mut self, message: DataToShell) {
         match message {
             DataToShell::AssistantText { run, delta } => {
-                let retention = self.answer_text;
                 if let Some(shown) = self.view(run) {
                     if !delta.is_empty() {
                         shown.speaks.get_or_insert(false);
                     }
                     shown.turn.text(delta.len());
                     shown.pacing.text(shown.turn.reply(), Instant::now());
-                    match retention {
-                        AnswerText::Tail => {
-                            shown.text.push_str(&delta);
-                            shown.cut |= keep_end(&mut shown.text, TEXT_KEPT);
-                        }
-                        AnswerText::HistoryPrefix if !shown.cut => {
-                            let room = MAX_PAGE_BYTES - shown.text.len();
-                            let end = delta.floor_char_boundary(room.min(delta.len()));
-                            shown.text.push_str(&delta[..end]);
-                            shown.cut = end < delta.len();
-                        }
-                        AnswerText::HistoryPrefix => {}
+                    if !shown.cut {
+                        let room = MAX_PAGE_BYTES - shown.text.len();
+                        let end = delta.floor_char_boundary(room.min(delta.len()));
+                        shown.text.push_str(&delta[..end]);
+                        shown.cut = end < delta.len();
                     }
                     self.answered_from(run);
                 }
@@ -2152,8 +2105,7 @@ impl Runs {
     }
 
     fn reply_unsegmented(&mut self, run: RunId, range: std::ops::Range<u32>) {
-        if matches!(self.answer_text, AnswerText::HistoryPrefix)
-            && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+        if self.shown.as_ref().is_some_and(|shown| shown.run == run)
             && let Some(shown) = self.view(run)
         {
             shown.pacing.unsegmented(range, &shown.text);
@@ -2212,7 +2164,6 @@ impl Runs {
                 shown.turn.end();
             }
             self.shown = Some(shown);
-            self.detached_shown_thread = None;
         }
         self.shown.as_mut()
     }
@@ -2257,19 +2208,6 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::HoldStored { .. }
         | DataToShell::EventsChanged { .. } => None,
     }
-}
-
-/// Drops the start of `text` so at most `max` bytes stay, cutting at a character boundary.
-fn keep_end(text: &mut String, max: usize) -> bool {
-    if text.len() <= max {
-        return false;
-    }
-    let mut cut = text.len() - max;
-    while !text.is_char_boundary(cut) {
-        cut += 1;
-    }
-    text.drain(..cut);
-    true
 }
 
 #[cfg(test)]

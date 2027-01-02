@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    CallOutcome, DataToShell, PageEventKind, Phase, RunId, ThreadId, Tool, Work,
+    CallOutcome, DataToShell, MAX_PAGE_BYTES, PageEventKind, Phase, RunId, ThreadId, Tool, Work,
 };
 
 use super::{Entry, Tally, Turn};
@@ -29,12 +29,13 @@ fn call(call: u32, outcome: Option<CallOutcome>) -> Entry {
 
 #[test]
 fn work_anchors_at_the_delivered_byte_whatever_the_text_retention_keeps() {
-    // 5,200 bytes of two-byte characters: past the presence's 4,096-byte tail.
     let long = "é".repeat(2_600);
-    for mut runs in [Runs::default(), Runs::for_chat_history()] {
+    let past_the_budget = "é".repeat(MAX_PAGE_BYTES / 2 + 1);
+    for reply in [&long, &past_the_budget] {
+        let mut runs = Runs::default();
         runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
         for message in [
-            text(&long),
+            text(reply),
             work(Work::Note("rejected".into())),
             work(Work::CallStarted {
                 call: 0,
@@ -48,10 +49,10 @@ fn work_anchors_at_the_delivered_byte_whatever_the_text_retention_keeps() {
         let anchors: Vec<_> = shown.turn.groups().iter().map(|(at, _)| *at).collect();
         assert_eq!(
             (anchors.as_slice(), shown.turn.reply()),
-            (&[5_200][..], 5_206)
+            (&[reply.len()][..], reply.len() + 6)
         );
     }
-    let mut runs = Runs::for_chat_history();
+    let mut runs = Runs::default();
     runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
     for message in [
         text(&long),
@@ -123,7 +124,7 @@ fn a_note_runs_until_another_frame_and_calls_end_by_their_number() {
 #[test]
 fn a_turn_never_formats_its_notes() {
     const SECRET: &str = "note-sentinel-7c1e";
-    let mut runs = Runs::for_chat_history();
+    let mut runs = Runs::default();
     runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
     runs.apply_data(work(Work::Note(SECRET.into())), 1);
     let formatted = format!("{runs:?} {:?}", runs.shown());
@@ -136,7 +137,7 @@ fn a_turn_never_formats_its_notes() {
 #[test]
 fn a_turn_that_ends_stops_the_calls_still_running() {
     for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
         for frame in [
             Work::CallStarted {
@@ -170,7 +171,7 @@ fn a_turn_that_ends_stops_the_calls_still_running() {
 #[test]
 fn a_call_whose_start_arrives_after_the_terminal_state_shows_stopped() {
     for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
         runs.apply_data(text("Drawing it."), 1);
         runs.apply_state(RunId(1), ThreadId(1), phase, None);
@@ -199,11 +200,11 @@ fn a_call_that_arrives_before_any_text_of_an_ended_turn_shows_stopped() {
         })
     };
     for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
-        let mut answered = Runs::for_chat_history();
+        let mut answered = Runs::default();
         answered.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
         answered.apply_state(RunId(1), ThreadId(1), phase, None);
         answered.apply_data(started(), 1);
-        let mut held = Runs::for_chat_history();
+        let mut held = Runs::default();
         held.apply_data(started(), 1);
         held.apply_state(RunId(1), ThreadId(1), phase, None);
         for (case, runs) in [("named", answered), ("held", held)] {

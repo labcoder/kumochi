@@ -1,7 +1,8 @@
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DataToShell, ErrorKey, Incarnation, MAX_PENDING_TURNS, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneId, ScreenChoice, Step, ThreadId, UserError,
+    ControlToBrain, DataToBrain, DataToShell, ErrorKey, Incarnation, MAX_PAGE_BYTES,
+    MAX_PENDING_TURNS, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, ScreenChoice, Step,
+    ThreadId, UserError,
 };
 
 #[cfg(all(windows, debug_assertions))]
@@ -15,7 +16,7 @@ use kumochi_brain::store::Store;
 #[cfg(all(windows, debug_assertions))]
 use kumochi_protocol::message::ControlToShell;
 
-use super::{Applied, HoldState, Refused, Registration, RunDisposition, Runs, TEXT_KEPT, Target};
+use super::{Applied, HoldState, Refused, Registration, RunDisposition, Runs, Target};
 use crate::drawing::{Chunk, Effect};
 use crate::escape::{Activity, Escape, Panel, decide};
 
@@ -783,13 +784,11 @@ fn only_the_first_terminal_state_can_mark_a_live_answer_committed() {
 
 #[test]
 fn history_preview_keeps_one_stable_utf8_prefix_through_interruption() {
-    use kumochi_protocol::message::MAX_PAGE_BYTES;
-
     for (prefix, last, exact) in [
         ("x".repeat(MAX_PAGE_BYTES - 2), "é", true),
         ("x".repeat(MAX_PAGE_BYTES - 1), "é", false),
     ] {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
         data(&mut runs, text(1, &prefix));
         data(&mut runs, text(1, last));
@@ -814,7 +813,7 @@ fn history_preview_keeps_one_stable_utf8_prefix_through_interruption() {
 
 #[test]
 fn a_new_incarnation_can_reuse_the_number_of_an_unclassified_retired_run() {
-    let mut runs = Runs::for_chat_history();
+    let mut runs = Runs::default();
     runs.met(Incarnation(1));
     assert_eq!(data(&mut runs, text(4, "old held text")), 0);
     runs.met(Incarnation(2));
@@ -860,7 +859,7 @@ fn the_model_a_run_moved_to_is_named_only_while_that_run_goes_on() {
 #[test]
 fn history_preview_drops_the_owned_answer_on_disconnect_or_brain_replacement() {
     for disconnect in [false, true] {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.met(Incarnation(1));
         runs.connected(1);
         runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
@@ -882,21 +881,20 @@ fn streamed_cut_is_explicit_and_connection_changes_remove_live_thread_ownership(
     runs.connected(1);
     runs.settings(ThreadId(1));
     runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
-    data(&mut runs, text(1, &"é".repeat(TEXT_KEPT / 2)));
+    data(&mut runs, text(1, &"é".repeat(MAX_PAGE_BYTES / 2)));
     assert_eq!(
         runs.shown().map(|shown| (shown.cut, shown.text.len())),
-        Some((false, TEXT_KEPT))
+        Some((false, MAX_PAGE_BYTES))
     );
     data(&mut runs, text(1, "!"));
-    let expected = format!("{}!", "é".repeat(2_047));
     assert_eq!(
-        runs.shown().map(|shown| (shown.cut, shown.text.as_str())),
-        Some((true, expected.as_str()))
+        runs.shown().map(|shown| (shown.cut, shown.text.len())),
+        Some((true, MAX_PAGE_BYTES))
     );
     data(&mut runs, text(1, ""));
     assert_eq!(runs.shown().map(|shown| shown.cut), Some(true));
     runs.met(Incarnation(2));
-    assert_eq!(runs.shown().and_then(|shown| shown.thread), None);
+    assert_eq!(runs.shown(), None);
     runs.apply_state(RunId(2), ThreadId(1), Phase::Answering, None);
     data(&mut runs, text(2, "fresh"));
     assert_eq!(
@@ -904,7 +902,7 @@ fn streamed_cut_is_explicit_and_connection_changes_remove_live_thread_ownership(
         Some((false, Some(ThreadId(1))))
     );
     runs.disconnected();
-    assert_eq!(runs.shown().and_then(|shown| shown.thread), None);
+    assert_eq!(runs.shown(), None);
 }
 
 #[test]
@@ -1079,11 +1077,7 @@ fn a_new_brain_reusing_a_run_id_is_shown_afresh_and_the_same_brain_keeps_its_fen
         Some(RunOrigin::Typed { turn: 1 }),
     );
     data(&mut runs, text(5, " stale"));
-    assert_eq!(
-        runs.shown().map(|shown| shown.text.as_str()),
-        Some("new"),
-        "the same brain's old run stays fenced"
-    );
+    assert_eq!(runs.shown(), None, "the same brain's old run stays fenced");
 }
 
 /// Routes a brain's effects the way the runtime would, storing a `BeginTurn` only when
@@ -2359,6 +2353,8 @@ fn a_lost_brain_fences_what_it_knew_and_forgets_unanswered_turns() {
         "held data went with it"
     );
     assert!(runs.shown().is_none());
+    assert!(!runs.working(), "the lost link had told of run 6 too");
+    state(&mut runs, 7, Phase::Answering, None);
     assert!(runs.working());
 }
 
@@ -2402,15 +2398,6 @@ fn esc_stops_a_run_moving_during_recovery_before_it_clears() {
         )
     );
     assert!(!runs.drawing());
-}
-
-#[test]
-fn the_view_keeps_the_end_of_a_long_answer() {
-    let mut runs = answering(1);
-    data(&mut runs, text(1, &"a".repeat(TEXT_KEPT)));
-    data(&mut runs, text(1, "é!"));
-    let expected = format!("{}é!", "a".repeat(TEXT_KEPT - 3));
-    assert_eq!(shown_text(&runs), Some((RunId(1), expected.as_str())));
 }
 
 /// What the brain said of a reply's speech is kept only from before its first text or drawing

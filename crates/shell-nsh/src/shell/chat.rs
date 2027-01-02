@@ -573,7 +573,7 @@ impl Chat {
             tasks: None,
             drawing: None,
             expanded: None,
-            runs: Runs::for_chat_history(),
+            runs: Runs::default(),
             phase: None,
             slow: None,
             refused: BTreeMap::new(),

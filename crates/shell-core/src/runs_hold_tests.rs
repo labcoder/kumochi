@@ -824,7 +824,11 @@ fn disconnected_holds_cannot_revive_and_outer_debug_has_no_content() {
         runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None),
         Err(Refused::Busy)
     );
-    assert_eq!(state(&mut runs, 1, 1, 1, Phase::Thinking).stop, stop(1));
+    assert!(
+        !state(&mut runs, 1, 1, 1, Phase::Thinking).visible,
+        "its words went with the lost link"
+    );
+    assert_eq!(state(&mut runs, 2, 1, 1, Phase::Thinking).stop, stop(2));
     assert_eq!(
         runs.begin_screen_hold(GestureId(2), 0, ScreenTarget::Unsettled, None),
         Err(Refused::Busy)

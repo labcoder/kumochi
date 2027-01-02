@@ -1082,7 +1082,7 @@ impl LiveText {
 }
 
 fn stream_update(prior: Option<usize>, current: &str) -> TextUpdate {
-    // Runs::for_chat_history publishes a prefix that can only grow for a
+    // Runs publishes a prefix that can only grow for a
     // single run in one reading lifetime. Retirement returns empty instead.
     match prior.and_then(|start| current.get(start..)) {
         Some("") => TextUpdate::Unchanged,

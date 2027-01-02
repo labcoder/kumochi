@@ -84,7 +84,7 @@ fn bounded_history_walks_ten_thousand_real_events_in_both_directions() {
         let previous = chronological(&state);
         let cursor = match edge {
             HistoryEdge::Older => state.before,
-            HistoryEdge::Newer => state.window.as_ref().and_then(|window| window.after),
+            HistoryEdge::Newer => state.window.after,
             HistoryEdge::Inside => unreachable!(),
         };
         state.history_scrolled(edge);
@@ -336,33 +336,4 @@ fn a_note_in_an_older_window_waits_for_its_real_event() {
         (note.after, note.text),
         (Some(EventId(252)), Text::ScreenNoteCant)
     );
-}
-
-#[test]
-fn a_legacy_view_keeps_all_older_pages_and_never_requests_a_newer_one() {
-    let (_dir, mut store, thread, _) = open();
-    let (_, mut state) = Threads::pair();
-    store
-        .append_history_for_tests(thread, &[(DAY, "history"); 250])
-        .expect("history");
-    state.connected();
-    state.show_for(Some(thread));
-    for before in [None, Some(201), Some(151), Some(101), Some(51)] {
-        let (page, reply) = read(&mut state, &store);
-        assert_eq!(
-            page,
-            PageOf::Events {
-                thread,
-                before: before.map(EventId)
-            }
-        );
-        state.apply(reply);
-        state.older_events();
-    }
-    assert_eq!(
-        chronological(&state),
-        (1..=250).map(EventId).collect::<Vec<_>>()
-    );
-    assert!(!state.history_scrolled(HistoryEdge::Newer));
-    assert_eq!(state.requests().len(), 0);
 }

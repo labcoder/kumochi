@@ -203,11 +203,7 @@ impl Runs {
             .flatten()
             .any(|live| live.run == run && Some(live.thread) != self.main)
             || self.shown.as_ref().is_some_and(|shown| {
-                shown.run == run
-                    && shown
-                        .thread
-                        .or(self.detached_shown_thread)
-                        .is_some_and(|thread| Some(thread) != self.main)
+                shown.run == run && shown.thread.is_some_and(|thread| Some(thread) != self.main)
             })
             || self
                 .pending_stops
@@ -217,14 +213,9 @@ impl Runs {
     }
 
     pub(super) fn discard_main_preview(&mut self, thread: ThreadId) -> Option<RunId> {
-        let shown = self.shown.take_if(|shown| {
-            shown
-                .thread
-                .or(self.detached_shown_thread)
-                .is_none_or(|owner| owner == thread)
-        })?;
-        self.detached_shown_thread = None;
-        Some(shown.run)
+        self.shown
+            .take_if(|shown| shown.thread.is_none_or(|owner| owner == thread))
+            .map(|shown| shown.run)
     }
 
     fn invalidate_main_runs(&mut self, thread: ThreadId, last_run: Option<RunId>) -> u32 {

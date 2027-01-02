@@ -376,10 +376,7 @@ impl Threads {
         {
             return false;
         }
-        let Some(window) = &mut self.window else {
-            return false;
-        };
-        window.reading = match reading {
+        self.window.reading = match reading {
             Reading::Following => WindowReading::Following,
             Reading::Paused => WindowReading::EdgeOnly,
             Reading::At(anchor) => WindowReading::Anchored(anchor.event),
@@ -402,21 +399,15 @@ impl Threads {
             if self.event_needed == Some(Read::More) {
                 self.event_needed = None;
             }
-            if let Some(window) = &mut self.window {
-                window.reading = WindowReading::Following;
-                if window.failed == Some(Read::More) {
-                    window.failed = None;
-                }
-            }
+            self.window.reading = WindowReading::Following;
+            self.window.failed.take_if(|failed| *failed == Read::More);
             return;
         }
         self.discard_event_page();
-        if let Some(window) = &mut self.window {
-            window.reading = WindowReading::Following;
-            window.refresh = None;
-            if let Some(note) = &mut window.note {
-                note.request = None;
-            }
+        self.window.reading = WindowReading::Following;
+        self.window.refresh = None;
+        if let Some(note) = &mut self.window.note {
+            note.request = None;
         }
         self.event_needed = Some(Read::First);
     }
@@ -430,9 +421,8 @@ impl Threads {
 
     fn chat_window(&self) -> Option<&super::HistoryWindow> {
         let thread = self.open?;
-        self.window
-            .as_ref()
-            .filter(|_| self.online() && !self.deleting.contains(&thread) && !self.exhausted())
+        (self.online() && !self.deleting.contains(&thread) && !self.exhausted())
+            .then_some(&self.window)
     }
 
     fn known_chat_thread(&self) -> bool {

@@ -36,7 +36,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
         Some(&ActionState::Draft)
     );
     chat.before = Some(EventId(9));
-    chat.window.as_mut().unwrap().after = Some(EventId(10));
+    chat.window.after = Some(EventId(10));
     chat.proven = Some(RunId(4));
     chat.settled(main, RunId(4));
     chat.older_events();
@@ -99,7 +99,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
 
 #[test]
 fn clearing_card_content_holds_read_capacity_until_the_cards_terminal() {
-    let (mut tasks, mut chat) = Threads::pair();
+    let (mut tasks, mut chat) = Threads::bounded_pair();
     let main = ThreadId(2);
     let task = ThreadId(3);
     let main_draft = DraftId(9);
@@ -203,7 +203,7 @@ fn clearing_the_abandoned_main_read_drops_its_intent_but_not_its_slot() {
 #[test]
 fn a_retired_main_page_holds_read_capacity_until_a_matching_terminal() {
     for failed in [false, true] {
-        let (mut tasks, mut chat) = Threads::pair();
+        let (mut tasks, mut chat) = Threads::bounded_pair();
         let main = ThreadId(2);
         chat.connected();
         chat.show_for(Some(main));

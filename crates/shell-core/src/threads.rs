@@ -263,7 +263,7 @@ pub struct Threads {
     /// Newest first; stored event ids remain distinct, even within one run.
     pub events: Vec<PageEvent>,
     pub before: Option<EventId>,
-    window: Option<HistoryWindow>,
+    window: HistoryWindow,
     cleared_main: Option<ThreadId>,
     pub listed: bool,
     pub loaded: bool,
@@ -375,20 +375,14 @@ impl Threads {
         }
     }
 
-    pub fn pair() -> (Self, Self) {
+    /// Browse and Chat. Each walks a bounded history in both directions, and they share their
+    /// read slots.
+    pub fn bounded_pair() -> (Self, Self) {
         let browse = Self::default();
         let chat = Self {
             reads: Rc::clone(&browse.reads),
             ..Self::chat()
         };
-        (browse, chat)
-    }
-
-    /// For views that walk a bounded history in both directions.
-    pub fn bounded_pair() -> (Self, Self) {
-        let (mut browse, mut chat) = Self::pair();
-        browse.window = Some(HistoryWindow::default());
-        chat.window = Some(HistoryWindow::default());
         (browse, chat)
     }
 
@@ -515,7 +509,7 @@ impl Threads {
     /// placed before its messages are known would sit above all of them.
     pub fn screen_sees(&mut self, thread: Option<ThreadId>, text: Text, model: &ModelName) -> bool {
         let changed = self.sees.replace(text).is_some_and(|was| was != text);
-        let waits = (self.window.as_ref()).is_some_and(|window| window.note.is_some());
+        let waits = self.window.note.is_some();
         if !changed && (!self.screen_owed || waits) {
             return false;
         }
@@ -523,27 +517,18 @@ impl Threads {
             .filter(|thread| self.open == Some(*thread) && self.loaded)
             .map(|thread| ScreenNote {
                 thread,
-                after: self
-                    .events
-                    .first()
-                    .filter(|_| self.window.is_none())
-                    .map(|event| event.id),
+                after: None,
                 text,
                 model: model.clone(),
             });
         // Still owed until it is placed.
-        self.screen_owed &= note.is_some() && self.window.is_some();
-        if let Some(window) = &mut self.window {
-            let changed = self.screen_note.take().is_some() || note.is_some();
-            window.note = note.map(|note| PendingNote {
-                request: None,
-                note,
-            });
-            changed
-        } else {
-            self.screen_note = note;
-            self.screen_note.is_some()
-        }
+        self.screen_owed &= note.is_some();
+        let changed = self.screen_note.take().is_some() || note.is_some();
+        self.window.note = note.map(|note| PendingNote {
+            request: None,
+            note,
+        });
+        changed
     }
 
     /// [`Self::screen_sees`] for a shell that follows its default: `now` is the default's answer,
@@ -563,10 +548,8 @@ impl Threads {
         let stale = |note: &ScreenNote| {
             note.text == Text::ScreenNoteCan && model.is_some_and(|model| *model != note.model)
         };
-        let waiting = self.window.as_mut().and_then(|window| {
-            let taken =
-                |note: &ScreenNote| text.is_none_or(|text| text == note.text && stale(note));
-            window.note.take_if(|waiting| taken(&waiting.note))
+        let waiting = self.window.note.take_if(|waiting| {
+            text.is_none_or(|text| text == waiting.note.text && stale(&waiting.note))
         });
         let placed = self.screen_note.take_if(|note| {
             let followed = newest > note.after || newest == note.after && newer;
@@ -590,11 +573,10 @@ impl Threads {
 
     pub fn visible_screen_note(&self) -> Option<&ScreenNote> {
         self.screen_note.as_ref().filter(|note| {
-            self.window.is_none()
-                || (self.open == Some(note.thread)
-                    && note
-                        .after
-                        .is_some_and(|id| self.events.iter().any(|event| event.id == id)))
+            self.open == Some(note.thread)
+                && note
+                    .after
+                    .is_some_and(|id| self.events.iter().any(|event| event.id == id))
         })
     }
 
@@ -702,11 +684,7 @@ impl Threads {
     pub fn reading(&self) -> bool {
         self.event_pending.is_some()
             || self.event_needed.is_some()
-            || self
-                .window
-                .as_ref()
-                .and_then(HistoryWindow::next_read)
-                .is_some()
+            || self.window.next_read().is_some()
     }
 
     pub fn history_revision(&self) -> u64 {
@@ -742,9 +720,7 @@ impl Threads {
         self.event_revision = self.event_revision.wrapping_add(1);
         self.event_needed = self.open.map(|_| Read::First);
         self.loaded = false;
-        if let Some(window) = &mut self.window {
-            window.failed = None;
-        }
+        self.window.failed = None;
         self.sync_cards();
     }
 
@@ -839,9 +815,7 @@ impl Threads {
         self.event_pending = None;
         self.list_needed = None;
         self.event_needed = None;
-        if let Some(window) = &mut self.window {
-            *window = HistoryWindow::default();
-        }
+        self.window = HistoryWindow::default();
         self.reread.clear();
         self.unconfirmed.clear();
         self.forget_tasks();
@@ -896,9 +870,7 @@ impl Threads {
         self.settled = None;
         self.events.clear();
         self.before = None;
-        if let Some(window) = &mut self.window {
-            *window = HistoryWindow::default();
-        }
+        self.window = HistoryWindow::default();
         self.screen_owed = false;
         self.loaded = thread.is_some() && self.cleared_main == thread;
         self.event_revision = self.event_revision.wrapping_add(1);
@@ -922,9 +894,7 @@ impl Threads {
         reads.cards.discard_thread(main);
         reads.previews.revoke_thread(main);
         drop(reads);
-        self.cleared_main = (self.window.is_some()
-            && why == MainHistoryInvalidation::CommittedClear)
-            .then_some(main);
+        self.cleared_main = (why == MainHistoryInvalidation::CommittedClear).then_some(main);
         if self
             .event_pending
             .is_some_and(|pending| pending.thread == Some(main))
@@ -987,16 +957,11 @@ impl Threads {
     }
 
     pub fn has_newer_events(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_some_and(|window| window.after.is_some())
+        self.window.after.is_some()
     }
 
     pub fn history_scrolled(&mut self, edge: HistoryEdge) -> bool {
-        let Some(window) = &mut self.window else {
-            return false;
-        };
-        window.reading = if edge == HistoryEdge::Newer && window.after.is_none() {
+        self.window.reading = if edge == HistoryEdge::Newer && self.window.after.is_none() {
             WindowReading::Following
         } else {
             WindowReading::EdgeOnly
@@ -1037,8 +1002,8 @@ impl Threads {
         self.settled == Some(run)
     }
 
-    /// `thread`'s stored events changed with no run frame: its open page is read again, and the
-    /// reply replaces every cached row, so none stays as it was before the change.
+    /// `thread`'s stored events changed with no run frame: every page of it still open is read
+    /// again, newest first, so no row stays as it was before the change.
     pub fn events_changed(&mut self, thread: ThreadId) {
         self.main_history_may_have_changed(thread);
         if self.open == Some(thread) && self.event_needed != Some(Read::First) {
@@ -1206,21 +1171,17 @@ impl Threads {
             return None;
         }
         let thread = self.open?;
-        let read = self
-            .event_needed
-            .or_else(|| self.window.as_ref().and_then(HistoryWindow::next_read))?;
+        let read = self.event_needed.or_else(|| self.window.next_read())?;
         let request = self.reads.borrow_mut().admit(self.view)?;
         self.event_needed = None;
-        if let Some(window) = &mut self.window {
-            match read {
-                Read::NoteAnchor => {
-                    if let Some(note) = &mut window.note {
-                        note.request = Some(request);
-                    }
+        match read {
+            Read::NoteAnchor => {
+                if let Some(note) = &mut self.window.note {
+                    note.request = Some(request);
                 }
-                Read::WindowRefresh(_) => window.refresh = None,
-                _ => {}
             }
+            Read::WindowRefresh(_) => self.window.refresh = None,
+            _ => {}
         }
         self.event_pending = Some(Pending {
             request,
@@ -1245,11 +1206,7 @@ impl Threads {
             page: match read {
                 Read::Newer => PageOf::EventsAfter {
                     thread,
-                    after: self
-                        .window
-                        .as_ref()
-                        .and_then(|window| window.after)
-                        .expect("a newer read has a cursor"),
+                    after: self.window.after.expect("a newer read has a cursor"),
                 },
                 Read::WindowRefresh(before) => PageOf::Events {
                     thread,
@@ -1460,11 +1417,7 @@ impl Threads {
                     return;
                 }
                 if pending.read == Read::NoteAnchor {
-                    if let Some(mut note) = self
-                        .window
-                        .as_mut()
-                        .and_then(|window| window.take_note(request))
-                    {
+                    if let Some(mut note) = self.window.take_note(request) {
                         note.after = events.first().map(|event| event.id);
                         self.screen_note = Some(note);
                         self.screen_owed = false;
@@ -1477,13 +1430,9 @@ impl Threads {
                 self.apply_events(pending.read, events, next);
                 self.loaded = true;
                 self.failed = false;
-                if let Some(window) = &mut self.window
-                    && window.failed.is_some_and(|failed| {
-                        pending.read == failed || pending.read.reads_tail() && failed.reads_tail()
-                    })
-                {
-                    window.failed = None;
-                }
+                self.window.failed.take_if(|failed| {
+                    pending.read == *failed || pending.read.reads_tail() && failed.reads_tail()
+                });
                 if pending.proves.is_some() && !self.has_newer_events() {
                     self.proven = pending.proves;
                 }
@@ -1530,24 +1479,22 @@ impl Threads {
         let fresh = events.partition_point(|event| newest.is_none_or(|id| event.id > id));
         let gap = next.is_some() && fresh == events.len();
         let away = newest.is_some()
-            && self.window.as_ref().is_some_and(|window| {
-                window.after.is_some()
-                    || match window.reading {
-                        WindowReading::Following => false,
-                        WindowReading::EdgeOnly => true,
-                        WindowReading::Anchored(anchor) => {
-                            gap || {
-                                let fit = history_fit(events[..fresh].iter().chain(&self.events));
-                                fit < fresh + self.events.len()
-                                    && !self
-                                        .events
-                                        .iter()
-                                        .take(fit.saturating_sub(fresh))
-                                        .any(|event| event.id == anchor)
-                            }
+            && (self.window.after.is_some()
+                || match self.window.reading {
+                    WindowReading::Following => false,
+                    WindowReading::EdgeOnly => true,
+                    WindowReading::Anchored(anchor) => {
+                        gap || {
+                            let fit = history_fit(events[..fresh].iter().chain(&self.events));
+                            fit < fresh + self.events.len()
+                                && !self
+                                    .events
+                                    .iter()
+                                    .take(fit.saturating_sub(fresh))
+                                    .any(|event| event.id == anchor)
                         }
                     }
-            });
+                });
         let refresh = if read == Read::Refresh {
             next.zip(newest)
                 .map(|(cursor, newest)| cursor.min(EventId(newest.0.saturating_add(1))))
@@ -1558,10 +1505,6 @@ impl Threads {
         };
         match read {
             Read::First => self.replace_events(events, next),
-            Read::Refresh if self.window.is_none() => self.replace_events(events, next),
-            Read::More if self.window.is_none() && !self.loaded => {
-                self.replace_events(events, next);
-            }
             Read::Repair | Read::Refresh if !away && (!self.loaded || gap) => {
                 self.replace_events(events, next);
             }
@@ -1573,9 +1516,7 @@ impl Threads {
                 for event in events {
                     if newest.is_none_or(|id| event.id > id) {
                         if away {
-                            if let Some(window) = &mut self.window {
-                                window.after = newest;
-                            }
+                            self.window.after = newest;
                         } else {
                             fresh.push(event);
                         }
@@ -1607,17 +1548,13 @@ impl Threads {
             }
             Read::Newer => {
                 self.events.splice(0..0, events);
-                if let Some(window) = &mut self.window {
-                    window.after = next;
-                }
+                self.window.after = next;
                 self.trim_events(HistoryEdge::Newer);
             }
             Read::NoteAnchor | Read::Renamed(_) => unreachable!("not an event window read"),
         }
-        if matches!(read, Read::Refresh | Read::WindowRefresh(_))
-            && let Some(window) = &mut self.window
-        {
-            window.refresh = refresh
+        if matches!(read, Read::Refresh | Read::WindowRefresh(_)) {
+            self.window.refresh = refresh
                 .filter(|before| self.events.last().is_some_and(|oldest| *before > oldest.id));
         }
     }
@@ -1635,17 +1572,12 @@ impl Threads {
     fn replace_events(&mut self, events: Vec<PageEvent>, next: Option<EventId>) {
         self.events = events;
         self.before = next;
-        if let Some(window) = &mut self.window {
-            window.after = None;
-            window.failed = None;
-        }
+        self.window.after = None;
+        self.window.failed = None;
         self.trim_events(HistoryEdge::Newer);
     }
 
     fn trim_events(&mut self, toward: HistoryEdge) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
         let older = toward == HistoryEdge::Older;
         let len = self.events.len();
         let retained = if older {
@@ -1656,7 +1588,7 @@ impl Threads {
         if retained < len {
             if older {
                 self.events.drain(..len - retained);
-                window.after = self.events.first().map(|event| event.id);
+                self.window.after = self.events.first().map(|event| event.id);
             } else {
                 self.events.truncate(retained);
                 self.before = self.events.last().map(|event| event.id);
@@ -1743,16 +1675,14 @@ impl Threads {
             self.event_pending = None;
             let current = pending.revision == self.event_revision;
             if pending.read == Read::NoteAnchor {
-                if current && let Some(window) = &mut self.window {
-                    drop(window.take_note(request));
+                if current {
+                    drop(self.window.take_note(request));
                 }
                 return;
             }
             if current {
                 self.event_revision = self.event_revision.wrapping_add(1);
-                if let Some(window) = &mut self.window {
-                    window.failed = Some(pending.read);
-                }
+                self.window.failed = Some(pending.read);
             }
             current
         } else {
