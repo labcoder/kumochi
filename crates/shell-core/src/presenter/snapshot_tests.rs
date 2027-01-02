@@ -530,6 +530,11 @@ fn clear_intent_survives_disconnect_and_cancels_future_membership() {
             ..Effect::default()
         })
     );
+    assembler.disconnected();
+    assembler.connected(3);
+    let later = Bounded::new(vec![descriptor(3, 1, 1)]).expect("new scene");
+    let effect = assembler.describe(3, &later).expect("next membership");
+    assert!(effect.clear.is_empty(), "the earlier clear was used once");
 }
 
 #[test]

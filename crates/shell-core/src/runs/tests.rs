@@ -1533,7 +1533,7 @@ fn a_stopped_hold_first_named_on_its_end_does_not_show_buffered_output() {
 }
 
 #[test]
-fn stop_fences_the_run_and_reveals_what_is_on_screen() {
+fn stop_fences_the_run_without_reporting_revealed_steps() {
     let mut runs = answering(5);
     data(&mut runs, step(5, 0));
     data(&mut runs, step(5, 1));
@@ -1566,7 +1566,7 @@ fn a_fenced_run_s_messages_are_dropped_when_applied() {
 }
 
 #[test]
-fn clear_drops_the_drawing_and_keeps_late_steps_out() {
+fn clear_cancels_the_hold_and_keeps_the_answer_text() {
     let mut runs = answering(5);
     data(&mut runs, text(5, "words"));
     data(&mut runs, step(5, 0));

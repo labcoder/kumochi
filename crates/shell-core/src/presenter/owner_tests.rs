@@ -220,7 +220,7 @@ fn shown() -> (Presenter, Instant) {
 }
 
 #[test]
-fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
+fn an_app_switch_returns_credit_before_clearing_the_overlay_and_ignores_late_admission() {
     use crate::presenter::fixture::{FRAME, arrive, commit_frame, only_admission};
 
     let (mut presenter, now) = shown();
