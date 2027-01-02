@@ -113,6 +113,9 @@ pub(super) struct Scripted<'a> {
     pub(super) log_start: Option<crate::platform::LogInstall>,
     #[cfg(test)]
     pub(super) open_error: Option<BrainError>,
+    /// Opens as a valid legacy authority does: history, and no vault.
+    #[cfg(test)]
+    pub(super) history_only: bool,
     admitted_log: bool,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
@@ -143,6 +146,8 @@ impl<'a> Scripted<'a> {
             log_start: None,
             #[cfg(test)]
             open_error: None,
+            #[cfg(test)]
+            history_only: false,
             admitted_log: false,
             lose: None,
             settings: true,
@@ -234,6 +239,13 @@ impl Prerequisites for Scripted<'_> {
             ),
         };
         self.lose_at(LoseAt::Open);
+        #[cfg(test)]
+        let opened = opened.map(|mut opened| {
+            if self.history_only {
+                opened.bound = Some(super::BoundOpen::HistoryOnly);
+            }
+            opened
+        });
         opened
     }
 

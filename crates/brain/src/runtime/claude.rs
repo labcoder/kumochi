@@ -1116,11 +1116,18 @@ fn failed(failure: Failure) -> ClaudeCodeView {
 }
 
 impl Brain {
+    /// Attaches the parent-bound host. With no `vault_held`, the profile was opened for history
+    /// alone: its vault is never held, so a lane could start nothing and would only say another
+    /// session has Claude Code. No lane starts, and the view says it's unavailable.
     pub(crate) fn attach_parent_claude(
         &mut self,
-        vault_held: Arc<std::sync::atomic::AtomicBool>,
+        vault_held: Option<Arc<std::sync::atomic::AtomicBool>>,
         budget: Budget,
     ) {
+        let Some(vault_held) = vault_held else {
+            self.attach_claude(Claude::new(None, SIGN_IN, ClaudeCodeView::Unavailable));
+            return;
+        };
         if let Some(connection) = crate::platform::native_workers::parent_claude(
             &self.profile,
             &self.config,

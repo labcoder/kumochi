@@ -265,7 +265,11 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   second lookup of Application Support. The lane checks that custody and the account worker's
   vault flag even if it already holds the Claude lock. A missing or moved profile is a plain
   failure, not a Claude folder refusal or a pending deletion. The guard grant requires
-  another check of the held profile.
+  another check of the held profile. Custody is checked again before the guard is spawned,
+  before the suspended root is resumed, before each leftover the sweep deletes and before a
+  launch's folder is deleted at its teardown: lost at any of them, nothing more is started or
+  deleted. A profile opened for history alone has no vault to hold, so no lane is attached
+  and the view is `Unavailable`.
 - `hold_local_chain` holds the base from `/` and refuses a dataless folder or a marked iCloud
   sync root. This is a check of the OS flags, not proof that no other software copies files.
   A descriptor holds the object, not its name. The checks assume cooperating writers.

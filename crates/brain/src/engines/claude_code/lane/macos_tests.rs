@@ -515,7 +515,7 @@ fn custody_lost_by_the_teardown_leaves_the_launch_folder() {
         let mut worker = found(&base, &runtime);
         let intact = Arc::new(AtomicBool::new(true));
         worker.host.parent = claude::Parent::Fixture(Arc::clone(&intact));
-        let (mut start, mut launch) =
+        let (mut start, launch) =
             supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
         let (made, folder) = supervisor::tests::barrier();
         let (ending, teardown) = supervisor::tests::barrier();

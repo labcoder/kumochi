@@ -561,13 +561,14 @@ impl<S: InstanceStore> Root<S> {
         }
     }
 
-    /// Opens the profile, then starts the shared stages, passing `checkpoint` after each.
-    /// Whatever started stays here on an error, for `settle`.
+    /// Opens the profile, then starts the shared stages, passing `checkpoint` after each, and
+    /// returns the account worker's vault flag: none for a profile opened for history alone,
+    /// whose vault is never held. Whatever started stays here on an error, for `settle`.
     pub(in crate::startup) fn start(
         &mut self,
         pre: &mut impl Prerequisites,
         mut checkpoint: impl FnMut(Checkpoint, &mut Stages) -> Result<(), BrainError>,
-    ) -> Result<VaultHeld, BrainError> {
+    ) -> Result<Option<VaultHeld>, BrainError> {
         let custody = self
             .instance
             .as_ref()
@@ -575,11 +576,14 @@ impl<S: InstanceStore> Root<S> {
             .custody();
         let mut opened = pre.open(custody, &mut self.stages.acquired)?;
         let bound = opened.bound.take();
-        self.stages.start(
-            opened,
-            |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
-            &mut checkpoint,
-        )
+        let history_only = matches!(bound, Some(BoundOpen::HistoryOnly));
+        self.stages
+            .start(
+                opened,
+                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
+                &mut checkpoint,
+            )
+            .map(|held| (!history_only).then_some(held))
     }
 
     /// Admits the parent shell on `pair` by `by`: a fence, this process as the item's writer,
@@ -793,8 +797,7 @@ impl<S: InstanceStore> Root<S> {
             crate::screen::HoldClient::start_when_open(gate, brain.screen_seat());
         }
         fence().map_err(|_| ParentBoundError::Refused)?;
-        if self.helpers.is_some()
-            && platform::claude_mode() == Some(Mode::ParentBound)
+        if platform::claude_mode() == Some(Mode::ParentBound)
             && let Some(budget) = pre.claude_budget()
         {
             self.stages

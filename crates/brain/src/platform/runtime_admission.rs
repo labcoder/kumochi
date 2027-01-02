@@ -38,10 +38,10 @@ pub fn claude_mode() -> Option<Mode> {
     if supports(Mode::Detached) {
         return Some(Mode::Detached);
     }
-    parent_claude(MAC_CLAUDE, ProductIdentity::ACTIVE).then_some(Mode::ParentBound)
+    admits_parent_claude(MAC_CLAUDE, ProductIdentity::ACTIVE).then_some(Mode::ParentBound)
 }
 
-fn parent_claude(setting: ClaudeSetting, identity: ProductIdentity) -> bool {
+fn admits_parent_claude(setting: ClaudeSetting, identity: ProductIdentity) -> bool {
     matches!(setting, ClaudeSetting::Enabled)
         && admits_parent_bound(identity)
         && cfg!(not(any(
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn only_an_enabled_ordinary_parent_build_can_host_claude_and_its_bridge() {
-        use super::{ClaudeSetting, parent_claude};
+        use super::{ClaudeSetting, admits_parent_claude};
         let ordinary = supports(Mode::ParentBound)
             && !cfg!(any(
                 feature = "first-light",
@@ -133,9 +133,9 @@ mod tests {
             ProductIdentity::RELEASE,
             ProductIdentity::GATE,
         ] {
-            assert!(!parent_claude(ClaudeSetting::Disabled, identity));
+            assert!(!admits_parent_claude(ClaudeSetting::Disabled, identity));
             assert_eq!(
-                parent_claude(ClaudeSetting::Enabled, identity),
+                admits_parent_claude(ClaudeSetting::Enabled, identity),
                 ordinary && identity != ProductIdentity::GATE
             );
         }

@@ -503,6 +503,20 @@ async fn recheck_keeps_the_provider_error(refusal: Failure, expected: ClaudeCode
     brain.close().await;
 }
 
+/// With no vault to hold, the parent-bound host starts no lane and says Claude Code is
+/// unavailable: not "not found", which nothing looked for, and not "in use" by another session.
+#[tokio::test]
+async fn a_parent_bound_host_without_a_vault_is_unavailable_and_starts_no_lane() {
+    let scratch = Scratch::new("claude-history-only");
+    let mut brain = test_support::brain(&scratch, "");
+    brain.attach_parent_claude(None, Budget::default());
+    assert!(brain.claude.lane.is_none());
+    assert_eq!(brain.claude.view(), ClaudeCodeView::Unavailable);
+    brain.claude.op(ConnectionOp::FindClaudeCode);
+    assert_eq!(brain.claude.view(), ClaudeCodeView::Unavailable);
+    brain.close().await;
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn an_updated_install_gets_one_new_discovery_not_a_replayed_question() {
