@@ -5406,11 +5406,10 @@ views before building the native Tab order; the opt-out is recorded in the `nsh-
 A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
 control, so the surface shows between them and the ring reads whatever the control's fill. The
 message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
-when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
-measure a control below the fold against the panel around the scroll view as if nothing scrolled,
-so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
-viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
-edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. What is
+around a scroll view counts as clipping only a ring that scrolling can't bring clear of it, so a
+control below the fold keeps its ring outside. Across the way it scrolls an edge cuts for good,
+and so do the content's own edges, so a scrolling form leaves `RING_REACH` around its controls. Mounted
 tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
 Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
 Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
