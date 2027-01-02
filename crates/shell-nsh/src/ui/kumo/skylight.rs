@@ -24,29 +24,31 @@ fn bump(t: f32, start: f32, peak: f32, end: f32) -> f32 {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Form {
-    drift: [f32; 3],
+    waves: Waves,
     gather: [f32; 3],
     pub(super) phase: f32,
     pub(super) overcast: f32,
+    pub(super) averted: bool,
 }
 
 impl Form {
-    fn new(time: Duration, gather: [f32; 3], overcast: f32) -> Self {
-        const LAP: Duration = Duration::from_millis(17_500);
+    fn new(time: Duration, sample: Sample) -> Self {
         let pair = Duration::new(time.as_secs() % 35, time.subsec_nanos());
-        let seconds = pair.checked_sub(LAP).unwrap_or(pair).as_secs_f32();
-        let t = seconds * 0.8;
-        let drift = [
-            bump(t, 0.18, 1.79, 4.83) + 0.79 * bump(t, 7.26, 9.18, 12.36),
-            bump(t, 1.01, 3.43, 6.3) + 0.94 * bump(t, 7.91, 10.29, 13.04),
-            bump(t, 2.31, 4.84, 7.55) + 0.85 * bump(t, 8.97, 11.92, 13.92),
-        ];
+        let seconds = pair
+            .checked_sub(Duration::from_millis(17_500))
+            .unwrap_or(pair);
         Self {
-            drift: drift.map(|amount| 0.65 * amount),
-            gather,
-            phase: seconds * (TAU / LAP.as_secs_f32()),
-            overcast,
+            waves: sample.waves,
+            gather: sample.gather,
+            phase: seconds.as_secs_f32() * (TAU / 17.5),
+            overcast: sample.glow[3],
+            averted: false,
         }
+    }
+
+    pub(super) fn movement(self) -> [f32; 4] {
+        let [sin, cos] = self.waves.bob;
+        [sin, cos, self.waves.pulse, f32::from(!self.averted)]
     }
 
     #[expect(
@@ -57,19 +59,15 @@ impl Form {
     pub(super) fn packed(self, words: Words, header: f32, dusk: bool) -> [[f32; 4]; 8] {
         let [x, y, width, height] = words.eyes[0];
         let [left, smile, droop, bend] = words.lids[0];
-        let [first, second, third] = self.drift;
+        let [sin, cos] = self.waves.thought;
         let [rise, puff, fold] = self.gather;
-        let mut pose = words.pose;
-        if words.light[3] > 0.0001 {
-            let t = self.phase;
-            pose[0] = 0.45 * t.sin() + 0.09 * (3.0 * t).cos();
-            pose[1] = 0.28 * t.cos() + 0.12 * (2.0 * t).sin();
-        }
+        let [.., height_above_floor, opacity] = words.pose;
+        let [x_phase, y_phase] = self.waves.work;
         [
-            pose,
+            [x_phase, y_phase, height_above_floor, opacity],
             [x + 0.2, y - 0.4, width, height],
             [left, words.lids[1][0], droop, smile],
-            [first, second, third, bend],
+            [sin, cos, words.drift, bend],
             [rise, puff, fold, if dusk { -1.0 } else { header }],
             words.light,
             words.glow,
@@ -78,8 +76,17 @@ impl Form {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Waves {
+    thought: [f32; 2],
+    work: [f32; 2],
+    pulse: f32,
+    bob: [f32; 2],
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Sample {
+    waves: Waves,
     eye: [f32; 4],
     lids: [f32; 2],
     glow: [f32; 4],
@@ -88,8 +95,11 @@ struct Sample {
 }
 
 impl Sample {
-    fn target(state: Mood, t: f32, level: f32, motion: Motion) -> Self {
+    fn target(state: Mood, age: Duration, level: f32, motion: Motion, bob: [f32; 2]) -> Self {
+        let t = age.as_secs_f32();
+        let seconds = Duration::new(age.as_secs() % 100, age.subsec_nanos()).as_secs_f32();
         let mut sample = Self {
+            waves: Waves::default(),
             eye: [0.0, 0.0, 0.052, 0.101],
             lids: [0.0; 2],
             glow: [0.04, 0.51, 0.385, 0.0],
@@ -106,16 +116,16 @@ impl Sample {
                 sample.light = [85.0, 225.0, 229.0, 0.60 + 0.88 * v];
             }
             Mood::Thinking => {
-                let (sin, cos) = (TAU * 0.49 * t).sin_cos();
-                sample.eye = [0.064 + 0.023 * sin, 0.048 + 0.018 * cos, 0.052, 0.09275];
+                sample.waves.thought = (TAU * 0.49 * seconds).sin_cos().into();
+                sample.eye = [0.064, 0.048, 0.052, 0.09275];
                 sample.lids = [0.28, 0.645];
                 sample.glow = [
-                    0.126 * cos + 0.098 * bump(t, 0.0, 1.23, 2.62),
-                    0.54 + 0.071 * sin + 0.061 * bump(t, 0.18, 1.32, 2.55),
-                    0.36 + 0.019 * sin,
+                    0.098 * bump(t, 0.0, 1.23, 2.62),
+                    0.54 + 0.061 * bump(t, 0.18, 1.32, 2.55),
+                    0.36,
                     0.0,
                 ];
-                sample.light = [87.0, 178.0, 255.0, 1.08 + 0.115 * sin];
+                sample.light = [87.0, 178.0, 255.0, 1.08];
                 sample.gather = [
                     bump(t, 0.0, 0.81, 2.85),
                     bump(t, 0.12, 1.46, 3.28),
@@ -125,8 +135,13 @@ impl Sample {
             Mood::Working => {
                 sample.eye = [0.0, -0.0456, 0.052, 0.09275];
                 sample.lids = [0.5; 2];
-                sample.glow = [0.135 * (PI * t).sin(), 0.4, 0.45, 0.0];
-                sample.light = [104.0, 211.0, 255.0, 0.81 + 0.12 * (TAU * t).sin()];
+                sample.waves.work = (PI * seconds).sin_cos().into();
+                sample.waves.pulse = (TAU * seconds).sin();
+                if motion == Motion::Full {
+                    sample.waves.bob = bob;
+                }
+                sample.glow = [0.0, 0.4, 0.45, 0.0];
+                sample.light = [104.0, 211.0, 255.0, 0.81];
             }
             Mood::NeedsYou => {
                 sample.eye[3] = 0.134;
@@ -171,6 +186,10 @@ impl Sample {
             }
         }
         let k = eased(age);
+        mix(from.waves.work, &mut self.waves.work, k);
+        mix(from.waves.thought, &mut self.waves.thought, k);
+        mix(from.waves.bob, &mut self.waves.bob, k);
+        self.waves.pulse = between(from.waves.pulse, self.waves.pulse, k);
         mix(from.eye, &mut self.eye, k);
         mix(from.lids, &mut self.lids, k);
         mix(from.light, &mut self.light, k);
@@ -184,6 +203,8 @@ impl Sample {
 #[derive(Debug)]
 pub(super) struct Skylight {
     start: Instant,
+    held: Duration,
+    event_held: Duration,
     drift: Option<Instant>,
     from: Option<(Instant, Sample)>,
     shown: Option<(Mood, Instant, Sample)>,
@@ -193,13 +214,34 @@ impl Skylight {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             start: now,
+            held: Duration::ZERO,
+            event_held: Duration::ZERO,
             drift: Some(now),
             from: None,
             shown: None,
         }
     }
 
+    pub(super) fn steady(&self, now: Instant) -> bool {
+        self.from.is_none()
+            && self.shown.is_some_and(|(state, since, _)| {
+                let limit = match state {
+                    Mood::Working => Duration::from_secs(1),
+                    Mood::Thinking => Duration::from_millis(3840),
+                    _ => return false,
+                };
+                now.saturating_duration_since(since) >= limit
+            })
+    }
+
+    pub(super) fn hold(&mut self, delay: Duration) {
+        self.held += delay;
+        self.event_held += delay;
+    }
+
     pub(super) fn hide(&mut self) {
+        self.held = Duration::ZERO;
+        self.event_held = Duration::ZERO;
         self.shown = None;
         self.from = None;
     }
@@ -214,9 +256,26 @@ impl Skylight {
     ) {
         let full = motion == Motion::Full;
         let entered = shown.face_since.unwrap_or(self.start);
+        let held = Duration::new(self.held.as_secs() % 2, self.held.subsec_nanos());
+        let bob = (PI * (shown.pose.time % 2.0 - held.as_secs_f32()))
+            .sin_cos()
+            .into();
         if let Some((state, at, mut last)) = self.shown
             && (state != shown.state || self.drift.is_none())
         {
+            self.event_held = Duration::ZERO;
+            if state == Mood::Working && self.drift.is_some() {
+                let mut leaving = last;
+                leaving.waves.bob = bob;
+                if let Some((since, from)) = self.from {
+                    leaving.blend(
+                        from,
+                        now.saturating_duration_since(since).as_secs_f32(),
+                        false,
+                    );
+                }
+                last.waves.bob = leaving.waves.bob;
+            }
             if state == Mood::Done && entered.saturating_duration_since(at) >= DONE {
                 last.light[3] = 0.0;
             }
@@ -229,16 +288,20 @@ impl Skylight {
         };
         let elapsed = if full {
             now.saturating_duration_since(*self.drift.get_or_insert(now))
+                .saturating_sub(self.held)
         } else {
             self.drift = None;
+            self.held = Duration::ZERO;
+            self.event_held = Duration::ZERO;
             Duration::ZERO
         };
-        let t = if full {
-            now.saturating_duration_since(event).as_secs_f32()
+        let age = if full {
+            now.saturating_duration_since(event)
+                .saturating_sub(self.event_held)
         } else {
-            0.0
+            Duration::ZERO
         };
-        let mut sample = Sample::target(shown.state, t, shown.pose.voice_level, motion);
+        let mut sample = Sample::target(shown.state, age, shown.pose.voice_level, motion, bob);
         if full
             && let Some((since, from)) = self.from
             && let age = now.saturating_duration_since(since).as_secs_f32()
@@ -259,7 +322,7 @@ impl Skylight {
         }
         words.light = sample.light;
         words.glow[..3].copy_from_slice(&sample.glow[..3]);
-        words.form = Form::new(elapsed, sample.gather, sample.glow[3]);
+        words.form = Form::new(elapsed, sample);
         if !full && shown.state == Mood::Speaking {
             words.fx[1] = 0.25 + 0.75 * 0.42;
         }

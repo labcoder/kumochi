@@ -5,23 +5,24 @@
 // new program. Points are the view box's, y down; body units put the floor at 0 with y up.
 
 struct Uniforms {
-  w: array<vec4f, 43>, // the pose, the placement and his colours, in the order below
+  w: array<vec4f, 44>, // the pose, the placement and his colours, in the order below
 }
 
 // The pose's words in `w`, as `Form::packed` orders them. The two eyes have one gaze and size.
-const POSE: i32 = 0;   // the mist's travel x, y while lit; lift; opacity, how far the body stands out of the ground
+const POSE: i32 = 0;   // Working's sweep phase (sin, cos); lift; opacity
 const EYE_L: i32 = 1;  // the gaze's offset x, y; half width, half height
 const LID_L: i32 = 2;  // each eye's lid, droop, smile
-const DRIFT: i32 = 3;  // the resting lobes' three weights; the lids' bend (positive down)
+const DRIFT: i32 = 3;  // Thinking's orbit phase; smoke phase; the lids' bend (positive down)
 const GATHER: i32 = 4; // Thinking's three weights; the header's share by Day, -1 by Dusk
 const LIGHT: i32 = 5;  // the inner light's colour and strength
 const GLOW: i32 = 6;   // its centre x, y and radius; the puffs' rim
 const FX: i32 = 7;     // grey mix, mouth, rain, the rain's seconds
 // The placement's, as `Place::packed` orders them.
-const K: i32 = 8;      // floor centre x, y in the box; points per body unit
+const K: i32 = 8;      // floor centre x, y in the box; points per body unit; native elapsed seconds (0 on paced frames)
 const TURN: i32 = 9;   // sine of yaw and pitch; the mist's phase (radians); the blend toward Overcast
 const PUFF: i32 = 10;  // the trail's three puffs, each: floor centre x, y; points per unit; alpha
-const PALETTE: i32 = 13; // the look's colours, then the ground, by the names palette.rs puts before this source
+const MOTION: i32 = 13; // bob phase, pulse weight and whether the eyes follow the orbit
+const PALETTE: i32 = 14; // the look's colours, then the ground, by the names palette.rs puts before this source
 
 const KEY: vec3f = vec3f(-0.4511, 0.7018, 0.5514);
 
@@ -32,6 +33,37 @@ fn smax(a: f32, b: f32, k: f32) -> f32 { return -smin(-a, -b, k); }
 fn sd_box(p: vec2f, b: vec2f, r: f32) -> f32 { let q = abs(p) - b + r; return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r; }
 // 1 before `a`, 0 after `b`.
 fn fade(a: f32, b: f32, x: f32) -> f32 { return 1.0 - smoothstep(a, b, x); }
+
+const PI = 3.141592653589793;
+const TAU = 2.0 * PI;
+
+fn bump(t: f32, a: f32, b: f32, c: f32) -> f32 {
+  return smoothstep(a, b, t) * fade(b, c, t);
+}
+
+fn advance(pair: vec2f, angle: f32) -> vec2f {
+  return pair * cos(angle) + vec2f(pair.y, -pair.x) * sin(angle);
+}
+
+fn thought() -> vec2f {
+  return advance(uniforms.w[DRIFT].xy, (TAU * 0.49) * (uniforms.w[K].w % 100.0));
+}
+
+fn lap_time() -> f32 {
+  return (uniforms.w[TURN].z * (17.5 / TAU) + uniforms.w[K].w % 17.5) % 17.5;
+}
+
+fn smoke(i: i32, seconds: f32) -> vec4f {
+  let first = uniforms.w[PUFF];
+  let last = uniforms.w[PUFF + 2];
+  let t = fract(uniforms.w[DRIFT].z + (seconds % 21.0) / 0.84 + 0.5) - 0.5;
+  let advance = (last.xyz - first.xyz) * (0.5 * t);
+  let bend = 0.5 * (1.0 - cos(PI * t));
+  let sway = (uniforms.w[PUFF + 1].xyz - (first.xyz + last.xyz) * 0.5) * bend;
+  let puff = uniforms.w[PUFF + i];
+  let alpha = select(1.0, fade(0.0, 0.5, abs(t)), i == select(2, 0, t < 0.0));
+  return vec4f(puff.xyz + advance + select(sway, -sway, i == 1), puff.w * alpha);
+}
 
 // The icon's silhouette: a base and three lobes, 1 unit is half the icon's width.
 fn sd_body_k(p: vec2f, k: f32, kf: f32) -> f32 {
@@ -118,7 +150,11 @@ const FOOT = vec4f(0.004, 0.164, 0.674, 0.268);
 struct Lobes { crown: vec4f, left: vec4f, right: vec4f, bud: vec4f }
 
 fn lobes() -> Lobes {
-  let d = uniforms.w[DRIFT].xyz;
+  let t = 0.8 * lap_time();
+  let d = 0.65 * vec3f(
+    bump(t, 0.18, 1.79, 4.83) + 0.79 * bump(t, 7.26, 9.18, 12.36),
+    bump(t, 1.01, 3.43, 6.30) + 0.94 * bump(t, 7.91, 10.29, 13.04),
+    bump(t, 2.31, 4.84, 7.55) + 0.85 * bump(t, 8.97, 11.92, 13.92));
   let g = uniforms.w[GATHER].xyz;
   let crown = vec4f(-0.040, 0.555, 0.534, 0.555) + vec4f(
     0.14*d.x - 0.124*d.z + 0.037*d.y - 0.127*g.x + 0.048*g.z,
@@ -196,7 +232,7 @@ fn arch(q: vec2f, limit: vec2f, radius: f32) -> f32 {
 }
 
 fn face(cam: Camera, p: vec2f, aa: f32) -> f32 {
-  let eye = uniforms.w[EYE_L];
+  let eye = uniforms.w[EYE_L] + vec4f(vec2f(0.023, 0.018) * thought() * uniforms.w[MOTION].w, 0.0, 0.0);
   let lids = uniforms.w[LID_L];
   let bend = uniforms.w[DRIFT].w;
   var ink = 0.0;
@@ -324,11 +360,17 @@ fn outside(curve: vec3f, t: f32) -> f32 {
 }
 
 fn fog_light(c: vec3f, h: Hit, p: vec2f, cam: Camera, shape: Lobes, aa: f32) -> vec3f {
-  let power = uniforms.w[LIGHT].w;
+  let theta = PI * (uniforms.w[K].w % 2.0);
+  let work = uniforms.w[POSE].xy;
+  let pulse = advance(vec2f(uniforms.w[MOTION].z, sq(work.y)-sq(work.x)), 2.0*theta).x;
+  let orbit = thought();
+  let power = uniforms.w[LIGHT].w + 0.12*pulse + 0.115*orbit.x;
   let tint = uniforms.w[LIGHT].rgb;
-  let phase = uniforms.w[TURN].z;
+  let phase = lap_time() * (TAU / 17.5);
   let at = cam.origin.xy - cam.ray.xy*cam.origin.z/cam.ray.z;
-  let advect = uniforms.w[POSE].xy;
+  let advect = vec2f(0.45*sin(phase) + 0.09*cos(3.0*phase), 0.28*cos(phase) + 0.12*sin(2.0*phase));
+  let centre = uniforms.w[GLOW].xy + vec2f(0.135*advance(work, theta).x + 0.126*orbit.y, 0.071*orbit.x);
+  let src = vec3f(centre, 0.062);
   let pos = at*vec2f(1.94, 3.69) + vec2f(3.64, 6.13);
   let sweep = mist_noise(pos + advect);
   let rise = mist_noise(pos + vec2f(17.0, 2.0) - advect.yx);
@@ -340,8 +382,7 @@ fn fog_light(c: vec3f, h: Hit, p: vec2f, cam: Camera, shape: Lobes, aa: f32) -> 
   }
   let sheet = 0.49*sweep + 0.32*rise + 0.19*wisps;
   let vapor = 0.59*wisps + 0.26*lace + 0.33*rise;
-  let src = vec3f(uniforms.w[GLOW].xy, 0.062);
-  let scale = vec3f(0.88, 1.01, 0.91)/uniforms.w[GLOW].z;
+  let scale = vec3f(0.88, 1.01, 0.91)/(uniforms.w[GLOW].z + 0.019*orbit.x);
   let crown = coefficients(cam, shape.crown, 0.08, 0.558);
   let left = coefficients(cam, shape.left, -0.133, 0.401);
   let right = coefficients(cam, shape.right, -0.166, 0.377);
@@ -453,13 +494,15 @@ fn shower(p: vec2f, aa: f32, unit: f32, seconds: f32) -> vec4f {
 
 fn shade(uv: vec2f) -> vec4f {
   let px = uv*nsh.size;
-  let pose = uniforms.w[POSE];
+  var pose = uniforms.w[POSE];
+  let seconds = uniforms.w[K].w;
+  pose.z += (0.02 * 1.14) * advance(uniforms.w[MOTION].xy, PI * (seconds % 2.0)).x;
   let turn = uniforms.w[TURN];
   let fx = uniforms.w[FX];
   let dusk = uniforms.w[GATHER].w < 0.0;
   var acc = vec4f(0.0);
   for (var i = 0; i < 3; i++) {
-    let puff = uniforms.w[PUFF + i];
+    let puff = smoke(i, seconds);
     if (puff.w <= 0.003) { continue; }
     let q = vec2f(px.x - puff.x, puff.y - px.y)/puff.z;
     if (abs(q.x) > 1.4 || q.y < -0.4 || q.y > 1.5) { continue; }

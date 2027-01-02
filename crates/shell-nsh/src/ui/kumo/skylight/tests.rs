@@ -34,14 +34,12 @@ fn the_shoulder_gathers_only_once_while_the_drift_keeps_its_phase() {
     let peak = stage.step(input, enter + Duration::from_millis(1460)).words;
     let form = peak.form;
     assert!((form.gather[1] - 1.0).abs() < 1e-6);
-    assert!((peak.eyes[0][0] + 0.15846).abs() < 0.00001);
-    assert!((peak.glow[0] - 0.06366).abs() < 0.00001);
-    assert!((peak.light[3] - 0.96771).abs() < 0.00001);
+    assert_ne!(form.waves.thought, first.words.form.waves.thought);
     for ms in [3840, 18_960] {
         let held = stage.step(input, enter + Duration::from_millis(ms)).words;
         assert_eq!(held.form.gather, [0.0; 3]);
         if ms == 18_960 {
-            assert_eq!(held.form.drift, form.drift);
+            assert_eq!(held.form.phase, form.phase);
         }
     }
 }
@@ -131,11 +129,20 @@ fn uncovering_starts_at_rest_without_restarting_a_thought_or_the_light_cycle() {
         assert_eq!(first.light, rest.words.light);
         assert_eq!(first.glow, rest.words.glow);
         let later = stage.step(input, back + Duration::from_millis(1460)).words;
-        assert_eq!(later.form.drift, moving.words.form.drift);
+        assert_eq!(later.form.phase, moving.words.form.phase);
         assert_eq!(later.form.gather, [0.0; 3]);
         if run == Run::Working {
-            let expected = Sample::target(Mood::Working, 7.71, 0.0, Motion::Full);
-            assert!((later.light[3] - expected.light[3]).abs() < 1e-5);
+            let (mut uninterrupted, current) = at(
+                Facts {
+                    run,
+                    ..Facts::READY
+                },
+                start,
+            );
+            let reference = uninterrupted
+                .step(current, back + Duration::from_millis(1460))
+                .words;
+            assert_eq!(later.form.waves.work, reference.form.waves.work);
         }
     }
 }
@@ -251,7 +258,7 @@ fn full_motion_keeps_event_time_and_still_motion_keeps_only_the_next_fact() {
         let shown = stage.step(input, now);
         assert!((shown.words.light[3] - power).abs() < 1e-5);
         if run == Run::Working {
-            assert!((shown.words.glow[0] - 0.135).abs() < 1e-6);
+            assert!((shown.words.form.waves.work[0] - 1.0).abs() < 1e-6);
             assert!(
                 shown
                     .words

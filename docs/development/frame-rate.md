@@ -100,6 +100,12 @@ and eases on an absolute clock, so a capped pace shows the same pose at the same
 every refresh would, apart from a face still easing from a pose only some paces drew
 ([kumo.md](kumo.md#the-presenters-clock)).
 
+The open peek's steady Working and Thinking loops need no engine callback. After Working's
+first second or Thinking's 3.84-second gather, a native animated shader uniform follows
+every display refresh at either setting. Movement depends on elapsed time, not the number of
+frames. A turn or a change of state [hands control back to `Stage`](kumo.md#the-shader-kumo).
+The ambient header still uses the pacer, even uncapped.
+
 A paced Kumo asks for its next callback at `Pacer::request_at`, a refresh and a half before the
 one the pace draws, so only that refresh and the one before it, which the pace drops, wake
 NativeShell's frame ticker and the engine: two callbacks a drawn frame, where asking on every

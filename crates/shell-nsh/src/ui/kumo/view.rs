@@ -14,14 +14,16 @@ use kumochi_shell_core::presence::kumo::{DONE, Facts, Mood, Motion, Run, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::TransformKind;
+use nsh_core::animation::Easing;
 use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
-    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
-    cleanup, color, computed, dark, dynamic, effect, element_ref, font_scale, idiom, layout_rtl,
-    lifecycle, next_frame, os, px, reduce_motion, shader, shaders_available, signal, spawn, timer,
-    timer_until, untracked, use_context, view, when,
+    Accessible, AdaptiveColor, AnimatedNode, AnimatedRef, AnimatedValue, Animation, AnyElement,
+    Element, Idiom, IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, Timing,
+    View, animated_value, batch, blocking, cleanup, color, computed, dark, dynamic, effect,
+    element_ref, font_scale, idiom, layout_rtl, lifecycle, next_frame, os, px, reduce_motion,
+    shader, shaders_available, signal, spawn, timer, timer_until, untracked, use_context, view,
+    when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::platform::Lifecycle;
@@ -427,16 +429,13 @@ fn staged(
     let first = untracked(read);
     let facts = first.told.at(start);
     let stage = Rc::new(RefCell::new(Stage::new(facts, start, spoken)));
-    {
-        let stage = Rc::clone(&stage);
-        effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));
-    }
+    let pacing = Rc::clone(&stage);
+    effect(move || pacing.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));
     let hearing = Rc::clone(&stage);
     effect(move || hearing.borrow_mut().heard = heard.get());
     let begun = stage.borrow_mut().step(first, start);
     let (words, mood) = (signal(begun.words), signal(begun.state));
     let show = move |next: Shown| {
-        // The pin's write allocates before it compares, so an equal one is skipped here.
         if words.with_untracked(|words| *words != next.words) {
             words.set(next.words);
         }
@@ -463,7 +462,9 @@ fn staged(
         pulls.mount(&wake);
         cleanup(move || drop(wake));
     }
-    let step = move |stage: &RefCell<Stage>, input: Input, now: Instant| {
+    let clock = pull.is_some().then(native_clock);
+    let start_clock = clock.clone();
+    let step = Rc::new(move |stage: &RefCell<Stage>, input: Input, now: Instant| {
         let Some((pulls, lifted, reveal)) = &pull else {
             return show(stage.borrow_mut().step(input, now));
         };
@@ -473,26 +474,35 @@ fn staged(
             Motion::Reduced
         };
         let (off, frames) = pulls.sample(now, motion);
-        let next = {
-            let mut stage = stage.borrow_mut();
-            stage.presenter.set_carried(frames);
-            stage.step(input, now)
-        };
+        let mut next = stage.borrow_mut().dock_step(input, now, frames);
+        if stage.borrow().delegated.is_some() {
+            next.words.clock = start_clock.as_ref().map(begin);
+        }
         batch(|| {
             if lifted.with_untracked(|shown| *shown != off) {
                 lifted.set(off);
             }
             show(next)
         })
-    };
-    let step = Rc::new(step);
+    });
     effect(move || {
         let (input, refresh, _) = (read(), refresh(), kicks.get());
-        let mut wake = step(&stage, input, now());
+        let returning = clock
+            .as_ref()
+            .and_then(|clock| stop(clock, &mut stage.borrow_mut(), input, words));
+        let first = returning.is_none().then(|| step(&stage, input, now()));
         let (stage, step) = (Rc::clone(&stage), Rc::clone(&step));
         // This run's task ends at the effect's next run and when the mount goes, so at most one
         // wake is ever pending and a gone mount leaves none.
         spawn(async move {
+            let mut wake = if let Some((reply, deadline)) = returning {
+                let elapsed = held_phase(reply, deadline).await;
+                let at = now();
+                stage.borrow_mut().reclaim(at, elapsed);
+                step(&stage, input, at)
+            } else {
+                first.unwrap_or(Wake::None)
+            };
             loop {
                 let now = match wake {
                     Wake::Frame => admitted(&stage, input, refresh).await,
@@ -509,6 +519,53 @@ fn staged(
         });
     });
     (words, mood)
+}
+
+fn native_clock() -> (AnimatedValue, Animation) {
+    let value = animated_value(0.0);
+    let lap =
+        Animation::timing(&value, 2100.0, Timing::new(2_100_000.0, Easing::Linear)).looped(None);
+    let active = lap.clone();
+    cleanup(move || active.stop());
+    (value, lap)
+}
+
+fn begin((clock, lap): &(AnimatedValue, Animation)) -> u32 {
+    clock.set(0.0);
+    drop(lap.start());
+    AnimatedRef::from(*clock).id()
+}
+
+fn stop(
+    (clock, lap): &(AnimatedValue, Animation),
+    stage: &mut Stage,
+    input: Input,
+    words: Signal<Words>,
+) -> Option<(nsh_core::element::Answer<f32>, Instant)> {
+    let (_, _, deadline) = stage.delegated.as_mut()?;
+    lap.stop();
+    if input.motion == Motion::Reduced || !input.shader {
+        stage.delegated = None;
+        return None;
+    }
+    if input.averted {
+        words.update(Words::close_eyes);
+    }
+    let until = deadline.get_or_insert_with(|| now() + Duration::from_millis(50));
+    Some((clock.value(), *until))
+}
+
+async fn held_phase(reply: impl Future<Output = f32>, deadline: Instant) -> Option<f32> {
+    let mut reply = std::pin::pin!(reply);
+    let mut limit = std::pin::pin!(timer_until(deadline));
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(value) = reply.as_mut().poll(cx) {
+            std::task::Poll::Ready(Some(value))
+        } else {
+            limit.as_mut().poll(cx).map(|()| None)
+        }
+    })
+    .await
 }
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
@@ -550,15 +607,28 @@ pub(super) fn cloud(
                     words.get()
                 };
                 let body = pose.form.packed(pose, placed.header, dark());
-                let numbers = body.into_iter().chain(placed.packed(pose));
+                let numbers = body
+                    .into_iter()
+                    .chain(placed.packed(pose))
+                    .chain([pose.form.movement()]);
                 let ground = color(theme().background).into();
-                UniformValue::List(
-                    numbers
-                        .map(UniformValue::from)
-                        .chain(SKYLIGHT.colors(dark()))
-                        .chain([ground])
-                        .collect(),
-                )
+                let mut packed: Vec<_> = numbers
+                    .map(|v| {
+                        if v.iter().all(|n| *n == 0.0) {
+                            UniformValue::Color(nsh_core::Color::TRANSPARENT)
+                        } else {
+                            v.into()
+                        }
+                    })
+                    .chain(SKYLIGHT.colors(dark()))
+                    .chain([ground])
+                    .collect();
+                if let Some(clock) = pose.clock
+                    && let UniformValue::List(k) = &mut packed[8]
+                {
+                    k[3] = UniformValue::Animated(clock);
+                }
+                UniformValue::List(packed)
             });
         let shading = match late_frame {
             LateFrame::Dock(_, reveal) if untracked(|| reveal.open()) => Some(shading(reveal)),
@@ -1306,6 +1376,7 @@ pub(super) fn hertz() -> Option<f32> {
 
 #[cfg(all(test, windows))]
 mod tests {
+    mod frames;
     use nsh_core::shader::UniformType;
 
     use super::*;
@@ -1322,9 +1393,9 @@ mod tests {
             .iter()
             .map(|field| (&*field.name, field.ty))
             .collect();
-        assert_eq!(declared, [("w", UniformType::Vec4Array(43))]);
+        assert_eq!(declared, [("w", UniformType::Vec4Array(44))]);
         let place = Place::default().packed(super::super::words(&super::super::FrameState::IDLE));
-        assert_eq!((8 + place.len(), SKYLIGHT.colors(false).len()), (13, 29));
+        assert_eq!((9 + place.len(), SKYLIGHT.colors(false).len()), (14, 29));
     }
 
     #[test]
