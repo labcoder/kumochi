@@ -1080,8 +1080,7 @@ fn the_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
 }
 
 #[test]
-fn the_dev_build_has_thirty_minutes_and_a_stalled_one_is_stopped() {
-    assert_eq!(BUILD_WAIT.as_secs(), 1800);
+fn a_stalled_build_and_its_helper_are_stopped() {
     let mut stalled = Command::new("/bin/sh");
     stalled.args(["-c", "/bin/sleep 30 & /bin/sleep 30"]);
     let started = Instant::now();

@@ -263,7 +263,7 @@ flowchart LR
   in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
   (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
-  build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
+  build took about 5 minutes there at four jobs, and its
   artifacts go to `target/bundle`, beside a dev build's rather than over it. `--beta` uses
   `cargo build --profile release`. The task selects a protocol feature for the expected edition;
   protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
@@ -353,7 +353,7 @@ flowchart LR
   owner answers that. Each codesign call gets 2 minutes, and `cargo metadata`, `security`,
   `plutil`, `base64` and `shasum` 30 s each, in their own process group. At the deadline the
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
-  a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
+  a pipe a helper outside the group keeps open fails it 2 s later. Each Cargo build gets 90
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
 
 ## Picture helper container

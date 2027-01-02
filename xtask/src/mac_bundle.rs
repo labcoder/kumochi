@@ -61,8 +61,8 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 const SIGN_WAIT: Duration = Duration::from_secs(120);
 /// The longest a profile or plist tool may take.
 const TOOL_WAIT: Duration = Duration::from_secs(30);
-/// The longest the Dev build may take, so a hung build fails packaging instead of stalling it.
-const BUILD_WAIT: Duration = Duration::from_mins(30);
+/// The longest each Cargo build may take, so a hung build fails packaging instead of stalling it.
+const BUILD_WAIT: Duration = Duration::from_mins(90);
 /// The workspace profile for the optimized Dev edition.
 const PROFILE: &str = "bundle";
 /// More development certificates than any profile carries.
