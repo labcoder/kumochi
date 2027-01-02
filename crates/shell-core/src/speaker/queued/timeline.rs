@@ -181,7 +181,11 @@ impl Engine {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only core tests pause virtual time")
+    )]
     pub(super) fn pause(&mut self, serial: u64, now: Duration) {
         self.settle(now);
         if self.inhibit.is_none_or(|(previous, _)| serial > previous) {
@@ -190,7 +194,11 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only core tests resume virtual time")
+    )]
     pub(super) fn resume(&mut self, serial: u64, now: Duration) {
         self.settle(now);
         if self.inhibit == Some((serial, true)) {

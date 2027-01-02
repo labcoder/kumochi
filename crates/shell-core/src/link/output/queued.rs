@@ -1210,7 +1210,7 @@ impl OutputOwner {
             Command::Allow(binding) | Command::Revoke(binding) => binding.assignment,
             Command::Narrate(assignment) | Command::RevokeSource(assignment) => assignment,
             Command::Stop => return Err(Denied::Stale),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Command::Expect => return Err(Denied::Stale),
         };
         let mut state = self.try_lock()?;

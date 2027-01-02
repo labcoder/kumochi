@@ -34,7 +34,11 @@ pub(crate) enum OwnerExit {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Command {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only worker tests prime by command")
+    )]
     Expect,
     Narrate(Assignment),
     Allow(Binding),
@@ -531,7 +535,7 @@ impl Worker {
         let mut drained = false;
         for _ in 0..COMMANDS {
             match port.commands.try_recv() {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Command::Expect) => self.engine.expect(now),
                 Ok(Command::Narrate(assignment)) => {
                     self.fence_narration(now)?;
