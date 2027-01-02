@@ -31,8 +31,8 @@ pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
-    Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
-    DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
+    AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain, DataToShell,
+    Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, ModelName, Phase, RunId, RunOrigin,
     SavedChoice, SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId,
     ThreadKind, ThreadRow, UserError, WorkingTask,
@@ -111,35 +111,15 @@ struct PendingStop {
     control_closed: bool,
     data_ended: bool,
 }
-/// Failures that may restore a submission before its run starts answering, whether or not the brain
-/// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
-/// image that could no longer go before any send.
-const RECONNECT: [ErrorKey; 13] = [
-    ErrorKey::SessionEnded,
-    ErrorKey::AccountRefused,
-    ErrorKey::SignInNeeded,
-    ErrorKey::ConnectionNeeded,
-    ErrorKey::ClaudeCodeSignedOut,
-    ErrorKey::AnthropicKeyRejected,
-    ErrorKey::RenewalUnconfirmed,
-    ErrorKey::LocalNotAnswering,
-    ErrorKey::LocalModelGone,
-    ErrorKey::LocalTooLong,
-    ErrorKey::LocalRemote,
-    ErrorKey::LocalOllamaOld,
-    ErrorKey::ImageUnavailable,
-];
-/// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
-/// that it may have received first: the same key answers a turn that was never sent.
+/// Failures after which the server on this computer may have the turn: the same key answers one
+/// that was never sent.
 const UNPROVEN: [ErrorKey; 4] = [
     ErrorKey::LocalMoved,
     ErrorKey::LocalUnfinished,
     ErrorKey::LocalRefused,
     ErrorKey::LocalUnreadable,
 ];
-/// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
-/// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
-/// a turn sent without a claim has only these.
+/// Refusals the brain gives before it keeps a turn, so a thread it named for New was never made.
 const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::ConfigUnreadable,
     ErrorKey::LocalOff,
@@ -321,7 +301,7 @@ impl fmt::Debug for Shown {
 }
 
 /// What applying a `RunState` asks of the caller.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     /// The first state's scene verdict, before either ending can retire the stop.
     pub registration: Registration,
@@ -334,59 +314,21 @@ pub struct Applied {
     pub credit: u32,
     /// The run isn't fenced off, by Esc or a delete, so its feedback may show.
     pub visible: bool,
-    /// The text of a turn that failed before answering, given back once for an empty
-    /// composer.
-    pub restore: Option<Content>,
 }
 
-impl fmt::Debug for Applied {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Applied")
-            .field("registration", &self.registration)
-            .field("stop", &self.stop)
-            .field("credit", &self.credit)
-            .field("input_ended", &self.input_ended)
-            .field("hold", &self.hold)
-            .field("visible", &self.visible)
-            .field("restore_len", &self.restore.as_ref().map(|text| text.len()))
-            .finish()
-    }
-}
-
-/// A turn sent and not answered yet, then its named run's until that run's first terminal state.
+/// A turn sent and not answered yet. Its words are input custody's.
+#[derive(Debug)]
 struct Submitted {
     /// The selection it was typed at.
     revision: u64,
     /// The number it was sent under on this connection.
     turn: u32,
-    /// The thread it continues; a New target's is the one its run names.
+    /// The thread it continues, `None` for a New target's.
     thread: Option<ThreadId>,
-    /// Only a confirmed replacement can give its draft back on a pre-run refusal.
+    /// The run its confirmed replacement stops.
     replaces: Option<RunId>,
-    /// What was typed, until nothing may put it back.
-    text: Option<Content>,
-    /// Input custody holds its words, so a refusal or an unkept end gives nothing back here;
-    /// only Retry reads them.
-    claimed: bool,
-    answering: bool,
-    /// It asked for the screen: a refusal before its run gives its words back, and a stop before
-    /// its run is named cancels the picture.
+    /// It asked for the screen: a stop before its run is named cancels the picture.
     pictured: bool,
-}
-
-impl fmt::Debug for Submitted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Submitted")
-            .field("revision", &self.revision)
-            .field("turn", &self.turn)
-            .field("thread", &self.thread)
-            .field("replaces", &self.replaces)
-            .field("text_len", &self.text.as_ref().map(|text| text.len()))
-            .field("claimed", &self.claimed)
-            .field("answering", &self.answering)
-            .field("pictured", &self.pictured)
-            .finish()
-    }
 }
 
 /// The newest named run, until both its terminal `RunState` and its `RunEnd` have been applied.
@@ -468,9 +410,9 @@ pub struct Runs {
     ended: Option<RunId>,
     /// Turns sent and not answered yet.
     submitted: VecDeque<Submitted>,
-    /// The newest named run's submission, until that run's first terminal `RunState`.
-    named: Option<(RunId, Submitted)>,
-    recovery: Option<(RunId, Submitted)>,
+    /// The newest run that answered a typed turn and its thread, until that run's first terminal
+    /// `RunState` or a later attempt, stop or selection.
+    named: Option<(RunId, ThreadId)>,
     /// The run whose turn the brain said it never kept, just before that run's failure.
     unkept: Option<RunId>,
     /// How many of the oldest submitted turns Esc cancelled.
@@ -516,7 +458,6 @@ impl fmt::Debug for Runs {
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
             .field("named", &self.named)
-            .field("recovery", &self.recovery)
             .field("unkept", &self.unkept)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
@@ -598,7 +539,7 @@ impl Runs {
         self.durable = thread.is_some();
         self.revision = self.revision.wrapping_add(1);
         self.selection_moved();
-        self.forget_texts(|_| true);
+        self.named = None;
         true
     }
 
@@ -690,23 +631,11 @@ impl Runs {
         self.revision
     }
 
-    /// The lengths of the typed texts still held: pending turns oldest first, then the named run's.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn kept(&self) -> Vec<usize> {
-        self.submitted
-            .iter()
-            .chain(self.named.as_ref().map(|(_, submitted)| submitted))
-            .chain(self.recovery.as_ref().map(|(_, submitted)| submitted))
-            .filter_map(|submitted| submitted.text.as_ref().map(|text| text.len()))
-            .collect()
-    }
-
     pub fn settings(&mut self, main: ThreadId) {
         let previous = self.thread();
         self.main = Some(main);
         if self.thread() != previous {
             self.selection_moved();
-            self.dismiss_retry();
         }
     }
 
@@ -717,41 +646,7 @@ impl Runs {
         self.durable = true;
         self.revision = self.revision.wrapping_add(1);
         self.selection_moved();
-        self.forget_texts(|_| true);
-    }
-
-    /// Drops the text of every submission, pending or named, whose captured thread `owned`
-    /// accepts, so nothing can put it back.
-    fn forget_texts(&mut self, owned: impl Fn(Option<ThreadId>) -> bool) {
-        if self
-            .recovery
-            .as_ref()
-            .is_some_and(|(_, submitted)| owned(submitted.thread))
-        {
-            self.recovery = None;
-        }
-        for submitted in &mut self.submitted {
-            if owned(submitted.thread) {
-                submitted.text = None;
-            }
-        }
-        if self
-            .named
-            .as_ref()
-            .is_some_and(|(_, submitted)| owned(submitted.thread))
-        {
-            self.named = None;
-        }
-    }
-
-    fn forget_confirmed_draft(&mut self, owned: impl FnOnce(&Submitted) -> bool) {
-        if let Some(submitted) = self
-            .submitted
-            .back_mut()
-            .filter(|submitted| owned(submitted))
-        {
-            submitted.text = None;
-        }
+        self.named = None;
     }
 
     pub fn thread(&self) -> Option<ThreadId> {
@@ -939,15 +834,10 @@ impl Runs {
         {
             return Err(Refused::Busy);
         }
-        let result = match consent {
+        match consent {
             Some(offer) => self.confirm_task_replacement(offer, text, audio, send),
             None => self.submit_with_audio(text, audio, send),
-        };
-        // Carry on's words aren't a draft: a refusal gives nothing back to the box.
-        if result.is_ok() {
-            self.forget_confirmed_draft(|submitted| submitted.replaces.is_some());
         }
-        result
     }
 
     /// The target that addresses `thread`.
@@ -1037,19 +927,6 @@ impl Runs {
         })
     }
 
-    pub fn retry_ready(&self, run: RunId) -> bool {
-        self.recovery.as_ref().is_some_and(|(owner, submitted)| {
-            *owner == run
-                && submitted.text.is_some()
-                && submitted.revision == self.revision
-                && submitted.thread == self.thread()
-        })
-    }
-
-    pub fn dismiss_retry(&mut self) {
-        self.recovery = None;
-    }
-
     /// The model on this computer now answers `run`.
     pub fn moved_to_local(&mut self, run: RunId, model: ModelName) {
         self.moved = Some((run, model));
@@ -1061,50 +938,6 @@ impl Runs {
         self.live
             .is_some_and(|live| live.run == *run && !live.state_ended && *run > self.fence)
             .then(|| model.as_str())
-    }
-
-    /// The notice for a drawing `run` of `thread` that didn't come back. A typed run whose draw
-    /// calls left nothing on screen keeps its text for Retry, as a failed run's does, while it's
-    /// still the named, unfenced run and its thread and selection are current. The brain sends
-    /// this notice before the run's `Done`, which would use the submission up.
-    pub fn drawing_notice(&mut self, key: ErrorKey, thread: ThreadId, run: RunId) -> UserError {
-        let retryable = key == ErrorKey::DrawingNotReturned
-            && run > self.fence
-            && self.owned_disposition(run) == RunDisposition::Live
-            && self.thread() == Some(thread)
-            && self.named.as_ref().is_some_and(|(named, submitted)| {
-                *named == run
-                    && submitted.text.is_some()
-                    && submitted.revision == self.revision
-                    && submitted.thread == Some(thread)
-            });
-        if !retryable {
-            return key.into();
-        }
-        self.recovery = self.named.take();
-        UserError::new(key, Vec::new(), vec![Action::Retry]).expect("one action is within bounds")
-    }
-
-    pub fn retry(
-        &mut self,
-        run: RunId,
-        draft: &str,
-        send: impl FnOnce(DataToBrain) -> bool,
-    ) -> Result<(), Refused> {
-        if self.write_blocked() {
-            return Err(Refused::Busy);
-        }
-        let Some((_, submitted)) = self.recovery.take_if(|(owner, _)| *owner == run) else {
-            return Err(Refused::Busy);
-        };
-        if !draft.is_empty()
-            || submitted.revision != self.revision
-            || submitted.thread != self.thread()
-        {
-            return Err(Refused::Busy);
-        }
-        let text = submitted.text.ok_or(Refused::Busy)?;
-        self.submit(&text, send)
     }
 
     /// The playback frontier of the run it names: text shows as speech reaches it.
@@ -1236,8 +1069,6 @@ impl Runs {
             );
         }
         self.named.take_if(|(run, _)| *run == tail.run);
-        self.recovery.take_if(|(run, _)| *run == tail.run);
-        self.forget_confirmed_draft(|submitted| submitted.replaces == Some(tail.run));
         stoppable.then(|| ControlToBrain::Stop {
             run: tail.run,
             revealed: self.drawing.revealed(tail.run),
@@ -1280,8 +1111,6 @@ impl Runs {
         } else {
             return None;
         };
-        self.recovery.take_if(|(owner, _)| *owner == run);
-        self.forget_confirmed_draft(|submitted| submitted.replaces == Some(run));
         self.speech_stopped(run);
         if let Some(stop) = stop {
             self.pending_stops.insert(run, stop);
@@ -1328,7 +1157,7 @@ impl Runs {
                 through: self.turns_sent,
             });
         self.cancel_hold();
-        self.forget_texts(|_| true);
+        self.named = None;
         self.cancelled = self.submitted.len();
         Stopped {
             run,
@@ -1341,7 +1170,7 @@ impl Runs {
     /// returns the `ClearDrawing` to send after. The text stays.
     pub fn clear(&mut self) -> Effect {
         self.cancel_hold();
-        self.forget_texts(|_| true);
+        self.named = None;
         self.drawing.clear()
     }
 
@@ -1362,10 +1191,10 @@ impl Runs {
     }
 
     /// Sends a typed turn through `send`, which says whether it went, unless it would be refused.
-    /// Every attempt, refused or not, ends any earlier turn's chance to have its text put back.
     ///
     /// # Errors
     /// [`Refused`] says why it wasn't sent.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit(
         &mut self,
         text: &str,
@@ -1411,7 +1240,8 @@ impl Runs {
         Ok(turn)
     }
 
-    /// Queued refusal preserves earlier recovery until a fresh turn is actually accepted.
+    /// Sends a typed turn on the link's `audio` session.
+    ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
     pub fn submit_with_audio(
@@ -1452,7 +1282,7 @@ impl Runs {
             if self.hold.is_some_and(|hold| hold.run.is_none()) {
                 self.cancel_hold();
             }
-            self.forget_texts(|_| true);
+            self.named = None;
         }
         let turn = self.next_turn_with(text, overhead(&screen))?;
         let target = self.thread();
@@ -1474,16 +1304,13 @@ impl Runs {
         };
         send(message)?;
         if working.is_some() || audio == AudioSession::QueuedRequired {
-            self.forget_texts(|_| true);
+            self.named = None;
         }
         self.submitted.push_back(Submitted {
             revision: self.revision,
             turn,
             thread: target,
             replaces: working.map(|task| task.run),
-            text: Some(text.into()),
-            claimed: false,
-            answering: false,
             pictured,
         });
         self.turns_sent = turn;
@@ -1520,7 +1347,7 @@ impl Runs {
         self.fence = RunId(0);
         self.clear = clear::Clear::default();
         self.pending_stops.clear();
-        self.forget_texts(|_| true);
+        self.named = None;
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
         if !self.durable {
             self.back_to_kumo();
@@ -1562,7 +1389,7 @@ impl Runs {
         if self.hold.is_some_and(|hold| hold.thread == Some(thread)) {
             self.cancel_hold();
         }
-        self.forget_texts(|owner| owner == Some(thread));
+        self.named.take_if(|(_, owner)| *owner == thread);
         if self.target == Target::Task(thread) {
             self.back_to_kumo();
         }
@@ -1614,46 +1441,23 @@ impl Runs {
         credit
     }
 
-    /// Settles a refusal before a run was named. The latest confirmed input may give its
-    /// still-owned text back once, for an empty composer. No run or target changes.
-    pub fn refused(
-        &mut self,
-        turn: u32,
-        thread: Option<ThreadId>,
-        reason: Option<&UserError>,
-    ) -> Option<Content> {
-        self.refused_turn(turn, thread, reason)
-            .filter(|submitted| {
-                !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
-            })?
-            .text
-    }
-
-    /// Settles a refusal, returning its submission only while it still owns the input.
-    fn refused_turn(
-        &mut self,
-        turn: u32,
-        thread: Option<ThreadId>,
-        reason: Option<&UserError>,
-    ) -> Option<Submitted> {
-        let at = self
+    /// Settles the refusal of a turn before a run was named. No run or target changes.
+    pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>, reason: Option<&UserError>) {
+        let Some(at) = self
             .submitted
             .iter()
-            .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
-        let submitted = self.submitted.remove(at)?;
+            .position(|submitted| submitted.turn == turn && submitted.thread == thread)
+        else {
+            return;
+        };
+        self.submitted.remove(at);
         let refusal = match reason.map(UserError::key) {
             Some(ErrorKey::NotRepeatable) => RepeatRefusal::Unrepeatable,
             Some(ErrorKey::ModelUnavailable) => RepeatRefusal::ModelUnavailable,
             _ => RepeatRefusal::Busy,
         };
         self.repeat_answered(turn, Some(refusal));
-        let owned = at >= self.cancelled
-            && turn == self.turns_sent
-            && submitted.revision == self.revision
-            && thread == self.thread()
-            && thread.is_none_or(|thread| !self.holds(thread));
         self.answered_one(at);
-        owned.then_some(submitted)
     }
 
     /// Only prefixes containing the removed pending entry wait on one fewer.
@@ -1744,7 +1548,6 @@ impl Runs {
         self.main = None;
         self.submitted.clear();
         self.named = None;
-        self.recovery = None;
         self.unkept = None;
         self.repeating = None;
         self.cancelled = 0;
@@ -1767,9 +1570,8 @@ impl Runs {
     /// fenced or not, and is fenced before any of its output is applied if Esc cancelled that
     /// turn. Only a pending turn at the current revision can adopt a New target's thread.
     /// A `RunState` with the brain's reason: what applying it asks, and the notice to show, which
-    /// is withheld once Esc or a delete has fenced the run off. A failure that means the turn
-    /// needs sign-in restores its text once before answering, only while its thread and selection are
-    /// current, and so does a refusal before the brain kept it, which also returns New's target.
+    /// is withheld once Esc or a delete has fenced the run off. A refusal before the brain kept the
+    /// turn returns New's target.
     pub fn apply_run_state(
         &mut self,
         run: RunId,
@@ -1832,7 +1634,7 @@ impl Runs {
                 && let Some(at) = self.submitted.iter().position(|submitted| {
                     submitted.turn == turn && submitted.thread.is_none_or(|owner| owner == thread)
                 })
-                && let Some(mut submitted) = self.submitted.remove(at)
+                && let Some(submitted) = self.submitted.remove(at)
             {
                 typed = Some((submitted.turn, submitted.revision));
                 self.repeat_answered(turn, None);
@@ -1857,11 +1659,10 @@ impl Runs {
                         revealed: Vec::new(),
                     });
                 }
-                submitted.thread = Some(thread);
                 if let Some(stopped) = submitted.replaces {
                     self.stopped_by = Some((stopped, self.addressed(thread)));
                 }
-                self.named = (run > self.fence).then_some((run, submitted));
+                self.named = (run > self.fence).then_some((run, thread));
             }
             if self.target == Target::Task(thread) && !deleted {
                 self.selected_admission = Some(run);
@@ -1898,11 +1699,6 @@ impl Runs {
             self.admit_expression(run, thread);
         }
         self.expression_phase(run, phase, now);
-        if phase == Phase::Answering
-            && let Some((_, submitted)) = self.named.as_mut().filter(|(named, _)| *named == run)
-        {
-            submitted.answering = true;
-        }
         if matches!(phase, Phase::Answering | Phase::Done) && self.thread() == Some(thread) {
             self.durable = true;
         }
@@ -1924,35 +1720,14 @@ impl Runs {
             if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
                 shown.turn.end();
             }
-            // The first terminal state uses the submission up, so a duplicate finds nothing.
-            if let Some((_, submitted)) = self.named.take_if(|(named, _)| *named == run)
-                && phase == Phase::Failed
-                && run > self.fence
-                && !stopped
-                && submitted.revision == self.revision
-                && submitted.thread == Some(thread)
-                && self.thread() == Some(thread)
-            {
-                if !submitted.answering
-                    && (unkept
-                        || error.is_some_and(|error| {
-                            [&UNKEPT[..], &RECONNECT, &UNPROVEN]
-                                .iter()
-                                .any(|keys| keys.contains(&error.key()))
-                        }))
-                {
-                    applied.restore = submitted.text.filter(|_| !submitted.claimed);
-                } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
-                    self.recovery = Some((run, submitted));
-                }
-            }
+            self.named.take_if(|(named, _)| *named == run);
             // A refusal before any turn was kept means a New target's thread was never made,
             // whichever of its turns the refusal answers; one still owed an answer keeps it.
             let owed = self
                 .submitted
                 .iter()
-                .chain(self.named.as_ref().map(|(_, submitted)| submitted))
-                .any(|submitted| submitted.thread == Some(thread));
+                .any(|submitted| submitted.thread == Some(thread))
+                || self.named.is_some_and(|(_, owner)| owner == thread);
             if phase == Phase::Failed
                 && (unkept || error.is_some_and(|error| UNKEPT.contains(&error.key())))
                 && !self.durable
@@ -2282,16 +2057,10 @@ mod claimed_tests;
 mod delete_tests;
 
 #[cfg(test)]
-mod drawing_retry_tests;
-
-#[cfg(test)]
 mod focus_tests;
 
 #[cfg(test)]
 mod pictured_tests;
-
-#[cfg(test)]
-mod recovery_tests;
 
 #[cfg(test)]
 mod repeat_tests;

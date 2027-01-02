@@ -49,7 +49,7 @@ fn a_model_unavailable_refusal_is_not_busy() {
         RepeatDecision::Sent
     );
     let reason = ErrorKey::ModelUnavailable.into();
-    assert_eq!(runs.refused(1, Some(KUMO), Some(&reason)), None);
+    runs.refused(1, Some(KUMO), Some(&reason));
     assert_eq!(
         runs.asking(EVENT),
         Asking::Refused(RepeatRefusal::ModelUnavailable)
@@ -57,7 +57,7 @@ fn a_model_unavailable_refusal_is_not_busy() {
 }
 
 #[test]
-fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
+fn a_press_sends_the_event_once_and_shows_its_refusal() {
     let mut runs = ready();
     assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
     assert!(
@@ -84,11 +84,7 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
         runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("used up")),
         RepeatDecision::Ignore
     );
-    assert_eq!(
-        runs.refused(1, Some(KUMO), None),
-        None,
-        "no words go back in the box"
-    );
+    runs.refused(1, Some(KUMO), None);
     assert_eq!(runs.asking(EVENT), Asking::Refused(RepeatRefusal::Busy));
     assert_eq!(runs.asking(EventId(8)), Asking::Idle);
     assert!(
@@ -310,7 +306,7 @@ fn a_store_refusal_settles_its_repeat_and_keeps_the_live_run_stoppable() {
         RepeatDecision::Sent
     );
     let reason: UserError = ErrorKey::NotRepeatable.into();
-    assert_eq!(runs.refused(1, Some(KUMO), Some(&reason)), None);
+    runs.refused(1, Some(KUMO), Some(&reason));
     assert_eq!(
         runs.asking(EVENT),
         Asking::Refused(RepeatRefusal::Unrepeatable),

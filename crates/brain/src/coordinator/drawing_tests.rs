@@ -3060,7 +3060,7 @@ fn a_finished_run_whose_draw_calls_committed_no_step_says_so_once() {
         };
         assert!(
             at(false).expect("notice") < at(true).expect("done"),
-            "the shell keeps the turn for Retry until Done"
+            "the notice goes ahead of the run's Done"
         );
     }
 }

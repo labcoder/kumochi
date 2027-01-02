@@ -4,8 +4,8 @@
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
 unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); each host's message box
 is an editor on it (`BoxEditor`).
-A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
-keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
+A sent turn's words live in its claim, not in `Runs`, so only custody's own rules decide whether they
+come home (runs.md, "Claimed turns").
 
 Custody lives on the pump; editors live on the UI thread. Nothing here assumes the two run in one step:
 every write custody issues is answered by the editor, and every event the editor posts carries where its
@@ -769,8 +769,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 - The pump's copy of a waiting canned press lives only while custody's one pending intent is still a
   canned press (`waits_canned`): `canned_settle` drops it, and a repeat's ask with it, once Esc, Stop,
   a clear, a delete, an erase, a lost pair or another press ended that intent.
-- NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
-  `Runs::retry` sends unclaimed.
+- NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home.
 
 ## Not here
 
@@ -791,10 +790,9 @@ take sent words out of a field before typing past them.
   a conflicting enter is deferred until that writer's `leave`.
 - **Edits fold into the generation at handoff**, an empty snapshot included, and a returned item stays
   reserved until the exact writer and version take it. Remount and a stale restore don't consume it.
-- **A sign-in failure restores the text but keeps the task.** Only proven non-storage with no sibling owed
-  rolls back a New, and the rollback is kept apart from the text claim.
+- **Only proven non-storage with no sibling owed rolls back a New**, and the rollback is kept apart from the
+  text claim.
 - **A lost pair detaches unconfirmed promotions** to their original `NewId` before a thread can be reused.
-- **Supersession is an explicit disposal**, reported by `sent`, never a promised Retry, and never across slots.
 - **One un-named turn per slot** stays; naming is one classification exchange with no time bound.
 - **Writes are answered, not checked.** The view's `stands()` duty is gone: it couldn't be kept from the UI
   thread. Writes carry ids, the editor answers each, a leave always keeps its snapshot, and a withdrawn write

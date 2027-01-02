@@ -115,7 +115,8 @@ fn a_replacement_records_where_it_went_once_its_run_is_named_until_the_pair_goes
     runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     assert_eq!(runs.stopped_by(working.run), None, "sent, not admitted");
-    assert!(runs.refused(1, Some(other), None).is_some());
+    runs.refused(1, Some(other), None);
+    assert!(!runs.turn_owed(), "refused");
     assert_eq!(runs.stopped_by(working.run), None);
     let offer = runs.offer_task_replacement("go").unwrap().unwrap();
     runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| Ok(()))
@@ -252,21 +253,21 @@ fn unowned_runs_show_and_stop_without_taking_pending_text_or_focus() {
                 assert_eq!(late.stop, Some(stop(41)));
                 assert!(!late.visible);
             } else {
-                let (applied, _) = runs.apply_run_state(
+                runs.apply_run_state(
                     RunId(41),
                     ThreadId(22),
                     Phase::Failed,
                     Some(ErrorKey::SessionEnded.into()),
                     Some(RunOrigin::Typed { turn: 1 }),
                 );
-                assert_eq!(applied.restore.as_deref(), Some("keep this typed draft"));
+                assert_eq!(runs.target(), Target::Task(ThreadId(22)), "its own turn");
             }
         }
     }
 }
 
 #[test]
-fn interleaved_origins_bind_only_their_turn_and_restore_that_text_once() {
+fn interleaved_origins_bind_only_their_turn() {
     use kumochi_protocol::message::GestureId;
 
     let mut runs = answering(1);
@@ -282,7 +283,6 @@ fn interleaved_origins_bind_only_their_turn_and_restore_that_text_once() {
         }),
     );
     assert_eq!(runs.submitted.len(), 2);
-    assert_eq!(runs.kept(), [13]);
     assert_eq!(runs.target(), Target::New);
     assert!(!runs.focus(RunId(10), ThreadId(9)));
 
@@ -296,11 +296,7 @@ fn interleaved_origins_bind_only_their_turn_and_restore_that_text_once() {
     assert_eq!(runs.submitted.len(), 1);
     assert_eq!(runs.submitted[0].turn, 1);
     assert_eq!(runs.submitted[0].thread, Some(ThreadId(1)));
-    assert_eq!(
-        runs.named.as_ref().map(|(_, submitted)| submitted.turn),
-        Some(2)
-    );
-    assert_eq!(runs.kept(), [13]);
+    assert_eq!(runs.named, Some((RunId(11), ThreadId(22))));
     runs.apply_state(
         RunId(11),
         ThreadId(22),
@@ -313,106 +309,84 @@ fn interleaved_origins_bind_only_their_turn_and_restore_that_text_once() {
     runs.refused(1, Some(ThreadId(1)), None);
     runs.refused(1, Some(ThreadId(1)), None);
     assert!(runs.submitted.is_empty());
-    assert_eq!(runs.kept(), [13]);
 
-    let (applied, _) = runs.apply_run_state(
-        RunId(11),
-        ThreadId(22),
-        Phase::Failed,
-        Some(ErrorKey::SessionEnded.into()),
-        None,
-    );
-    assert_eq!(applied.restore.as_deref(), Some("new task text"));
-    let (duplicate, _) = runs.apply_run_state(
-        RunId(11),
-        ThreadId(22),
-        Phase::Failed,
-        Some(ErrorKey::SessionEnded.into()),
-        None,
-    );
-    assert_eq!(duplicate.restore, None);
+    for _ in 0..2 {
+        runs.apply_run_state(
+            RunId(11),
+            ThreadId(22),
+            Phase::Failed,
+            Some(ErrorKey::SessionEnded.into()),
+            None,
+        );
+        assert_eq!(runs.named, None);
+    }
     assert!(runs.working(), "the data ending is still owed");
     assert_eq!(data(&mut runs, end(11)), BYTES);
     assert!(!runs.working());
 }
 
-/// A turn the brain refused before keeping it has its text back once, and a New target that
-/// named no kept thread is New again. A model that can't answer kept the turn, so neither.
+/// A New target whose turn the brain refused before keeping it is New again, since its thread was
+/// never made. A model that can't answer kept the turn, so its task stays.
 #[test]
-fn a_turn_refused_before_it_was_kept_returns_its_text_and_new_target() {
-    for (key, task, restored, target) in [
-        (ErrorKey::ConfigUnreadable, None, true, Target::New),
-        (ErrorKey::LocalOff, None, true, Target::New),
+fn a_turn_refused_before_it_was_kept_returns_the_new_target() {
+    for (key, task, target) in [
+        (ErrorKey::ConfigUnreadable, None, Target::New),
+        (ErrorKey::LocalOff, None, Target::New),
         (
             ErrorKey::LocalOff,
             Some(ThreadId(5)),
-            true,
             Target::Task(ThreadId(5)),
         ),
-        (
-            ErrorKey::ModelUnavailable,
-            None,
-            false,
-            Target::Task(ThreadId(22)),
-        ),
+        (ErrorKey::ModelUnavailable, None, Target::Task(ThreadId(22))),
     ] {
         let mut runs = answering(1);
         assert!(runs.select_thread(task));
         submit(&mut runs, "typed before the refusal");
-        let failed = |runs: &mut Runs| {
+        for _ in 0..2 {
             runs.apply_run_state(
                 RunId(11),
                 task.unwrap_or(ThreadId(22)),
                 Phase::Failed,
                 Some(key.into()),
                 Some(RunOrigin::Typed { turn: 1 }),
-            )
-            .0
-            .restore
-        };
-        let expected = restored.then_some("typed before the refusal");
-        assert_eq!(failed(&mut runs).as_deref(), expected, "{key:?}");
-        assert_eq!(runs.target(), target, "{key:?}");
-        assert_eq!(failed(&mut runs), None, "{key:?}");
+            );
+            assert_eq!(runs.target(), target, "{key:?}");
+        }
     }
 }
 
 /// A second turn sent to the thread New named, before the first's refusal, keeps that target
-/// until its own refusal, which returns its text and New.
+/// until its own refusal, which returns New, whether its run is named by then or not.
 #[test]
 fn a_later_turn_on_an_unkept_new_thread_returns_new_at_its_own_refusal() {
-    let mut runs = answering(1);
-    assert!(runs.select_thread(None));
-    submit(&mut runs, "first");
-    runs.apply_state(
-        RunId(11),
-        ThreadId(22),
-        Phase::Thinking,
-        Some(RunOrigin::Typed { turn: 1 }),
-    );
-    assert_eq!(runs.target(), Target::Task(ThreadId(22)));
-    submit(&mut runs, "second");
-    let refused = |runs: &mut Runs, run, turn| {
-        runs.apply_run_state(
-            RunId(run),
-            ThreadId(22),
-            Phase::Failed,
-            Some(ErrorKey::ConfigUnreadable.into()),
-            Some(RunOrigin::Typed { turn }),
-        )
-        .0
-        .restore
-    };
-    assert_eq!(refused(&mut runs, 11, 1), None);
-    assert_eq!(runs.target(), Target::Task(ThreadId(22)));
-    assert_eq!(refused(&mut runs, 12, 2).as_deref(), Some("second"));
-    assert_eq!(runs.target(), Target::New);
+    let typed = |turn| Some(RunOrigin::Typed { turn });
+    for named in [false, true] {
+        let mut runs = answering(1);
+        assert!(runs.select_thread(None));
+        submit(&mut runs, "first");
+        runs.apply_state(RunId(11), ThreadId(22), Phase::Thinking, typed(1));
+        assert_eq!(runs.target(), Target::Task(ThreadId(22)));
+        submit(&mut runs, "second");
+        if named {
+            runs.apply_state(RunId(12), ThreadId(22), Phase::Thinking, typed(2));
+        }
+        for (run, turn, target) in [(11, 1, Target::Task(ThreadId(22))), (12, 2, Target::New)] {
+            runs.apply_run_state(
+                RunId(run),
+                ThreadId(22),
+                Phase::Failed,
+                Some(ErrorKey::ConfigUnreadable.into()),
+                typed(turn),
+            );
+            assert_eq!(runs.target(), target, "run {run}, named {named}");
+        }
+    }
 }
 
-/// Esc before the refusal: the stopped turn's text stays gone and no notice shows, but New's
-/// target still returns, since its thread was never made.
+/// Esc before the refusal: no notice shows, but New's target still returns, since its thread was
+/// never made.
 #[test]
-fn a_stopped_turns_refusal_returns_new_without_its_text() {
+fn a_stopped_turns_refusal_returns_new_without_a_notice() {
     let mut runs = answering(1);
     assert!(runs.select_thread(None));
     submit(&mut runs, "stopped");
@@ -423,14 +397,14 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
         Some(RunOrigin::Typed { turn: 1 }),
     );
     assert!(runs.stop().run.is_some());
-    let (applied, notice) = runs.apply_run_state(
+    let (_, notice) = runs.apply_run_state(
         RunId(11),
         ThreadId(22),
         Phase::Failed,
         Some(ErrorKey::ConfigUnreadable.into()),
         None,
     );
-    assert_eq!((applied.restore, notice), (None, None));
+    assert_eq!(notice, None);
     assert_eq!(runs.target(), Target::New);
 }
 
@@ -456,15 +430,13 @@ fn a_new_turn_the_brain_never_kept_returns_new_whatever_the_error() {
             runs.turn_unkept(run);
         }
         let reason = error.map(Into::into);
-        let (applied, _) = runs.apply_run_state(run, thread, Phase::Failed, reason, None);
-        let case = format!("{error:?}, unkept {unkept}");
-        assert_eq!(applied.restore.is_some(), unkept, "{case}");
+        runs.apply_run_state(run, thread, Phase::Failed, reason, None);
         let target = if unkept {
             Target::New
         } else {
             Target::Task(thread)
         };
-        assert_eq!(runs.target(), target, "{case}");
+        assert_eq!(runs.target(), target, "{error:?}, unkept {unkept}");
     }
 }
 
@@ -595,7 +567,6 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
                 stop: Some(stop(21)),
                 credit: BYTES,
                 visible: false,
-                restore: None,
             },
         );
         assert!(runs.submitted.is_empty());
@@ -972,7 +943,6 @@ fn three_queued_turns_a_switch_and_esc_never_move_focus_on_late_states() {
                 stop: Some(stop(run)),
                 credit: 0,
                 visible: false,
-                restore: None,
             }
         );
         assert_eq!(runs.target(), Target::New);
@@ -1411,7 +1381,6 @@ fn a_failure_applied_after_esc_is_not_shown() {
                 stop: Some(stop(1)),
                 credit: 0,
                 visible: false,
-                restore: None,
             },
             None
         ),
@@ -1436,7 +1405,7 @@ fn a_turn_is_owed_only_to_the_selection_it_was_typed_to_until_answered() {
     assert!(runs.select_thread(Some(ThreadId(8))));
     submit(&mut runs, "the dates");
     assert!(runs.turn_owed());
-    assert_eq!(runs.refused(1, Some(ThreadId(8)), None), None);
+    runs.refused(1, Some(ThreadId(8)), None);
     assert!(!runs.turn_owed(), "a refusal answers it");
 
     submit(&mut runs, "a window seat");
@@ -1644,7 +1613,6 @@ fn data_before_its_run_state_is_held_until_the_state_names_it() {
             stop: None,
             credit: BYTES,
             visible: true,
-            restore: None,
         }
     );
     assert_eq!(shown_text(&runs), Some((RunId(3), "early")));
@@ -1678,7 +1646,6 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
             stop: Some(stop(1)),
             credit: BYTES,
             visible: false,
-            restore: None,
         }
     );
     assert!(runs.shown().is_none(), "nothing of a shows");
@@ -1704,7 +1671,6 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
             stop: None,
             credit: 0,
             visible: true,
-            restore: None,
         }
     );
     data(&mut runs, text(2, "b runs"));
@@ -1744,7 +1710,6 @@ fn esc_stops_the_known_run_and_cancels_the_turn_queued_behind_it() {
             stop: Some(stop(5)),
             credit: BYTES,
             visible: false,
-            restore: None,
         },
         "exactly one Stop names a's run"
     );
@@ -2024,7 +1989,6 @@ fn a_reconnect_forgets_turns_esc_cancelled_and_their_held_data() {
             stop: None,
             credit: 0,
             visible: true,
-            restore: None,
         },
         "b isn't cancelled, and a's held frame is gone"
     );
@@ -2084,7 +2048,6 @@ fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
             stop: Some(stop(5)),
             credit: 0,
             visible: false,
-            restore: None,
         },
         "a's run is stopped once it's named"
     );

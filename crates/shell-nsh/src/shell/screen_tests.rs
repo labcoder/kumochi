@@ -5893,8 +5893,7 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
 }
 
 /// The brain refusing a pictured turn brings its words home once, through custody, into the field
-/// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
-/// turn's words back too.
+/// its clear emptied, with the one notice. Mutation: drop the notice.
 /// A pictured turn the brain turned down for a reason says that reason beside its words, not that the
 /// screen couldn't be included: so too when the reason is that macOS didn't allow the screenshot,
 /// and the words are back in the field. Mutation: tell the box the screen's notice whatever the

@@ -343,7 +343,7 @@ impl Runs {
         {
             return Err(Refused::Busy);
         }
-        self.forget_texts(|_| true);
+        self.named = None;
         let thread = self.thread();
         Ok(self.hold.insert(Hold {
             gesture,

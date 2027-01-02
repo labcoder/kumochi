@@ -1576,7 +1576,7 @@ impl Shell {
                     .session
                     .as_ref()
                     .filter(|s| s.generation() == generation)?;
-                let (mut applied, notice) =
+                let (applied, notice) =
                     m.runs
                         .apply_run_state(run, thread, phase, error.clone(), origin);
                 let began = (m.runs.shown()).is_some_and(|s| s.run == run && !s.is_empty());
@@ -1590,8 +1590,6 @@ impl Shell {
                 if applied.credit != 0 {
                     session.grant(applied.credit);
                 }
-                // Every turn sent here is claimed, so custody brings an unkept one's words home.
-                drop(applied.restore.take());
                 if policy::settles(&m.runs, run, phase, &applied) {
                     m.threads.settled(thread, run);
                     m.browse.settled(thread, run);

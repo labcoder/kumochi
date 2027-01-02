@@ -764,9 +764,7 @@ impl Shell {
             } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
                 let stopped = m.runs.cancelled(turn);
-                // Every turn sent here is claimed, so custody brings its words home; `Runs` only
-                // settles its ledger.
-                drop(m.runs.refused(turn, thread, reason.as_ref()));
+                m.runs.refused(turn, thread, reason.as_ref());
                 m.carry_on_refused(generation, turn);
                 let refused = Heard::Refused {
                     pair: generation,

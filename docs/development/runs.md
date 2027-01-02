@@ -19,14 +19,14 @@ Its two late endings release bookkeeping; they cannot reopen that run's output.
 
 The confirmation belongs to Settings → Privacy. After confirmation,
 `Runs::confirm_clear_main_chat` submits one command through the current session. A refused
-send or a `Busy` or `Failed` reply leaves the chat and Retry untouched. There is no reconnect
+send or a `Busy` or `Failed` reply leaves the chat untouched. There is no reconnect
 replay. An unanswered Clear at disconnect makes the old main history untrusted: check
 `unconfirmed_main_chat_clear` before recovering the composer and reread the main history.
 The shared voice recovery path also drops the main thread's held words in that case, since
 the Clear may have committed before its reply was lost.
 
 `Runs::apply_main_chat_clear` accepts a Clear receipt only for the expected connection, request and
-main thread. `CleanupPending` drops main run recovery, held words and stale output; the host
+main thread. `CleanupPending` drops main turns not answered yet, held words and stale output; the host
 returns the effect’s credit and invalidates the main history and its cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
@@ -55,63 +55,38 @@ advance the revision too. A task known from a stored row or an answered run is d
 survives reconnect; an unconfirmed new task falls back to Kumo when the brain incarnation
 changes. This replaces slice 2's new-conversation default (OSC-157).
 
-Each submit captures its turn number, target, selection revision and text in a bounded queue.
+Each submit captures its turn number, target and selection revision in a bounded queue; its words
+stay with [input custody](custody.md) alone.
 `Target::Kumo` resolves to the connection's `SettingsView.main_thread`; `Target::New` sends
 `None`. Submits are refused as offline until that connection has supplied its `SettingsView`,
 even for New task. Disconnect clears the main id and pending submissions, so a previous
 connection's id cannot be reused before the new view arrives.
 
-The shell also retains the submitted text until its named run ends. A named Failed state
-with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
-AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalOllamaOld, LocalMoved,
-LocalUnfinished, LocalRefused or LocalUnreadable),
-returns that text once before Answering, only while its captured selection revision and
-thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
-answers before it keeps a turn; their run's thread was never made, so a New target it named is New
-again once no turn sent to that thread still waits for an answer, unless `TurnKept` said the brain kept
-the turn. A run stopped before the
-refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
-input; even whitespace is a newer draft. No frame resends a turn automatically. General
-account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
-confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. Only
-LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote and LocalOllamaOld prove that server
-never had the turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
-delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
-ends LocalUnfinished. A Tasks card
-reply is a claimed turn, so its words come back only through custody (see Claimed turns).
-Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
-deletion, success or interruption discard the recovery content. Duplicate terminal states
-cannot offer it again. Recovery carriers redact their text in Debug output.
+ConfigUnreadable, LocalOff and LocalUnsent are refusals the brain answers before it keeps a turn. Their
+run's thread was never made, so a New target it named is New again once no turn sent to that thread
+still waits for an answer, unless `TurnKept` said the brain kept the turn. A turn the brain says it
+never kept does the same whatever its error. A run stopped before the refusal still gets the key, so New
+returns without a notice. No frame resends a turn automatically.
 
-**Claimed turns.** NativeShell's message box keeps its sent words through input custody
-([custody.md](custody.md)), whose claim holds them from the send. `Runs::submit_claimed` sends a
-turn with the link's audio session, plain or as a confirmed replacement, and marks its submission
-claimed: neither `refused` nor `Applied::restore` gives a claimed turn's words back, so they come
-back only once, through custody. A claimed turn's words stay in `Runs` for Retry alone.
-`Runs::heard` turns a run state into custody's `Heard`, and
-`Runs::facts` gives custody the input target, the busy run and the admission a press is decided on.
+**Claimed turns.** NativeShell's message box keeps its sent words through input custody, whose claim
+holds them from the send, and [custody's rules](custody.md#a-sent-turns-outcomes) alone bring them home. A Tasks card reply is a
+claimed turn too. `Runs::submit_claimed` sends a turn with the link's audio session, plain or as a
+confirmed replacement. `Runs::heard` turns a run state into custody's `Heard`, and `Runs::facts` gives
+custody the input target, the busy run and the admission a press is decided on.
 
-Otherwise, a named failure declaring Retry can transfer its submitted snapshot to one
-run-owned recovery slot. Automatic restore and this transfer are exclusive: a draft already
-returned to the input has no second retained copy. `Runs::retry` takes the matching slot
-before checking its captured revision, thread and the current draft, or attempting delivery.
-Refusal consumes it too. New's named run establishes the stored thread before capture can
-be retried; Retry never submits another unbound New turn. Dismissal drops the slot, as does
-a settings update that changes the input's target. Switching back doesn't revive it.
-Chat keeps the notice but omits actions that have no route or whose run lost its Retry slot.
-A valid Retry can still be temporarily disabled by a newer draft, pending account work, or
-the connection state.
+Of the failures of the model server on this computer, LocalNotAnswering, LocalModelGone, LocalTooLong,
+LocalRemote and LocalOllamaOld prove that server never had the turn. LocalMoved, LocalUnfinished,
+LocalRefused and LocalUnreadable answer both a turn refused before it was sent and one the server had
+read. These keys alone don't return words. If the brain never kept the turn, its words come back as not
+sent and stay local. LocalNotAnswering is a run's first round only: a later round that can't connect ends
+LocalUnfinished.
 
 Recovery controls apply only to the still-current notice they rendered from. Replacing,
 clearing or dismissing the notice invalidates its callbacks, even if the same error returns.
 Dispatch then checks the declared action and uses the existing run, account or settings
-admission. An account Retry cannot resend run text. Manage usage opens the existing URL only
+admission. Manage usage opens the existing URL only
 when no account operation is pending, even if the click arrived before the link repainted.
 Settings routes select their exact tab without toggling a visible settings window closed.
-Retry and Dismiss return focus to the retained composer so typing and its Escape
-handling continue after the recovery control disappears.
 
 Renewal warnings coalesce within the connection lifetime. A named run promotes a general
 warning to run ownership, replacing the composer notice only if that renewal is still showing.
@@ -120,8 +95,8 @@ duplicates cannot demote or resurrect the incident. The Accounts diagnostic rema
 Authoritative account recovery, an accepted new turn or a connection reset starts the next
 incident. No timer correlates the frames.
 
-Answering is ordered before a later Failed on the control pipe. It suppresses automatic
-restoration even if text on the data pipe is delayed: authentication can fail on a later
+Answering is ordered before a later Failed on the control pipe. It ends custody's claim on the
+words even if text on the data pipe is delayed: authentication can fail on a later
 model round after earlier output. Thinking alone does not prove no model or tool ran.
 
 While `Target::New` has a submission pending at the current revision, another submit is
@@ -137,10 +112,10 @@ while the target is still New and the thread holds no delete slot. `TurnRefused`
 its exact turn and captured optional thread. Neither path falls back to FIFO. Duplicate,
 unknown, Hold-origin and origin-less states cannot take pending text or Focus authority;
 ordinary unowned runs still show output, release held data credit and remain stoppable.
-Later origin-less phases can finish an already-bound run and its recovery normally.
+Later origin-less phases can finish an already-bound run normally.
 
 The link retains its reader generation on both control events. The shell rejects old-session
-events before restoring text, reporting errors, sending Stop or credit, refreshing histories
+events before reporting errors, sending Stop or credit, refreshing histories
 or synchronizing deletes, including when turn numbers restart on reconnect. Run fences reset
 only for a new brain incarnation. Removing a keyed pending entry decrements each Esc or
 deletion prefix only when that original position belonged to the prefix. Older cancelled or
@@ -228,12 +203,7 @@ to whichever conversation happens to be open. Recovery creates no pending replac
 A run that ends `done` after calling `draw`, with no committed step left that the shell
 didn't refuse, sends one `DrawingNotReturned` for its thread/run once its outcome is stored,
 which the shell shows as "No drawing came back" through the same single notice, ahead of the
-run's `Done`. `Runs::drawing_notice` decides there whether the notice offers Retry: only for the
-named typed run that still holds its text, isn't fenced or stopped, and whose thread and
-selection are current. It then moves that submission into the same recovery slot a failed run's
-Retry uses, so Retry resends the exact text as a new typed turn with every typed run's Stop and
-Esc behaviour, and an Esc that stops or clears, a spoken stop's fence, a new turn, a selection
-change, a delete, a disconnect, a new brain or Dismiss withdraws it as they do for a failed run. This covers
+run's `Done`. The notice offers no Retry. This covers
 every call refused, calls that came back empty, and committed steps that a `StepFailed` cut
 then dropped; those still count against the run's step budget. A step that was shown or that
 the user cleared counts as returned. Stop and failed runs, which report their own ending, get no
@@ -344,7 +314,6 @@ first: `Superseded`), that the selection hasn't moved, that the page still offer
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
 message's row.
-The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness
 
