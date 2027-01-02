@@ -851,7 +851,7 @@ mod ingress {
     }
 
     #[test]
-    fn every_stop_and_the_lost_link_show_all_received() {
+    fn every_stop_shows_all_received() {
         let stops: [Stop; 7] = [
             ("Esc", |runs| drop(runs.stop())),
             ("Esc on its own speech", |runs| {
