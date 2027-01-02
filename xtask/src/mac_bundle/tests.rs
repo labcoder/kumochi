@@ -107,6 +107,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             speech_leaf_fixture: false,
             speech_libraries: None,
             live_budget: None,
+            built: None,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
             brain_profile: "b".into(),
@@ -179,6 +180,30 @@ fn only_a_dev_bundle_stages_an_explicit_live_budget_argument() {
     ] {
         assert_eq!(parse(flags).expect_err("must refuse").to_string(), why);
     }
+}
+
+#[test]
+fn only_a_beta_signs_a_build_it_is_given() {
+    let base = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+        "--built",
+        "d",
+    ];
+    assert_eq!(
+        args(&base)
+            .expect_err("a Dev bundle builds its own")
+            .to_string(),
+        "--built needs --beta"
+    );
+    let beta = args(&[&base[..], &["--beta", "--speech-libraries", "l"]].concat());
+    assert_eq!(beta.expect("a beta").built, Some("d".into()));
 }
 
 #[test]

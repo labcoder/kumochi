@@ -34,6 +34,9 @@ After all checks pass, it verifies the checksum again and uploads `package/Kumoc
 and `SHA256SUMS` as `Windows-x64-unsigned-<commit>` for seven days. Anyone signed in to GitHub
 can download it. Extract the artifact and run `sha256sum -c SHA256SUMS` from its root.
 
+The run also compiles the Mac app exactly as Signed does, so a broken Mac release build shows
+before signing. It uploads no Mac files: unsigned, the brain can't start.
+
 The Unsigned choice has read-only repository access, uses no signing secrets and makes no release
 or tag. Both Release and **Windows installer (manual)** (`windows-installer-manual.yml`)
 upload the installer check's test pictures separately. The manual check uploads
@@ -56,33 +59,53 @@ Do not edit the title, notes or prerelease mark until Release finishes, even aft
 
 For multiline notes: `jq -n --rawfile n notes.txt '{action:"Signed",notes:($n|gsub("^\\s+|\\s+$";""))}' | gh workflow run release.yml --ref main --json`.
 
-Windows runs first. It builds the speech kit without
-the shared cache, hashes Setup and matching symbols before testing, then hands off
-only these unsigned files as a one-day public artifact, separate from the test
-pictures. A Linux job with no checkout compares them with both build hashes before
-staging them in this run's draft. Only then, about an hour in, does GitHub ask
-the owner to approve `release-signing`. Cancel an unwanted run: it holds the release
-queue while waiting for approval. Missing secrets stop the Mac job before its build.
+```mermaid
+flowchart LR
+  R[check the request] --> W[build and test Windows]
+  R --> M[compile the Mac app]
+  W --> D[stage Windows in the draft]
+  D --> S[approval, then sign and stage the Mac app]
+  M -- unsigned tar, its hash apart --> S
+  S --> V[verify and attest]
+```
 
-Mac requires Release speech and both public update keys before importing the
-certificate. It checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
-before extraction and both library pins before signing. It [notarizes the app and
-DMG](mac-dev-bundle.md#notarization). It downloads Setup by draft ID and requires
+Windows and the Mac app build side by side, read-only and without secrets.
+
+- **Windows** builds the speech kit without the shared cache, hashes Setup and matching
+  symbols before testing, then hands off only these unsigned files as a one-day public
+  artifact, separate from the test pictures. A Linux job with no checkout compares them with
+  both build hashes before staging them in this run's draft.
+- **Mac** checks the notices, requires Release speech and both public update keys, and compiles.
+  It hands off one tar of the [unsigned programs and their symbols](mac-dev-bundle.md#building-first-signing-later),
+  which keeps the executable bits. This public artifact lasts 30 days, as long as GitHub
+  allows an approval or a rerun. The owner can delete an abandoned run's Mac artifact by hand.
+
+Only when both are done, over an hour in, does GitHub ask the owner to approve
+`release-signing`. Cancel an unwanted run: it holds the release queue while waiting for approval.
+
+The signing job checks the signing values first and compiles only `xtask`. Before importing the
+certificate it checks the [pinned speech archive](voice-natives.md#offline-mac-arm64-abi-fixture)
+before extraction, and the Mac tar against the SHA-256 that the build job reported as a job
+output, apart from the file. That hash proves the file is the same one, not that the build is
+harmless. Packaging refuses a build from another commit and checks both library pins before
+signing. It [notarizes the app and DMG](mac-dev-bundle.md#notarization). It downloads Setup by draft ID and requires
 the original Windows build hash before signing the update for Setup and the
 stapled-app ZIP (at most 200 MiB). Reviewed model IDs are in
 `.github/release-models.txt`, one per line. The first answer uses serial 1. Each
 later one uses the authenticated published serial plus one, including on a retry.
 
-Only the protected Mac job runs project code with repository write access. Checkout
-does not save credentials. Only the upload step receives the token in its environment.
+Only the protected signing job runs project code with repository write access: `xtask` with its
+dependencies, and one launch of the signed brain. The app's own dependencies compile in the
+read-only Mac job. Checkout does not save credentials. Only the download and upload steps
+receive the token in their environment.
 That narrows exposure, not access: actions can read `github.token` and build code
 can leave a process running. No signed file goes through Actions artifacts.
-Use **Re-run failed jobs** at the same commit. A Mac retry keeps the Windows
-outputs; rebuilding Windows reruns staging and protected signing too. Each uploader
-replaces only its own assets in the still-unpublished draft for this run. A Mac
-retry rebuilds and notarizes again. Watch for another approval request; we haven't
-verified the repeat prompt. Before starting a new run for that version, delete
-the old unpublished draft, never a release.
+Use **Re-run failed jobs** at the same commit, within 30 days of starting the run. A signing
+retry keeps both builds and notarizes again. Rebuilding Windows reruns staging and protected
+signing too; rebuilding the Mac app reruns signing. Every new attempt of the signing job asks
+for approval again. Each uploader replaces only its own assets in the still-unpublished draft
+for this run. Before starting a new run for that version, delete the old unpublished draft,
+never a release.
 If another run's draft blocked staging, delete that draft and choose **Re-run
 failed jobs** on the blocked run to keep its Windows build. If staging failed
 and the one-day Windows files have expired, choose **Re-run all jobs** instead.
@@ -164,7 +187,7 @@ count includes all files in the stapled bundle. Neither Setup nor the app bundle
 contains the archive. Kumochi uploads no symbols or panic records.
 
 **Never publish symbols from a developer's computer.** They can name local source
-paths. Only the matching archive from the GitHub-hosted job that built the release
+paths. Only the matching archive from the GitHub-hosted run that built the release
 may accompany it, never a local rebuild. Keep the original PDBs or dSYMs, image
 index and matching executables together. On Mac those executables carry the same
 Developer ID signature as the app. The unsigned workflow does not upload symbols.

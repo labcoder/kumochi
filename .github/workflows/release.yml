@@ -128,19 +128,65 @@ jobs:
     with:
       destination: draft
 
+  mac:
+    needs: request
+    if: >-
+      (inputs.action == 'Unsigned' || inputs.action == 'Signed' || inputs.action == 'Signed + release') &&
+      github.triggering_actor == github.repository_owner
+    runs-on: macos-26
+    timeout-minutes: 120
+    outputs:
+      artifact: ${{ steps.pack.outputs.artifact }}
+      hash: ${{ steps.pack.outputs.hash }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check the release inputs
+        run: |
+          rustup toolchain install
+          if ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk macosx metal --version
+          fi
+          cargo fetch --locked
+          CARGO_NET_OFFLINE=true cargo xtask notices --check
+      - name: Compile the exact beta targets
+        run: |
+          CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta "$RUNNER_TEMP/unsigned"
+          status=$(git status --porcelain)
+          [[ -z "$status" ]] || { echo '::error::The build changed the checkout.'; exit 1; }
+      - name: Pack the unsigned programs with their executable bits
+        id: pack
+        working-directory: ${{ runner.temp }}
+        run: |
+          tar -cf Mac-unsigned.tar unsigned
+          hash=$(shasum -a 256 Mac-unsigned.tar | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          echo "artifact=Mac-stage-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Hand off only unsigned Mac files for signing
+        if: inputs.action != 'Unsigned'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          retention-days: 30
+          if-no-files-found: error
+          path: ${{ runner.temp }}/Mac-unsigned.tar
+
   sign:
-    needs: [request, windows, stage-windows]
+    needs: [request, windows, mac, stage-windows]
     if: github.triggering_actor == github.repository_owner
     runs-on: macos-26
     environment: release-signing
     timeout-minutes: 180
     permissions:
+      actions: read
       contents: write
     outputs:
       hashes: ${{ steps.stage.outputs.hashes }}
       previous: ${{ steps.stage.outputs.previous }}
     steps:
-      - name: Check signing setup before the Mac build
+      - name: Check signing setup
         env:
           OWNER: ${{ github.repository_owner }}
           LC_ALL: C
@@ -169,15 +215,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Check the release inputs and pinned Mac speech archive
+      - name: Build only xtask and check the pinned Mac speech archive
         run: |
           rustup toolchain install
-          if ! xcrun --sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun --sdk macosx metal --version
-          fi
-          cargo fetch --locked
-          CARGO_NET_OFFLINE=true cargo xtask notices --check
+          cargo build --locked -p xtask
           cd "$RUNNER_TEMP"
           archive=sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2
           curl --proto '=https' -fsSL --retry 3 -o "$archive" \
@@ -185,8 +226,18 @@ jobs:
           echo "e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d  $archive" | shasum -a 256 -c
           mkdir speech
           tar -xjf "$archive" -C speech --strip-components=1
-      - name: Compile the exact beta targets before importing the certificate
-        run: CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta
+      - name: Match the unsigned Mac files to the original build before importing the certificate
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.mac.outputs.artifact }}
+          HASH: ${{ needs.mac.outputs.hash }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D artifact
+          [[ "$HASH" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::Expected the SHA-256 from the Mac build.'; exit 1; }
+          echo "$HASH  artifact/Mac-unsigned.tar" | shasum -a 256 -c
+          mkdir handover
+          tar -xf artifact/Mac-unsigned.tar -C handover
       - name: Import Developer ID and the notary profile in a temporary keychain
         working-directory: ${{ runner.temp }}
         env:
@@ -231,10 +282,10 @@ jobs:
           echo "IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Sign, notarize and staple the app and disk image
         env:
-          CARGO_NET_OFFLINE: 'true'
           KUMOCHI_NOTARY_KEYCHAIN: ${{ runner.temp }}/signing/build.keychain-db
         run: |
-          target/debug/xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
+          target/debug/xtask mac-bundle --beta --built "$RUNNER_TEMP/handover/unsigned" \
+            --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
             --speech-libraries "$RUNNER_TEMP/speech/lib" --shell-profile "$RUNNER_TEMP/signing/shell" \
             --brain-profile "$RUNNER_TEMP/signing/brain"
           status=$(git status --porcelain)
