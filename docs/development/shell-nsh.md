@@ -5549,6 +5549,9 @@ Space (with its release and repeats) is dropped, so it never presses a control n
 input method composition, keys while a secret field is focused (checked before the key's
 characters are read), and keys that arrive inside a batch or a frame's callbacks. A key typed after
 the engine has left a box but before it has sent the next batch still reaches the old field.
+The backend's unit test `a_typed_key_applies_the_batches_waiting_for_a_frame_first` covers the
+drain before a key and runs in the hosted Mac workflow. The focus at the batch's end needs a field
+in a window and has no test.
 
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the

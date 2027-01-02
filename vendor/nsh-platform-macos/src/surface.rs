@@ -3900,6 +3900,71 @@ mod tests {
         assert!(surface.input_syncs.get() > syncs);
     }
 
+    /// A typed key first applies the batches that wait for a frame, so it lands where they
+    /// leave the focus: a box switch's new field, not the one the engine has left.
+    #[test]
+    fn a_typed_key_applies_the_batches_waiting_for_a_frame_first() {
+        use objc2_app_kit::NSEventModifierFlags as Flags;
+
+        use super::Message;
+
+        let _guard = detached_views_lock();
+        let surface = detached_surface();
+        let waiting = || {
+            let item = MountItem::Create {
+                id: 21,
+                kind: ViewKind::View,
+            };
+            surface.queued.borrow_mut().push_back(Message::Batch(
+                MountBatch { items: vec![item] },
+                None,
+                Default::default(),
+            ));
+        };
+        waiting();
+        let key = |code, chars, flags| {
+            let key = crate::keyboard::test_key(code, chars, chars, flags);
+            crate::keyboard::press(&surface, &key);
+            surface.mounter.borrow().views.contains_key(&21)
+        };
+        let press = |flags| key(0, "a", flags);
+        // A shortcut, Backspace or Return leaves them waiting, and so does a
+        // key typed inside a batch or a frame's callbacks (a nested run loop).
+        assert!(!press(Flags::Command));
+        assert!(!key(49, " ", Flags::Control));
+        // Space with no text field holding the keyboard (no window here).
+        assert!(!key(49, " ", Flags::empty()));
+        assert!(!key(51, "\u{7f}", Flags::empty()));
+        assert!(!key(36, "\r", Flags::empty()));
+        surface.applying.set(true);
+        assert!(!press(Flags::empty()));
+        surface.applying.set(false);
+        surface.ticking.set(1);
+        assert!(!press(Flags::empty()));
+        surface.ticking.set(0);
+        // A batch sent but not drained yet comes too, behind the waiting one:
+        // it puts a view into the view the waiting batch makes.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        *surface.rx.borrow_mut() = Some(rx);
+        let items = vec![
+            MountItem::Create {
+                id: 22,
+                kind: ViewKind::View,
+            },
+            MountItem::Insert {
+                parent: 21,
+                child: 22,
+                before: None,
+            },
+        ];
+        tx.send(Message::Batch(MountBatch { items }, None, Default::default()))
+            .expect("the surface's channel");
+        assert!(press(Flags::empty()));
+        let parent = surface.mounter.borrow().views[&22].parent_view().map(|v| v.id());
+        assert_eq!(parent, Some(21));
+        assert!(surface.queued.borrow().is_empty());
+    }
+
     #[test]
     fn vsync_gaps_follow_display_timestamps() {
         // The display link fires for refreshes exactly 1/120 s apart, a
