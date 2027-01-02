@@ -20,10 +20,6 @@ mod receipts;
 mod timeline;
 mod worker;
 
-#[cfg(not(windows))]
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use backend::FixturePlayback;
-#[cfg(windows)]
 #[cfg(any(test, feature = "test-support"))]
 pub use backend::{FixturePlayback, await_fake_disposal, serialize_playback};
 

@@ -34,9 +34,8 @@ pub(crate) enum OwnerExit {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Command {
+    #[cfg(test)]
     Expect,
-    Pause(u64),
-    Resume(u64),
     Narrate(Assignment),
     Allow(Binding),
     Revoke(Binding),
@@ -532,15 +531,8 @@ impl Worker {
         let mut drained = false;
         for _ in 0..COMMANDS {
             match port.commands.try_recv() {
+                #[cfg(test)]
                 Ok(Command::Expect) => self.engine.expect(now),
-                Ok(Command::Pause(serial)) => {
-                    self.engine.pause(serial, now);
-                    self.inhibit();
-                }
-                Ok(Command::Resume(serial)) => {
-                    self.engine.resume(serial, now);
-                    self.inhibit();
-                }
                 Ok(Command::Narrate(assignment)) => {
                     self.fence_narration(now)?;
                     self.drawing

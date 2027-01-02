@@ -127,6 +127,7 @@ impl Engine {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn expect(&mut self, now: Duration) {
         self.settle(now);
         self.warm(now);
@@ -180,6 +181,7 @@ impl Engine {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn pause(&mut self, serial: u64, now: Duration) {
         self.settle(now);
         if self.inhibit.is_none_or(|(previous, _)| serial > previous) {
@@ -188,6 +190,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn resume(&mut self, serial: u64, now: Duration) {
         self.settle(now);
         if self.inhibit == Some((serial, true)) {

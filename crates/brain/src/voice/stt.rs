@@ -157,6 +157,7 @@ impl std::fmt::Debug for SttResult {
 }
 
 /// Another decode is already waiting.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("speech input is busy")]
 pub(crate) struct SttBusy;
@@ -486,6 +487,7 @@ impl SttHandle {
 
     /// Queues `decode` behind the one in progress. While no model is ready, or once unload is
     /// asked for even with a decode still running, it's answered `NotLoaded` at once.
+    #[cfg(test)]
     pub(crate) fn try_decode(&self, decode: Decode) -> Result<(), SttBusy> {
         let refused = self.control.update(|state| {
             if !state.ready || state.want.is_none() {

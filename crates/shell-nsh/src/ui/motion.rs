@@ -9,7 +9,7 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Motion;
 use nsh_core::animation::{AnimationOp, Driver, Easing, Finished, Graph};
 use nsh_core::element::{
-    AnimatedNode, AnimatedValue, Memo, Signal, Spring, Timing, animated_value, computed, effect,
+    AnimatedNode, AnimatedValue, Memo, Signal, Timing, animated_value, computed, effect,
     next_frame, reduce_motion, signal, spawn, timer_until, untracked,
 };
 use nsh_core::time::now;
@@ -33,11 +33,6 @@ const WELCOME_DEPARTURE_MS: f32 = 240.0;
 /// How far Kumo drifts toward the dock on each axis as it leaves, in points.
 const WELCOME_DEPARTURE_DRIFT: f32 = 28.0;
 const WELCOME_DEPARTURE_SCALE: f32 = 0.6;
-
-/// The window: 0.44 s, 0.84.
-pub(crate) fn window() -> Spring {
-    Spring::new(440.0).damping_ratio(0.84)
-}
 
 /// The art alone settles once, when it first has something to show on this Welcome visit.
 pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> AnimatedValue {

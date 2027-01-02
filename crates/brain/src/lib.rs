@@ -47,13 +47,6 @@ pub use kumochi_protocol::update::Install;
 pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "PR 5 wires speech input; PR 7 wires spoken replies; PR 8 wires voice installation"
-    )
-)]
 mod voice;
 pub mod voice_gpu;
 

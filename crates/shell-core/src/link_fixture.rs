@@ -25,7 +25,7 @@ use crate::platform::{PipeClient, test_pair};
 /// How long a test waits for anything before it fails.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
-pub use crate::speaker::queued::{FixturePlayback, await_fake_disposal, serialize_playback};
+pub use crate::speaker::{FixturePlayback, await_fake_disposal, serialize_playback};
 
 pub fn with_outbox_held(handle: &LinkHandle, session: &Session, run: impl FnOnce()) {
     with_link_locks_held(handle, session, Hold::Outbox, run);

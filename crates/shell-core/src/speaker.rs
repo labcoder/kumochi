@@ -1,14 +1,6 @@
 //! The queued speaker and capture-inhibit fixture types (docs/development/speaker.md).
 
-#[expect(
-    dead_code,
-    reason = "the drawing conductor and its ports have no live callers yet"
-)]
 pub(crate) mod conductor;
-#[expect(
-    dead_code,
-    reason = "the worker's Expect, Pause and Resume commands have no production sender yet"
-)]
 pub(crate) mod queued;
 mod tail;
 
@@ -16,6 +8,8 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{MAX_SEGMENTS_PER_RUN, RunId, SegmentId};
 
+#[cfg(any(test, feature = "test-support"))]
+pub use queued::{FixturePlayback, await_fake_disposal, serialize_playback};
 pub use tail::{FAULT, RELEASED, Snapshot, Tail, UNKNOWN};
 
 pub(crate) const DRAIN: Duration = Duration::from_millis(500);
