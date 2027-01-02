@@ -2436,6 +2436,7 @@ dependencies = [
  "kumochi-storage",
  "nsh-base",
  "nsh-core",
+ "nsh-engine",
  "nsh-platform-macos",
  "nsh-platform-windows",
  "objc2-app-kit",

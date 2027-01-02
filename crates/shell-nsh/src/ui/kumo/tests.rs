@@ -191,6 +191,7 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             glow: [0.0, 0.0, 1.0, 1.0],
             fx: [0.0; 4],
             drift: 0.0,
+            clock: None,
             turn: [0.0; 2],
             form: super::skylight::Form::default(),
             fallback: super::fallback::Pose::new(Mood::Ready, ReplyMood::Neutral, false),
@@ -552,6 +553,29 @@ fn a_settled_state_holds_its_face_and_asks_only_for_its_drift() {
 }
 
 #[test]
+fn a_turn_reclaims_working_and_releases_it_when_the_gaze_lands() {
+    let now = Instant::now();
+    let mut input = live(run(Run::Working));
+    input.smoke = super::Smoke::Flow;
+    let mut stage = Stage::new(input.told.facts, now, VoiceLevel::default());
+    stage.dock_step(input, now, false);
+    let at = now + Duration::from_secs(2);
+    assert_eq!(stage.dock_step(input, at, false).wake, Wake::None);
+    stage.reclaim(at, Some(0.0));
+    assert!(stage.turn.look([0.8, 0.2], at));
+    assert_eq!(stage.dock_step(input, at, false).wake, Wake::Frame);
+    let later = at + Duration::from_secs(1);
+    stage.dock_step(input, later, false);
+    let held = stage.dock_step(input, later + Duration::from_millis(16), false);
+    assert_ne!(held.words.turn, [0.0; 2]);
+    assert_eq!(held.wake, Wake::None);
+    input.motion = Motion::Reduced;
+    let still = stage.dock_step(input, later + Duration::from_millis(32), false);
+    assert!(still.words.clock.is_none());
+    assert_eq!(still.wake, Wake::None);
+}
+
+#[test]
 fn a_change_of_state_eases_over_frames_and_a_loop_keeps_moving() {
     let now = Instant::now();
     let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
@@ -574,7 +598,7 @@ fn a_change_of_state_eases_over_frames_and_a_loop_keeps_moving() {
     // Settled into Working's half lids, and still bobbing.
     assert_eq!((last.words.lids[0][0], last.wake), (0.5, Wake::Frame));
     let next = stage.step(working, at + Duration::from_millis(16) * 121);
-    assert_ne!(next.words.pose[2], last.words.pose[2]);
+    assert_ne!(next.words.form.movement()[0], last.words.form.movement()[0]);
 }
 
 #[test]
@@ -930,10 +954,8 @@ fn the_turning_cloud_keeps_one_box_for_the_whole_trip_and_its_smoke() {
                         };
                         let [x, y, unit] = at.k;
                         inside(x, y, 1.35 * unit, 1.70 * unit, 0.6 * unit);
-                        for phase in [0.0, 0.25, 0.49, 0.51, 0.75] {
-                            for [x, y, unit, _] in super::smoke::sample(at.puffs, phase) {
-                                inside(x, y, 1.4 * unit, 1.5 * unit, 0.4 * unit);
-                            }
+                        for [x, y, unit, _] in at.puffs {
+                            inside(x, y, 1.4 * unit, 1.5 * unit, 0.4 * unit);
                         }
                     }
                 }
@@ -1268,7 +1290,7 @@ fn every_mount_sends_the_look_s_colours_and_both_headers_their_share() {
     const FRAME: Duration = Duration::from_nanos(16_666_667);
     const CLOSED_FOR: u32 = 7;
     const SETTLED: u32 = 142;
-    const WORDS: usize = 4 * (13 + 30);
+    const WORDS: usize = 4 * (14 + 30);
     /// The header's share, and the points in a body unit.
     const SHARE: usize = 19;
     const UNIT: usize = 34;
@@ -1386,7 +1408,7 @@ fn every_mount_sends_the_look_s_colours_and_both_headers_their_share() {
                 } = item
                 {
                     let packed: [u32; WORDS] =
-                        layer.uniforms.as_ref().try_into().expect("43 vec4s");
+                        layer.uniforms.as_ref().try_into().expect("44 vec4s");
                     words = Some(packed.map(f32::from_bits));
                     if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
                         assert!(core.component_event(id, EventKind::Ready, &payload));
@@ -1399,7 +1421,7 @@ fn every_mount_sends_the_look_s_colours_and_both_headers_their_share() {
 
     /// The look's 29 colours, then the ground.
     fn colours(words: &[f32; WORDS]) -> ([f32; 4 * 29], [f32; 4]) {
-        let (colours, ground) = words[4 * 13..].split_at(4 * 29);
+        let (colours, ground) = words[4 * 14..].split_at(4 * 29);
         (
             colours.try_into().expect("29 vec4s"),
             ground.try_into().expect("one vec4"),
@@ -1651,38 +1673,21 @@ fn the_open_peek_s_puffs_drift_and_settle_in_the_panel_and_all_stops_with_the_do
                 }
                 assert!(frame < 281, "the closed dock painted");
                 match frame {
-                    ..120 => puffs.push(f32::from_bits(layer.uniforms[41])),
-                    240..270 => settled.push(layer.uniforms[40..52].to_vec()),
+                    ..120 => puffs.push(f32::from_bits(layer.uniforms[14])),
+                    240..270 => settled.push(layer.uniforms[14]),
                     _ => {}
                 }
             }
         }
     }
     assert!(
-        puffs.windows(2).filter(|p| p[1] < p[0]).count() > 20,
+        puffs.windows(2).filter(|p| p[1] > p[0]).count() > 20,
         "{puffs:?}"
     );
     assert!(settled.len() > 1, "he drifts on in the open panel");
     assert!(settled.windows(2).all(|p| p[0] == p[1]), "his puffs don't");
     assert!(!core.wants_frame());
     assert_eq!(core.next_task_timer(), None);
-}
-
-#[test]
-fn each_puff_hands_over_its_place_while_the_end_puff_is_invisible() {
-    let nominal = place(open(Position::TopCenter, 1.0), None, 1.0, 0.0)
-        .expect("peek")
-        .puffs;
-    let sample = |phase| super::smoke::sample(nominal, phase);
-    let [near, mid, leaving] = sample(0.499_99);
-    let [born, next, far] = sample(0.5);
-    assert!(leaving[3] < 0.001 && born[3] == 0.0);
-    for (a, b) in [(near, next), (mid, far)] {
-        assert!(a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001));
-    }
-    assert!(sample(0.25)[2][3] < nominal[2][3]);
-    assert!(sample(0.75)[0][3] < nominal[0][3]);
-    assert_eq!(sample(1.0), nominal);
 }
 
 #[test]

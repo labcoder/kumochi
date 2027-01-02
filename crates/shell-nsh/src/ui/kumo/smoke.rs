@@ -1,5 +1,3 @@
-use std::f32::consts::PI;
-
 use super::{Duration, Instant, KumoRate, Mood, Wake};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +16,12 @@ pub(super) struct Drift {
 }
 
 impl Drift {
+    pub(super) fn hold(&mut self, delay: Duration) {
+        if let Some(last) = &mut self.last {
+            *last += delay;
+        }
+    }
+
     pub(super) fn step(
         &mut self,
         now: Instant,
@@ -35,10 +39,14 @@ impl Drift {
                 mood,
                 Mood::Listening | Mood::Thinking | Mood::Working | Mood::Speaking
             );
-        let elapsed = self
-            .last
-            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32())
-            / SECONDS_PER_PUFF;
+        let elapsed = self.last.map_or(0.0, |at| {
+            let elapsed = now.saturating_duration_since(at);
+            if flow {
+                Duration::new(elapsed.as_secs() % 21, elapsed.subsec_nanos()).as_secs_f32()
+            } else {
+                elapsed.as_secs_f32()
+            }
+        }) / SECONDS_PER_PUFF;
         if flow {
             self.phase = (self.phase + elapsed).fract();
         } else if self.phase > 0.0 {
@@ -60,23 +68,4 @@ impl Drift {
         }
         self.phase
     }
-}
-
-pub(super) fn sample(mut puffs: [[f32; 4]; 3], phase: f32) -> [[f32; 4]; 3] {
-    if phase <= 0.0 {
-        return puffs;
-    }
-    let [near, mid, far] = puffs;
-    let t = phase - phase.round();
-    let bend = 0.5 * (1.0 - (PI * t).cos());
-    for i in 0..3 {
-        let advance = (far[i] - near[i]) * 0.5 * t;
-        let sway = (mid[i] - f32::midpoint(near[i], far[i])) * bend;
-        puffs[0][i] += advance + sway;
-        puffs[1][i] += advance - sway;
-        puffs[2][i] += advance + sway;
-    }
-    let fade = t.abs() * 2.0;
-    puffs[if t < 0.0 { 0 } else { 2 }][3] *= 1.0 - fade * fade * (3.0 - 2.0 * fade);
-    puffs
 }

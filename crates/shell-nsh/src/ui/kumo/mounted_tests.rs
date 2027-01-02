@@ -680,11 +680,132 @@ fn a_refused_pipeline_draws_still_paths_for_the_rest_of_the_mount() {
 }
 
 #[test]
+fn steady_working_draws_without_an_engine_frame_timer_or_mount() {
+    for (preset, settle) in [("working:dusk", 120), ("thinking", 260)] {
+        native_loop(preset, settle);
+    }
+}
+
+fn native_loop(preset: &str, settle: i32) {
+    let (mut peek, first) = mount(preset, &[]);
+    let mut ui = nsh_core::animation::Animator::default();
+    let mut clock = None;
+    for item in first {
+        ui.apply(&item);
+    }
+    for frame in 1..=settle {
+        for item in peek.step() {
+            ui.apply(&item);
+            if let MountItem::Shader {
+                layer: Some(layer), ..
+            } = item
+                && let [node] = layer.nodes[..]
+            {
+                clock = Some((node, frame));
+            }
+        }
+        ui.tick_frame(f64::from(frame) / 60.0);
+    }
+    let (node, start) = clock.expect("one animated uniform in the mounted cloud");
+    assert!(
+        ui.wants_frames(|_| true),
+        "{preset}: native clock never started"
+    );
+    assert!(
+        !peek.core.wants_frame(),
+        "{preset}: engine wants another frame"
+    );
+    assert_eq!(peek.core.next_task_timer(), None, "{preset}: stray timer");
+    for frame in settle + 1..=settle + 144 {
+        assert!(peek.step().is_empty(), "{preset}: mount at {frame}");
+        ui.tick_frame(f64::from(frame) / 60.0);
+        let elapsed = f64::from(frame - start) / 60.0;
+        assert!(
+            (f64::from(ui.value(node)) - elapsed).abs() < 1e-5,
+            "{preset}: frame {frame}"
+        );
+    }
+    for lap in 1..=41 {
+        ui.tick_frame(f64::from(start) / 60.0 + f64::from(lap) * 2100.0 + 0.25);
+        assert!((ui.value(node) - 0.25).abs() < 1e-4, "{preset}: lap {lap}");
+    }
+    ui.tick_frame(f64::from(start) / 60.0 + 86400.25);
+    assert!(
+        (ui.value(node) - 300.25).abs() < 1e-4,
+        "{preset}: a day later"
+    );
+    peek.core.set_environment(nsh_core::element::Environment {
+        lifecycle: nsh_core::platform::Lifecycle::Background,
+        ..Default::default()
+    });
+    for item in peek.step() {
+        ui.apply(&item);
+    }
+    assert!(!ui.animating(), "{preset}: animated while hidden");
+    assert!(
+        !peek.core.wants_frame(),
+        "{preset}: engine awake while hidden"
+    );
+}
+
+#[test]
+fn a_display_change_restarts_the_native_clock_even_if_the_old_surface_does_not_answer() {
+    use nsh_core::animation::{AnimationOp, Animator};
+    for answer in [true, false] {
+        let (mut peek, first) = mount("working", &[]);
+        let mut graph = Animator::default();
+        for item in first {
+            graph.apply(&item);
+        }
+        for frame in 1..=120 {
+            for item in peek.step() {
+                graph.apply(&item);
+            }
+            graph.tick_frame(f64::from(frame) / 60.0);
+        }
+        assert!(graph.animating());
+        let mut display = Display::default();
+        display.primary = true;
+        display.refresh_rate = Some(30.0);
+        peek.core.set_displays(vec![display].into());
+        let items = peek.step();
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Animation(AnimationOp::Read { .. })))
+        );
+        for item in items {
+            graph.apply(&item);
+        }
+        assert!(!graph.animating());
+        if answer {
+            peek.core.animations_finished(&mut graph.finished);
+        } else {
+            let mut slower = Display::default();
+            slower.primary = true;
+            slower.refresh_rate = Some(24.0);
+            peek.core.set_displays(vec![slower].into());
+            for item in peek.step_by(Duration::from_millis(30)) {
+                graph.apply(&item);
+            }
+            assert!(!graph.animating());
+        }
+        let gap = Duration::from_millis(if answer { 1 } else { 30 });
+        for item in peek.step_by(gap) {
+            graph.apply(&item);
+        }
+        assert!(graph.wants_frames(|_| true));
+        assert!(!peek.core.wants_frame());
+        assert!(peek.step().is_empty());
+    }
+}
+
+#[test]
 fn a_moving_kumo_reuses_the_one_layer_budget_and_sleeps_in_the_background() {
     use nsh_core::element::Environment;
     use nsh_core::platform::Lifecycle;
 
-    let (mut peek, _) = mount("working", &[]);
+    let (mut peek, _) = mount("working:ambient", &[]);
     for _ in 0..120 {
         peek.step();
     }
@@ -840,7 +961,7 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     };
     // In focus, Balanced sends the renderer a new pose on every 144 Hz refresh, as Uncapped does.
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
-    let (mut focused, _) = mount("working", &[]);
+    let (mut focused, _) = mount("listening", &[]);
     let mut writes = [0; 3];
     for frame in 1..=834 {
         let stepped = focused
@@ -936,7 +1057,7 @@ fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_betwe
 }
 
 /// The numbers in one uniform buffer: `kumo.wgsl`'s `w`, the colours last.
-const WORDS: usize = 4 * (13 + 30);
+const WORDS: usize = 4 * (14 + 30);
 
 /// The uniform buffers the renderer was sent, one per shader item.
 fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
@@ -1489,7 +1610,7 @@ fn the_late_peek_keeps_its_place_and_blinks_and_drifts_once_shaded() {
         assert_eq!(mounted_floor(&mut floor, &items), Some(origin));
         for words in layers(&items).into_iter().flatten() {
             assert_eq!(words[34], rest[34]);
-            drifted |= words[40..52] != rest[40..52];
+            drifted |= words[14] != rest[14];
             blinked |= words[7] < rest[7];
         }
     }
@@ -1941,7 +2062,7 @@ fn a_peek_mounted_after_a_chord_draws_no_warm_up_for_it() {
 
 #[test]
 fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
-    let (mut peek, _) = mount("working", &[2000]);
+    let (mut peek, _) = mount("working:ambient", &[2000]);
     // The close's timer starts on the first step, so two seconds on is the 121st: moving until
     // then.
     for _ in 0..120 {
@@ -2635,7 +2756,7 @@ const BUDGET: u64 = 63;
 
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_wait_between_drifts_allocates_nothing() {
-    let (mut peek, _) = mount("working", &[]);
+    let (mut peek, _) = mount("working:ambient", &[]);
     // Past every first growth.
     for _ in 0..120 {
         peek.step();

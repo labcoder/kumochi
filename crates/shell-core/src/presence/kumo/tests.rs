@@ -298,8 +298,8 @@ fn a_working_bob_keeps_moving_once_its_pose_has_settled() {
         Motion::Full,
         0.0,
     );
-    assert_eq!((still.pose.body_lift, still.next_wake), (0.0, Wake::Frame));
-    assert!(moved.pose.body_lift > 0.0);
+    assert_eq!((still.pose.time, still.next_wake), (0.0, Wake::Frame));
+    assert!(moved.pose.time > 0.0);
 }
 
 #[test]

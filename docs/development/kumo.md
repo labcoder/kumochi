@@ -395,7 +395,7 @@ clocks can't mix: one pose table and one `FrameState` serve both.
   sits two pixels lower at the peek's 64 px), Done's smile, Something failed's droop, Offline's
   grey half opacity and Quiet's 0.8. A state's own motion belongs to
   its accent too: Done's hop and fading light, Needs you's pulse, the rain and the failure's
-  sag, Thinking's lean and Working's bob. A change eases the accent from what the state before
+  sag. A change eases the accent from what the state before
   showed at that instant, at the face's rate and landing rule, so no channel jumps, not even
   mid-motion, and each lands exactly. A state with no loop of its own (Offline, Quiet, a notice
   past its motion) still eases in, then asks for nothing. Under reduced motion a change shows
@@ -468,8 +468,8 @@ the speaker's (`OutputOwner::spoken_level`) while speaking, and 0 otherwise.
 ## The shader Kumo
 
 The app ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
-program in NativeShell's shader view. It reads no clock, so the view redraws when a uniform
-changes and never on its own. `Presenter::present` projects the ten states onto the pose table
+program in NativeShell's shader view. It reads no built-in clock: the view redraws only when
+a uniform changes. `Presenter::present` projects the ten states onto the pose table
 and frame math. `crates/shell-nsh/src/ui/kumo.rs` combines the presenter's pose and next wake
 with the smoke, the turn and Skylight's own motion.
 
@@ -533,11 +533,11 @@ flowchart LR
   or lobes are moving. Blush and sparkle have no word: the presenter never sets them. The light's
   strength passes 1 in Needs you's pulse and with a voice; the program keeps it whole and clamps
   only what it covers. The inner light's colour is Skylight's for the state, the same in both looks.
-- **One uniform.** `w` is an array of 43: the pose's eight in `Form::packed`'s order, then the
-  placement, the turn and three puffs in `Place::packed`'s. The two eyes share size and gaze, and
+- **One uniform.** `w` is an array of 44: the pose's eight in `Form::packed`'s order, then the
+  placement, turn and three puff stops in `Place::packed`'s, then `Form::movement`. The eyes share size and gaze, and
   one word carries the header's share by Day, or −1 for Dusk: at header size in Day a stronger line
   and a little haze part him from the card. The look's 29 colours follow, then
-  the ground, the theme's background, which a dimmed state fades toward. Together they are 688
+  the ground, the theme's background, which a dimmed state fades toward. Together they are 704
   bytes. Each bound uniform is a binding the core resolves again when it changes, so everything is
   one, not eleven: before 0.9 a warmed Working step in the headless test went from 202 to 65
   requests for memory with it. A second uniform for the colours alone takes a
@@ -554,7 +554,7 @@ flowchart LR
   dock at its upper end), Kumo sits deeper in the card, so nothing is cut. A window too small to
   hold the body at its widest and lowest pose shows the word alone, still.
 - **Dock smoke.** The three positions are stops on a path toward the bar. `ui/kumo/smoke.rs`
-  moves the puffs one stop in 840 ms, swaying through the middle stop. Halfway through a
+  advances a phase by one stop in 840 ms. The shader moves the puffs, swaying through the middle stop. Halfway through a
   step, the outer puff fades to zero and starts again by the card. The two visible puffs
   keep their positions, sizes and opacity across the handoff. The peek keeps drifting.
   The panel drifts during travel, while the pointer is inside that opening, or while Kumo
@@ -570,6 +570,22 @@ flowchart LR
   for a wake in 1/15 second unless another motion wakes him sooner. Even a settled, visible
   Chat pays for those wakes, and he drifts while dimmed in Quiet and Offline too. The closed
   dock does not.
+- **Steady loops.** In the focused peek, Working after one second and Thinking after its
+  3.84-second gather need no engine frames. A pending change, a turn, carry, a still face
+  or a paced header keeps the ordinary path. The view binds one linear animated number in
+  `K.w`: seconds since handoff, zero on an engine frame. The 2,100-second loop spans
+  1,050 bobs and sweeps, 2,100 pulses, 1,029 Thinking orbits, 120 lobe laps and 2,500
+  smoke steps. Its float spacing stays below 0.25 ms even after days.
+- **One picture at the handoff.** Skylight blends unit-circle coordinates like other
+  weights. An interruption can keep a fraction of both loops without a list of past poses.
+  Only WGSL turns them into displacement, intensity and gaze; the same functions draw
+  engine-paced frames, advancing by zero. A private field suppresses the gaze, not the light.
+  The shader also samples the three lobe weights, mist and puffs at their own phases.
+  The UI thread can accept the batch late or move the origin after a first-frame stall.
+  On a change the view stops and reads the native value and advances the outgoing material
+  to that sample, not to the presumed wall time. Lost time affects the visual phases alone.
+  A superseding input replaces the request but keeps its deadline; still motion bypasses
+  the wait. If the surface hasn't answered in 50 ms, the engine uses its own clock instead.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
   the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
@@ -662,7 +678,7 @@ flowchart LR
   keep their 500 ms wait for plain art.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with no
   window and no GPU, on a clock that moves a display frame at a time. It shows one new layer for the
-  renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate; ambient,
+  renderer a step while the engine drives him (in focus, one on every 144 Hz refresh at either rate; ambient,
   frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
   plain body present from the first layout, a late frame shading it without moving it, a refusal
   keeping it still, the body seated while panel copy is visible even after interruption, and visible
@@ -720,13 +736,11 @@ Known limits:
 - The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
   thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
   the device waits for it without blocking.
-- The mounted test holds a warmed Working step of NativeShell's core to at most 63 requests for
-  memory (it measures 61) and a settled Quiet step to zero. It counts the frame, the view's
+- The mounted test holds a warmed, engine-driven Working step of NativeShell's core to at most 63 requests for
+  memory and a settled Quiet step to zero. It counts the frame, the view's
   packing and tasks, and the commit on the thread that steps the core. What the platform does
   with a commit, including the renderer's copy of the uniforms, is outside this count.
   So are opening steps, including the handoff from plain to shaded.
-- Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
-  presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
 Tests, with no window: the idle pose against the rest face, each channel's word in the drawing's
 units, each of the ten states' word and channels, a settled state holding its face and asking only
@@ -737,7 +751,10 @@ display, the preset's grammar, Kumo and its trail inside the window at every sav
 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset, and the
 smallest windows that hold the body, 66 points across and 46 down, where one point less shows the
 word alone. On Windows one more compiles the program and checks that it reads no clock and declares
-the one array the view sends. Its first shader pixels and its presents are native rows.
+the one array the view sends. An offscreen Windows test renders both loops at the handoff,
+a wrap and an interrupted return, checking that no visible edge clips. It uses NativeShell's
+renderer (Direct3D software fallback on a machine without a GPU), not stored screenshots.
+Only a native run checks presentation timing.
 
 ## Reply expression facts
 

@@ -67,6 +67,7 @@ pub(crate) struct Words {
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
     drift: f32,
+    clock: Option<u32>,
     /// The sines of his turn toward the pointer, across and down.
     turn: [f32; 2],
     form: skylight::Form,
@@ -98,6 +99,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
         glow: [0.0, 0.0, 1.0, pose.rim_k],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
         drift: 0.0,
+        clock: None,
         turn: [0.0; 2],
         form: skylight::Form::default(),
         fallback: fallback::Pose::new(Mood::Ready, ReplyMood::Neutral, false),
@@ -151,7 +153,7 @@ impl Place {
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
     fn packed(self, pose: Words) -> [[f32; 4]; 5] {
-        let [near, mid, far] = smoke::sample(self.puffs, pose.drift);
+        let [near, mid, far] = self.puffs;
         let [x, y, unit] = self.k;
         let [yaw, pitch] = pose.turn;
         let turn = [yaw, pitch, pose.form.phase, pose.form.overcast];
@@ -539,6 +541,7 @@ pub(crate) struct Stage {
     drift: Drift,
     turn: Turn,
     skylight: skylight::Skylight,
+    delegated: Option<(Input, Instant, Option<Instant>)>,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -556,9 +559,42 @@ impl Stage {
             drift: Drift::default(),
             turn: Turn::default(),
             skylight: skylight::Skylight::new(now),
+            delegated: None,
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
+        }
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the pull's frame demand for Presenter::set_carried"
+    )]
+    fn dock_step(&mut self, input: Input, now: Instant, carried: bool) -> Shown {
+        self.presenter.set_carried(carried);
+        let mut shown = self.step(input, now);
+        if !carried
+            && input.focus == Focus::Main
+            && input.shader
+            && input.motion == Motion::Full
+            && input.smoke == Smoke::Flow
+            && input.told.settled(now).then.is_none()
+            && !self.turn.moving()
+            && self.skylight.steady(now)
+        {
+            self.delegated = Some((input, now, None));
+            shown.wake = Wake::None;
+        }
+        shown
+    }
+
+    fn reclaim(&mut self, now: Instant, elapsed: Option<f32>) {
+        if let Some((input, start, _)) = self.delegated.take() {
+            let wall = now.saturating_duration_since(start);
+            let held = wall.saturating_sub(elapsed.map_or(wall, Duration::from_secs_f32));
+            self.skylight.hold(held);
+            self.drift.hold(held);
+            self.step(input, now);
         }
     }
 

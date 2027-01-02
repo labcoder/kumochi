@@ -763,11 +763,15 @@ fn motion_begins_again_from_the_still_pose() {
         presenter.present(told, start, Motion::Full, level);
         let last = presenter.present(told, start + hid, Motion::Full, level);
         let still = presenter.present(told, start + hid, Motion::Reduced, level);
-        // The surface's clock is no part of where he is.
+        // Only Working and Thinking now move in the material itself.
         let furthest = |a: &Presentation, b: &Presentation| {
             let place = |p: &Presentation| {
                 channels(&FrameState {
-                    time: 0.0,
+                    time: if matches!(mood, Mood::Working | Mood::Thinking) {
+                        p.pose.time
+                    } else {
+                        0.0
+                    },
                     ..p.pose
                 })
             };

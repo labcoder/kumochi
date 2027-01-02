@@ -86,6 +86,7 @@ kumochi-render = { path = "../render", features = ["test-support"] }
 nsh-core = { workspace = true, features = ["shader"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+nsh-engine = { workspace = true, features = ["shader"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }
 # The job a drawing worker can't start in.
 kumochi-process.workspace = true

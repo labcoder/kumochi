@@ -181,7 +181,7 @@ impl Presentation {
 }
 
 /// What the ten states add to the face, eased on a state change like the face is. A state's own
-/// motion (Done's hop, Needs you's pulse, the rain and sag, Thinking's lean and Working's bob) is
+/// motion (Done's hop, Needs you's pulse and the rain and sag) is
 /// part of it, so a change eases from whatever that motion showed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Accent {
@@ -190,8 +190,6 @@ struct Accent {
     /// Light on top of that: Needs you's pulse.
     glow: f32,
     lift: f32,
-    /// Both eyes' sideways lean.
-    lean: f32,
     smile: f32,
     droop: f32,
     lid_bend: f32,
@@ -213,7 +211,6 @@ impl Accent {
         light: 1.0,
         glow: 0.0,
         lift: 0.0,
-        lean: 0.0,
         smile: 0.0,
         droop: 0.0,
         lid_bend: 0.0,
@@ -304,12 +301,11 @@ impl Accent {
         }
     }
 
-    fn channels(self) -> [f32; 14] {
+    fn channels(self) -> [f32; 13] {
         [
             self.light,
             self.glow,
             self.lift,
-            self.lean,
             self.smile,
             self.droop,
             self.lid_bend,
@@ -329,7 +325,6 @@ impl Accent {
         pose.body_lift = self.lift;
         let scale = v2(1.0 + 0.30 * self.wide, 1.0 + 0.35 * self.wide);
         for eye in &mut pose.eyes {
-            eye.center.x += self.lean;
             eye.half_w *= scale.x;
             eye.half_h *= scale.y;
             eye.lid += self.lid;
@@ -352,7 +347,6 @@ impl Accent {
             light,
             glow,
             lift,
-            lean,
             smile,
             droop,
             lid_bend,
@@ -368,7 +362,6 @@ impl Accent {
             light,
             glow,
             lift,
-            lean,
             smile,
             droop,
             lid_bend,
@@ -723,14 +716,8 @@ impl Presenter {
         if motion == Motion::Reduced {
             return accent;
         }
-        let wave = expression::turn(self.moved.as_secs_f64(), 0.5).sin();
         let secs = age.as_secs_f32();
         match state {
-            Mood::Thinking => {
-                accent.lean = 0.035 * wave;
-                accent.light *= 1.0 + 0.08 * wave;
-            }
-            Mood::Working => accent.lift += 0.02 * wave,
             Mood::Done => {
                 let progress = (secs / DONE.as_secs_f32()).min(1.0);
                 accent.light *= 1.0 - progress;

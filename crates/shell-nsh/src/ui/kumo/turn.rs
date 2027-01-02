@@ -24,7 +24,19 @@ impl std::fmt::Debug for Turn {
     }
 }
 
+impl Words {
+    pub(super) fn close_eyes(&mut self) {
+        self.form.averted = true;
+        self.eyes = CLOSED;
+        self.lids = [[0.0, 0.0, 0.0, 1.0]; 2];
+    }
+}
+
 impl Turn {
+    pub(super) fn moving(&self) -> bool {
+        self.moving.is_some()
+    }
+
     #[expect(
         clippy::float_cmp,
         reason = "an unchanged pointer must not start a new frame clock"
@@ -65,8 +77,7 @@ impl Turn {
 
     pub(super) fn step(&mut self, input: Input, now: Instant, words: &mut Words, wake: &mut Wake) {
         if input.averted {
-            words.eyes = CLOSED;
-            words.lids = [[0.0, 0.0, 0.0, 1.0]; 2];
+            words.close_eyes();
             self.look([0.0; 2], now);
             self.eyes = [0.0; 2];
         }
