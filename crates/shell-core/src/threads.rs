@@ -815,6 +815,9 @@ impl Threads {
         self.event_pending = None;
         self.list_needed = None;
         self.event_needed = None;
+        // Nothing shows these before the newest page is read again, which replaces them.
+        self.events.clear();
+        self.before = None;
         self.window = HistoryWindow::default();
         self.reread.clear();
         self.unconfirmed.clear();

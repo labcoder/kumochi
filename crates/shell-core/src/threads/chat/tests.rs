@@ -461,6 +461,37 @@ fn failed_older_page_replaces_its_loading_row_without_hiding_history() {
     );
 }
 
+/// A history stays open over a lost link, as a task's does, and its newest page then fails to load.
+/// Nothing older is read until Try again has read the newest, so rows from before never pass for
+/// current ones (OSC-2185). Mutation: keep the older cursor over the lost link.
+#[test]
+fn a_reconnected_history_reads_nothing_older_before_its_newest_page() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(51..=100), Some(51));
+    threads.disconnected();
+    threads.connected();
+    let (id, _) = request(&mut threads);
+    threads.apply(DataToShell::PageFailed { request: id });
+
+    assert!(!threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
+    assert_eq!(threads.requests(), []);
+    assert_eq!(threads.chat_tail(), Tail::Unknown);
+
+    threads.retry_chat_history();
+    let (id, read) = request(&mut threads);
+    assert_eq!(
+        read,
+        PageOf::Events {
+            thread: MAIN,
+            before: None
+        }
+    );
+    page(&mut threads, id, events(52..=101), Some(52));
+    assert_eq!(threads.chat_tail(), Tail::Newest);
+    assert!(threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
+}
+
 #[test]
 fn a_successful_repair_replaces_a_failed_first_read() {
     let mut threads = open();
