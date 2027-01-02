@@ -1,6 +1,7 @@
 //! What the shell hears and asks: the UI thread's events into the pump, and what the pump hands
 //! back.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -120,6 +121,40 @@ impl Pick {
         }
         Self::Escape(shown, pair)
     }
+}
+
+thread_local! {
+    static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
+}
+
+/// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
+pub(in crate::platform) fn watch(notices: Sender<NativeEvent>) {
+    NOTICES.with(|cell| cell.set(notices)).ok();
+}
+
+/// Where [`tell`] goes, for another thread.
+pub(in crate::platform) fn natives() -> Option<Sender<NativeEvent>> {
+    NOTICES
+        .try_with(|notices| notices.get().cloned())
+        .ok()
+        .flatten()
+}
+
+/// Tells the pump `event`, once the root handed over where. A local already torn down, as the
+/// thread ends, means nobody is left to tell.
+pub(in crate::platform) fn tell(event: NativeEvent) {
+    try_tell(event);
+}
+
+/// Tells the pump `event`; whether it was sent.
+pub(in crate::platform) fn try_tell(event: NativeEvent) -> bool {
+    NOTICES
+        .try_with(|notices| {
+            notices
+                .get()
+                .is_some_and(|route| route.try_send(event).is_ok())
+        })
+        .unwrap_or(false)
 }
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound

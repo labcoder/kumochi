@@ -126,7 +126,7 @@ mod erase;
 mod escape;
 use escape::EscapeRole;
 #[path = "shell/events.rs"]
-mod events;
+pub(super) mod events;
 pub(crate) use events::{
     Act, HoldEnd, HoldKey, KeyEffect, NarrationRetry, NativeEvent, Next, Pick, Post, SettingsPress,
     TypingAsk, TypingEvent, Verdict, WindowAsk, WindowEvent, fence_stops,

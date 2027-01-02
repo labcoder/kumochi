@@ -7,6 +7,7 @@ use kumochi_shell_core::link::{LinkState, Session};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::stage::admission::{Permit, Site, SiteChanged};
 use kumochi_shell_core::presence::wanted::{
     Ask, Asker, DockState, Effect, Event, Front, Generation, Landing, Live, PanelReport,
     PanelStatus, PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
@@ -206,8 +207,26 @@ pub(crate) struct DockGeometry {
 }
 
 impl DockGeometry {
-    pub(crate) fn panel_site(self) -> kumochi_shell_core::presence::stage::admission::Site {
-        kumochi_shell_core::presence::stage::admission::Site {
+    pub(crate) fn panel_position(
+        ticket: u64,
+        position: Position,
+        permit: Option<Permit>,
+        placed: fn() -> Option<Self>,
+    ) -> Result<Option<Position>, SiteChanged> {
+        let Some(permit) = permit else {
+            return Ok(Some(position));
+        };
+        let Some(dock) = placed() else {
+            return Ok(None);
+        };
+        if !permit.allows(ticket, dock.panel_site(), Instant::now()) {
+            return Err(SiteChanged);
+        }
+        Ok(Some(dock.position))
+    }
+
+    pub(crate) fn panel_site(self) -> Site {
+        Site {
             position: self.position,
             work: self.area.work,
             panel: self.shapes.panel().rect,

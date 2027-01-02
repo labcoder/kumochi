@@ -9,7 +9,7 @@
 //! a marker of its own, which keeps its parent at the first `true` of its prop, once the panel's
 //! window has a state; that parent is the panel only while the same holds and it isn't the dock's.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::task::Poll;
@@ -41,6 +41,7 @@ use windows::core::{PCWSTR, w};
 use super::backdrop;
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
+pub(super) use crate::platform::shell::events::{natives, tell, try_tell, watch};
 use crate::platform::{
     DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
 };
@@ -90,8 +91,6 @@ thread_local! {
     static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
     /// Whether `quit_on_top` is moving windows.
     static ORDERING: Cell<bool> = const { Cell::new(false) };
-    /// Where the bound marker's end is told, once the root has handed it over.
-    static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
     static DOCK_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
@@ -445,11 +444,6 @@ fn panel_like(kind: Kind) -> Option<HWND> {
     (owned(marker, adopted) && dock() != Some(adopted)).then_some(adopted)
 }
 
-/// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
-pub(super) fn watch(notices: Sender<NativeEvent>) {
-    NOTICES.with(|cell| cell.set(notices)).ok();
-}
-
 /// Applies `request` on the UI thread and answers it, once; `None` for a place or hide while a
 /// dock turn is open, which the caller asks again behind the turn.
 pub(super) fn run(request: Request, node: Option<NodeId>) -> Option<Receipt> {
@@ -488,30 +482,6 @@ pub(super) fn window(surface: SurfaceId) -> Option<HWND> {
 fn dock_parent(life: Life) -> Option<HWND> {
     let (marker, parent) = (life.window?, life.adopted?);
     owned(marker, parent).then_some(parent)
-}
-
-/// Where [`tell`] goes, for another thread.
-pub(super) fn natives() -> Option<Sender<NativeEvent>> {
-    NOTICES
-        .try_with(|notices| notices.get().cloned())
-        .ok()
-        .flatten()
-}
-
-/// Tells the pump `event`, once the root handed over where. A local already torn down, as the
-/// thread ends, means nobody is left to tell.
-pub(super) fn tell(event: NativeEvent) {
-    try_tell(event);
-}
-
-pub(super) fn try_tell(event: NativeEvent) -> bool {
-    NOTICES
-        .try_with(|notices| {
-            notices
-                .get()
-                .is_some_and(|route| route.try_send(event).is_ok())
-        })
-        .unwrap_or(false)
 }
 
 /// Forgets the binding, and the dock's proxy with it, if `surface` holds it; any other retire

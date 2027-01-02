@@ -5,7 +5,7 @@
 //! while the marker still sits in it; nothing else finds it. The typing panel's marker names the
 //! panel's window the same way, never the host's or the dock's, and the pop-out's names its own.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::thread::LocalKey;
 
@@ -28,6 +28,7 @@ use super::{dock, handle};
 use crate::platform::capture::{self, Held, Reply};
 use crate::platform::popout::visibility::{SAMPLE, SHOWING, Sight};
 use crate::platform::shell::NativeEvent;
+pub(super) use crate::platform::shell::events::{natives, tell, try_tell, watch};
 use crate::platform::{
     DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
 };
@@ -135,8 +136,6 @@ thread_local! {
     /// The marker view of the puffs' sheet.
     static PUFFS: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     static QUESTION: RefCell<Option<Question>> = const { RefCell::new(None) };
-    /// Where the bound marker's end is told, once the root has handed it over.
-    static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
 /// The capture lease's answer on the Mac. A capture here leaves the whole process out through
@@ -403,36 +402,6 @@ pub(super) fn answer(request: Request, mtm: MainThreadMarker) -> Receipt {
         }
     };
     request.answer(outcome)
-}
-
-/// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
-pub(super) fn watch(notices: Sender<NativeEvent>) {
-    NOTICES.with(|cell| cell.set(notices)).ok();
-}
-
-/// Where [`tell`] goes, for another thread.
-pub(super) fn natives() -> Option<Sender<NativeEvent>> {
-    NOTICES
-        .try_with(|notices| notices.get().cloned())
-        .ok()
-        .flatten()
-}
-
-/// Tells the pump `event`, once the root handed over where. A local already torn down, as the
-/// thread ends, means nobody is left to tell.
-pub(super) fn tell(event: NativeEvent) {
-    try_tell(event);
-}
-
-/// Tells the pump `event`; whether it was sent.
-pub(super) fn try_tell(event: NativeEvent) -> bool {
-    NOTICES
-        .try_with(|notices| {
-            notices
-                .get()
-                .is_some_and(|route| route.try_send(event).is_ok())
-        })
-        .unwrap_or(false)
 }
 
 /// Binds `surface` to the window the marker sits in now, never the framework's host; a missing
