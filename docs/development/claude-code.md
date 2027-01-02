@@ -191,10 +191,11 @@ run: there's no list of versions.
   `LOCALAPPDATA`, `TEMP` and `TMP` (see Connect below). `ANTHROPIC_CONFIG_DIR` is `appdata\Anthropic` in
   Kumochi's folder for every entry point, `auth login` included: a Console sign-in without an
   API key keeps an Anthropic profile there instead of `.credentials.json`, and by default that
-  store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Seven documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
+  store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Eight documented
+  switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
   `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
-  `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and
-  `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, and
+  `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`.
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
   and `--strict-mcp-config` with Kumochi's `mcp.json` offers only Kumochi's server; whatever
   else applies, the start check refuses an init whose tools aren't exactly the launch's set.
@@ -211,7 +212,13 @@ run: there's no list of versions.
   this launch's arguments neither file reached the request, with the variable or without it;
   without `--restricted`, `CLAUDE.md` did, and `AGENTS.md` at 2.1.358, and the variable alone
   kept both out. So each stops them, and the variable is the documented one. The Windows builds
-  weren't run.
+  weren't tested for these files.
+  `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` keeps an enclosing Git repository's details out of
+  the question. With a repository at the user's home folder and a local stand-in for the API,
+  Claude Code 2.1.319 and 2.1.248 both sent just the branch name on Windows with Kumochi's
+  `PATH` and this switch unset. With Git on `PATH`, both versions also sent an untracked file
+  name, a commit subject and the Git user name on Windows and macOS. With the switch set,
+  none of those details reached the request. The switch doesn't stop Git from running.
   `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so

@@ -197,6 +197,7 @@ fn environment(profile: &str, appdata: &str, local: &str, temp: &str) -> Vec<(St
         ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1"),
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
         ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+        ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
         ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
         ("MCP_TOOL_TIMEOUT", "300000"),
         ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
@@ -369,6 +370,6 @@ fn launch_data_debug_prints_counts_only() {
     let printed = format!("{data:?}");
     assert_eq!(
         printed,
-        format!("LaunchData {{ args: {}, env: 23 }}", data.args.len())
+        format!("LaunchData {{ args: {}, env: 24 }}", data.args.len())
     );
 }

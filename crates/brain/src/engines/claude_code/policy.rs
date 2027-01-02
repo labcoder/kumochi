@@ -114,7 +114,7 @@ impl fmt::Debug for LaunchData {
 
 /// The documented switches every entry point gets, with their values. Kumochi's server is the only
 /// one Claude Code may offer, so a claude.ai sign-in's connectors are never fetched.
-const SWITCHES: [(&str, &str); 11] = [
+const SWITCHES: [(&str, &str); 12] = [
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_TELEMETRY", "1"),
     ("DISABLE_ERROR_REPORTING", "1"),
@@ -124,6 +124,7 @@ const SWITCHES: [(&str, &str); 11] = [
     // Claude Code reads CLAUDE.md from every folder above its working one, and above Kumochi's
     // is the person's own user folder: nothing there is Kumochi's to follow.
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
     ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
     // Above `MAX_LAUNCH`, which bounds every wait a call has, so no call times out while its
     // launch lives, and no idle check: a call waiting on the store sends no progress.
