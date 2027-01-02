@@ -144,7 +144,7 @@ mod tests {
             ),
             (
                 Some(ClaudeCodeView::SignInUnfinished { version }),
-                "Sign-in didn’t finish. If the page showed a code to paste, Kumochi can’t take one on this Mac. Try again and finish in the browser.",
+                "Sign-in didn’t finish. Try again and finish it in your browser. Kumochi can’t take a pasted code on a Mac.",
             ),
         ] {
             assert_eq!(strings.claude_status(view), text, "{view:?}");

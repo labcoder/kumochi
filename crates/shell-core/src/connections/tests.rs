@@ -1881,20 +1881,15 @@ fn claude_connect_reviews_the_notice_before_it_sends() {
     );
     let review = action(&model, now, provider, ActionKind::SignIn);
     assert!(!model.sign_in(&review, Surface::Settings, unexpected));
-    let [policy, before, during, fallback] = if cfg!(target_os = "macos") {
+    let policy = Text::ClaudePolicyNotice;
+    let [before, during, fallback] = if cfg!(target_os = "macos") {
         [
-            Text::ClaudePolicyNoticeMacos,
             Text::ClaudeBeforeMacos,
             Text::ClaudeDuringMacos,
             Text::ClaudeFallbackMacos,
         ]
     } else {
-        [
-            Text::ClaudePolicyNotice,
-            Text::ClaudeBefore,
-            Text::ClaudeDuring,
-            Text::ClaudeFallback,
-        ]
+        [Text::ClaudeBefore, Text::ClaudeDuring, Text::ClaudeFallback]
     };
     assert_eq!(
         notes(&model),

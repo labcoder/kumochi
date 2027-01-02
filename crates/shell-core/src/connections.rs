@@ -135,12 +135,22 @@ const KEY_NOTES: [Text; 4] = {
 
 /// Claude Code's notes while its Connect is reviewed, and while it signs in.
 const CLAUDE_BEFORE: [Text; 4] = {
-    let [policy, before, _, fallback] = crate::platform::CLAUDE_NOTES;
-    [policy, before, fallback, Text::ClaudeDeadline]
+    let [before, _, fallback] = crate::platform::CLAUDE_NOTES;
+    [
+        Text::ClaudePolicyNotice,
+        before,
+        fallback,
+        Text::ClaudeDeadline,
+    ]
 };
 const CLAUDE_DURING: [Text; 4] = {
-    let [policy, _, during, fallback] = crate::platform::CLAUDE_NOTES;
-    [policy, during, fallback, Text::ClaudeDeadline]
+    let [_, during, fallback] = crate::platform::CLAUDE_NOTES;
+    [
+        Text::ClaudePolicyNotice,
+        during,
+        fallback,
+        Text::ClaudeDeadline,
+    ]
 };
 
 /// Which host pressed. Only Welcome's dismissal cancels a sign-in, and only one it asked for:

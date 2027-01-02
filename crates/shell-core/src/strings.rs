@@ -1215,7 +1215,6 @@ texts! {
     ClaudeDuring => "claude-during",
     ClaudeFallback => "claude-fallback",
     ClaudeDeadline => "claude-deadline",
-    ClaudePolicyNoticeMacos => "claude-policy-notice-macos",
     ClaudeBeforeMacos => "claude-before-macos",
     ClaudeDuringMacos => "claude-during-macos",
     ClaudeFallbackMacos => "claude-fallback-macos",
