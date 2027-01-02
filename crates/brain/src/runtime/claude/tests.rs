@@ -437,6 +437,13 @@ async fn a_folder_refused_on_recheck_keeps_the_provider_error_for_the_turn() {
     recheck_keeps_the_provider_error(Failure::Folders, ClaudeCodeView::FolderUnavailable).await;
 }
 
+/// A sign-in Kumochi can't find said only that Claude Code didn't start correctly.
+#[tokio::test]
+async fn a_sign_in_kumochi_cant_find_on_recheck_says_so() {
+    let view = ClaudeCodeView::Unsupported(Unsupported::SignInStore);
+    recheck_keeps_the_provider_error(Failure::SignInStore, view).await;
+}
+
 #[tokio::test]
 async fn a_changed_install_on_recheck_does_not_claim_sign_out_or_hide_the_provider_error() {
     recheck_keeps_the_provider_error(Failure::Changed, ClaudeCodeView::Failed).await;

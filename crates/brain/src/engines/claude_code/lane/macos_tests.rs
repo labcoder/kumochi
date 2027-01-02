@@ -1,8 +1,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK};
@@ -11,6 +11,7 @@ use kumochi_storage::with_sync_root;
 use super::{
     Call, Failure, Host, LaunchData, Outcome, Run, Work, Worker, owned_folders, supervisor,
 };
+use crate::platform::claude::FakeKeychain;
 use crate::platform::{
     FoldersFor, Stdio, Untrusted, UserFolders, claude, native_workers, owner_only_dir,
 };
@@ -25,7 +26,9 @@ pub(crate) fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
     )
     .expect("stand-in host");
     host.find = Box::new(|| panic!("no discovery"));
-    // A home of the test's own: the lane looks under it for each launch's log.
+    // A keychain and a home of the test's own: the lane asks the one for its sign-in's entries
+    // and looks under the other for each launch's log.
+    host.keychain = Some(Arc::<Mutex<FakeKeychain>>::default());
     let home = base.dir().join("home");
     host.user_folders = Box::new(move |_| Ok(Some(UserFolders::Home(home.clone()))));
     host
@@ -790,6 +793,138 @@ fn a_disconnect_deletes_a_file_where_the_launch_folders_would_be() {
     fs::write(root.join(super::ENGINE_DIR), []).unwrap();
     assert_eq!(worker.run(0, Work::Disconnect, None), Ok(Outcome::Removed));
     assert!(!root.exists());
+}
+
+/// Entries that aren't this folder's: the person's own, and one with another folder's ending.
+const OTHERS: [&str; 2] = [
+    "Claude Code-credentials",
+    "Claude Code-credentials-00000000",
+];
+
+/// Gives the worker a stand-in keychain holding both names of its own config folder and
+/// [`OTHERS`] beside them.
+fn keychain_of(worker: &mut Worker) -> Arc<Mutex<FakeKeychain>> {
+    let config = worker.host.base.join(CLAUDE_CODE_DIR).join("config");
+    let own = super::policy::keychain_names(&config).expect("an ASCII path");
+    let names = own.iter().map(|name| name.as_str().to_owned());
+    let fake = Arc::new(Mutex::new(FakeKeychain {
+        names: names.chain(OTHERS.map(Into::into)).collect(),
+        locked: false,
+    }));
+    worker.host.keychain = Some(Arc::<Mutex<FakeKeychain>>::clone(&fake));
+    fake
+}
+
+/// On the Mac the sign-in is in the keychain, which deleting Kumochi's folder doesn't touch, so a
+/// Disconnect left it behind. It now deletes both names of its own folder first, and no other
+/// entry. A keychain that gives no answer, as a locked one, leaves the clean-up owed.
+#[test]
+fn a_disconnect_deletes_both_of_its_folders_entries_and_no_other() {
+    let base = Scratch::trusted("claude-entries");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    owner_only_dir(&root).unwrap();
+    let fake = keychain_of(&mut worker);
+    fake.lock().unwrap().locked = true;
+    assert_eq!(worker.run(0, Work::Disconnect, None), Err(Failure::Cleanup));
+    assert!(root.exists() && base.dir().join(CLAUDE_CODE_DELETING).exists());
+    assert_eq!(fake.lock().unwrap().names.len(), 4);
+
+    fake.lock().unwrap().locked = false;
+    assert_eq!(worker.run(0, Work::Cleanup, None), Ok(Outcome::Removed));
+    assert_eq!(fake.lock().unwrap().names, OTHERS);
+    assert!(!root.exists() && !base.dir().join(CLAUDE_CODE_DELETING).exists());
+}
+
+/// An entry already at this folder's names before a sign-in is its own leftover. It goes first,
+/// so the entry found afterwards is the one that sign-in made; if it can't go, nothing starts.
+#[test]
+fn a_sign_in_first_deletes_an_entry_left_at_its_folders_names() {
+    let base = Scratch::trusted("claude-sign-in-leftover");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.found = Some((
+        super::Program {
+            exe: claude::Executable::fixture(),
+            prefix: SIGN_IN.map(Into::into).into(),
+        },
+        super::TEST_VERSION,
+    ));
+    let fake = keychain_of(&mut worker);
+    fake.lock().unwrap().locked = true;
+    assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Spawn));
+    let signed_in = base.dir().join(CLAUDE_CODE_DIR).join("config/signed-in");
+    assert!(!signed_in.exists(), "a sign-in started");
+
+    fake.lock().unwrap().locked = false;
+    assert_eq!(worker.run(0, Work::Login, None), Ok(Outcome::LoginEnded));
+    assert_eq!(fake.lock().unwrap().names, OTHERS);
+    assert!(signed_in.exists());
+}
+
+/// A sign-in Claude Code reports but Kumochi can't find is one a Disconnect couldn't remove, so
+/// it isn't used: neither the entry at this folder's name nor Claude Code's own file is there.
+/// With either, it's signed in. A keychain that gives no answer isn't taken for "not there".
+#[test]
+fn a_reported_sign_in_kumochi_cant_find_is_not_used() {
+    let base = Scratch::trusted("claude-sign-in-store");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let config = base.dir().join(CLAUDE_CODE_DIR).join("config");
+    fs::create_dir_all(&config).unwrap();
+    let status = |worker: &Worker, signed_in: bool| {
+        let printed = serde_json::json!({ "loggedIn": signed_in, "configDirectory": config });
+        worker.signed_in(
+            printed.to_string().as_bytes(),
+            0,
+            &config,
+            super::TEST_VERSION,
+        )
+    };
+    let fake = keychain_of(&mut worker);
+    assert_eq!(status(&worker, true), Ok(true));
+    fake.lock().unwrap().locked = true;
+    assert_eq!(status(&worker, true), Err(Failure::Spawn));
+    assert_eq!(
+        status(&worker, false),
+        Ok(false),
+        "signed out asks no keychain"
+    );
+
+    *fake.lock().unwrap() = FakeKeychain {
+        names: OTHERS.map(Into::into).into(),
+        locked: false,
+    };
+    assert_eq!(status(&worker, true), Err(Failure::SignInStore));
+    fs::write(config.join(".credentials.json"), []).unwrap();
+    assert_eq!(status(&worker, true), Ok(true));
+}
+
+/// Where the keychain names of a sign-in couldn't be told, nothing starts, whatever the home.
+#[test]
+fn a_folder_whose_keychain_names_cant_be_told_starts_nothing() {
+    let base = Scratch::trusted("claude-entries-unnamed");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.host.user_folders = Box::new(|_| Ok(None));
+    assert!(worker.preflight().is_ok(), "an ASCII folder");
+    worker.host.base = base.dir().join("caf\u{e9}");
+    owner_only_dir(&worker.host.base).unwrap();
+    assert_eq!(worker.preflight().err(), Some(Failure::Folders));
+    worker.host.keychain = None;
+    assert!(
+        worker.preflight().is_ok(),
+        "no keychain to name anything in"
+    );
 }
 
 /// No question is asked from a folder whose log couldn't be named: the check comes before

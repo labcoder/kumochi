@@ -13,9 +13,9 @@ The macOS adapter can verify an install and start a pinned image through a
 [one-shot group guard](processes.md#containment-tiers). `MAC_CLAUDE` in
 `platform/runtime_admission.rs` keeps **both** parent-bound attachment and bridge entry off,
 even with Claude Code enabled in config. Only tests start a stand-in. The Mac's launch
-environment and its sign-in through the guard are written and stay behind that switch. The real
-host still needs Disconnect to remove the keychain entry a sign-in makes, and a trial from a
-signed build.
+environment, its sign-in through the guard and the removal of the keychain entries a sign-in
+makes are written and stay behind that switch. The real host still needs a trial from a signed
+build.
 Unlike a Windows job, the guard cannot reach children that leave the group.
 
 ## The bridge
@@ -317,6 +317,44 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   act. An open Connect review stays open through this view, as through `SignedOut`; only the
   Mac closes it, once as the sign-in ends, so its line can show. Whether the browser stays open after Cancel ends the group hasn't been seen from a
   signed build.
+- **The sign-in's keychain entries (dormant).** Claude Code on the Mac saves a sign-in in the
+  login keychain, which deleting Kumochi's folder doesn't touch. Seen on the macOS builds of
+  2.1.248 and 2.1.319, it asks for two names, `Claude Code-credentials-<ending>` and
+  `Claude Code-<ending>`, where the ending is the first eight hex digits of the SHA-256 of
+  `CLAUDE_CONFIG_DIR` as given; whether anything is ever saved under the second isn't known.
+  `policy::keychain_names` is the only maker of a `KeychainName`, so every name carries its
+  folder's ending and `Claude Code-credentials` alone, the person's own entry, can't be one.
+  Claude Code composes other letters before it hashes, so a config path that isn't all ASCII
+  gets no names: nothing starts there and the view is `FolderUnavailable`, as for a log that
+  couldn't be named.
+  - Only a build that admits the Mac host has a keychain to ask (`platform::claude::keychain`).
+    While `MAC_CLAUDE` is off, no lane, Delete everything or uninstall calls it.
+  - The adapter (`platform/macos/claude_keychain.rs`) looks in the person's default keychain for
+    one exact name, as a reference with none of its data, and deletes that reference. It never
+    lists entries, matches a pattern, reads a secret or prompts. It uses the file keychain
+    calls: Claude Code saves through Apple's `security` tool, and `SecItemDelete` leaves such
+    an entry in place when its access list names other programs.
+  - Only "item not found" from an unlocked, readable keychain means absent. A locked or missing
+    keychain and every other answer is a refusal, which is never taken for "not there".
+  - Whether keychain prompts are allowed is one setting for the whole process. The adapter
+    turns it off for each call, one caller at a time, and puts back what it found on every
+    path. The brain's other keychain calls are its own credential store, which asks for no
+    prompt through its own query, and certificate trust, which asks for no secret.
+  - A sign-in first deletes both names, so an entry found afterwards is the one that sign-in
+    made. A Status that says signed in must then find the first name, or Claude Code's own
+    sign-in file in Kumochi's folder, which it falls back to. With neither, the sign-in is
+    somewhere Kumochi couldn't remove it from: the view is `Unsupported(SignInStore)`, never
+    `Ready`, and nothing is deleted.
+  - Disconnect deletes both names before the logs and the folder, inside the marked deletion.
+    A refusal leaves the folder, the marker and `CleanupPending`. Delete everything and the
+    uninstaller do the same under the Claude Code lock, whether or not the folder is still
+    there, and report Claude Code's sign-in as remaining.
+  - A home folder renamed after a sign-in changes the config path, so the old names can't be
+    made and that entry stays. Not yet seen: the deletion from a signed brain, which may be
+    refused by the entry's access list. No test build reaches the login
+    keychain: the lane's, the erase's and the uninstaller's tests use a stand-in. The adapter's
+    own test makes a keychain, which macOS adds to the account's keychain list, so it is
+    ignored and runs only in the hosted Mac workflow.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile
@@ -383,7 +421,7 @@ sequenceDiagram
   Connections shows `FolderUnavailable`. A question that couldn't start gives
   `ClaudeCodeFolder` with Open Settings. A late report from a superseded launch cannot
   replace a newer discovery. A refusal during a provider recheck changes Connections, not
-  the question's provider error. A refused or missing profile, or an ordinary create
+  the question's provider error; so does a Mac sign-in the recheck can't find. A refused or missing profile, or an ordinary create
   or write error, never suggests Disconnect. The Mac check includes every file, even a 0644 `.DS_Store`;
   it neither skips the file nor changes its permissions.
 - **Signed in.** `auth status --json` must exit 0 or 1 and print a JSON object with a boolean
@@ -518,7 +556,8 @@ stateDiagram-v2
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the
   folder as a new file, never truncating or following what's at that name; one an earlier
   Disconnect left is taken only if it's a plain file with no other name that passes the folder
-  checks through its handle. It flushes the marker and deletes the folder, then the marker. If the
+  checks through its handle. It flushes the marker and deletes the folder, then the marker. On the
+  Mac the sign-in's keychain entries and each launch folder's log go before the folder. If the
   marker can't be made or taken, nothing is deleted. The wire view is `Disconnecting` while
   cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
   pending is ignored; one the lane can't queue marks nothing and may be asked again.

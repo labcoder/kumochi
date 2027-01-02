@@ -733,6 +733,7 @@ fn uninstall_profile(
         settings,
         claude,
         home: platform::log_home(),
+        keychain: platform::claude::keychain(),
     };
     profile.fits(local).then_some(profile)
 }
@@ -773,6 +774,7 @@ pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
         settings: erase::Settings::of(settings, local),
         claude,
         home: platform::log_home(),
+        keychain: platform::claude::keychain(),
     };
     if !profile.fits(local) {
         return Err(Category::Other);

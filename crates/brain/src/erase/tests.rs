@@ -111,6 +111,7 @@ fn profile_in_use(name: &str) -> Fixture {
             settings: Settings::Apart(roaming),
             claude: local.clone(),
             home: Ok(None),
+            keychain: None,
         },
         local,
         lock,
@@ -340,16 +341,24 @@ fn a_held_erase_deletes_a_leftover_launchs_log_and_needs_no_launch_folder() {
     let claude = profile.data_dir().join(CLAUDE_CODE_DIR);
     let engine = claude.join(ENGINE_DIR);
     private_dirs(claude.join("config")).expect("a signed-in folder");
-    assert_eq!(forget_logs(&files, &told), Ok(()), "no launch folders");
+    assert_eq!(
+        forget_outside(&files, &told, None),
+        Ok(()),
+        "no launch folders"
+    );
     fs::write(&engine, []).expect("a file at their name");
-    assert_eq!(forget_logs(&files, &told), Ok(()), "a file at their name");
+    assert_eq!(
+        forget_outside(&files, &told, None),
+        Ok(()),
+        "a file at their name"
+    );
     fs::remove_file(&engine).expect("the file gone");
 
     let left = engine.join("left");
     private_dirs(left.join("work")).expect("a leftover launch");
     let log = question_log(&home, &left.join("work")).expect("a nameable path");
     fs::create_dir_all(log.join("mcp-logs-kumochi")).expect("its log");
-    assert_eq!(forget_logs(&files, &told), Ok(()));
+    assert_eq!(forget_outside(&files, &told, None), Ok(()));
     assert!(!log.exists() && left.exists());
 }
 
@@ -438,6 +447,7 @@ fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
                 settings: Settings::Local,
                 claude: local.to_owned(),
                 home: Ok(None),
+                keychain: None,
             },
             Models::Keep,
             FakeStore::default(),
@@ -487,6 +497,7 @@ fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
             settings: Settings::Local,
             claude: local.clone(),
             home: Ok(None),
+            keychain: None,
         },
         Models::Keep,
         FakeStore::default(),
@@ -572,6 +583,7 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
                 settings: Settings::Local,
                 claude: local.to_owned(),
                 home: Ok(None),
+                keychain: None,
             },
             Models::Keep,
             FakeStore::default(),
@@ -607,6 +619,7 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
         proved: true,
         claude: true,
         home: &Ok(None),
+        keychain: None,
         empty_claude_lock: false,
         kept: Some(&[]),
         settings: &Settings::Local,
@@ -666,6 +679,7 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
         proved: true,
         claude: true,
         home: &Ok(None),
+        keychain: None,
         empty_claude_lock: false,
         kept: Some(&[]),
         settings: &Settings::Local,

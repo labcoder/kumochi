@@ -89,6 +89,9 @@ pub(crate) struct Host {
     /// How `auth login` starts: on Windows it opens a console the user answers, and on the Mac
     /// it gets pipes like every other call.
     pub(crate) console: Stdio,
+    /// Where Claude Code keeps a sign-in outside Kumochi's folder, if it does: the brain's is
+    /// [`claude::keychain`].
+    pub(crate) keychain: Option<Arc<dyn claude::Keychain>>,
     /// The person's own folders a launch is told of: the brain's is [`platform::user_folders`].
     pub(crate) user_folders: Box<dyn Fn(FoldersFor) -> io::Result<Option<UserFolders>> + Send>,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
@@ -154,6 +157,23 @@ pub(super) fn remove_folder(path: &Path) -> Result<(), platform::Untrusted> {
 /// never looked for by listing. A folder no log is named for had no question asked from it.
 fn remove_log(home: &Path, launch: &Path) -> Result<(), platform::Untrusted> {
     policy::question_log(home, &launch.join("work")).map_or(Ok(()), |log| remove_folder(&log))
+}
+
+/// Claude Code's config folder under `base`, which its sign-in's keychain names are made from.
+fn config_folder(base: &Path) -> PathBuf {
+    base.join(CLAUDE_CODE_DIR).join("config")
+}
+
+/// Deletes both entries Claude Code may keep a sign-in under for `base`'s config folder, each by
+/// its exact derived name. Where no name can be derived, no sign-in was ever offered.
+pub(crate) fn remove_entries(
+    keychain: &dyn claude::Keychain,
+    base: &Path,
+) -> Result<(), claude::KeychainRefused> {
+    let Some(names) = policy::keychain_names(&config_folder(base)) else {
+        return Ok(());
+    };
+    names.iter().try_for_each(|name| keychain.delete(name))
 }
 
 /// Deletes the log Claude Code left under `home` for each launch folder `names` lists in
@@ -232,6 +252,8 @@ pub(crate) enum Failure {
     /// `--version` failed or printed no version.
     Version,
     Status(StatusFailure),
+    /// Claude Code says it's signed in, and the sign-in is nowhere Kumochi could remove it from.
+    SignInStore,
 }
 
 impl Failure {
@@ -526,8 +548,7 @@ impl Worker {
                         piped(STATUS_CAP),
                     )?
                     .ok_or(Failure::Deadline)?;
-                let signed_in = auth::parse_status(&stdout, exit, &folders.paths.config, version)
-                    .map_err(Failure::Status)?;
+                let signed_in = self.signed_in(&stdout, exit, &folders.paths.config, version)?;
                 Ok(Outcome::Status { version, signed_in })
             }
             Work::Login => {
@@ -542,6 +563,11 @@ impl Worker {
                     deadline: LOGIN_DEADLINE,
                     recheck: None,
                 };
+                // An entry already at this folder's names is its own leftover, and goes first:
+                // the one found after a sign-in is then the one that sign-in made.
+                if let Some(keychain) = self.host.keychain.as_deref() {
+                    remove_entries(keychain, &self.host.base).map_err(|_| Failure::Spawn)?;
+                }
                 // Folders that can't be read start nothing, so that isn't a sign-in that ended.
                 let user = self.host.user_folders(&EntryPoint::Login)?;
                 let paths = &folders.paths;
@@ -630,11 +656,40 @@ impl Worker {
             return Ok(false);
         };
         self.host.check()?;
+        if let Some(keychain) = self.host.keychain.as_deref() {
+            remove_entries(keychain, &self.host.base).map_err(|_| Failure::Cleanup)?;
+        }
         self.remove_logs()?;
         platform::remove_tree(&self.host.base.join(CLAUDE_CODE_DIR))
             .map_err(|_| Failure::Cleanup)?;
         platform::unmark(marker).map_err(|_| Failure::Cleanup)?;
         Ok(true)
+    }
+
+    /// Whether the status Claude Code printed says signed in. Where it keeps its sign-in in a
+    /// keychain, that sign-in must be one Kumochi can find and so remove: the entry at this
+    /// folder's first name, or Claude Code's own file in Kumochi's folder, which it falls back
+    /// to. A sign-in anywhere else isn't used.
+    fn signed_in(
+        &self,
+        stdout: &[u8],
+        exit: u32,
+        config: &Path,
+        version: ClaudeVersion,
+    ) -> Result<bool, Failure> {
+        let signed_in =
+            auth::parse_status(stdout, exit, config, version).map_err(Failure::Status)?;
+        let Some(keychain) = self.host.keychain.as_deref().filter(|_| signed_in) else {
+            return Ok(signed_in);
+        };
+        let [first, _] = policy::keychain_names(config).ok_or(Failure::Folders)?;
+        if keychain.present(&first).map_err(|_| Failure::Spawn)? {
+            return Ok(true);
+        }
+        match std::fs::symlink_metadata(config.join(".credentials.json")) {
+            Ok(found) if found.is_file() => Ok(true),
+            _ => Err(Failure::SignInStore),
+        }
     }
 
     /// Before Kumochi's folder is deleted whole, deletes the log of each launch folder still in
@@ -734,6 +789,10 @@ impl Worker {
             ) {
                 return Err(Failure::Folders);
             }
+        }
+        // Nor where the names its sign-in would be kept under couldn't be told.
+        if self.host.keychain.is_some() {
+            policy::keychain_names(&config_folder(&self.host.base)).ok_or(Failure::Folders)?;
         }
         let folders = owned_folders(&self.host.base);
         self.host.check()?;
@@ -868,7 +927,7 @@ fn owned_folders(base: &Path) -> Result<Folders, Failure> {
     let profile = claude::hold_chain(base).map_err(|_| Failure::Spawn)?;
     let root = base.join(CLAUDE_CODE_DIR);
     let paths = OwnedFolders {
-        config: root.join("config"),
+        config: config_folder(base),
         profile: root.join("profile"),
         appdata: root.join("appdata"),
         local_appdata: root.join("local"),

@@ -408,6 +408,35 @@ fn launch_data_debug_prints_counts_only() {
     );
 }
 
+/// The names follow the rule both builds were seen to use, for a made-up folder. Every name ends
+/// in its folder's eight digits, so none is the person's own `Claude Code-credentials`, and a
+/// path Claude Code would change before hashing has no name at all.
+#[test]
+fn keychain_names_always_carry_their_folders_ending() {
+    let of = |config: &str| keychain_names(std::path::Path::new(config));
+    let names = of("/Users/sam/Library/Application Support/Kumochi/claude-code/config")
+        .map(|names| names.map(|name| name.as_str().to_owned()));
+    assert_eq!(
+        names,
+        Some([
+            "Claude Code-credentials-a7ed9266".to_owned(),
+            "Claude Code-a7ed9266".to_owned()
+        ])
+    );
+    for config in ["/", "/a", "/Users/sam/claude-code/config/", "/ "] {
+        for name in of(config).expect("an ASCII absolute path") {
+            let (kind, ending) = name.as_str().rsplit_once('-').expect("an ending");
+            assert!(["Claude Code-credentials", "Claude Code"].contains(&kind));
+            assert_eq!(ending.len(), 8);
+            assert!(ending.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        }
+    }
+    assert_eq!(of(""), None);
+    assert_eq!(of("claude-code/config"), None);
+    assert_eq!(of("/Users/s\u{e4}m/claude-code/config"), None);
+    assert_eq!(of("/Users/sa\u{308}m/claude-code/config"), None);
+}
+
 /// The names are the ones Claude Code was seen to make. Past 200 characters it cuts the name and
 /// adds an ending of its own, and a letter outside ASCII wasn't seen to follow the rule at all:
 /// for both there's no name, so nothing is deleted by a guess.

@@ -61,6 +61,7 @@ fn roots(scratch: &Scratch) -> crate::erase::Profile {
         settings: crate::erase::Settings::Local,
         claude: scratch.dir().to_owned(),
         home: Ok(None),
+        keychain: None,
     }
 }
 

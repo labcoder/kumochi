@@ -1150,7 +1150,7 @@ fn disconnect_explains_only_what_happens_to_this_connection() {
     let explanations = [
         (Provider::ChatGptPlan, Text::AccountSignOutBody),
         (Provider::ChatGptPlan, Text::AccountSignOutRegistration),
-        (Provider::ClaudePlan, Text::ClaudeDisconnectBody),
+        (Provider::ClaudePlan, Text::CLAUDE_DISCONNECT),
         (Provider::ClaudeKey, Text::AnthropicRemoveBody),
         (Provider::GitHub, Text::ConnectionDisconnectHelp),
     ];

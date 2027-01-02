@@ -98,6 +98,14 @@ jobs:
             -p kumochi-shell-core --lib platform::macos:: 2>&1 \
             | tee "$RUNNER_TEMP/macos-platform-shell.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/macos-platform-shell.log"
+      - name: Claude Code keychain entries (disposable hosted Mac only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
+            platform::macos::claude_keychain -- --ignored --test-threads=1 2>&1 \
+            | tee "$RUNNER_TEMP/claude-keychain.log"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/claude-keychain.log"
       - name: First-light drawing replay tests
         run: |
           set -o pipefail

@@ -260,6 +260,58 @@ fn a_leftover_launchs_log_goes_before_claude_codes_folder() {
     }
 }
 
+/// On the Mac Claude Code's sign-in is in the keychain, which deleting its folder doesn't touch.
+/// Delete everything and both uninstalls delete both entries named after this profile's config
+/// folder, and no other, whether or not the folder is still there. A keychain that gives no
+/// answer keeps the folder and is reported.
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_codes_keychain_entries_go_with_its_folder() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::engines::claude_code::policy::keychain_names;
+    use crate::platform::claude::FakeKeychain;
+
+    let others = [
+        "Claude Code-credentials",
+        "Claude Code-credentials-00000000",
+    ];
+    for (scope, folder) in [None, Some(Scope::Connections), Some(Scope::Everything)]
+        .into_iter()
+        .flat_map(|scope| [(scope, true), (scope, false)])
+    {
+        let mut fixture = one_folder("erase-claude-entries");
+        let claude = fixture.local.join(CLAUDE_CODE_DIR);
+        let own = keychain_names(&claude.join("config")).expect("an ASCII path");
+        let names = own.iter().map(|name| name.as_str().to_owned());
+        let fake = Arc::new(Mutex::new(FakeKeychain {
+            names: names.chain(others.map(Into::into)).collect(),
+            locked: true,
+        }));
+        fixture.profile.keychain = Some(Arc::<Mutex<FakeKeychain>>::clone(&fake));
+        if !folder {
+            fs::remove_dir_all(&claude).expect("no folder");
+        }
+        if scope.is_none() {
+            mark(&fixture.local, Models::Remove).expect("owed");
+        }
+        let run = || match scope {
+            Some(scope) => remove(&fixture, scope).map(|left| left.remaining),
+            None => Ok(erase(&fixture)),
+        };
+        let case = format!("{scope:?}, folder {folder}");
+
+        assert_eq!(run(), Ok(only(&[Category::ClaudeSignIn])), "{case}");
+        assert_eq!(claude.exists(), folder, "{case}");
+        assert_eq!(fake.lock().expect("the stand-in").names.len(), 4, "{case}");
+
+        fake.lock().expect("the stand-in").locked = false;
+        assert_eq!(run(), Ok(Remaining::default()), "{case}");
+        assert_eq!(fake.lock().expect("the stand-in").names, others, "{case}");
+        assert!(!claude.exists(), "{case}");
+    }
+}
+
 /// Only the folder is Claude Code's. What has its marker's name must be that marker to go.
 #[test]
 fn a_folder_with_the_markers_name_is_left_alone() {
@@ -608,6 +660,7 @@ fn never_opened(name: &str) -> Fixture {
             settings: Settings::Apart(scratch.dir().join("roaming")),
             claude: local.clone(),
             home: Ok(None),
+            keychain: None,
         },
         lock: Arc::new(SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("profile lock")),
         store: FakeStore::default(),

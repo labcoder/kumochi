@@ -530,6 +530,7 @@ async fn an_erase_is_busy_while_an_issue_is_filing() {
         settings: crate::erase::Settings::Local,
         claude: scratch.dir().to_owned(),
         home: Ok(None),
+        keychain: None,
     });
     brain.account.assume_custody();
     let effects = brain
