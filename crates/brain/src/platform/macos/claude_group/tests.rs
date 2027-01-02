@@ -562,7 +562,7 @@ fn a_rejected_running_image_with_an_unchanged_file_does_not_trigger_discovery() 
     let lock = Arc::new(claude::lock(&dir.dir().join("lock")).unwrap());
     let mut run = super::Run::new(lock).unwrap();
     let image = Image::fixture_at(Path::new("/usr/bin/true"));
-    let parent = claude::Parent::Fixture(true);
+    let parent = claude::Parent::Fixture(Arc::new(true.into()));
     let by = Instant::now() + LIMIT;
     let launch = Launch {
         exe: &image,

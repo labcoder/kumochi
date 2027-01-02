@@ -17,7 +17,7 @@ pub(crate) fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
     let _entered = runtime.enter();
     let mut host = native_workers::mac_host(
         base.dir(),
-        claude::Parent::Fixture(true),
+        claude::Parent::Fixture(Arc::new(true.into())),
         Arc::new(AtomicBool::new(true)),
     )
     .expect("stand-in host");
@@ -455,7 +455,7 @@ fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
     let (start, mut launch) =
         supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
     let ready = worker.ready(&start).unwrap();
-    worker.host.parent = claude::Parent::Fixture(false);
+    worker.host.parent = claude::Parent::Fixture(Arc::default());
     let marker = base.dir().join(CLAUDE_CODE_DELETING);
     assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));
     crate::platform::mark(&marker).unwrap();

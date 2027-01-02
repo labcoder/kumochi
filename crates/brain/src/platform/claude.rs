@@ -64,8 +64,9 @@ pub(crate) fn intact(_: &Parent) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) enum Parent {
     Bound(std::sync::Arc<super::InstanceLock>),
+    /// A stand-in a test can take custody from while a call runs.
     #[cfg(test)]
-    Fixture(bool),
+    Fixture(std::sync::Arc<std::sync::atomic::AtomicBool>),
 }
 
 #[cfg(target_os = "macos")]
@@ -73,7 +74,7 @@ pub(crate) fn intact(parent: &Parent) -> bool {
     match parent {
         Parent::Bound(lock) => lock.intact(),
         #[cfg(test)]
-        Parent::Fixture(intact) => *intact,
+        Parent::Fixture(intact) => intact.load(std::sync::atomic::Ordering::Acquire),
     }
 }
 

@@ -382,7 +382,7 @@ async fn a_bound_host_waits_for_the_account_workers_flag_before_discovery() {
     let held = Arc::new(AtomicBool::new(false));
     let mut host = mac_host(
         base.dir(),
-        super::claude::Parent::Fixture(true),
+        super::claude::Parent::Fixture(Arc::new(true.into())),
         Arc::clone(&held),
     )
     .unwrap();
