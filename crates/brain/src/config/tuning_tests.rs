@@ -226,6 +226,7 @@ fn tuned_drawing_retry_order_is_checked_after_clamping() {
             calls: 16,
             rejected: 8,
             ready_wait: Duration::from_millis(250),
+            mark_text: Duration::from_millis(300),
             first_retry: Duration::from_secs(1),
             last_retry: Duration::from_secs(1),
         }

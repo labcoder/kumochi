@@ -1,6 +1,6 @@
 //! Rectangles to paint over one capture: the element walk adds password rectangles as it reads,
 //! and sanitizing paints them black. No production path fills masks: a hold's seal passes an
-//! empty set, and the walk, mask and OCR code waits for the study after P3 (OSC-775).
+//! empty set, and the walk and mask code waits for the study after P3 (OSC-775).
 
 use std::sync::{Arc, Mutex};
 

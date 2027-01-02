@@ -128,36 +128,21 @@ jobs:
     with:
       destination: draft
 
-  sign:
-    needs: [request, windows, stage-windows]
-    if: github.triggering_actor == github.repository_owner
+  mac:
+    needs: request
+    if: >-
+      (inputs.action == 'Unsigned' || inputs.action == 'Signed' || inputs.action == 'Signed + release') &&
+      github.triggering_actor == github.repository_owner
     runs-on: macos-26
-    environment: release-signing
-    timeout-minutes: 180
-    permissions:
-      contents: write
+    timeout-minutes: 120
     outputs:
-      hashes: ${{ steps.stage.outputs.hashes }}
-      previous: ${{ steps.stage.outputs.previous }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+      hash: ${{ steps.pack.outputs.hash }}
     steps:
-      - name: Check signing setup before the Mac build
-        env:
-          OWNER: ${{ github.repository_owner }}
-          READY: >-
-            ${{ secrets.DEVELOPER_ID_P12 != '' && secrets.DEVELOPER_ID_PASSWORD != '' &&
-                secrets.SHELL_PROFILE != '' && secrets.BRAIN_PROFILE != '' &&
-                secrets.NOTARY_P8 != '' && secrets.NOTARY_KEY_ID != '' &&
-                secrets.NOTARY_ISSUER_ID != '' && secrets.KUMOCHI_UPDATE_KEY != '' }}
-        run: |
-          [[ "$GITHUB_TRIGGERING_ACTOR" == "$OWNER" ]] || { echo '::error::Only the owner can retry signing.'; exit 1; }
-          if [[ "$READY" != true ]]; then
-            echo '::error::Signing is not set up. Add the Developer ID export and password, both profiles, notary key and IDs, and update key to release-signing.'
-            exit 1
-          fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Check the release inputs and pinned Mac speech archive
+      - name: Check the release inputs
         run: |
           rustup toolchain install
           if ! xcrun --sdk macosx metal --version; then
@@ -166,6 +151,74 @@ jobs:
           fi
           cargo fetch --locked
           CARGO_NET_OFFLINE=true cargo xtask notices --check
+      - name: Compile the exact beta targets
+        run: |
+          CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta "$RUNNER_TEMP/unsigned"
+          status=$(git status --porcelain)
+          [[ -z "$status" ]] || { echo '::error::The build changed the checkout.'; exit 1; }
+      - name: Pack the unsigned programs with their executable bits
+        id: pack
+        working-directory: ${{ runner.temp }}
+        run: |
+          tar -cf Mac-unsigned.tar unsigned
+          hash=$(shasum -a 256 Mac-unsigned.tar | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          echo "artifact=Mac-stage-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Hand off only unsigned Mac files for signing
+        if: inputs.action != 'Unsigned'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          retention-days: 30
+          if-no-files-found: error
+          path: ${{ runner.temp }}/Mac-unsigned.tar
+
+  sign:
+    needs: [request, windows, mac, stage-windows]
+    if: github.triggering_actor == github.repository_owner
+    runs-on: macos-26
+    environment: release-signing
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      hashes: ${{ steps.stage.outputs.hashes }}
+      previous: ${{ steps.stage.outputs.previous }}
+    steps:
+      - name: Check signing setup
+        env:
+          OWNER: ${{ github.repository_owner }}
+          LC_ALL: C
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          SHELL_PROFILE: ${{ secrets.SHELL_PROFILE }}
+          BRAIN_PROFILE: ${{ secrets.BRAIN_PROFILE }}
+          NOTARY_P8: ${{ secrets.NOTARY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
+        run: |
+          set +x
+          [[ "$GITHUB_TRIGGERING_ACTOR" == "$OWNER" ]] || { echo '::error::Only the owner can retry signing.'; exit 1; }
+          fail() { printf '::error::Check %s in release-signing.\n' "$1"; exit 1; }
+          [[ "$DEVELOPER_ID_PASSWORD" =~ ^[A-Za-z0-9]{24,128}$ ]] || fail DEVELOPER_ID_PASSWORD
+          for name in DEVELOPER_ID_P12 SHELL_PROFILE BRAIN_PROFILE NOTARY_P8; do
+            value=$(printf %s "${!name}" | tr -d '[:space:]')
+            case $name in NOTARY_P8) start=LS0tLS1CRUdJTi ;; *) start=MI ;; esac
+            [[ "$value" == "$start"* && $((${#value} % 4)) == 0 ]] &&
+              printf %s "${!name}" | base64 -D >/dev/null 2>&1 || fail "$name"
+          done
+          [[ "$NOTARY_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || fail NOTARY_KEY_ID
+          [[ "$NOTARY_ISSUER_ID" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || fail NOTARY_ISSUER_ID
+          [[ "$KUMOCHI_UPDATE_KEY" =~ ^[0-9a-f]{192}[$'\r\n']*$ ]] || fail KUMOCHI_UPDATE_KEY
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build only xtask and check the pinned Mac speech archive
+        run: |
+          rustup toolchain install
+          cargo build --locked -p xtask
           cd "$RUNNER_TEMP"
           archive=sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2
           curl --proto '=https' -fsSL --retry 3 -o "$archive" \
@@ -173,8 +226,18 @@ jobs:
           echo "e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d  $archive" | shasum -a 256 -c
           mkdir speech
           tar -xjf "$archive" -C speech --strip-components=1
-      - name: Compile the exact beta targets before importing the certificate
-        run: CARGO_NET_OFFLINE=true cargo xtask mac-bundle --prepare-beta
+      - name: Match the unsigned Mac files to the original build before importing the certificate
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.mac.outputs.artifact }}
+          HASH: ${{ needs.mac.outputs.hash }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D artifact
+          [[ "$HASH" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::Expected the SHA-256 from the Mac build.'; exit 1; }
+          echo "$HASH  artifact/Mac-unsigned.tar" | shasum -a 256 -c
+          mkdir handover
+          tar -xf artifact/Mac-unsigned.tar -C handover
       - name: Import Developer ID and the notary profile in a temporary keychain
         working-directory: ${{ runner.temp }}
         env:
@@ -219,10 +282,10 @@ jobs:
           echo "IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Sign, notarize and staple the app and disk image
         env:
-          CARGO_NET_OFFLINE: 'true'
           KUMOCHI_NOTARY_KEYCHAIN: ${{ runner.temp }}/signing/build.keychain-db
         run: |
-          target/debug/xtask mac-bundle --beta --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
+          target/debug/xtask mac-bundle --beta --built "$RUNNER_TEMP/handover/unsigned" \
+            --identity "$IDENTITY" --out "$RUNNER_TEMP/mac" \
             --speech-libraries "$RUNNER_TEMP/speech/lib" --shell-profile "$RUNNER_TEMP/signing/shell" \
             --brain-profile "$RUNNER_TEMP/signing/brain"
           status=$(git status --porcelain)

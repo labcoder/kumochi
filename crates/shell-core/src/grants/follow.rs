@@ -1,7 +1,9 @@
 //! Following another app's window through the system's window list, as pure rules over the samples
-//! a platform takes: which window, when to look next, and what the helper is told. It scans the
-//! list only to find a window or replace a lost one, both bounded; looks at one window otherwise,
-//! slowly while it's still; tells only changes; and ends on the window, not on its process.
+//! a platform takes: which window, when to look next, and what the helper is told. Every look
+//! reads the process's windows: to find a window or replace a lost one, both bounded, and to
+//! follow the one it found, slowly while it's still. It tells only changes, hides the helper while
+//! another of the process's windows lies over the followed one, and ends on the window, not on
+//! its process.
 
 use std::time::{Duration, Instant};
 
@@ -17,12 +19,12 @@ pub struct Window {
     pub on_screen: bool,
 }
 
-/// What the platform reads next.
+/// What the process's windows are read for next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// Every window of the process.
+    /// A window to follow.
     Scan,
-    /// That one window, if it's still listed.
+    /// That one window, if it's still listed, and any other lying over it.
     Window(u32),
 }
 
@@ -43,7 +45,7 @@ pub const REPLACE_EVERY: Duration = Duration::from_millis(500);
 pub const STILL_EVERY: Duration = Duration::from_millis(200);
 pub const MOVING_EVERY: Duration = Duration::from_millis(33);
 pub const MOVING_FOR: Duration = Duration::from_millis(300);
-/// How long a frame stays still before the helper first shows beside it.
+/// How long a frame stays still before the helper first shows over it.
 pub const SETTLE: Duration = Duration::from_millis(120);
 /// While the helper shows, the grant is read at most this often.
 pub const READ_EVERY: Duration = Duration::from_millis(500);
@@ -71,10 +73,9 @@ enum Stage {
 #[derive(Debug)]
 pub struct Follow {
     stage: Stage,
-    /// When to look next; none while the followed app isn't in front, while the helper has
-    /// nowhere to show, or after the end.
+    /// When to look next; none while the followed app isn't in front, or after the end.
     at: Option<Instant>,
-    /// Whether the followed app is in front: only then is a window shown beside.
+    /// Whether the followed app is in front: only then does the helper show over its window.
     front: bool,
     told: Option<Area>,
     /// Whether the helper said it shows where it was last told.
@@ -147,23 +148,15 @@ impl Follow {
         Some(Told::Gone)
     }
 
-    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. With
-    /// nowhere to show what was told, nothing is looked at until the app comes forward again or a
-    /// Show, which offers the place again; a later word that it shows looks again.
+    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. The
+    /// looks go on either way, so a window that changes is told again, and a helper that lost its
+    /// room gets it back with the window's.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "what the helper says is one yes or no"
     )]
-    pub fn visible(&mut self, now: Instant, shows: bool) {
+    pub fn visible(&mut self, shows: bool) {
         self.visible = shows && self.told.is_some();
-        if !matches!(self.stage, Stage::Tracking { .. }) || self.told.is_none() {
-            return;
-        }
-        if !shows {
-            self.at = None;
-        } else if self.at.is_none() && self.front {
-            self.at = Some(now);
-        }
     }
 
     /// Reduce Motion on or off, from now.
@@ -209,7 +202,7 @@ impl Follow {
                     changed: now,
                     shown: false,
                 };
-                self.looked(now, Some(window))
+                self.looked(now, windows)
             }
             (Stage::Finding { scans }, None) => {
                 self.missed(
@@ -237,8 +230,12 @@ impl Follow {
         }
     }
 
-    /// A look's answer: the followed window, or none when it's no longer listed.
-    pub fn looked(&mut self, now: Instant, window: Option<Window>) -> Option<Told> {
+    /// A look's answer: the process's windows, or none when the list is unavailable. The followed
+    /// one is lost when it's no longer among them. Another ordered-in normal-layer window lying
+    /// over it, as a sheet of its own does, hides the helper; the looks go on, slowly, and the
+    /// helper waits for the window to settle once the other is gone. The list gives no window's
+    /// kind, so a second window counts by where it lies: over the followed one or beside it.
+    pub fn looked(&mut self, now: Instant, windows: Option<&[Window]>) -> Option<Told> {
         let Stage::Tracking {
             id,
             frame,
@@ -248,14 +245,22 @@ impl Follow {
         else {
             return None;
         };
-        let Some(window) = window.filter(|w| w.id == id && w.layer == 0 && w.bounds.is_finite())
-        else {
+        let all = windows.unwrap_or_default();
+        let followed = |w: &&Window| w.id == id && w.layer == 0 && w.bounds.is_finite();
+        let Some(&window) = all.iter().find(followed) else {
             self.stage = Stage::Replacing { scans: 0 };
             self.at = Some(now);
             return self.tell(None);
         };
-        if !window.on_screen || !self.front {
-            self.at = None;
+        let covered = all.iter().any(|other| {
+            other.id != id
+                && other.layer == 0
+                && other.on_screen
+                && other.bounds.overlap(window.bounds) > 0.0
+        });
+        if !window.on_screen || !self.front || covered {
+            // Only a covered window is looked at still, for the other one going.
+            self.at = (window.on_screen && self.front).then_some(now + STILL_EVERY);
             self.stage = Stage::Tracking {
                 id,
                 frame: None,

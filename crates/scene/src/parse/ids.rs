@@ -8,7 +8,7 @@ use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ErrorCode, Op, Record, StepError, WireId,
+    ErrorCode, Op, Record, StepError, Text, WireId,
     record::{Edge, Row, Series, Shape},
 };
 
@@ -19,6 +19,8 @@ pub struct DrawRecord {
     pub record: Record,
     /// Ordinal shown to the model for a step that didn't have a written id.
     pub step_position: Option<u32>,
+    /// Visible text named by a box target, by put index. Never part of a scene record.
+    pub target_text: Vec<(usize, Text)>,
     ids: Vec<usize>,
 }
 
@@ -79,6 +81,7 @@ impl DrawRecord {
 pub(super) struct Omitted {
     step: bool,
     ids: Vec<usize>,
+    pub(super) target_text: Vec<(usize, Text)>,
 }
 
 impl Omitted {
@@ -91,6 +94,7 @@ impl Omitted {
             record,
             step_position: self.step_position(index),
             ids: self.ids,
+            target_text: self.target_text,
         }
     }
 }

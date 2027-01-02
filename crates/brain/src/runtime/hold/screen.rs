@@ -19,7 +19,8 @@ use crate::coordinator::{CaptureKey, HoldKey};
 use crate::runtime::screen_gate::{Consent, picture_gate};
 use crate::runtime::{Full, Link};
 use crate::screen::{
-    CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, Refusal, ReleaseInk, ScreenContext,
+    CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, MarkDetail, Refusal, ReleaseInk,
+    ScreenContext,
 };
 
 /// How long the shell's exclusion lease keeps Kumochi's windows out of a capture.
@@ -122,6 +123,7 @@ pub(super) struct Aim {
     pub(super) display: Option<DisplayId>,
     pub(super) excluded: u64,
     pub(super) ink: ReleaseInk,
+    pub(super) detail: MarkDetail,
 }
 
 pub(super) struct Publication {
@@ -486,6 +488,14 @@ impl super::Holds {
 }
 
 impl crate::runtime::Brain {
+    pub(super) fn mark_detail(&self) -> MarkDetail {
+        if self.config.drawing_tuning().mark_text.is_zero() {
+            MarkDetail::Skip
+        } else {
+            MarkDetail::Pack
+        }
+    }
+
     /// Arms the admitted screen hold `key` for the model its offer named, while that offer still
     /// holds, since the shell's state may lag. It captures nothing until its release. One whose
     /// offer is gone never captures, and its turn says why unless the user turned sharing off.
@@ -519,6 +529,7 @@ impl crate::runtime::Brain {
         message: &ControlToBrain,
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
+        let detail = self.mark_detail();
         let (lease, t_qpc, notice, aim) = match message {
             ControlToBrain::ScreenRelease {
                 lease,
@@ -537,6 +548,7 @@ impl crate::runtime::Brain {
                     display: None,
                     excluded: *excluded_qpc,
                     ink: path.clone().into(),
+                    detail,
                 },
             ),
             ControlToBrain::ScreenReleaseVisible {
@@ -557,6 +569,7 @@ impl crate::runtime::Brain {
                     display: *display,
                     excluded: *excluded_qpc,
                     ink: ReleaseInk::Visible(ink.as_ref().clone()),
+                    detail,
                 },
             ),
             _ => return Ok(()),
@@ -702,6 +715,7 @@ pub(super) async fn work(
         display,
         excluded,
         ink,
+        detail,
     } = aim;
     let captured = client
         .display(key.into(), point, display, excluded, ink, deadline)
@@ -722,7 +736,7 @@ pub(super) async fn work(
     }
     let expired = Closed::Refused(Refusal::Expired);
     let outcome = if deadline.is_live(left_until) {
-        match client.seal(held, deadline.until).await {
+        match client.seal(held, deadline.until, detail).await {
             Ok(context) => Outcome::Sealed(context),
             Err(closed) => {
                 if closed != expired {

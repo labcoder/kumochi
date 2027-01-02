@@ -19,13 +19,24 @@ pub(crate) const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H
 pub(crate) const DISMISS_ONE: &str = "M4.5 6.5 H11.5 A2 2 0 0 1 13.5 8.5 V15.5 A2 2 0 0 1 11.5 17.5 H4.5 \
     A2 2 0 0 1 2.5 15.5 V8.5 A2 2 0 0 1 4.5 6.5 Z M6.5 3 H15 A2 2 0 0 1 17 5 V13.5 \
     M6 10 L10 14 M10 10 L6 14";
+/// An arrow up.
+pub(crate) const UP: &str = "M10 16.5 V3.5 M4.5 9 L10 3.5 L15.5 9";
 
 const MARK_WIDTH: f32 = 1.2;
 
 /// Strokes a path authored in a 20 by 20 box at the requested point size.
 pub(crate) fn path(data: &str, side: f32, ink: AdaptiveColor) -> Painter {
+    line(data, side, ink, 1.7)
+}
+
+/// [`path`] in a heavier line, for a glyph that leads what's beside it.
+pub(crate) fn heavy(data: &str, side: f32, ink: AdaptiveColor) -> Painter {
+    line(data, side, ink, 2.4)
+}
+
+fn line(data: &str, side: f32, ink: AdaptiveColor, width: f32) -> Painter {
     let scale = side / 20.0;
-    pen(ink, 1.7).scale(scale, scale).stroke_svg(data)
+    pen(ink, width).scale(scale, scale).stroke_svg(data)
 }
 
 pub(crate) fn eye(shown: impl Fn() -> bool + 'static) -> CanvasView {

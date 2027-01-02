@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io;
-#[cfg(any(not(any(windows, target_os = "macos")), test))]
+#[cfg(all(windows, test))]
 use std::sync::Arc;
 
 #[cfg(any(not(any(windows, target_os = "macos")), test))]
@@ -167,13 +167,11 @@ pub(crate) fn client_tls_from_roots(
     if usable == 0 {
         return Err(NativeTlsError::TrustStoreUnavailable);
     }
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| NativeTlsError::Configuration)?
-    .with_root_certificates(store)
-    .with_no_client_auth())
+    let builder = rustls::ClientConfig::builder_with_provider(super::tls_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| NativeTlsError::Configuration)?
+        .with_root_certificates(store);
+    Ok(super::tls_provider::client(builder))
 }
 
 #[cfg(any(target_os = "macos", test))]

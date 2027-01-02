@@ -156,6 +156,8 @@ calls_count = 16
 rejected_count = 8
 # 250–1000 milliseconds: how long a waiting draw call gives the shell to become ready.
 ready_wait_ms = 1000
+# 0–1000 milliseconds per step for local text recognition. At 0, skip the sharper copy and use the model's boxes.
+mark_text_ms = 300
 # 250–2000 milliseconds: the first wait before retrying a failed clear. At most last_retry_ms.
 first_retry_ms = 500
 # 1000–60000 milliseconds: the cap for waits between clear retries.

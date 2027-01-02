@@ -1,462 +1,288 @@
-//! Regional OCR policy over copied sanitized pixels; native objects stay on one thread.
+//! Local word boxes for named marks. Only coordinates leave the recognition thread.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, TryLockError, mpsc};
-use std::time::{Duration, Instant};
+use std::fmt;
 
-use kumochi_protocol::geometry::PhysicalRect;
+use image::{ImageBuffer, Luma};
+use kumochi_process::ExcludedBytes;
+use kumochi_scene::{Finite, Text};
+use zeroize::Zeroizing;
 
-use super::elements::{Availability, ElementTree};
-use super::encode::CaptureTransform;
-use super::mask::{Completeness, MaskSink};
-use super::sanitize::{SanitizedFrame, intersection};
-use super::wire::CaptureId;
+use crate::context::MarkImage;
 
-const WORDS: usize = 2_000;
-const BYTES: usize = 32_768;
-const POLL: Duration = Duration::from_millis(1);
-
-/// Fewer named elements than this and the control view likely missed the content.
-pub(crate) const NAMED_MIN: usize = 20;
-/// The window class that hosts a Chromium page's rendered content.
-pub(crate) const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
-
-pub(crate) fn should_recognize(named_count: usize, focused_hwnd_class: &str) -> bool {
-    named_count < NAMED_MIN || focused_hwnd_class == PAGE_CLASS
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    FocusCrop,
-    Window,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct OcrRegion {
-    rect: PhysicalRect,
-    capture: CaptureId,
-    _source: Source,
-}
-
-impl OcrRegion {
-    pub(crate) fn focus(
-        frame: &SanitizedFrame<'_>,
-        transform: CaptureTransform,
-    ) -> Result<Self, Failure> {
-        let (meta, _) = frame.image();
-        if transform.display != meta.display {
-            return Err(Failure::Invalid);
-        }
-        Self::clipped(
-            frame,
-            transform.crop.ok_or(Failure::Invalid)?,
-            Source::FocusCrop,
-        )
-    }
-
-    pub(crate) fn window(frame: &SanitizedFrame<'_>, tree: &ElementTree) -> Result<Self, Failure> {
-        if tree.capture != frame.image().0.capture || tree.availability != Availability::Read {
-            return Err(Failure::Invalid);
-        }
-        Self::clipped(frame, tree.window, Source::Window)
-    }
-
-    fn clipped(
-        frame: &SanitizedFrame<'_>,
-        rect: PhysicalRect,
-        source: Source,
-    ) -> Result<Self, Failure> {
-        let (meta, _) = frame.image();
-        Ok(Self {
-            rect: intersection(rect, meta.display).ok_or(Failure::Invalid)?,
-            capture: meta.capture,
-            _source: source,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Failure {
-    #[error("invalid OCR region")]
-    Invalid,
-    #[error("OCR masks pending")]
-    Pending,
-    #[error("OCR superseded")]
-    Superseded,
-    #[error("OCR unavailable")]
-    Unavailable,
-    #[error("OCR cancelled")]
-    Cancelled,
-    #[error("OCR channel closed")]
-    Closed,
-    #[error("OCR deadline")]
-    Deadline,
-}
+pub(crate) type Hint = (usize, [Finite; 4], Text);
+pub(crate) type Located = (usize, [Finite; 4]);
+pub(crate) type Bitmap = ImageBuffer<Luma<u8>, ExcludedBytes>;
 
 pub(crate) struct Word {
-    pub(crate) text: String,
-    pub(crate) rect: PhysicalRect,
-}
-pub(crate) struct OcrWords {
-    pub(crate) capture: CaptureId,
-    pub(crate) generation: u32,
-    pub(crate) completeness: Completeness,
-    pub(crate) words: Vec<Word>,
-    pub(crate) truncated: bool,
-}
-pub(crate) struct Bitmap {
-    pub(crate) bgra: image::RgbaImage,
-}
-pub(crate) struct NativeWord {
-    pub(crate) text: String,
-    pub(crate) bounds: [f64; 4],
+    pub(crate) text: Zeroizing<String>,
+    pub(crate) bounds: [f32; 4],
 }
 
-impl std::fmt::Debug for Word {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Word {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Word")
             .field("bytes", &self.text.len())
             .finish_non_exhaustive()
     }
 }
-impl std::fmt::Debug for OcrWords {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OcrWords")
-            .field("words", &self.words.len())
-            .field("truncated", &self.truncated)
-            .finish_non_exhaustive()
-    }
+
+pub(super) const DETAIL_CAP: usize = 3840 * 2160 / 4;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Detail {
+    size: [u32; 2],
+    #[serde(
+        serialize_with = "super::context::image_bytes",
+        deserialize_with = "pixels"
+    )]
+    pixels: ExcludedBytes,
 }
-impl std::fmt::Debug for Bitmap {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Bitmap")
-            .field("size", &self.bgra.dimensions())
-            .finish_non_exhaustive()
+
+fn pixels<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ExcludedBytes, D::Error> {
+    use serde::{Deserialize as _, de::Error as _};
+    let bytes = <&[u8]>::deserialize(input)?;
+    if bytes.len() > DETAIL_CAP {
+        return Err(D::Error::custom("screen detail exceeds its bound"));
     }
+    let mut pixels = ExcludedBytes::zeroed(bytes.len()).map_err(D::Error::custom)?;
+    pixels.copy_from_slice(bytes);
+    Ok(pixels)
 }
-impl std::fmt::Debug for NativeWord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NativeWord")
-            .field("bytes", &self.text.len())
-            .finish_non_exhaustive()
+
+impl PartialEq for Detail {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && *self.pixels == *other.pixels
     }
 }
 
-pub(crate) struct Stop {
-    aborted: Arc<AtomicBool>,
-    until: Instant,
-}
-impl Stop {
-    pub(crate) fn check(&self) -> Result<(), Failure> {
-        if self.aborted.load(Ordering::Acquire) {
-            return Err(Failure::Cancelled);
-        }
-        if Instant::now() >= self.until {
-            return Err(Failure::Deadline);
-        }
-        Ok(())
-    }
-}
-struct Abort(Arc<AtomicBool>);
-impl Drop for Abort {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
-pub(crate) trait Engine {
-    fn max_dimension(&self) -> u32;
-    fn recognize(
-        &mut self,
-        image: &Bitmap,
-        stop: &Stop,
-        emit: &mut dyn FnMut(NativeWord) -> bool,
-    ) -> Result<(), Failure>;
-}
-
-struct Job {
-    bitmap: Bitmap,
-    region: OcrRegion,
-    masks: Vec<PhysicalRect>,
-    output: OcrWords,
-    stop: Stop,
-    reply: mpsc::SyncSender<Result<OcrWords, Failure>>,
-}
-impl std::fmt::Debug for Job {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Job")
-            .field("bitmap", &self.bitmap)
-            .field("output", &self.output)
+impl fmt::Debug for Detail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Detail")
+            .field("bytes", &self.pixels.len())
             .finish_non_exhaustive()
     }
 }
 
-pub(crate) struct TextRecognizer {
-    jobs: mpsc::SyncSender<Job>,
-    retired: bool,
-}
-impl std::fmt::Debug for TextRecognizer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TextRecognizer(..)")
-    }
-}
-impl TextRecognizer {
-    #[cfg(windows)]
-    pub(crate) fn new() -> Result<Self, Failure> {
-        Self::start(crate::platform::open_ocr)
+impl Detail {
+    fn sampling([w, h]: [u32; 2]) -> Option<([u32; 2], usize)> {
+        let stride = (1..=3).find(|&s| {
+            usize::try_from((w.div_ceil(s) * h.div_ceil(s)).div_ceil(4))
+                .is_ok_and(|len| len <= DETAIL_CAP)
+        })?;
+        Some((
+            [w.div_ceil(stride), h.div_ceil(stride)],
+            usize::try_from(stride).ok()?,
+        ))
     }
 
-    fn start<E: Engine + 'static>(
-        open: impl FnOnce() -> Result<E, Failure> + Send + 'static,
-    ) -> Result<Self, Failure> {
-        let (jobs, incoming) = mpsc::sync_channel::<Job>(1);
-        std::thread::Builder::new()
-            .name("screen-ocr".into())
-            .spawn(move || {
-                let mut engine = open();
-                while let Ok(mut job) = incoming.recv() {
-                    let result = match &mut engine {
-                        Ok(engine) => recognize(engine, &mut job).map(|()| job.output),
-                        Err(error) => Err(*error),
-                    };
-                    if let Err(error) = &result {
-                        engine = Err(*error);
-                    }
-                    if job.reply.try_send(result).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|_| Failure::Unavailable)?;
-        Ok(Self {
-            jobs,
-            retired: false,
-        })
-    }
-
-    pub(crate) fn recognize(
-        &mut self,
-        frame: &SanitizedFrame<'_>,
-        region: OcrRegion,
-        masks: &MaskSink,
-        end: &mpsc::Receiver<()>,
-        until: Instant,
-    ) -> Result<OcrWords, Failure> {
-        if self.retired {
-            return Err(Failure::Closed);
-        }
-        let stop = Stop {
-            aborted: Arc::new(AtomicBool::new(false)),
-            until,
+    pub(super) fn pack(frame: &super::sanitize::SanitizedFrame<'_>) -> Option<Self> {
+        let (meta, bgra) = frame.image();
+        let [w, _] = meta.display.size;
+        let (size, stride) = Self::sampling(meta.display.size)?;
+        let len = usize::try_from((size[0] * size[1]).div_ceil(4)).ok()?;
+        let mut detail = Self {
+            size,
+            pixels: ExcludedBytes::zeroed(len).ok()?,
         };
-        let _abort = Abort(Arc::clone(&stop.aborted));
-        let result = self.request(frame, region, masks, end, &stop);
-        if matches!(
-            result,
-            Err(Failure::Cancelled | Failure::Closed | Failure::Deadline)
-        ) {
-            self.retired = true;
-        }
-        result
-    }
-
-    fn request(
-        &self,
-        frame: &SanitizedFrame<'_>,
-        region: OcrRegion,
-        masks: &MaskSink,
-        end: &mpsc::Receiver<()>,
-        stop: &Stop,
-    ) -> Result<OcrWords, Failure> {
-        check(end, stop)?;
-        if frame.completeness() == Completeness::Pending {
-            return Err(Failure::Pending);
-        }
-        let (meta, pixels) = frame.image();
-        if region.capture != meta.capture
-            || intersection(region.rect, meta.display) != Some(region.rect)
+        let rows = bgra
+            .as_chunks::<4>()
+            .0
+            .chunks_exact(usize::try_from(w).ok()?);
+        for (index, &[blue, green, red, _]) in rows
+            .step_by(stride)
+            .flat_map(|row| row.iter().step_by(stride))
+            .enumerate()
         {
-            return Err(Failure::Invalid);
+            let luma = 77 * u16::from(red) + 150 * u16::from(green) + 29 * u16::from(blue);
+            detail.pixels[index / 4] |= u8::try_from(luma >> 14).ok()? << (index % 4 * 2);
         }
-        let mut bgra = image::RgbaImage::new(region.rect.size[0], region.rect.size[1]);
-        let [left, top] = std::array::from_fn(|i| {
-            u32::try_from(i64::from(region.rect.origin[i]) - i64::from(meta.display.origin[i]))
-                .expect("clipped region")
-        });
-        let row_bytes = usize::try_from(region.rect.size[0]).expect("bounded row width") * 4;
-        for (y, row) in bgra.as_mut().chunks_exact_mut(row_bytes).enumerate() {
-            check(end, stop)?;
-            let offset = ((usize::try_from(top).expect("clipped top") + y)
-                * usize::try_from(meta.display.size[0]).expect("bounded display width")
-                + usize::try_from(left).expect("clipped left"))
-                * 4;
-            row.copy_from_slice(&pixels[offset..offset + row_bytes]);
-        }
-        let (reply, response) = mpsc::sync_channel(1);
-        let mut job = Job {
-            bitmap: Bitmap { bgra },
-            region,
-            masks: frame.painted().to_vec(),
-            output: OcrWords {
-                capture: meta.capture,
-                generation: frame.generation(),
-                completeness: frame.completeness(),
-                words: Vec::new(),
-                truncated: false,
-            },
-            stop: Stop {
-                aborted: Arc::clone(&stop.aborted),
-                until: stop.until,
-            },
-            reply,
-        };
-        loop {
-            check(end, stop)?;
-            match self.jobs.try_send(job) {
-                Ok(()) => break,
-                Err(mpsc::TrySendError::Full(returned)) => job = returned,
-                Err(mpsc::TrySendError::Disconnected(_)) => return Err(Failure::Closed),
-            }
-            pause(end, stop)?;
-        }
-        let result = loop {
-            check(end, stop)?;
-            match response.try_recv() {
-                Ok(result) => break result?,
-                Err(mpsc::TryRecvError::Disconnected) => return Err(Failure::Closed),
-                Err(mpsc::TryRecvError::Empty) => pause(end, stop)?,
-            }
-        };
-        loop {
-            check(end, stop)?;
-            match masks.try_lock() {
-                Ok(current) => {
-                    return if current.capture() == result.capture
-                        && current.generation() == result.generation
-                    {
-                        Ok(result)
-                    } else {
-                        Err(Failure::Superseded)
-                    };
-                }
-                Err(TryLockError::Poisoned(_)) => return Err(Failure::Superseded),
-                Err(TryLockError::WouldBlock) => pause(end, stop)?,
-            }
-        }
+        Some(detail)
     }
-}
 
-fn check(end: &mpsc::Receiver<()>, stop: &Stop) -> Result<(), Failure> {
-    stop.check()?;
-    match end.try_recv() {
-        Ok(()) => Err(Failure::Cancelled),
-        Err(mpsc::TryRecvError::Disconnected) => Err(Failure::Closed),
-        Err(mpsc::TryRecvError::Empty) => Ok(()),
-    }
-}
-fn pause(end: &mpsc::Receiver<()>, stop: &Stop) -> Result<(), Failure> {
-    check(end, stop)?;
-    match end.recv_timeout(POLL.min(stop.until.saturating_duration_since(Instant::now()))) {
-        Ok(()) => Err(Failure::Cancelled),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Failure::Closed),
-        Err(mpsc::RecvTimeoutError::Timeout) => check(end, stop),
-    }
-}
-
-fn recognize(engine: &mut dyn Engine, job: &mut Job) -> Result<(), Failure> {
-    job.stop.check()?;
-    let max = engine.max_dimension();
-    if max == 0 {
-        return Err(Failure::Unavailable);
-    }
-    let [w, h] = job.region.rect.size;
-    let longest = w.max(h);
-    let size = if longest > max {
-        [w, h].map(|side| (side * max / longest).max(1))
-    } else {
-        [w, h]
-    };
-    // shortcut: small text in a region wider than the OCR maximum may be missed; tile if A6's numbers or a user show misses
-    let scaled = (size != [w, h]).then(|| Bitmap {
-        bgra: image::imageops::resize(
-            &job.bitmap.bgra,
-            size[0],
-            size[1],
-            image::imageops::FilterType::Triangle,
-        ),
-    });
-    let output = &mut job.output;
-    let mut bytes = 0;
-    engine.recognize(
-        scaled.as_ref().unwrap_or(&job.bitmap),
-        &job.stop,
-        &mut |word| {
-            if word.text.is_empty() {
-                return true;
-            }
-            let Some(rect) = physical_bounds(word.bounds, job.region.rect, size) else {
-                return true;
-            };
-            if job
-                .masks
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "both axes are bounded by the 8192 pixel display; round the search area out to whole pixels"
+    )]
+    fn crop(&self, picture: [u32; 2], suggested: [f32; 4]) -> Option<Crop> {
+        let [x, y, width, height] = suggested;
+        let [cols, rows] = self.size;
+        if self
+            .size
+            .iter()
+            .any(|&v| v == 0 || v > super::frame::MAX_SIDE)
+            || (cols * rows).div_ceil(4) as usize != self.pixels.len()
+            || picture
                 .iter()
-                .any(|mask| intersection(rect, *mask).is_some())
-            {
-                return true;
-            }
-            if output.words.len() == WORDS {
-                output.truncated = true;
-                return false;
-            }
-            let available = BYTES - bytes;
-            let mut text = word.text;
-            if text.len() > available {
-                let mut boundary = available;
-                while !text.is_char_boundary(boundary) {
-                    boundary -= 1;
-                }
-                text.truncate(boundary);
-                output.truncated = true;
-            }
-            bytes += text.len();
-            if !text.is_empty() {
-                output.words.push(Word { text, rect });
-            }
-            !output.truncated
-        },
-    )?;
-    job.stop.check()?;
-    Ok(())
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "finite clipped bitmap edges round outward into bounded physical pixels"
-)]
-fn physical_bounds(bounds: [f64; 4], region: PhysicalRect, size: [u32; 2]) -> Option<PhysicalRect> {
-    if !bounds.iter().all(|v| v.is_finite()) || bounds[2] <= 0.0 || bounds[3] <= 0.0 {
-        return None;
-    }
-    let mut rect = region;
-    for axis in 0..2 {
-        let scale = f64::from(region.size[axis]) / f64::from(size[axis]);
-        let left = (bounds[axis] * scale)
-            .floor()
-            .clamp(0.0, f64::from(region.size[axis]));
-        let right = ((bounds[axis] + bounds[axis + 2]) * scale)
-            .ceil()
-            .clamp(0.0, f64::from(region.size[axis]));
-        if right <= left {
+                .any(|&v| v == 0 || v > super::frame::MAX_SIDE)
+            || x < 0.
+            || y < 0.
+            || width <= 0.
+            || height <= 0.
+            || x + width > picture[0] as f32
+            || y + height > picture[1] as f32
+        {
             return None;
         }
-        rect.origin[axis] = i32::try_from(i64::from(region.origin[axis]) + left as i64).ok()?;
-        rect.size[axis] = (right - left) as u32;
+        let scale = [
+            cols as f32 / picture[0] as f32,
+            rows as f32 / picture[1] as f32,
+        ];
+        let cx = ((x + width / 2.) * scale[0]) as u32;
+        let cy = ((y + height / 2.) * scale[1]) as u32;
+        let wide = (192. * scale[0]).ceil().min(960.) as u32;
+        let high = (30. * scale[1]).ceil().min(150.) as u32;
+        let left = cx.saturating_sub(wide);
+        let top = cy.saturating_sub(high);
+        let width = cols.min(cx + wide) - left;
+        let height = rows.min(cy + high) - top;
+        let pixels = ExcludedBytes::zeroed((width * height) as usize).ok()?;
+        let mut image = Bitmap::from_raw(width, height, pixels)?;
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let at = ((top + y) * cols + left + x) as usize;
+            *pixel = Luma([((self.pixels[at / 4] >> (at % 4 * 2)) & 3) * 85]);
+        }
+        Some(Crop {
+            image,
+            origin: [left as f32, top as f32],
+            scale,
+            full: [cols as f32, rows as f32],
+            picture: picture.map(|n| n as f32),
+            suggested,
+        })
     }
-    Some(rect)
+}
+
+struct Crop {
+    image: Bitmap,
+    origin: [f32; 2],
+    scale: [f32; 2],
+    full: [f32; 2],
+    picture: [f32; 2],
+    suggested: [f32; 4],
+}
+
+impl Crop {
+    fn project(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let [sx, sy] = self.scale;
+        [
+            (self.origin[0] + x) / sx,
+            (self.origin[1] + y) / sy,
+            w / sx,
+            h / sy,
+        ]
+    }
+
+    fn find(&self, lines: &[Vec<Word>], text: &str) -> Option<[Finite; 4]> {
+        let [left, top, right, bottom] = unique(lines, text)?;
+        for (axis, start, end, limit) in [
+            (0, left, right, self.image.width()),
+            (1, top, bottom, self.image.height()),
+        ] {
+            if start < 0.
+                || (start == 0. && self.origin[axis] > 0.)
+                || f64::from(end) > f64::from(limit)
+                || (f64::from(end) >= f64::from(limit) && self.origin[axis] + end < self.full[axis])
+            {
+                return None;
+            }
+        }
+        let [x, y, w, h] = self.project([left, top, right - left, bottom - top]);
+        let [width, height] = self.picture;
+        let w = w.min(width - x);
+        let h = h.min(height - y);
+        if !(x >= 0. && y >= 0. && w > 0. && h > 0. && x + w <= width && y + h <= height) {
+            return None;
+        }
+        let [ax, ay, aw, ah] = self.suggested;
+        let overlaps = |[l, t, width, height]: [f32; 4]| {
+            l < ax + aw && l + width > ax && t < ay + ah && t + height > ay
+        };
+        let beside = x <= ax + aw + 3. && x + w + 3. >= ax && y < ay + ah && y + h > ay;
+        if !beside
+            && !lines.iter().flatten().any(|word| {
+                word.text.chars().any(char::is_alphanumeric) && overlaps(self.project(word.bounds))
+            })
+        {
+            return None;
+        }
+        Some([x, y, w, h].map(|v| Finite::try_from(v).expect("inside picture")))
+    }
+}
+
+pub(crate) fn locate(image: &MarkImage, (index, bounds, text): Hint) -> Option<Located> {
+    let mut crop = {
+        let image = image.upgrade()?;
+        let (detail, size) = image.detail()?;
+        detail.crop(size, bounds.map(Finite::get))?
+    };
+    let lines = crate::platform::recognize(&mut crop.image)?;
+    Some((index, crop.find(&lines, text.as_str())?))
+}
+
+fn separator(ch: char) -> bool {
+    !ch.is_alphanumeric() && !matches!(ch, '\u{300}'..='\u{36f}')
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> + Clone {
+    text.chars()
+        .filter(|&ch| !separator(ch))
+        .flat_map(char::to_lowercase)
+}
+
+fn folded(chars: impl Iterator<Item = char> + Clone) -> Zeroizing<String> {
+    let len = chars.clone().map(char::len_utf8).sum();
+    let mut text = Zeroizing::new(String::with_capacity(len));
+    text.extend(chars);
+    text
+}
+
+fn whole(text: &str) -> impl Iterator<Item = char> {
+    text.trim_matches(separator)
+        .chars()
+        .flat_map(char::to_lowercase)
+}
+
+fn unique(lines: &[Vec<Word>], text: &str) -> Option<[f32; 4]> {
+    if !text.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let parts: Vec<_> = text.split_whitespace().collect();
+    let needle = folded(letters(text));
+    let mut found = None;
+    for line in lines {
+        let runs = folded(line.iter().flat_map(|word| letters(&word.text)));
+        let Some(at) = runs.find(needle.as_str()) else {
+            continue;
+        };
+        if found.is_some() || runs.rfind(needle.as_str()) != Some(at) {
+            return None;
+        }
+        let words = line.windows(parts.len()).find(|words| {
+            words
+                .iter()
+                .zip(&parts)
+                .all(|(word, part)| whole(&word.text).eq(whole(part)))
+        })?;
+        let mut rect = [f32::INFINITY, f32::INFINITY, 0.0, 0.0];
+        for word in words {
+            let [x, y, w, h] = word.bounds;
+            if !word.bounds.iter().all(|value| value.is_finite()) || w <= 0.0 || h <= 0.0 {
+                return None;
+            }
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x + w),
+                rect[3].max(y + h),
+            ];
+        }
+        found = Some(rect);
+    }
+    found
 }
 
 #[cfg(test)]
-#[path = "ocr/tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -92,7 +92,10 @@ fn parse_draw(
     omitted: &mut ids::Omitted,
 ) -> Result<Record, StepError> {
     let mut record = match parse_record(bytes) {
-        Err(error) => match (slips::step(bytes), slips::begin(bytes)) {
+        Err(error) => match (
+            slips::step(bytes, &mut omitted.target_text),
+            slips::begin(bytes),
+        ) {
             (Ok(step), _) => {
                 let named = ids::defaults(&step, index, omitted)?;
                 parse_record(named.as_deref().unwrap_or(&step))?

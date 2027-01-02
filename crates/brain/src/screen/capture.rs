@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 
+use super::MarkDetail;
 use super::context::ScreenContext;
 use super::elements::{
     ElementReader, ElementTree, MaskSink, TopWindow, WalkJob, Walked, intersects,
@@ -76,7 +77,7 @@ pub(crate) trait Capturer {
     /// pointer included, and returns the monitor's physical bounds. Check `deadline` before
     /// sampling and while waiting; a wake clock that pauses during sleep cannot stand in for its
     /// stamp. `display` is the monitor the shell read under `point`: a capture refuses unless it is
-    /// the one there. macOS also refuses a release that names none.
+    /// the one there. The worker has already refused a release that names none.
     /// `phase` is the job's: macOS commits on it right before it submits the screenshot, so a
     /// job the worker ended meanwhile takes none. Windows waits for no callback and ignores it.
     /// `excluded` is the stamp the shell took once Kumochi's windows were kept out of capture, and
@@ -319,13 +320,19 @@ impl Screen {
         &mut self,
         capture: CaptureId,
         cap: usize,
+        detail: MarkDetail,
     ) -> Result<ScreenContext, Failure> {
-        let sealed = self.sealed(capture, cap);
+        let sealed = self.sealed(capture, cap, detail);
         self.clear();
         sealed
     }
 
-    fn sealed(&mut self, capture: CaptureId, cap: usize) -> Result<ScreenContext, Failure> {
+    fn sealed(
+        &mut self,
+        capture: CaptureId,
+        cap: usize,
+        detail: MarkDetail,
+    ) -> Result<ScreenContext, Failure> {
         let display_at = self.display_at;
         let held = self
             .held
@@ -350,7 +357,11 @@ impl Screen {
         let ink = std::mem::take(&mut held.ink);
         let clean = sanitize(&mut self.frame, &MaskSet::new(capture))?;
         let (encoded, inked) = overview_inked(&clean, cap, &ink)?;
-        Ok(ScreenContext::new(encoded).with_ink(inked))
+        let context = ScreenContext::new(encoded).with_ink(inked);
+        Ok(match detail {
+            MarkDetail::Pack => context.with_detail(&clean),
+            MarkDetail::Skip => context,
+        })
     }
 
     pub(super) fn walk_job(

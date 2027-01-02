@@ -251,13 +251,14 @@ fn a_stamped_value_hides_its_text() {
 }
 
 #[test]
-fn a_join_keeps_the_caret_before_an_append_and_moves_selected_letters() {
+fn a_join_moves_the_caret_past_an_append_and_moves_selected_letters() {
     let append = crate::InputSplice {
         start: 5,
         end: 5,
         inserted: 2,
     };
-    assert_eq!(append.selection((5, 5)), (5, 5));
+    assert_eq!(append.selection((5, 5)), (7, 7));
+    assert_eq!(append.selection((2, 2)), (2, 2));
     assert_eq!(append.selection((3, 5)), (3, 5));
     assert_eq!(append.selection((5, 8)), (7, 10));
     assert_eq!(append.selection((8, 5)), (10, 7));
@@ -267,6 +268,9 @@ fn a_join_keeps_the_caret_before_an_append_and_moves_selected_letters() {
         inserted: 1,
     };
     assert_eq!(replace.selection((3, 6)), (2, 5));
+    // A caret in front of replaced words stays in front of the new ones.
+    assert_eq!(replace.selection((1, 1)), (1, 1));
+    assert_eq!(replace.selection((1, 3)), (2, 2));
 }
 
 #[test]

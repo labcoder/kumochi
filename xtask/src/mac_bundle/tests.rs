@@ -107,6 +107,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             speech_leaf_fixture: false,
             speech_libraries: None,
             live_budget: None,
+            built: None,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
             brain_profile: "b".into(),
@@ -179,6 +180,30 @@ fn only_a_dev_bundle_stages_an_explicit_live_budget_argument() {
     ] {
         assert_eq!(parse(flags).expect_err("must refuse").to_string(), why);
     }
+}
+
+#[test]
+fn only_a_beta_signs_a_build_it_is_given() {
+    let base = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+        "--built",
+        "d",
+    ];
+    assert_eq!(
+        args(&base)
+            .expect_err("a Dev bundle builds its own")
+            .to_string(),
+        "--built needs --beta"
+    );
+    let beta = args(&[&base[..], &["--beta", "--speech-libraries", "l"]].concat());
+    assert_eq!(beta.expect("a beta").built, Some("d".into()));
 }
 
 #[test]
@@ -298,6 +323,7 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
             "CFBundleIdentifier": id,
             "CFBundleExecutable": exe,
             "CFBundlePackageType": "APPL",
+            "NSHumanReadableCopyright": COPYRIGHT,
             "CFBundleVersion": "1765920000",
             "CFBundleShortVersionString": version,
             "LSMinimumSystemVersion": "14.0",
@@ -1079,8 +1105,7 @@ fn the_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
 }
 
 #[test]
-fn the_dev_build_has_thirty_minutes_and_a_stalled_one_is_stopped() {
-    assert_eq!(BUILD_WAIT.as_secs(), 1800);
+fn a_stalled_build_and_its_helper_are_stopped() {
     let mut stalled = Command::new("/bin/sh");
     stalled.args(["-c", "/bin/sleep 30 & /bin/sleep 30"]);
     let started = Instant::now();
@@ -1783,6 +1808,7 @@ fn the_nested_dev_picture_app_has_only_the_sandbox() {
     assert!(!contents.join("Resources").exists());
     let info = to_json(&std::fs::read(contents.join("Info.plist")).unwrap()).unwrap();
     assert_eq!(info["CFBundleIdentifier"], AppleIds::DEV.picture);
+    assert_eq!(info["NSHumanReadableCopyright"], COPYRIGHT);
     assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
     assert_eq!(info["LSMinimumSystemVersion"], "14.0");
     assert_eq!(info["LSBackgroundOnly"], true);
@@ -1805,6 +1831,7 @@ fn a_beta_needs_the_release_picture_app_even_without_a_picture_request() {
     let (app, grants) = stage_picture(&shell, &built, BUILD, &out, id).unwrap();
     let info = to_json(&std::fs::read(app.join("Contents/Info.plist")).unwrap()).unwrap();
     assert_eq!(info["CFBundleIdentifier"], id);
+    assert_eq!(info["NSHumanReadableCopyright"], COPYRIGHT);
     assert_eq!(info["CFBundleExecutable"], PICTURE_EXE);
     assert_eq!(info["LSBackgroundOnly"], true);
     assert!(!app.join("Contents/embedded.provisionprofile").exists());

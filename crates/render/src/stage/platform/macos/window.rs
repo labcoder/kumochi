@@ -13,7 +13,9 @@ use std::{
 use dispatch2::{DispatchRetained, DispatchSemaphore};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::rc::Retained;
-use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID};
+use objc2_core_graphics::{
+    CGDirectDisplayID, CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID,
+};
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 
 use super::{
@@ -155,10 +157,11 @@ fn unread(screens: u64) -> Cell<u64> {
     Cell::new(screens.wrapping_sub(1))
 }
 
-/// The main display's size in pixels and its scale, its pixels per point; none when it reads as
-/// nothing.
-fn display() -> Option<Opened> {
-    let mode = CGDisplayCopyDisplayMode(CGMainDisplayID())?;
+/// The main display's ID, and its size in pixels and its scale, its pixels per point; none when it
+/// reads as nothing.
+fn display() -> Option<(CGDirectDisplayID, Opened)> {
+    let main = CGMainDisplayID();
+    let mode = CGDisplayCopyDisplayMode(main)?;
     let mode = Some(&*mode);
     let [Ok(width), Ok(height), Ok(points)] = [
         CGDisplayMode::pixel_width(mode),
@@ -168,11 +171,14 @@ fn display() -> Option<Opened> {
     .map(u16::try_from) else {
         return None;
     };
-    (width != 0 && height != 0 && points != 0).then(|| Opened {
-        scale: f32::from(width) / f32::from(points),
-        size: [u32::from(width), u32::from(height)],
-        origin: [0, 0],
-        excluded: None,
+    (width != 0 && height != 0 && points != 0).then(|| {
+        let opened = Opened {
+            scale: f32::from(width) / f32::from(points),
+            size: [u32::from(width), u32::from(height)],
+            origin: [0, 0],
+            excluded: None,
+        };
+        (main, opened)
     })
 }
 
@@ -194,6 +200,7 @@ fn open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> Result<(), Ope
 /// display it opened over, and the screen changes `moved` last read it at.
 pub(crate) struct Window {
     visual: Visual,
+    main: CGDirectDisplayID,
     opened: Opened,
     gone: bool,
     retiring: Option<Retirement>,
@@ -211,7 +218,7 @@ impl Window {
         if !HOSTING || cfg!(test) {
             return Err(WINDOW);
         }
-        let opened = display().ok_or(WINDOW)?;
+        let (main, opened) = display().ok_or(WINDOW)?;
         let visual = Visual::new();
         let make = panel::opener(Handed(visual.0.clone()), opened);
         let screens = STAGE.with_borrow_mut(|remote| {
@@ -220,6 +227,7 @@ impl Window {
         })?;
         Ok(Self {
             visual,
+            main,
             opened,
             gone: false,
             retiring: None,
@@ -242,11 +250,12 @@ impl Window {
         self.opened
     }
 
-    /// Whether the main display no longer reads as it did at open. Core Graphics is read on this
-    /// thread, with no hop to main, only once a screen change main noted since the last read.
+    /// Whether the main display no longer reads as it did at open, or is another one that reads the
+    /// same: the panel stays on the old one. Core Graphics is read on this thread, with no hop to
+    /// main, only once a screen change main noted since the last read.
     pub(crate) fn moved(&self) -> bool {
         let screens = STAGE.with_borrow(Remote::screens);
-        screens != self.screens.replace(screens) && display() != Some(self.opened)
+        screens != self.screens.replace(screens) && display() != Some((self.main, self.opened))
     }
 
     /// Anchors the panel behind `behind`, or none; where it reads.

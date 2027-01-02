@@ -5226,7 +5226,7 @@ index 0000000..e727005
 +    }
 +}
 diff --git a/tests/native/ime.rs b/tests/native/ime.rs
-index 0ea6ca0..cc796db 100644
+index 0ea6ca0..9787944 100644
 --- a/tests/native/ime.rs
 +++ b/tests/native/ime.rs
 @@ -1,3 +1,7 @@
@@ -5370,7 +5370,7 @@ index 0ea6ca0..cc796db 100644
  }
  
  /// `maxLength` (3) of input `name` limits what an input method commits, not
-@@ -343,12 +407,201 @@ fn accepts_past_max_length(window: &NSWindow, root: &NSView, name: &str) {
+@@ -343,12 +407,202 @@ fn accepts_past_max_length(window: &NSWindow, root: &NSView, name: &str) {
          !editor(window).hasMarkedText(),
          "{name}: no composition is left"
      );
@@ -5459,11 +5459,12 @@ index 0ea6ca0..cc796db 100644
 +        reported("draft", "edit 9 !a😀日本z") == 1
 +    });
 +    field.setSelectedRange(NSRange::new(7, 0));
++    // A caret where the joined words go in ends past them: the next key follows them.
 +    shown(root, 10, "!a😀日本z!", insert(7));
-+    assert_eq!(field.selectedRange(), NSRange::new(7, 0));
-+    assert_eq!(commit(window, "y"), "!a😀日本zy!");
++    assert_eq!(field.selectedRange(), NSRange::new(8, 0));
++    assert_eq!(commit(window, "y"), "!a😀日本z!y");
 +    until("the edit used the joined stamp", || {
-+        reported("draft", "edit 10 !a😀日本zy!") == 1
++        reported("draft", "edit 10 !a😀日本z!y") == 1
 +    });
 +}
 +
@@ -5573,7 +5574,7 @@ index 0ea6ca0..cc796db 100644
      let mtm = MainThreadMarker::new().unwrap();
      NSApplication::sharedApplication(mtm).finishLaunching();
      // SAFETY: The window is created on the process main thread.
-@@ -451,6 +704,16 @@ pub(super) fn run() {
+@@ -451,6 +705,16 @@ pub(super) fn run() {
      accepts_past_max_length(&window, &root, "accepted");
      accepts_past_max_length(&window, &root, "accepted_area");
  

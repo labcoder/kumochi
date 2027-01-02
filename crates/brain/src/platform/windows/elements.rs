@@ -335,7 +335,7 @@ impl ElementSource for Automation {
     }
     fn web_content(&mut self, node: &Self::Node) -> bool {
         // SAFETY: ClassName was requested in this element's cache.
-        unsafe { node.CachedClassName() }.is_ok_and(|class| class == crate::screen::PAGE_CLASS)
+        unsafe { node.CachedClassName() }.is_ok_and(|class| class == "Chrome_RenderWidgetHostHWND")
     }
     fn first_child(&mut self, node: &Self::Node) -> Result<Option<Self::Node>, SourceError> {
         // SAFETY: node, cache and walker are live on this initialized thread.

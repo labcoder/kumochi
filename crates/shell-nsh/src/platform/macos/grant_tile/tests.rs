@@ -22,6 +22,41 @@ fn the_tile_only_offers_copy_to_another_application() {
     );
 }
 
+/// A click that slips a point or two is no drag, so letting go can't be a drop on the pane that
+/// brings up macOS's prompt. Mutation: drag at the first movement.
+#[test]
+fn a_press_becomes_a_drag_four_points_away() {
+    let pressed = NSPoint::new(100.0, 20.0);
+    for (dx, dy, drags) in [
+        (0.0, 0.0, false),
+        (2.0, 2.0, false),
+        (-3.9, 0.0, false),
+        (4.0, 0.0, true),
+        (-3.0, -3.0, true),
+    ] {
+        let now = NSPoint::new(pressed.x + dx, pressed.y + dy);
+        assert_eq!(slipped(pressed, now), drags, "{dx}, {dy}");
+    }
+}
+
+/// The drag's picture is narrower than the row, so a row grabbed past its name would leave the
+/// picture behind the pointer. Mutation: always start the picture where the icon and name lay.
+#[test]
+fn the_picture_lies_under_the_pointer_wherever_the_row_was_grabbed() {
+    let (picture, row) = (110.0, 460.0);
+    assert!(
+        under(40.0, picture, row).abs() < f64::EPSILON,
+        "on the name"
+    );
+    for pointer in [111.0, 230.0, 400.0, 459.0] {
+        let start = under(pointer, picture, row);
+        assert!(
+            (start..=start + picture).contains(&pointer) && start + picture <= row,
+            "{pointer}: {start}"
+        );
+    }
+}
+
 fn stage(bundle: &Path) -> FileId {
     let macos = bundle.join("Contents/MacOS");
     fs::create_dir_all(&macos).expect("a fixture bundle");

@@ -728,6 +728,24 @@ fn a_display_change_the_window_notes_is_read_without_a_wait() {
     );
 }
 
+/// A monitor of the same size and scale can become the primary one and leave the host over the old
+/// one. Mutation: read only the primary monitor.
+#[cfg(windows)]
+#[test]
+fn a_host_no_longer_over_the_primary_monitor_ends() {
+    let (mut rig, host, hwnd) = opened();
+    probe::shift(hwnd);
+    probe::display(hwnd);
+    rig.turn();
+    assert_eq!(
+        rig.reports(),
+        [Report::Ended {
+            host,
+            why: HostEnd::Display
+        }]
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn an_ended_host_is_not_ended_again_when_its_window_goes() {

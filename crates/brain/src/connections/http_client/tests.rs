@@ -69,17 +69,15 @@ impl Server {
             .expect("IP SAN")
             .signed_by(&leaf_key, &Issuer::from_params(&ca, &key))
             .expect("CA-signed leaf");
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring protocols")
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf.der().clone()],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-        )
-        .expect("test TLS key");
+        let config = rustls::ServerConfig::builder_with_provider(crate::platform::tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("ring protocols")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+            )
+            .expect("test TLS key");
         Self::with_config(reply, root, Arc::new(config), delay)
     }
 

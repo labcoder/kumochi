@@ -2426,6 +2426,14 @@ impl Brain {
                         link.queue.borrow_mut().revoke(run);
                     }
                 }
+                Effect::LocateMarks(job) => {
+                    let image = self.coordinator.mark_image(job.run);
+                    let inputs = self.inputs_tx.clone();
+                    tokio::spawn(async move {
+                        let result = job.resolve(image).await;
+                        drop(inputs.send(Input::Drawing(result)));
+                    });
+                }
                 Effect::PrepareDrawing(job) => {
                     let unprepared = Input::Drawing(job.unprepared());
                     let inputs = self.inputs_tx.clone();

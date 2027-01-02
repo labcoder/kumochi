@@ -215,7 +215,13 @@ not: the box merges the late words onto its draft from the words of the write it
 merges an old-stamp edit. When both changed the same words it reports a conflict: the taker's text
 stays in place and the slot keeps the other version as an unsent item. A stale generation is simply
 declined. A successful join carries its splice so the native editor can keep the selection on the
-same letters, including a caret immediately before a late append. It answers where its
+same letters. A caret where late words only go in ends past them, so the next key follows them:
+the field they were typed in had the keyboard first (OSC-2171: a key 5 ms after the click that
+moved Chat to its window read 13 places late). A selection that ends there doesn't grow to take
+them, and a caret in front of words they replace stays in front. The join finds each side's place
+by comparing texts, so it can't tell a letter typed in front of the same letter from one typed
+behind it, and what the other side typed at that letter's end can then split the pair. It answers
+where its
 field then stands, so the next late write names that. Each applied late write moves the generation the
 next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
 past the leave. So late words never reach another conversation's draft, never replace newer typing, and

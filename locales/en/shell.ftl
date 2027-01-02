@@ -1190,15 +1190,13 @@ grant-allow = Allow
 grant-open-settings = Open Settings
 grant-check-again = Check again
 grant-ask-macos = Ask macOS instead
-# The helper beside System Settings, for a pane with a list Kumochi can be added to, and for one
-# with a switch only.
+# The helper over System Settings, under the pane's list: for a pane with a list Kumochi can be
+# added to, for one that takes Kumochi's row dragged from the helper, and for one with a switch only.
 grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with +.
-grant-helper-tile = Turn on { $app } in the list. If it isn't there, drag it in or add it with +.
-grant-drag-app = Drag { $app }
+grant-helper-drag = Drag { $app } to the list, or turn it on there.
 grant-helper-switch = Turn on { $app } in the list.
 # For a pane where macOS has the person add the app and then choose what it may use.
 grant-helper-choose = Press +, pick { $app }, then choose which apps it may use.
-grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
 shortcut-voice-over = VoiceOver also uses Control + Option, so these keys start VoiceOver commands while it’s on. Choose Restore default to use { $keys } instead.

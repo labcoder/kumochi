@@ -609,7 +609,6 @@ fn walked(source: &mut FakeSource, limits: &ElementLimits) -> (ElementTree, Comp
 
 #[test]
 fn a_rendered_page_with_too_few_named_elements_leaves_masks_partial() {
-    use crate::screen::ocr::NAMED_MIN;
     for (mut source, expected) in [
         (page_tree(&[(25, NAMED_MIN - 1)]), Completeness::Partial),
         (page_tree(&[(25, NAMED_MIN)]), Completeness::Complete),
@@ -639,7 +638,6 @@ fn a_rendered_page_with_too_few_named_elements_leaves_masks_partial() {
 
 #[test]
 fn a_sparse_page_beside_a_rich_one_leaves_masks_partial() {
-    use crate::screen::ocr::NAMED_MIN;
     for (pages, expected) in [
         ([(25, 25), (25, NAMED_MIN - 1)], Completeness::Partial),
         ([(25, 25), (25, NAMED_MIN)], Completeness::Complete),

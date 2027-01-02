@@ -2707,6 +2707,31 @@ fn chart_series_removal_uses_the_prepared_prefix_and_keeps_older_pictures() {
     );
 }
 
+/// Only the crossings of a cut area and the turns between them are corners of its fill.
+#[test]
+fn areas_cut_at_every_other_sample_replay_under_the_paint_limit() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut put =
+        vec![json!({"chart":{"id":"c","kind":"area","box":[0,0,400,300],"y":{"min":1,"max":3}}})];
+    put.extend(
+        (0..3)
+            .map(|n| json!({"series":{"id":format!("s{n}"),"in":"c","data":([2, 4].repeat(200))}})),
+    );
+    committed(&mut scene, &mut budget, json!({"id":"areas","put":put}));
+    let (_, replayed) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        Some(PaintWork::LIMITS),
+    )
+    .expect("the drawing comes back");
+    assert_eq!(replayed.items().len(), 4);
+}
+
 #[test]
 fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     let mut scene = SceneState::begin(header()).expect("scene");
@@ -2750,6 +2775,11 @@ fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     );
     let next =
         picture(&scene, next, &detached, &mut Measure::default()).expect("frozen data update");
+    // The last sample left the plot, and its dot no longer reaches 3 px past the top right corner.
+    let expected_bounds = expected_bounds.map(|bounds| Rect {
+        origin: bounds.origin + Vec2::new(0.0, 3.0),
+        size: bounds.size - Vec2::new(3.0, 3.0),
+    });
     assert_eq!(
         next.after.bounds(&id("s")).expect("updated bounds"),
         expected_bounds,
@@ -2771,7 +2801,8 @@ fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     assert_eq!(points.len(), 3);
     assert_vec2_near(points[0], [138.0, 268.4]);
     assert_vec2_near(points[1], [260.0, 230.3]);
-    assert_vec2_near(points[2], [382.0, 116.0]);
+    // From 2.5 toward 1000, the line meets the frozen top, 10, 7.5 / 997.5 of the way.
+    assert_vec2_near(points[2], [260.0 + 122.0 * 7.5 / 997.5, 116.0]);
     let (_, replayed) = recover(
         header(),
         scene.recovery_log(),
