@@ -471,21 +471,27 @@ fn a_draw_refused_after_the_take_discards_the_image_and_the_next_present_shows()
 /// before it is counted.
 #[test]
 fn presenting_a_drawn_image_submits_nothing_more_and_an_undrawn_one_is_cleared_first() {
-    let _one_at_a_time = shared();
-    let mut gpu = software(BUDGET);
-    let visual = visual();
-    let surface = surface(&mut gpu, &visual);
-    let presents = surface.swap_chain()[0];
-    for (drawn, alone) in [(Some(1.0), true), (None, false)] {
-        let (newest, gate) = gpu.present_around(&surface, drawn, Gpu::hold);
-        let nothing_more = gpu.newest(newest);
-        gate.open();
-        assert_eq!(nothing_more, alone, "drawn: {drawn:?}");
-    }
-    assert_eq!(surface.swap_chain()[0], presents + 2, "both are presented");
-    assert_eq!(release(&mut gpu, surface), Released::Dropped);
+    in_child(
+        "presenting_a_drawn_image_submits_nothing_more_and_an_undrawn_one_is_cleared_first",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let presents = surface.swap_chain()[0];
+            for drawn in [true, false] {
+                let (newest, gate) = gpu.present_around(&surface, drawn, Gpu::hold);
+                let nothing_more = gpu.newest(newest);
+                gate.open();
+                assert_eq!(nothing_more, drawn, "drawn: {drawn}");
+            }
+            assert_eq!(surface.swap_chain()[0], presents + 2, "both are presented");
+            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+        },
+    );
 }
 
+/// Direct3D's own `Present` is the first call to meet the removed device: nothing is submitted
+/// before it.
 #[test]
 fn a_removal_between_the_draw_and_its_present_reports_the_loss_and_forgets_the_surface() {
     in_child(
@@ -494,7 +500,7 @@ fn a_removal_between_the_draw_and_its_present_reports_the_loss_and_forgets_the_s
             let mut gpu = software(BUDGET);
             let visual = visual();
             let surface = surface(&mut gpu, &visual);
-            gpu.present_around(&surface, Some(1.0), Gpu::remove);
+            gpu.present_around(&surface, true, Gpu::remove);
             assert!(gpu.invalid(), "the present itself ran the loss callback");
             assert_eq!(gpu.observe(), Err(GpuFailure::Lost));
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);

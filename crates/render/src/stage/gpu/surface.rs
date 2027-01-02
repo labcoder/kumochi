@@ -483,13 +483,13 @@ impl Gpu {
         platform::remove(device);
     }
 
-    /// Takes an image of `surface`, fills it with the grey `drawn` if given, in a submission of its
-    /// own, runs `then` and presents it. Gives the newest submission before `then`, and what `then`
-    /// gave.
+    /// Takes an image of `surface`, clears it in a submission of its own when `drawn`, runs `then`
+    /// and presents it. Gives the newest submission before `then`, and what `then` gave.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the tests' one switch")]
     pub(crate) fn present_around<T>(
         &self,
         surface: &Surface,
-        drawn: Option<f64>,
+        drawn: bool,
         then: impl FnOnce(&Self) -> T,
     ) -> (wgpu::SubmissionIndex, T) {
         let raw = surface.raw.as_ref().expect("a configured surface");
@@ -499,7 +499,7 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        if let Some(level) = drawn {
+        if drawn {
             let view = image
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
@@ -508,15 +508,7 @@ impl Gpu {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: level,
-                            g: level,
-                            b: level,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations::default(),
                 })],
                 ..wgpu::RenderPassDescriptor::default()
             }));

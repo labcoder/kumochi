@@ -1465,9 +1465,11 @@ present first readies its image: one nothing was drawn to is cleared, and one le
 state is moved to PRESENT. A drawn image is there already, where its own submission leaves it, but
 the tracker answers that with a PRESENT to PRESENT transition, so upstream makes an empty
 submission for every frame (gfx-rs/wgpu#9937; gfx-rs/wgpu#11101 proposes a fix). The copy drops a
-transition between equal states. On Metal, where a transition records nothing, the submission was
-one more command buffer that only signalled its completion. wgpu's record of the shown image, its
-views included, now goes once the frame's own submission finishes, not the empty one after it.
+transition between equal states. On Metal a transition records nothing, so the submission was one
+more command buffer that only signalled its completion (read in wgpu-hal, not run: a Mac test build
+gets no drawable). wgpu's record of the shown image, with the clear view wgpu itself made for it,
+now goes once the frame's own submission has retired, not the empty one after it. The draw's own
+views went with the frame's submission before too.
 `presenting_a_drawn_image_submits_nothing_more_and_an_undrawn_one_is_cleared_first` holds the queue
 to count what a present hands it.
 

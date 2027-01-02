@@ -191,8 +191,11 @@ Copyright 2026 Longbridge <https://longbridge.com>
   snapshot of wgpu@2b38d994b38dd001157d31fd3321111103a8dd80.
 - License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-core/`.
 - Changes: a device lost when the queue's pending writes begin recording is reported as lost
-  instead of panicking. `src/device/queue.rs` and `src/resource.rs` say so in their first line;
-  the whole change is `vendor/wgpu-core/patch.diff`, described in
+  instead of panicking; a removed device's fence reads as a loss, never as completion; a
+  submission Direct3D 12 ran but couldn't fence keeps its work; and a drawn image is presented
+  without an empty submission. `src/resource.rs` and, in `src/device/`, `global.rs`, `life.rs`,
+  `queue.rs` and `resource.rs` say so in their first line; the whole change is
+  `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
 ## wgpu-hal 30.0.2 (`vendor/wgpu-hal/`)
