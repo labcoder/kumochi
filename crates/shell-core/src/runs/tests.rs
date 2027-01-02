@@ -356,33 +356,31 @@ fn a_turn_refused_before_it_was_kept_returns_the_new_target() {
 }
 
 /// A second turn sent to the thread New named, before the first's refusal, keeps that target
-/// until its own refusal, which returns New.
+/// until its own refusal, which returns New, whether its run is named by then or not.
 #[test]
 fn a_later_turn_on_an_unkept_new_thread_returns_new_at_its_own_refusal() {
-    let mut runs = answering(1);
-    assert!(runs.select_thread(None));
-    submit(&mut runs, "first");
-    runs.apply_state(
-        RunId(11),
-        ThreadId(22),
-        Phase::Thinking,
-        Some(RunOrigin::Typed { turn: 1 }),
-    );
-    assert_eq!(runs.target(), Target::Task(ThreadId(22)));
-    submit(&mut runs, "second");
-    let refused = |runs: &mut Runs, run, turn| {
-        runs.apply_run_state(
-            RunId(run),
-            ThreadId(22),
-            Phase::Failed,
-            Some(ErrorKey::ConfigUnreadable.into()),
-            Some(RunOrigin::Typed { turn }),
-        );
-    };
-    refused(&mut runs, 11, 1);
-    assert_eq!(runs.target(), Target::Task(ThreadId(22)));
-    refused(&mut runs, 12, 2);
-    assert_eq!(runs.target(), Target::New);
+    let typed = |turn| Some(RunOrigin::Typed { turn });
+    for named in [false, true] {
+        let mut runs = answering(1);
+        assert!(runs.select_thread(None));
+        submit(&mut runs, "first");
+        runs.apply_state(RunId(11), ThreadId(22), Phase::Thinking, typed(1));
+        assert_eq!(runs.target(), Target::Task(ThreadId(22)));
+        submit(&mut runs, "second");
+        if named {
+            runs.apply_state(RunId(12), ThreadId(22), Phase::Thinking, typed(2));
+        }
+        for (run, turn, target) in [(11, 1, Target::Task(ThreadId(22))), (12, 2, Target::New)] {
+            runs.apply_run_state(
+                RunId(run),
+                ThreadId(22),
+                Phase::Failed,
+                Some(ErrorKey::ConfigUnreadable.into()),
+                typed(turn),
+            );
+            assert_eq!(runs.target(), target, "run {run}, named {named}");
+        }
+    }
 }
 
 /// Esc before the refusal: no notice shows, but New's target still returns, since its thread was

@@ -433,6 +433,7 @@ fn a_refusal_for_another_target_spends_no_claim() {
     let _ = send_words(&mut c, a, 4, "x".into());
     assert_eq!(c.heard(refused(PAIR, 4, Some(B))), NOTHING);
     assert_eq!(c.heard(refused(PAIR, 4, None)), NOTHING);
+    assert_eq!(c.heard(refused(PAIR, 5, Some(A))), NOTHING);
     assert_eq!(c.heard(refused(PAIR + 1, 4, Some(A))), NOTHING);
     let _ = home_write(c.heard(refused(PAIR, 4, Some(A))));
 }

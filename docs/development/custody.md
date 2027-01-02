@@ -790,10 +790,9 @@ take sent words out of a field before typing past them.
   a conflicting enter is deferred until that writer's `leave`.
 - **Edits fold into the generation at handoff**, an empty snapshot included, and a returned item stays
   reserved until the exact writer and version take it. Remount and a stale restore don't consume it.
-- **A sign-in failure restores the text but keeps the task.** Only proven non-storage with no sibling owed
-  rolls back a New, and the rollback is kept apart from the text claim.
+- **Only proven non-storage with no sibling owed rolls back a New**, and the rollback is kept apart from the
+  text claim.
 - **A lost pair detaches unconfirmed promotions** to their original `NewId` before a thread can be reused.
-- **Supersession is an explicit disposal**, reported by `sent`, never a promised Retry, and never across slots.
 - **One un-named turn per slot** stays; naming is one classification exchange with no time bound.
 - **Writes are answered, not checked.** The view's `stands()` duty is gone: it couldn't be kept from the UI
   thread. Writes carry ids, the editor answers each, a leave always keeps its snapshot, and a withdrawn write

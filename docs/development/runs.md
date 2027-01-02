@@ -77,8 +77,9 @@ custody the input target, the busy run and the admission a press is decided on.
 Of the failures of the model server on this computer, LocalNotAnswering, LocalModelGone, LocalTooLong,
 LocalRemote and LocalOllamaOld prove that server never had the turn. LocalMoved, LocalUnfinished,
 LocalRefused and LocalUnreadable answer both a turn refused before it was sent and one the server had
-read, so a claimed turn's words come back from them as delivery unknown. LocalNotAnswering is a run's
-first round only: a later round that can't connect ends LocalUnfinished.
+read. These keys alone don't return words. If the brain never kept the turn, its words come back as not
+sent and stay local. LocalNotAnswering is a run's first round only: a later round that can't connect ends
+LocalUnfinished.
 
 Recovery controls apply only to the still-current notice they rendered from. Replacing,
 clearing or dismissing the notice invalidates its callbacks, even if the same error returns.
@@ -86,8 +87,6 @@ Dispatch then checks the declared action and uses the existing run, account or s
 admission. Manage usage opens the existing URL only
 when no account operation is pending, even if the click arrived before the link repainted.
 Settings routes select their exact tab without toggling a visible settings window closed.
-Retry and Dismiss return focus to the retained composer so typing and its Escape
-handling continue after the recovery control disappears.
 
 Renewal warnings coalesce within the connection lifetime. A named run promotes a general
 warning to run ownership, replacing the composer notice only if that renewal is still showing.
