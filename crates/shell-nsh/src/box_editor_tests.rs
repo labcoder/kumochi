@@ -2851,12 +2851,84 @@ fn a_key_heard_through_a_refused_return_reads_once() {
     assert_eq!(panel.draft.get_untracked(), "kumo abcde");
 }
 
-/// The returning dock hears a key, then opens a task instead, before its entry or once the window
-/// has been asked for the draft. Chat keeps the key, behind the window's. Mutation: hold the key
-/// for the dock's own takeover.
+/// The key the dock heard while it waited is the last one, and its return is refused, once or
+/// twice. Chat has it when the dock does come back, behind the window's own and once (OSC-2182).
+/// Mutations: drop it with the refused entry ("kumo abcX"); hold it for the next one too ("kumo
+/// abcXdd").
+#[test]
+fn the_last_key_before_a_refused_return_stays_in_chat() {
+    for (heard, left) in [
+        (&[Some("kumo abcd")][..], "kumo abcXd"),
+        (&[Some("kumo abcd"), None], "kumo abcXd"),
+        (&[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
+    ] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("kumo abc"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert!(window.edited("kumo abcX"));
+        let shown = panel.stamp();
+        panel.dock_opening(Some(SlotKey::Kumo));
+        desk.host = Host(0);
+        for text in heard {
+            let stale = desk.custody.pane();
+            let _ = desk.custody.intent(Shown::Overview);
+            let _ = desk.custody.intent(Shown::Chat);
+            panel.follow(Some((SlotKey::Kumo, stale)));
+            if let Some(text) = text {
+                assert!(!panel.edited_at(text, shown));
+            }
+            desk.settle();
+            assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+        }
+        desk.show(panel, 0);
+        assert_eq!(panel.draft.get_untracked(), left, "{heard:?}");
+    }
+}
+
+/// The same with a field that still shows the words it sent: they don't come back with the key,
+/// unless an edit typed them again. Mutation: forward the key without what it replaced.
+#[test]
+fn a_key_kept_through_a_refused_entry_brings_no_sent_words() {
+    let cases = [("a picnic!", 8, 1, "!"), ("a picnics", 0, 9, "a picnics")];
+    for (text, start, inserted, left) in cases {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new, clear) = new_task_sent(&mut desk, "a picnic", CLOUD);
+        desk.editors.told(clear);
+        let shown = field.stamp();
+        let _ = desk.custody.intent(Shown::Overview);
+        let stale = desk.custody.pane();
+        let _ = desk.custody.intent(Shown::Detail(new));
+        field.follow(Some((new, stale)));
+        assert!(!field.native_edit(&nsh_core::StampedEdit {
+            text: text.into(),
+            stamp: shown,
+            splice: Some(InputSplice {
+                start,
+                end: 8,
+                inserted,
+            }),
+        }));
+        desk.settle();
+        assert_eq!(field.phase.get_untracked(), Phase::Gone, "refused");
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), left);
+    }
+}
+
+/// The returning dock hears a key, then opens a task instead, before its entry, before the answer
+/// or once the window has been asked for the draft. Chat keeps the key, behind the window's.
+/// Mutations: hold the key for the dock's own takeover; drop it with the entry it waited on.
 #[test]
 fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
-    for asked in [false, true] {
+    for (waits, asked) in [(false, false), (false, true), (true, false)] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
@@ -2867,8 +2939,12 @@ fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
         desk.show(window, 1);
         assert!(window.edited("ab"));
         panel.dock_opening(Some(SlotKey::Kumo));
-        assert!(!panel.edited("ac"));
+        let shown = panel.stamp();
         desk.host = Host(0);
+        if waits {
+            panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+        }
+        assert!(!panel.edited_at("ac", shown));
         if asked {
             panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
             assert!(desk.round());
@@ -2878,11 +2954,11 @@ fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
         let _ = desk.custody.intent(Shown::Detail(task));
         panel.follow(Some((task, desk.custody.pane())));
         desk.settle();
-        assert_eq!(panel.draft.get_untracked(), "", "{asked}");
+        assert_eq!(panel.draft.get_untracked(), "", "{waits} {asked}");
         let _ = desk.custody.intent(Shown::Chat);
         let chat = desk.mount();
         desk.show(chat, 1);
-        assert_eq!(chat.draft.get_untracked(), "abc", "{asked}");
+        assert_eq!(chat.draft.get_untracked(), "abc", "{waits} {asked}");
     }
 }
 

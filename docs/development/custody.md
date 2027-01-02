@@ -189,9 +189,13 @@ same slot again, a hand-over to another host, a card's pane, a field about to be
 the field still shows the words it left with, it stays editable (`BoxEditor::hears`): a native field
 made read-only would drop those keys before anyone saw them. Once the editor enters again its field is
 emptied, so it is read-only until its takeover lands; a key typed there would replace the draft it
-left. A key the platform queued before that read-only landed still arrives. The editor keeps the
-source it left at and posts each such edit as `late(source, words, typed)`, its whole field with
-`source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
+left. A key the platform queued before that read-only landed still arrives, and is held for the
+takeover's words. When none comes, as the entry is refused or the box leaves before its answer, what it
+held goes once to the draft the field left, as late words (OSC-2182). Limit: after the other box handed
+the draft over, the slot takes late words from that one only, so what this one held is lost if it leaves
+again before its takeover lands. The editor keeps the source it left at and posts each late edit as
+`late(source, words, typed)`, its whole field with `source.edits` one higher per edit. Its own draft
+doesn't change, and a late Enter sends nothing.
 `typed` says which keys came first: `Before` the taker's own from the leave on, `After` them once the
 field's host opens again (`BoxEditor::reopened`), as a dock that Chat comes back to hears keys before its
 box has the draft.
