@@ -1343,6 +1343,7 @@ async fn delete_everything_ends_a_check_that_is_asking() {
         settings: crate::erase::Settings::Local,
         claude: scratch.dir().to_owned(),
         home: Ok(None),
+        keychain: None,
     });
     brain.account.assume_custody();
     let (out, _frames) = mpsc::channel(32);

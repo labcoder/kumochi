@@ -784,7 +784,7 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
   built before automatic updates were turned on, and Dev or Gate builds, make no such check.
   See [Privacy](../user/privacy.md#when-kumochi-goes-online).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.
-- Secrets live only in Windows Credential Manager or the macOS Keychain, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout.
+- Secrets live only in Windows Credential Manager or the macOS Keychain, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout. On the Mac, Claude Code keeps that sign-in in the login keychain under names made from Kumochi's Claude Code folder: Kumochi checks only whether those exact entries exist, deletes them on Disconnect and erase, and never reads the secret or touches another entry.
 - Prompts, transcripts and screenshots are never logged.
 
 ## Where to read next

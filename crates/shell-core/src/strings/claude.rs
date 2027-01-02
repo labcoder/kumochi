@@ -3,7 +3,30 @@
 use fluent_bundle::FluentArgs;
 use kumochi_protocol::message::{ClaudeCodeView, ErrorKey, Unsupported};
 
-use super::{Strings, error_id};
+use super::{Strings, Text, error_id};
+
+/// Where Claude Code keeps its sign-in in a keychain, not in Kumochi's folder, what is said of
+/// removing it has words of its own.
+const KEYCHAIN: bool = crate::platform::CLAUDE_KEYCHAIN;
+pub(super) const FOLDER: &str = if KEYCHAIN {
+    "error-claude-code-folder-macos"
+} else {
+    "error-claude-code-folder"
+};
+pub(super) const CLEANUP_PENDING: &str = if KEYCHAIN {
+    "error-claude-code-cleanup-pending-macos"
+} else {
+    "error-claude-code-cleanup-pending"
+};
+
+impl Text {
+    /// What a Disconnect of Claude Code removes, said before it does.
+    pub const CLAUDE_DISCONNECT: Self = if KEYCHAIN {
+        Self::ClaudeDisconnectBodyMacos
+    } else {
+        Self::ClaudeDisconnectBody
+    };
+}
 
 /// Whether `key` is Claude Code's own state on this computer, which its catalog id says; what
 /// Anthropic answered through it has other ids, and its own saved cause.
@@ -20,13 +43,13 @@ impl Strings {
             Some(ClaudeCodeView::NotFound) => "claude-status-not-found",
             Some(ClaudeCodeView::TurnedOff) => "claude-status-off",
             Some(ClaudeCodeView::SigningIn) => "claude-status-signing",
-            Some(ClaudeCodeView::CleanupPending) => "error-claude-code-cleanup-pending",
+            Some(ClaudeCodeView::CleanupPending) => CLEANUP_PENDING,
             Some(ClaudeCodeView::Disconnecting) => "claude-status-disconnecting",
             Some(ClaudeCodeView::InUse) => "claude-status-in-use",
             Some(ClaudeCodeView::Unavailable) => "claude-status-unavailable",
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
             Some(ClaudeCodeView::Failed) => "error-claude-code-failed",
-            Some(ClaudeCodeView::FolderUnavailable) => "error-claude-code-folder",
+            Some(ClaudeCodeView::FolderUnavailable) => FOLDER,
             Some(ClaudeCodeView::SignInUnfinished { .. }) => "claude-status-unfinished",
             Some(
                 view @ (ClaudeCodeView::SignedOut { version }
@@ -42,6 +65,7 @@ impl Strings {
             Some(ClaudeCodeView::Unsupported(reason)) => {
                 let reason = match reason {
                     Unsupported::Shim => "shim",
+                    Unsupported::SignInStore if KEYCHAIN => "elsewhere",
                     Unsupported::SignInStore => "store",
                 };
                 args.set("reason", reason);
@@ -112,7 +136,19 @@ mod tests {
             (Some(ClaudeCodeView::SigningIn), "Signing in…"),
             (
                 Some(ClaudeCodeView::CleanupPending),
-                "Kumochi couldn't finish removing its Claude Code folder. Close anything using it, then choose Disconnect again in Settings → Connections.",
+                if KEYCHAIN {
+                    "Kumochi couldn’t finish removing its Claude Code sign-in. Unlock your login keychain and close anything using Kumochi’s Claude Code folder, then choose Disconnect again in Settings → Connections."
+                } else {
+                    "Kumochi couldn't finish removing its Claude Code folder. Close anything using it, then choose Disconnect again in Settings → Connections."
+                },
+            ),
+            (
+                Some(ClaudeCodeView::FolderUnavailable),
+                if KEYCHAIN {
+                    "Claude Code can’t be used here, because Kumochi couldn’t be sure to remove everything it saves on this Mac. To remove Kumochi’s Claude Code folder, choose Disconnect in Settings → Connections."
+                } else {
+                    "Kumochi can't use its Claude Code folder. To remove just that folder, choose Disconnect in Settings → Connections."
+                },
             ),
             (
                 Some(ClaudeCodeView::Disconnecting),
@@ -136,7 +172,11 @@ mod tests {
             ),
             (
                 Some(ClaudeCodeView::Unsupported(Unsupported::SignInStore)),
-                "This build cannot use Claude Code’s sign-in store.",
+                if KEYCHAIN {
+                    "Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use it. Disconnect removes what Kumochi can find, but the sign-in may stay on this Mac. You can end it on your Claude account page."
+                } else {
+                    "This build cannot use Claude Code’s sign-in store."
+                },
             ),
             (
                 Some(ClaudeCodeView::Failed),

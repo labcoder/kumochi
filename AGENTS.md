@@ -56,6 +56,12 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
 - The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only.
   Kumochi never reads, copies or relays their contents; it opens handles only to check metadata and permissions, and to delete.
   Disconnect and erase remove them with the folder, without provider logout, since the folder alone doesn't prove session custody. Nothing else is exempt.
+- On the Mac, Claude Code keeps Kumochi's sign-in in the login keychain, under names made from
+  Kumochi's Claude Code folder, and it runs with the person's real home folder to reach that
+  keychain. Kumochi may check whether those exact entries exist. Disconnect and erase delete them.
+  Kumochi also deletes the log folders Claude Code makes for Kumochi's questions in the person's
+  Library/Caches. Kumochi never reads the secret, never touches any other entry, and deletes
+  nothing when it can't tell which entry is its own.
 - Never log prompts, transcripts, screen text, images or tool arguments.
 - Screenshots go only to the model the user chose.
 - Use only the connections the user sets up inside Kumochi. Never read, copy or depend on credentials, tokens, sessions or config that other apps or the developer's machine hold (Claude Code, Codex, gh, browsers and the like).

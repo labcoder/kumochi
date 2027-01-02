@@ -16,7 +16,7 @@ use kumochi_protocol::message::{Category, Remaining};
 
 use super::{
     ClaudeLock, Finalization, Models, Profile, REMOVE_PROVED, Settings, choose_removal,
-    forget_logs, is, owed_profile, shell_lock_name,
+    forget_outside, is, owed_profile, shell_lock_name,
 };
 use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
@@ -214,15 +214,15 @@ fn capability(target: &str) -> bool {
         .is_some_and(|session| instance_target(INSTANCE_SERVICE, session) == target)
 }
 
-/// Deletes Claude Code's folder under its own lock, after the logs its launch folders are the
-/// keys to, then the marker of a Disconnect that didn't finish, which must outlive the folder. As
+/// Deletes Claude Code's folder under its own lock, after what it keeps outside that folder,
+/// then the marker of a Disconnect that didn't finish, which must outlive the folder. As
 /// there, anything else at the marker's name is refused.
 fn forget_claude(files: &EraseFiles<'_>, profile: &Profile) -> Result<(), Untrusted> {
     let local = files.local();
     let _lock = ClaudeLock::take(files, &local.join(CLAUDE_CODE_LOCK)).ok_or(Untrusted::Io)?;
     let folder = local.join(CLAUDE_CODE_DIR);
+    forget_outside(files, &profile.home, profile.keychain.as_deref())?;
     if !files.absent(&folder) {
-        forget_logs(files, &profile.home)?;
         files.remove(&folder, Removal::Tree)?;
     }
     if !files.absent(&folder) {

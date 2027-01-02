@@ -1034,7 +1034,7 @@ erase-row-help = Remove this profile’s data from this computer.
 erase-open = Delete…
 erase-confirm-title = Delete everything in this profile?
 erase-scope-history = { $assistant }’s chat, every task, and all their messages and drawings
-erase-scope-connections = This profile’s saved connections, keys and Claude Code sign-in folder on this computer.
+erase-scope-connections = This profile’s saved connections, keys and Claude Code sign-in on this computer.
 erase-scope-settings = Your settings and options, including the names you chose
 erase-scope-logs = { $app }’s diagnostic logs
 erase-outside = This won’t delete anything already sent to a provider, issues filed on GitHub, or exports and other files saved outside this profile. It won’t close your provider accounts or revoke your API keys.
@@ -1061,7 +1061,7 @@ erase-incomplete = Couldn’t finish deleting this profile.
 erase-remaining = Still to clear or verify:
 erase-rem-history = Chats, tasks and drawings
 erase-rem-connections = Saved connections and keys
-erase-rem-claude = Claude Code sign-in folder
+erase-rem-claude = Claude Code sign-in
 erase-rem-settings = Settings and names
 erase-rem-logs = Diagnostic logs
 erase-rem-models = Downloaded voice models
@@ -1405,6 +1405,7 @@ error-claude-code-unsupported = Kumochi can't use this Claude Code install yet.
 error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Connections.
 error-claude-code-failed = Claude Code didn't start correctly. Update Claude Code or try again.
 error-claude-code-folder = Kumochi can't use its Claude Code folder. To remove just that folder, choose Disconnect in Settings → Connections.
+error-claude-code-folder-macos = Claude Code can’t be used here, because Kumochi couldn’t be sure to remove everything it saves on this Mac. To remove Kumochi’s Claude Code folder, choose Disconnect in Settings → Connections.
 error-claude-billing = Claude Code couldn't bill your account. Check your billing in Claude.
 error-claude-auth = Claude Code couldn't use your sign-in. Check Connections.
 error-claude-access = Your account can't use Claude Code here. Check with your organization.
@@ -1413,6 +1414,7 @@ error-claude-invalid = Claude Code couldn't accept this request. Change the mess
 error-claude-overloaded = Claude Code is busy. Try again later.
 error-claude-code-budget = The Claude Code test request limit for this session is used up. Relaunch to reset it.
 error-claude-code-cleanup-pending = Kumochi couldn't finish removing its Claude Code folder. Close anything using it, then choose Disconnect again in Settings → Connections.
+error-claude-code-cleanup-pending-macos = Kumochi couldn’t finish removing its Claude Code sign-in. Unlock your login keychain and close anything using Kumochi’s Claude Code folder, then choose Disconnect again in Settings → Connections.
 error-claude-code-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.
 error-claude-code-busy = Claude Code is still finishing an earlier question. Try again in a moment.
 error-claude-code-draw-as-text = The drawing came back as text instead of being drawn. Try asking again.
@@ -1430,6 +1432,7 @@ claude-before-macos = Your browser will open so you can sign in with your Claude
 claude-during-macos = Continue in your browser and sign in with your Claude subscription.
 claude-fallback-macos = If your browser doesn’t open, or the page gives you a code to paste, cancel and try again.
 claude-disconnect-body = This removes Kumochi’s Claude Code folder and disconnects it from this profile. It does not end the session at Anthropic or change other apps’ sign-ins.
+claude-disconnect-body-macos = This removes Kumochi’s Claude Code folder and its sign-in in your login keychain, and disconnects it from this profile. It does not end the session at Anthropic or change other apps’ sign-ins.
 claude-status-waiting = Waiting for Claude Code status…
 claude-status-finding = Looking for Claude Code…
 claude-status-not-found = Claude Code was not found.
@@ -1444,6 +1447,7 @@ claude-status-unavailable = Claude Code is unavailable. Restart Kumochi before t
 claude-status-unsupported =
     { $reason ->
         [shim] This Claude Code installation is a wrapper or shim, not the native executable.
+        [elsewhere] Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use it. Disconnect removes what Kumochi can find, but the sign-in may stay on this Mac. You can end it on your Claude account page.
        *[store] This build cannot use Claude Code’s sign-in store.
     }
 

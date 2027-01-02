@@ -1,8 +1,10 @@
 use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter};
 use std::path::Path;
+use std::sync::Arc;
 
 use super::Untrusted;
+use crate::engines::claude_code::policy::KeychainName;
 
 /// Why no usable install was found. It carries no path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +77,68 @@ pub(crate) fn intact(parent: &Parent) -> bool {
         Parent::Bound(lock) => lock.intact(),
         #[cfg(test)]
         Parent::Fixture(intact) => intact.load(std::sync::atomic::Ordering::Acquire),
+    }
+}
+
+/// Where Claude Code keeps a sign-in outside Kumochi's folder. Every call names one exact
+/// entry, asks for none of its secret and may not prompt.
+pub(crate) trait Keychain: std::fmt::Debug + Send + Sync {
+    /// Whether an entry named `name` is there.
+    fn present(&self, name: &KeychainName) -> Result<bool, KeychainRefused>;
+
+    /// Deletes the entry named `name`; one that isn't there is done.
+    fn delete(&self, name: &KeychainName) -> Result<(), KeychainRefused>;
+}
+
+/// The keychain gave no answer about an entry: it is locked or missing, or it refused or failed.
+/// This is never "not there".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the keychain gave no answer about the entry")]
+pub(crate) struct KeychainRefused;
+
+/// The keychain Claude Code's sign-in is in on this system: the Mac's login keychain, and only
+/// in a build that admits the Claude Code host, since no other could have signed in. Never in
+/// the brain's unit tests or a build with `test-support`, which the other test programs link:
+/// a test gives its lane or profile a stand-in.
+#[cfg(target_os = "macos")]
+pub(crate) fn keychain() -> Option<Arc<dyn Keychain>> {
+    let login: Arc<dyn Keychain> = Arc::new(super::macos::claude_keychain::Login);
+    (!cfg!(any(test, feature = "test-support"))
+        && super::runtime_admission::claude_mode().is_some())
+    .then_some(login)
+}
+
+/// None here: the sign-in is a file in Kumochi's folder.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn keychain() -> Option<Arc<dyn Keychain>> {
+    None
+}
+
+/// A stand-in keychain: the names it holds, and whether it refuses as a locked one does.
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Default)]
+pub(crate) struct FakeKeychain {
+    pub(crate) names: Vec<String>,
+    pub(crate) locked: bool,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Keychain for std::sync::Mutex<FakeKeychain> {
+    fn present(&self, name: &KeychainName) -> Result<bool, KeychainRefused> {
+        let fake = self.lock().map_err(|_| KeychainRefused)?;
+        if fake.locked {
+            return Err(KeychainRefused);
+        }
+        Ok(fake.names.iter().any(|kept| kept == name.as_str()))
+    }
+
+    fn delete(&self, name: &KeychainName) -> Result<(), KeychainRefused> {
+        let mut fake = self.lock().map_err(|_| KeychainRefused)?;
+        if fake.locked {
+            return Err(KeychainRefused);
+        }
+        fake.names.retain(|kept| kept != name.as_str());
+        Ok(())
     }
 }
 

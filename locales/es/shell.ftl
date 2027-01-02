@@ -985,7 +985,7 @@ erase-row-help = Quita de este equipo los datos de este perfil.
 erase-open = Eliminar…
 erase-confirm-title = ¿Eliminar todo lo de este perfil?
 erase-scope-history = El chat de { $assistant }, todas las tareas y todos sus mensajes y dibujos
-erase-scope-connections = Las conexiones y claves guardadas de este perfil y su carpeta de inicio de sesión de Claude Code en este equipo.
+erase-scope-connections = Las conexiones y claves guardadas de este perfil y su inicio de sesión de Claude Code en este equipo.
 erase-scope-settings = Tus ajustes y opciones, incluidos los nombres que elegiste
 erase-scope-logs = Los registros de diagnóstico de { $app }
 erase-outside = Esto no elimina nada que ya se haya enviado a un proveedor, las incidencias creadas en GitHub ni las exportaciones y otros archivos guardados fuera de este perfil. Tampoco cierra tus cuentas con los proveedores ni revoca tus claves de API.
@@ -1012,7 +1012,7 @@ erase-incomplete = No se pudo terminar de eliminar este perfil.
 erase-remaining = Falta borrar o verificar:
 erase-rem-history = Chats, tareas y dibujos
 erase-rem-connections = Conexiones y claves guardadas
-erase-rem-claude = Carpeta de inicio de sesión de Claude Code
+erase-rem-claude = Inicio de sesión de Claude Code
 erase-rem-settings = Ajustes y nombres
 erase-rem-logs = Registros de diagnóstico
 erase-rem-models = Modelos de voz descargados
@@ -1341,6 +1341,7 @@ error-claude-code-unsupported = Kumochi aún no puede usar esta instalación de 
 error-claude-code-signed-out = Claude Code no tiene la sesión iniciada. Conéctalo en Conexiones.
 error-claude-code-failed = Claude Code no se inició correctamente. Actualiza Claude Code o inténtalo de nuevo.
 error-claude-code-folder = Kumochi no puede usar su carpeta de Claude Code. Para eliminar solo esa carpeta, elige Desconectar en Ajustes → Conexiones.
+error-claude-code-folder-macos = Claude Code no se puede usar aquí, porque Kumochi no pudo asegurarse de eliminar todo lo que guarda en este Mac. Para eliminar la carpeta de Claude Code de Kumochi, elige Desconectar en Ajustes → Conexiones.
 error-claude-billing = Claude Code no pudo cobrar a tu cuenta. Revisa la facturación en Claude.
 error-claude-auth = Claude Code no pudo usar tu inicio de sesión. Revisa Conexiones.
 error-claude-access = Tu cuenta no puede usar Claude Code aquí. Consulta con tu organización.
@@ -1349,6 +1350,7 @@ error-claude-invalid = Claude Code no pudo aceptar esta solicitud. Cambia el men
 error-claude-overloaded = Claude Code está ocupado. Inténtalo más tarde.
 error-claude-code-budget = Se agotaron las solicitudes de prueba de Claude Code de esta sesión. Vuelve a abrir la app para restablecerlas.
 error-claude-code-cleanup-pending = Kumochi no pudo terminar de eliminar su carpeta de Claude Code. Cierra lo que esté usando esa carpeta y vuelve a elegir Desconectar en Ajustes → Conexiones.
+error-claude-code-cleanup-pending-macos = Kumochi no pudo terminar de eliminar su inicio de sesión de Claude Code. Desbloquea tu llavero de inicio de sesión y cierra lo que esté usando la carpeta de Claude Code de Kumochi; luego vuelve a elegir Desconectar en Ajustes → Conexiones.
 error-claude-code-unavailable = Claude Code no está disponible. Reinicia Kumochi antes de intentarlo de nuevo.
 error-claude-code-busy = Claude Code aún está terminando una pregunta anterior. Inténtalo de nuevo en un momento.
 error-claude-code-draw-as-text = El dibujo llegó como texto en lugar de dibujarse. Prueba a pedirlo de nuevo.
@@ -1366,6 +1368,7 @@ claude-before-macos = Se abrirá tu navegador para que inicies sesión con tu su
 claude-during-macos = Continúa en tu navegador e inicia sesión con tu suscripción de Claude.
 claude-fallback-macos = Si tu navegador no se abre, o la página te da un código para pegar, cancela y vuelve a intentarlo.
 claude-disconnect-body = Esto elimina la carpeta de Claude Code de Kumochi y lo desconecta de este perfil. No cierra la sesión en Anthropic ni cambia los inicios de sesión de otras apps.
+claude-disconnect-body-macos = Esto elimina la carpeta de Claude Code de Kumochi y su inicio de sesión en tu llavero de inicio de sesión, y lo desconecta de este perfil. No cierra la sesión en Anthropic ni cambia los inicios de sesión de otras apps.
 claude-status-waiting = Esperando el estado de Claude Code…
 claude-status-finding = Buscando Claude Code…
 claude-status-not-found = No se encontró Claude Code.
@@ -1380,6 +1383,7 @@ claude-status-unavailable = Claude Code no está disponible. Reinicia Kumochi an
 claude-status-unsupported =
     { $reason ->
         [shim] Esta instalación de Claude Code es un envoltorio o shim, no el ejecutable nativo.
+        [elsewhere] Claude Code guardó este inicio de sesión donde Kumochi no puede encontrarlo, así que Kumochi no puede usarlo. Desconectar elimina lo que Kumochi encuentre, pero el inicio de sesión puede quedarse en este Mac. Puedes cerrarlo en la página de tu cuenta de Claude.
        *[store] Esta versión no puede usar el almacén de inicio de sesión de Claude Code.
     }
 

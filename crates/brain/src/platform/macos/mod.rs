@@ -9,6 +9,11 @@ pub(super) mod capture;
 )]
 pub(super) mod claude_group;
 pub(super) mod claude_install;
+#[expect(
+    unsafe_code,
+    reason = "calls the Security framework's file keychain API"
+)]
+pub(super) mod claude_keychain;
 pub(super) mod clock;
 #[expect(
     unsafe_code,

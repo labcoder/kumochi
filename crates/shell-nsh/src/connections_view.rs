@@ -487,7 +487,7 @@ fn confirm(
                 Provider::ChatGptPlan => {
                     &[Text::AccountSignOutBody, Text::AccountSignOutRegistration]
                 }
-                Provider::ClaudePlan => &[Text::ClaudeDisconnectBody],
+                Provider::ClaudePlan => &[Text::CLAUDE_DISCONNECT],
                 Provider::ClaudeKey => &[Text::AnthropicRemoveBody],
                 Provider::GitHub => &[Text::ConnectionDisconnectHelp],
             },

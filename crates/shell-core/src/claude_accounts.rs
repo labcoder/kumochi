@@ -1,6 +1,6 @@
 //! Session-fenced Claude Code account controls, without transport or UI state.
 
-use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
+use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp, Unsupported};
 
 #[derive(Default, Debug)]
 pub struct ClaudeAccounts {
@@ -25,7 +25,9 @@ impl ClaudeAccounts {
             (
                 Some(ConnectionOp::DisconnectClaudeCode),
                 _,
-                ClaudeCodeView::Ready { .. } | ClaudeCodeView::FolderUnavailable
+                ClaudeCodeView::Ready { .. }
+                    | ClaudeCodeView::FolderUnavailable
+                    | ClaudeCodeView::Unsupported(Unsupported::SignInStore)
             ) | (
                 Some(ConnectionOp::FindClaudeCode),
                 Some(ClaudeCodeView::CleanupPending),
@@ -81,8 +83,13 @@ impl ClaudeAccounts {
                 ConnectionOp::ConnectClaudeCode,
             ) => self.connect_screen,
             (Some(ClaudeCodeView::SigningIn), ConnectionOp::CancelClaudeSignIn)
+            // A sign-in Kumochi can't find may still have left a folder and entries that are.
             | (
-                Some(ClaudeCodeView::Ready { .. } | ClaudeCodeView::FolderUnavailable),
+                Some(
+                    ClaudeCodeView::Ready { .. }
+                    | ClaudeCodeView::FolderUnavailable
+                    | ClaudeCodeView::Unsupported(Unsupported::SignInStore),
+                ),
                 ConnectionOp::DisconnectClaudeCode,
             )
             | (
@@ -210,6 +217,13 @@ mod tests {
             (
                 ClaudeCodeView::Unsupported(Unsupported::Shim),
                 vec![ConnectionOp::FindClaudeCode],
+            ),
+            (
+                ClaudeCodeView::Unsupported(Unsupported::SignInStore),
+                vec![
+                    ConnectionOp::FindClaudeCode,
+                    ConnectionOp::DisconnectClaudeCode,
+                ],
             ),
             (ClaudeCodeView::Failed, vec![ConnectionOp::FindClaudeCode]),
         ] {
