@@ -17,7 +17,7 @@ use kumochi_protocol::tap;
 use kumochi_protocol::voice::VoicePart;
 use tokio::io::AsyncRead;
 
-use super::{Ended, Shell, duplex};
+use super::{Ended, Shell, connect, duplex};
 use crate::context::{Origin, RunSnapshot};
 use crate::coordinator::{BuildContext, BuildKey};
 #[cfg(windows)]
@@ -153,9 +153,7 @@ async fn the_screen_gate_is_sent_at_connect_and_after_a_change_that_moves_it() {
 async fn the_view_comes_before_scenes_and_each_change_is_answered_in_order() {
     let scratch = Scratch::new("settings-order");
     let mut brain = test_support::brain(&scratch, "");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         assert_eq!(
             shell.settled().await.assistant_name.as_str(),
             DEFAULT_ASSISTANT_NAME
@@ -190,9 +188,8 @@ async fn the_view_comes_before_scenes_and_each_change_is_answered_in_order() {
                 ("Nimbus".to_owned(), Some("Oscar".to_owned()), true),
             ]
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let saved = scratch.config();
@@ -267,9 +264,7 @@ async fn a_held_write_never_holds_up_stop_and_the_changes_behind_it_wait() {
     let scratch = Scratch::new("settings-held");
     let mut brain = test_support::brain(&scratch, "0 text a\n5000 text never");
     let release = brain.hold_config_write();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.settled().await;
         shell.scenes().await;
         shell.send(&rename("Nimbus")).await;
@@ -289,9 +284,8 @@ async fn a_held_write_never_holds_up_stop_and_the_changes_behind_it_wait() {
             .expect("the write waits on the gate");
         assert_eq!(shell.answer().await.assistant_name.as_str(), "Nimbus");
         assert_eq!(shell.answer().await.assistant_name.as_str(), "Cirrus");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(scratch.config().view().assistant_name.as_str(), "Cirrus");
@@ -364,9 +358,7 @@ async fn voice_installer_ops_are_refused_in_order_with_the_changes_around_them()
     let scratch = Scratch::new("settings-voice-dormant");
     let mut brain = test_support::brain(&scratch, "0 text a\n5000 text never");
     let release = brain.hold_config_write();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.settled().await;
         shell.scenes().await;
         shell.send(&rename("Nimbus")).await;
@@ -402,9 +394,8 @@ async fn voice_installer_ops_are_refused_in_order_with_the_changes_around_them()
             assert_eq!(shell.error().await, ErrorKey::VoiceUnavailable);
             assert!(shell.answer().await.talk_back);
         }
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert!(scratch.config().view().talk_back);
@@ -425,9 +416,7 @@ async fn a_refused_change_is_answered_with_its_error_then_the_unchanged_view() {
     std::fs::create_dir_all(config.parent().expect("a folder")).expect("folder");
     std::fs::write(&config, "not = [toml").expect("broken");
     let mut brain = test_support::brain(&scratch, "");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         let before = shell.settled().await;
         assert!(before.warn_on_working_quit);
         shell.scenes().await;
@@ -442,9 +431,8 @@ async fn a_refused_change_is_answered_with_its_error_then_the_unchanged_view() {
         );
         assert_eq!(shell.error().await, ErrorKey::ConfigUnreadable);
         assert_eq!(shell.answer().await, before);
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
@@ -772,9 +760,7 @@ async fn an_unconfirmed_save_shows_its_change_with_the_screen_off_and_refuses_th
     .expect("seed");
     let mut brain = test_support::brain(&scratch, "");
     let release = brain.hold_config_write();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         let before = shell.settled().await;
         assert_eq!((before.screen_holds, before.show_screen), (true, true));
         shell.scenes().await;
@@ -799,9 +785,8 @@ async fn an_unconfirmed_save_shows_its_change_with_the_screen_off_and_refuses_th
             "the queued change"
         );
         assert_eq!(shell.answer().await.assistant_name.as_str(), "Nimbus");
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     assert_eq!(
         brain.config.default_choice(),
@@ -885,9 +870,7 @@ async fn a_panicked_write_logs_only_its_kind() {
     let scratch = Scratch::new("settings-write-panicked");
     let mut brain = test_support::brain(&scratch, "");
     let release = brain.hold_config_write();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
+    let (ended, ()) = connect(&mut brain, async |shell| {
         shell.settled().await;
         shell.scenes().await;
         shell.send(&rename("Nimbus")).await;
@@ -899,9 +882,8 @@ async fn a_panicked_write_logs_only_its_kind() {
             shell.answer().await.assistant_name.as_str(),
             DEFAULT_ASSISTANT_NAME
         );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let text = logs.text();
