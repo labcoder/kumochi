@@ -370,6 +370,6 @@ fn launch_data_debug_prints_counts_only() {
     let printed = format!("{data:?}");
     assert_eq!(
         printed,
-        format!("LaunchData {{ args: {}, env: 23 }}", data.args.len())
+        format!("LaunchData {{ args: {}, env: 24 }}", data.args.len())
     );
 }
