@@ -143,17 +143,27 @@ jobs:
       - name: Check signing setup before the Mac build
         env:
           OWNER: ${{ github.repository_owner }}
-          READY: >-
-            ${{ secrets.DEVELOPER_ID_P12 != '' && secrets.DEVELOPER_ID_PASSWORD != '' &&
-                secrets.SHELL_PROFILE != '' && secrets.BRAIN_PROFILE != '' &&
-                secrets.NOTARY_P8 != '' && secrets.NOTARY_KEY_ID != '' &&
-                secrets.NOTARY_ISSUER_ID != '' && secrets.KUMOCHI_UPDATE_KEY != '' }}
+          LC_ALL: C
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          SHELL_PROFILE: ${{ secrets.SHELL_PROFILE }}
+          BRAIN_PROFILE: ${{ secrets.BRAIN_PROFILE }}
+          NOTARY_P8: ${{ secrets.NOTARY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
         run: |
+          set +x
           [[ "$GITHUB_TRIGGERING_ACTOR" == "$OWNER" ]] || { echo '::error::Only the owner can retry signing.'; exit 1; }
-          if [[ "$READY" != true ]]; then
-            echo '::error::Signing is not set up. Add the Developer ID export and password, both profiles, notary key and IDs, and update key to release-signing.'
-            exit 1
-          fi
+          fail() { printf '::error::%s\n' "$1"; exit 1; }
+          [[ "$DEVELOPER_ID_PASSWORD" =~ ^[A-Za-z0-9]{24,128}$ ]] || fail DEVELOPER_ID_PASSWORD
+          for name in DEVELOPER_ID_P12 SHELL_PROFILE BRAIN_PROFILE NOTARY_P8; do
+            [[ ${!name} =~ [A-Za-z0-9+/] ]] &&
+              printf %s "${!name}" | base64 -D >/dev/null 2>&1 || fail "$name"
+          done
+          [[ "$NOTARY_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || fail NOTARY_KEY_ID
+          [[ "$NOTARY_ISSUER_ID" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || fail NOTARY_ISSUER_ID
+          [[ "$KUMOCHI_UPDATE_KEY" =~ ^[0-9a-f]{192}$ ]] || fail KUMOCHI_UPDATE_KEY
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
