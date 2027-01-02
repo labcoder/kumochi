@@ -112,13 +112,12 @@ impl KeychainName {
 /// The two names Claude Code asks the login keychain for when `config` is its
 /// `CLAUDE_CONFIG_DIR`; a subscription's sign-in was seen saved under the first. Seen on the
 /// macOS builds of 2.1.248 and 2.1.319: each ends in the first eight hex digits of the SHA-256
-/// of that path as given. None for a path that isn't absolute or isn't ASCII: Claude Code
-/// composes other letters before it hashes, so the names couldn't be told without a guess.
+/// of that path as given. None for a path that isn't ASCII from `/`: Claude Code composes other
+/// letters before it hashes, so the names couldn't be told without a guess.
 pub(crate) fn keychain_names(config: &Path) -> Option<[KeychainName; 2]> {
-    let path = config.to_str().filter(|path| path.is_ascii())?;
-    if !config.is_absolute() {
-        return None;
-    }
+    let path = config
+        .to_str()
+        .filter(|path| path.is_ascii() && path.starts_with('/'))?;
     let mut ending = String::with_capacity(8);
     for byte in Sha256::digest(path).iter().take(4) {
         write!(ending, "{byte:02x}").ok()?;

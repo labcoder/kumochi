@@ -324,7 +324,8 @@ fn maintenance_removes_a_plain_file_named_logs() {
 
 /// Under the Mac's custody the launch folders are listed through the held product. Claude
 /// Code's folder with no launch folder in it, as after a sign-in alone, or with a file at their
-/// name, has no log to delete and must not stop the erase. With a leftover launch, its log goes.
+/// name, has no log to delete and must not stop the erase, even when the home couldn't be read:
+/// only a launch's log needs the home. With a leftover launch, its log goes.
 #[test]
 #[cfg(target_os = "macos")]
 fn a_held_erase_deletes_a_leftover_launchs_log_and_needs_no_launch_folder() {
@@ -346,6 +347,8 @@ fn a_held_erase_deletes_a_leftover_launchs_log_and_needs_no_launch_folder() {
         Ok(()),
         "no launch folders"
     );
+    let unread = || Err(io::ErrorKind::NotFound.into());
+    assert_eq!(forget_outside(&files, &unread(), None), Ok(()), "no home");
     fs::write(&engine, []).expect("a file at their name");
     assert_eq!(
         forget_outside(&files, &told, None),
@@ -358,6 +361,7 @@ fn a_held_erase_deletes_a_leftover_launchs_log_and_needs_no_launch_folder() {
     private_dirs(left.join("work")).expect("a leftover launch");
     let log = question_log(&home, &left.join("work")).expect("a nameable path");
     fs::create_dir_all(log.join("mcp-logs-kumochi")).expect("its log");
+    assert_eq!(forget_outside(&files, &unread(), None), Err(Untrusted::Io));
     assert_eq!(forget_outside(&files, &told, None), Ok(()));
     assert!(!log.exists() && left.exists());
 }

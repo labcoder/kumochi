@@ -15,8 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, ENGINE_DIR, LEGACY_STORE_FILE,
-    LOGS_DIR, SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, SVG_CONTAINER, VOICE_CONTAINER,
+    AUTHORITY_FILE, CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE,
+    ENGINE_DIR, LEGACY_STORE_FILE, LOGS_DIR, SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE,
+    SVG_CONTAINER, VOICE_CONTAINER,
 };
 use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
@@ -577,7 +578,8 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
         return;
     }
     // What Claude Code keeps outside its folder goes first, whether or not the folder is still
-    // there: the keychain names need only its path. While any of it stays, so does the folder.
+    // there: the keychain names need only its path. While any of it stays, so do the folder and
+    // the marker of a Disconnect that didn't finish.
     let outside = !rules.claude || forget_outside(files, rules.home, rules.keychain).is_ok();
     if !outside {
         pass.remaining.add(Category::ClaudeSignIn);
@@ -620,8 +622,9 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             sweep_setting(files, &path, rules.kept, pass);
         } else if is(&name, LOGS_DIR) && rules.logs == Logs::Empty {
             sweep_logs(files, &path, pass);
-        } else if is(&name, CLAUDE_CODE_DIR) && !outside {
-            // Its launch folders' names are the only keys to the logs that stayed.
+        } else if (is(&name, CLAUDE_CODE_DIR) || is(&name, CLAUDE_CODE_DELETING)) && !outside {
+            // The launch folders' names are the only keys to the logs that stayed, and either
+            // one says a sign-in's entries may still be there.
         } else {
             // A log another process still writes loses its name at once, as a model does.
             let removal = if is(&name, LOGS_DIR) {
@@ -643,21 +646,31 @@ fn forget_outside(
     home: &io::Result<Option<PathBuf>>,
     keychain: Option<&dyn platform::claude::Keychain>,
 ) -> Result<(), Untrusted> {
-    if let Some(keychain) = keychain {
-        crate::engines::claude_code::lane::remove_entries(keychain, files.local())
-            .map_err(|_| Untrusted::Io)?;
-    }
-    let home = match home {
-        Ok(None) => return Ok(()),
-        Ok(Some(home)) => home,
-        Err(_) => return Err(Untrusted::Io),
-    };
     let local = files.local();
-    let engine = local.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
-    // Nothing at the engine folder's name, or a plain file there, holds no launch.
+    let folder = local.join(CLAUDE_CODE_DIR);
+    if let Some(keychain) = keychain {
+        let refused = crate::engines::claude_code::lane::remove_entries(keychain, local).is_err();
+        // A keychain that gives no answer holds up only a profile that shows a sign-in may have
+        // been kept: its folder, or the marker of a Disconnect that didn't finish. Someone who
+        // never used Claude Code isn't kept from an erase by a locked keychain. Accepted: after
+        // a folder deleted by hand, an entry can then stay unreported.
+        let kept = !files.absent(&folder) || !files.absent(&local.join(CLAUDE_CODE_DELETING));
+        if refused && kept {
+            return Err(Untrusted::Io);
+        }
+    }
+    if matches!(home, Ok(None)) {
+        return Ok(());
+    }
+    let engine = folder.join(ENGINE_DIR);
+    // Nothing at the engine folder's name, or a plain file there, holds no launch, so no log
+    // and no need of the home.
     if files.absent(&engine) || matches!(files.plain(&engine), Ok(Some(_))) {
         return Ok(());
     }
+    let Ok(Some(home)) = home else {
+        return Err(Untrusted::Io);
+    };
     let names = files.names(&engine)?;
     crate::engines::claude_code::lane::remove_logs(local, home, names, || files.check().is_ok())
 }

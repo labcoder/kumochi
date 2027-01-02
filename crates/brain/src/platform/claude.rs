@@ -97,12 +97,15 @@ pub(crate) trait Keychain: std::fmt::Debug + Send + Sync {
 pub(crate) struct KeychainRefused;
 
 /// The keychain Claude Code's sign-in is in on this system: the Mac's login keychain, and only
-/// in a build that admits the Claude Code host, since no other could have signed in. No test
-/// build goes near it: a test gives its lane or profile a stand-in.
+/// in a build that admits the Claude Code host, since no other could have signed in. Never in
+/// the brain's unit tests or a build with `test-support`, which the other test programs link:
+/// a test gives its lane or profile a stand-in.
 #[cfg(target_os = "macos")]
 pub(crate) fn keychain() -> Option<Arc<dyn Keychain>> {
     let login: Arc<dyn Keychain> = Arc::new(super::macos::claude_keychain::Login);
-    (!cfg!(test) && super::runtime_admission::claude_mode().is_some()).then_some(login)
+    (!cfg!(any(test, feature = "test-support"))
+        && super::runtime_admission::claude_mode().is_some())
+    .then_some(login)
 }
 
 /// None here: the sign-in is a file in Kumochi's folder.

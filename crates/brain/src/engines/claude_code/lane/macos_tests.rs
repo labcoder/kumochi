@@ -861,7 +861,21 @@ fn a_sign_in_first_deletes_an_entry_left_at_its_folders_names() {
     let signed_in = base.dir().join(CLAUDE_CODE_DIR).join("config/signed-in");
     assert!(!signed_in.exists(), "a sign-in started");
 
+    // A home that can't be read for the sign-in itself starts nothing, so the entry that works
+    // until then stays.
     fake.lock().unwrap().locked = false;
+    let home = base.dir().join("home");
+    let told = std::mem::replace(
+        &mut worker.host.user_folders,
+        Box::new(move |launch| match launch {
+            FoldersFor::SignIn => Err(std::io::ErrorKind::NotFound.into()),
+            FoldersFor::Other => Ok(Some(UserFolders::Home(home.clone()))),
+        }),
+    );
+    assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Spawn));
+    assert_eq!(fake.lock().unwrap().names.len(), 4);
+    worker.host.user_folders = told;
+
     assert_eq!(worker.run(0, Work::Login, None), Ok(Outcome::LoginEnded));
     assert_eq!(fake.lock().unwrap().names, OTHERS);
     assert!(signed_in.exists());
@@ -905,26 +919,6 @@ fn a_reported_sign_in_kumochi_cant_find_is_not_used() {
     assert_eq!(status(&worker, true), Err(Failure::SignInStore));
     fs::write(config.join(".credentials.json"), []).unwrap();
     assert_eq!(status(&worker, true), Ok(true));
-}
-
-/// Where the keychain names of a sign-in couldn't be told, nothing starts, whatever the home.
-#[test]
-fn a_folder_whose_keychain_names_cant_be_told_starts_nothing() {
-    let base = Scratch::trusted("claude-entries-unnamed");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let mut worker = found(&base, &runtime);
-    worker.host.user_folders = Box::new(|_| Ok(None));
-    assert!(worker.preflight().is_ok(), "an ASCII folder");
-    worker.host.base = base.dir().join("caf\u{e9}");
-    owner_only_dir(&worker.host.base).unwrap();
-    assert_eq!(worker.preflight().err(), Some(Failure::Folders));
-    worker.host.keychain = None;
-    assert!(
-        worker.preflight().is_ok(),
-        "no keychain to name anything in"
-    );
 }
 
 /// No question is asked from a folder whose log couldn't be named: the check comes before

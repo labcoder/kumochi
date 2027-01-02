@@ -1,5 +1,6 @@
-//! Claude Code's sign-in entries in a file keychain: whether one exact name is there, and its
-//! deletion. Nothing here reads an entry's secret, lists entries, matches a pattern or prompts.
+//! Claude Code's sign-in entries in the person's file keychains: whether one exact name is
+//! there, and its deletion. Nothing here reads an entry's secret, lists entries, matches a
+//! pattern or prompts.
 //!
 //! Claude Code saves its sign-in through Apple's `security` tool, so into a file keychain. The
 //! calls for those are deprecated and have no successor: `SecItemDelete` leaves such an entry in
@@ -64,98 +65,92 @@ impl Drop for NoPrompt<'_> {
     }
 }
 
-/// The person's default keychain, opened anew for each call.
+/// The person's keychains, asked anew at each call.
 #[derive(Debug)]
 pub(crate) struct Login;
 
+/// More entries of one name than a sign-in could leave. A deletion still finding one after as
+/// many is refused rather than repeated without end.
+const MOST: usize = 8;
+
 impl Keychain for Login {
     fn present(&self, name: &KeychainName) -> Result<bool, KeychainRefused> {
-        Entries::login()?.present(name)
+        let _quiet = NoPrompt::begin()?;
+        ready(READ)?;
+        Ok(find(None, name.as_str())?.is_some())
     }
 
+    /// Claude Code saves through Apple's `security` tool, which adds to the default keychain
+    /// and later finds the entry in any keychain on the search list. So each entry of the name
+    /// goes, wherever on that list it is and whatever its account, until none is found.
     fn delete(&self, name: &KeychainName) -> Result<(), KeychainRefused> {
-        Entries::login()?.delete(name)
+        let _quiet = NoPrompt::begin()?;
+        ready(READ | kSecWritePermStatus)?;
+        for _ in 0..MOST {
+            let Some(entry) = find(None, name.as_str())? else {
+                return Ok(());
+            };
+            // SAFETY: the reference is the live entry just found by its exact name.
+            done(unsafe { entry.delete() })?;
+        }
+        Err(KeychainRefused)
     }
 }
 
 /// An unlocked keychain that can be read.
 const READ: SecKeychainStatus = kSecUnlockStateStatus | kSecReadPermStatus;
 
-/// One keychain to look in.
-struct Entries(CFRetained<SecKeychain>);
-
-impl Entries {
-    /// The person's default keychain, where Claude Code's sign-in is saved: their login
-    /// keychain unless they chose another.
-    fn login() -> Result<Self, KeychainRefused> {
-        let mut keychain: *mut SecKeychain = ptr::null_mut();
-        // SAFETY: the out pointer is live and writable.
-        done(unsafe { SecKeychain::copy_default(NonNull::from(&mut keychain)) })?;
-        let keychain = NonNull::new(keychain).ok_or(KeychainRefused)?;
-        // SAFETY: a successful copy returned one owned reference, released once by this owner.
-        Ok(Self(unsafe { CFRetained::from_raw(keychain) }))
+/// Refuses unless the person's default keychain, their login keychain unless they chose
+/// another, is there with all of `needs`. Only after this is "item not found" taken for absent:
+/// a search skips a keychain it can't open, and a new sign-in is saved in this one.
+fn ready(needs: SecKeychainStatus) -> Result<(), KeychainRefused> {
+    let mut keychain: *mut SecKeychain = ptr::null_mut();
+    // SAFETY: the out pointer is live and writable.
+    done(unsafe { SecKeychain::copy_default(NonNull::from(&mut keychain)) })?;
+    let keychain = NonNull::new(keychain).ok_or(KeychainRefused)?;
+    // SAFETY: a successful copy returned one owned reference, released once by this owner.
+    let keychain = unsafe { CFRetained::from_raw(keychain) };
+    let mut status: SecKeychainStatus = 0;
+    // SAFETY: the keychain is live and the out pointer writable.
+    done(unsafe { SecKeychain::status(Some(&keychain), NonNull::from(&mut status)) })?;
+    if status & needs == needs {
+        Ok(())
+    } else {
+        Err(KeychainRefused)
     }
+}
 
-    /// Whether an entry named `name` is in this keychain.
-    fn present(&self, name: &KeychainName) -> Result<bool, KeychainRefused> {
-        let _quiet = NoPrompt::begin()?;
-        Ok(self.entry(name.as_str(), READ)?.is_some())
+/// The generic password whose service is exactly `service`, whatever its account, as a
+/// reference with none of its data: in `within`, or with none given in the keychains on the
+/// person's search list. Only "item not found" is none; every other answer is a refusal.
+fn find(
+    within: Option<&SecKeychain>,
+    service: &str,
+) -> Result<Option<CFRetained<SecKeychainItem>>, KeychainRefused> {
+    let length = u32::try_from(service.len()).map_err(|_| KeychainRefused)?;
+    let within: Option<&CFType> = within.map(AsRef::as_ref);
+    let mut entry: *mut SecKeychainItem = ptr::null_mut();
+    // SAFETY: the service name is `length` live bytes, no account is matched, the null
+    // length and data pointers ask for no secret, and the entry's out pointer is writable.
+    let found = unsafe {
+        SecKeychain::find_generic_password(
+            within,
+            length,
+            service.as_ptr().cast::<c_char>(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut entry,
+        )
+    };
+    if found == errSecItemNotFound {
+        return Ok(None);
     }
-
-    /// Deletes the entry named `name`; one that isn't there is done. It is gone only once the
-    /// keychain says nothing has that name, so a second entry of the name fails this try.
-    fn delete(&self, name: &KeychainName) -> Result<(), KeychainRefused> {
-        let _quiet = NoPrompt::begin()?;
-        let Some(entry) = self.entry(name.as_str(), READ | kSecWritePermStatus)? else {
-            return Ok(());
-        };
-        // SAFETY: the reference is the live entry this keychain just found by its exact name.
-        done(unsafe { entry.delete() })?;
-        match self.entry(name.as_str(), READ)? {
-            None => Ok(()),
-            Some(_) => Err(KeychainRefused),
-        }
-    }
-
-    /// The generic password whose service is exactly `service`, whatever its account, as a
-    /// reference with none of its data. Only "item not found" from a keychain whose status has
-    /// all of `needs` is none: a locked or missing keychain and every other answer is a refusal.
-    fn entry(
-        &self,
-        service: &str,
-        needs: SecKeychainStatus,
-    ) -> Result<Option<CFRetained<SecKeychainItem>>, KeychainRefused> {
-        let mut status: SecKeychainStatus = 0;
-        // SAFETY: the keychain is live and the out pointer writable.
-        done(unsafe { SecKeychain::status(Some(&self.0), NonNull::from(&mut status)) })?;
-        if status & needs != needs {
-            return Err(KeychainRefused);
-        }
-        let length = u32::try_from(service.len()).map_err(|_| KeychainRefused)?;
-        let keychain: &CFType = self.0.as_ref();
-        let mut entry: *mut SecKeychainItem = ptr::null_mut();
-        // SAFETY: the service name is `length` live bytes, no account is matched, the null
-        // length and data pointers ask for no secret, and the entry's out pointer is writable.
-        let found = unsafe {
-            SecKeychain::find_generic_password(
-                Some(keychain),
-                length,
-                service.as_ptr().cast::<c_char>(),
-                0,
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &raw mut entry,
-            )
-        };
-        if found == errSecItemNotFound {
-            return Ok(None);
-        }
-        done(found)?;
-        let entry = NonNull::new(entry).ok_or(KeychainRefused)?;
-        // SAFETY: a successful find returned one owned reference, released once by this owner.
-        Ok(Some(unsafe { CFRetained::from_raw(entry) }))
-    }
+    done(found)?;
+    let entry = NonNull::new(entry).ok_or(KeychainRefused)?;
+    // SAFETY: a successful find returned one owned reference, released once by this owner.
+    Ok(Some(unsafe { CFRetained::from_raw(entry) }))
 }
 
 #[cfg(test)]

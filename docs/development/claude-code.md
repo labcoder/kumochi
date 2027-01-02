@@ -324,37 +324,48 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   `CLAUDE_CONFIG_DIR` as given; whether anything is ever saved under the second isn't known.
   `policy::keychain_names` is the only maker of a `KeychainName`, so every name carries its
   folder's ending and `Claude Code-credentials` alone, the person's own entry, can't be one.
-  Claude Code composes other letters before it hashes, so a config path that isn't all ASCII
-  gets no names: nothing starts there and the view is `FolderUnavailable`, as for a log that
-  couldn't be named.
+  Claude Code composes other letters before it hashes, so a config path that isn't ASCII from
+  `/` gets no names. Nothing starts there: the check before every start already refuses a
+  folder whose log couldn't be named, which is every path that isn't all ASCII, and the view is
+  `FolderUnavailable`.
   - Only a build that admits the Mac host has a keychain to ask (`platform::claude::keychain`).
-    While `MAC_CLAUDE` is off, no lane, Delete everything or uninstall calls it.
-  - The adapter (`platform/macos/claude_keychain.rs`) looks in the person's default keychain for
-    one exact name, as a reference with none of its data, and deletes that reference. It never
-    lists entries, matches a pattern, reads a secret or prompts. It uses the file keychain
-    calls: Claude Code saves through Apple's `security` tool, and `SecItemDelete` leaves such
-    an entry in place when its access list names other programs.
-  - Only "item not found" from an unlocked, readable keychain means absent. A locked or missing
-    keychain and every other answer is a refusal, which is never taken for "not there".
+    While `MAC_CLAUDE` is off, no lane, Delete everything or uninstall calls it. The brain's
+    unit tests and a build with the `test-support` feature, which the other test programs
+    link, never have one: the lane's, the erase's and the uninstaller's tests use a stand-in.
+  - The adapter (`platform/macos/claude_keychain.rs`) first asks the person's default keychain
+    for its status, then searches the keychains on their search list for one exact name, as a
+    reference with none of its data, and deletes that reference. It repeats until none is
+    found, so an entry goes wherever on the list it is and however many accounts share its
+    name: Apple's `security` tool, through which Claude Code saves, adds to the default
+    keychain but finds an entry in any. It never lists entries, matches a pattern, reads a
+    secret or prompts. It uses the file keychain calls, because `SecItemDelete` leaves such an
+    entry in place when its access list names other programs.
+  - Only "item not found" after the default keychain answered unlocked and readable means
+    absent. A locked or missing default keychain and every other answer is a refusal, which is
+    never taken for "not there". A keychain taken off the search list is out of reach, and
+    Apple's search skips one it can't open.
   - Whether keychain prompts are allowed is one setting for the whole process. The adapter
     turns it off for each call, one caller at a time, and puts back what it found on every
     path. The brain's other keychain calls are its own credential store, which asks for no
     prompt through its own query, and certificate trust, which asks for no secret.
-  - A sign-in first deletes both names, so an entry found afterwards is the one that sign-in
-    made. A Status that says signed in must then find the first name, or Claude Code's own
-    sign-in file in Kumochi's folder, which it falls back to. With neither, the sign-in is
-    somewhere Kumochi couldn't remove it from: the view is `Unsupported(SignInStore)`, never
-    `Ready`, and nothing is deleted.
+  - A sign-in deletes both names once nothing else can stop its start, so an entry found
+    afterwards is the one that sign-in made. A Status that says signed in must then find the
+    first name, or Claude Code's own sign-in file in Kumochi's folder, which it falls back to.
+    With neither, the sign-in is somewhere Kumochi couldn't remove it from: the view is
+    `Unsupported(SignInStore)`, never `Ready`, and nothing is deleted. That row offers
+    Disconnect beside Look again, which removes the folder and any entry at the two names.
   - Disconnect deletes both names before the logs and the folder, inside the marked deletion.
     A refusal leaves the folder, the marker and `CleanupPending`. Delete everything and the
     uninstaller do the same under the Claude Code lock, whether or not the folder is still
-    there, and report Claude Code's sign-in as remaining.
+    there. A refusal there keeps the folder and the marker and reports Claude Code's sign-in
+    as remaining, but only while one of the two is there: with neither, nothing says a sign-in
+    was ever kept, and a locked keychain doesn't hold up the erase of someone who never used
+    Claude Code. Accepted: after a folder deleted by hand, an entry can then stay unreported.
   - A home folder renamed after a sign-in changes the config path, so the old names can't be
     made and that entry stays. Not yet seen: the deletion from a signed brain, which may be
-    refused by the entry's access list. No test build reaches the login
-    keychain: the lane's, the erase's and the uninstaller's tests use a stand-in. The adapter's
-    own test makes a keychain, which macOS adds to the account's keychain list, so it is
-    ignored and runs only in the hosted Mac workflow.
+    refused by the entry's access list. The adapter's own test makes two keychains, which
+    macOS adds to the account's keychain list, and makes one the default while it runs, so it
+    is ignored and runs only in the hosted Mac workflow.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile
@@ -432,7 +443,8 @@ sequenceDiagram
   without it is malformed, which keeps the check that Claude Code read Kumochi's own sign-in.
   Whatever sign-in the user
   chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
-  Connect text names both a Claude subscription and Anthropic Console.
+  Connect text names both a Claude subscription and Anthropic Console. On the Mac it must also be
+  one Kumochi can find, and the Connect text names only the subscription.
 - **One job per process,** nested in the brain job except for a sign-in's. A call ends only when its job is terminated and
   confirmed empty, its root has finished exiting (up to `PIPE_GRACE`, 1 s, so its handles on its
   working folder are closed before the next job can delete the folder), and both pipes have ended.
@@ -562,9 +574,9 @@ stateDiagram-v2
   cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
   Delete everything removes Kumochi's whole Claude Code folder during maintenance while holding
-  the Claude Code lock, even when the feature is off. It and the uninstaller first delete the
-  log of each launch folder still there, as a Disconnect does, and report Claude Code's sign-in
-  as remaining while one can't go. Neither route invokes `auth logout`: a
+  the Claude Code lock, even when the feature is off. It and the uninstaller first delete, on
+  the Mac, the sign-in's keychain entries and then the log of each launch folder still there,
+  as a Disconnect does, and report Claude Code's sign-in as remaining while one can't go. Neither route invokes `auth logout`: a
   copied config can be signed in, and neither a trusted folder nor the CLI's status proves
   custody of the provider session.
 - **While `claude-code.deleting` stands,** every call that would start `claude` first tries the deletion, and

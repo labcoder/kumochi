@@ -263,7 +263,9 @@ fn a_leftover_launchs_log_goes_before_claude_codes_folder() {
 /// On the Mac Claude Code's sign-in is in the keychain, which deleting its folder doesn't touch.
 /// Delete everything and both uninstalls delete both entries named after this profile's config
 /// folder, and no other, whether or not the folder is still there. A keychain that gives no
-/// answer keeps the folder and is reported.
+/// answer is reported, and keeps the folder and the marker of a Disconnect that didn't finish,
+/// while either is there. With neither, nothing says a sign-in was kept, and the refusal holds
+/// nothing up.
 #[cfg(target_os = "macos")]
 #[test]
 fn claude_codes_keychain_entries_go_with_its_folder() {
@@ -276,39 +278,54 @@ fn claude_codes_keychain_entries_go_with_its_folder() {
         "Claude Code-credentials",
         "Claude Code-credentials-00000000",
     ];
-    for (scope, folder) in [None, Some(Scope::Connections), Some(Scope::Everything)]
+    let scopes = [None, Some(Scope::Connections), Some(Scope::Everything)];
+    let cases = [(true, true), (false, true), (false, false)]
         .into_iter()
-        .flat_map(|scope| [(scope, true), (scope, false)])
+        .flat_map(|there| [(there, true), (there, false)]);
+    for (scope, ((folder, marker), locked)) in scopes
+        .into_iter()
+        .flat_map(|scope| cases.clone().map(move |case| (scope, case)))
     {
         let mut fixture = one_folder("erase-claude-entries");
         let claude = fixture.local.join(CLAUDE_CODE_DIR);
+        let deleting = fixture.local.join(CLAUDE_CODE_DELETING);
         let own = keychain_names(&claude.join("config")).expect("an ASCII path");
         let names = own.iter().map(|name| name.as_str().to_owned());
         let fake = Arc::new(Mutex::new(FakeKeychain {
             names: names.chain(others.map(Into::into)).collect(),
-            locked: true,
+            locked,
         }));
         fixture.profile.keychain = Some(Arc::<Mutex<FakeKeychain>>::clone(&fake));
         if !folder {
             fs::remove_dir_all(&claude).expect("no folder");
         }
+        if !marker {
+            fs::remove_file(&deleting).expect("no marker");
+        }
         if scope.is_none() {
             mark(&fixture.local, Models::Remove).expect("owed");
         }
-        let run = || match scope {
+        let left = match scope {
             Some(scope) => remove(&fixture, scope).map(|left| left.remaining),
             None => Ok(erase(&fixture)),
         };
-        let case = format!("{scope:?}, folder {folder}");
+        let case = format!("{scope:?}, folder {folder}, marker {marker}, locked {locked}");
+        let kept = fake.lock().expect("the stand-in").names.clone();
 
-        assert_eq!(run(), Ok(only(&[Category::ClaudeSignIn])), "{case}");
-        assert_eq!(claude.exists(), folder, "{case}");
-        assert_eq!(fake.lock().expect("the stand-in").names.len(), 4, "{case}");
-
-        fake.lock().expect("the stand-in").locked = false;
-        assert_eq!(run(), Ok(Remaining::default()), "{case}");
-        assert_eq!(fake.lock().expect("the stand-in").names, others, "{case}");
-        assert!(!claude.exists(), "{case}");
+        if locked && marker {
+            assert_eq!(left, Ok(only(&[Category::ClaudeSignIn])), "{case}");
+            assert_eq!(
+                (claude.exists(), deleting.exists()),
+                (folder, true),
+                "{case}"
+            );
+            assert_eq!(kept.len(), 4, "{case}");
+        } else {
+            assert_eq!(left, Ok(Remaining::default()), "{case}");
+            assert!(!claude.exists() && !deleting.exists(), "{case}");
+            assert_eq!(kept.len(), if locked { 4 } else { 2 }, "{case}");
+            assert!(locked || kept == others, "{case}");
+        }
     }
 }
 

@@ -563,13 +563,14 @@ impl Worker {
                     deadline: LOGIN_DEADLINE,
                     recheck: None,
                 };
-                // An entry already at this folder's names is its own leftover, and goes first:
-                // the one found after a sign-in is then the one that sign-in made.
+                // Folders that can't be read start nothing, so that isn't a sign-in that ended.
+                let user = self.host.user_folders(&EntryPoint::Login)?;
+                // An entry already at this folder's names is its own leftover, and goes once
+                // nothing else can stop the start: the one found after a sign-in is then the
+                // one that sign-in made.
                 if let Some(keychain) = self.host.keychain.as_deref() {
                     remove_entries(keychain, &self.host.base).map_err(|_| Failure::Spawn)?;
                 }
-                // Folders that can't be read start nothing, so that isn't a sign-in that ended.
-                let user = self.host.user_folders(&EntryPoint::Login)?;
                 let paths = &folders.paths;
                 match self.call_with(&program, paths, user.as_ref(), &EntryPoint::Login, login) {
                     Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
@@ -775,7 +776,8 @@ impl Worker {
     fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold(|_| Ok(()))?;
         // No question is asked where its log under the real home couldn't be named, and so
-        // removed. Every launch id is as long, so one stands for all.
+        // removed. Every launch id is as long, so one stands for all. A path with no name for a
+        // log has none for its sign-in's keychain entries either: both need it all ASCII.
         if let Some(home) = self.host.real_home()? {
             let work = supervisor::launch_folder(&self.host.base, LaunchId(0)).join("work");
             let log = policy::question_log(&home, &work).ok_or(Failure::Folders)?;
@@ -789,10 +791,6 @@ impl Worker {
             ) {
                 return Err(Failure::Folders);
             }
-        }
-        // Nor where the names its sign-in would be kept under couldn't be told.
-        if self.host.keychain.is_some() {
-            policy::keychain_names(&config_folder(&self.host.base)).ok_or(Failure::Folders)?;
         }
         let folders = owned_folders(&self.host.base);
         self.host.check()?;
