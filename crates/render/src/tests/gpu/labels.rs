@@ -846,3 +846,74 @@ fn a_colour_track_leaves_a_box_s_words_readable_and_a_late_label_s_plate_alone()
         gpu.release_built(built).expect("its own geometry");
     }
 }
+
+/// An area series with a labelled point, a group title and an arrow label, all under one colour
+/// track, at its final key: the dot is the line's new colour, and both plates keep the surface's.
+/// Mutation: the first late primitive taken for a plate on a grounded object too.
+#[test]
+fn a_colour_track_recolours_an_area_s_labelled_dot_with_its_line_but_no_late_plate() {
+    const NEW: [u8; 4] = [0xC0, 0x20, 0x40, 0xFF];
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let tracks = ["g", "e", "v"].map(|target| {
+        format!(
+            r##"{{"anim":{{"target":"{target}","track":"color","keys":[[0,"#0000ff"],[400,"#c02040"]]}}}}"##
+        )
+    });
+    let step = format!(
+        r#"{{"step":{{"id":"s","put":[
+                {{"diagram":{{"id":"g","title":"title","enter":"none"}}}},
+                {{"node":{{"id":"a","in":"g","label":"A","enter":"none"}}}},
+                {{"node":{{"id":"b","in":"g","label":"B","enter":"none"}}}},
+                {{"edge":{{"id":"e","in":"g","from":"a","to":"b","label":"arrow","enter":"none"}}}},
+                {{"chart":{{"id":"c","kind":"area","box":[0,0,160,180],"enter":"none"}}}},
+                {{"series":{{"id":"v","in":"c","data":[[0,2],[1,2],[2,2]],"marks":[[1,2,"mid"]],"enter":"none"}}}},
+                {}]}}}}"#,
+        tracks.join(",")
+    );
+    let theme = Theme::default();
+    let [_, red, green, blue] = theme.surface.get().to_be_bytes();
+    let surface = [red, green, blue, 0xFF];
+    let view = fixture::overlay(theme, &[&step]);
+    let mut staged = Stager::new().stage(&view);
+    let (built, _) = sprited(&mut gpu, &mut mesh, render(&*staged));
+    let target = gpu.target(480, 180).expect("a target");
+    let frame = fixture::sample(&view);
+    let mut buf = FrameBuf::new();
+    record(&mut buf, SceneId(1), None, None, None, &frame, &mut *staged).expect("it records");
+    gpu.draw(&target, &buf, None, &[&built], ORIGIN)
+        .expect("it draws");
+    let image = gpu.read(&target);
+    // The middle of each late label's first primitive, and a point of the level line left of it.
+    let drawn: Vec<_> = frame
+        .paint_items()
+        .zip(buf.records(&buf.pictures()[0]))
+        .filter(|((_, first, _), _)| *first > 0)
+        .map(|((_, _, prims), record)| {
+            let Prim::Rect { rect, .. } = &prims[0] else {
+                panic!("a plate or a dot comes first");
+            };
+            let [x, y] = [rect.center().x, rect.center().y].map(f64::from);
+            let [dx, dy] = [record.transform[4], record.transform[5]].map(f64::from);
+            [0.0, 12.0].map(|left| {
+                let at = [x + dx - left, y + dy].map(|at| format!("{:.0}", at.floor()));
+                pixel(
+                    &image,
+                    480,
+                    at.map(|at| at.parse().expect("inside the target")),
+                )
+            })
+        })
+        .collect();
+    let [[title, _], [arrow, _], [dot, line]] = drawn[..] else {
+        panic!("the title, the arrow's label and the labelled point paint late");
+    };
+    assert_eq!([title, arrow], [surface; 2], "the plates keep their colour");
+    assert_eq!(
+        [dot, line],
+        [NEW; 2],
+        "the dot changes colour with its line"
+    );
+    gpu.release_target(target).expect("its own target");
+    gpu.release_built(built).expect("its own geometry");
+}

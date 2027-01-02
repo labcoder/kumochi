@@ -91,7 +91,8 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let layer = if prim_index == *plate {
+                // A grounded object's late paint starts at an area's labelled dot, not at a plate.
+                let layer = if prim_index == *plate && !*grounded {
                     Layer::Plate
                 } else {
                     Layer::Ink

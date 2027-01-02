@@ -2419,9 +2419,9 @@ Words go in a spot around their dot, inside the plot and clear of every line, do
 the chart's series. Among those a spot with no line between it and the dot comes first, then one off
 the grid lines, then the nearest. With no clear spot only the dot is drawn, and with no room for a
 plot nothing is. On an area chart the dots and words paint late, over later series' fills, and the
-words have a surface plate. Under a color track the first of those dots keeps its own color. A
-detached series places its words without its former siblings'. `set` changes a series' data but not
-its marks: remove the series and put a new one.
+words have a surface plate. Under a color track the dots and plates take its color, like the line,
+and the words an ink that reads on it. A detached series places its words without its former
+siblings'. `set` changes a series' data but not its marks: remove the series and put a new one.
 
 `set.title` gives a chart a new title, so a step that adds a curve can keep the title true. Nothing
 else takes it (`KindChanged`), and a box with no room for a title's inset refuses it as it does a
