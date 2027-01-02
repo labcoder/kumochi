@@ -155,7 +155,7 @@ jobs:
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'cloud-ci') && (github.event.action != 'labeled' || github.event.label.name == 'cloud-ci'))
     name: ${{ matrix.lane == 'variants' && 'test (NativeShell, first light)' || 'test' }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.lane == 'all' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,14 +181,13 @@ jobs:
       # xtask's offline `cargo tree` tests read shell-nsh's graph, which a cold cache lacks.
       - run: cargo fetch --locked
         if: *lane_has_tests
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: &vendor_replay matrix.lane != 'workspace' && (steps.select.outputs.vendor == 'true' || steps.select.outputs.full == 'true')
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: vendor_cache
+        if: &vendor_replay matrix.lane != 'workspace' && (steps.select.outputs.vendor == 'true' || steps.select.outputs.deny == 'true')
         with:
-          path: ${{ runner.temp }}/nsh-vendor/target
+          path: &vendor_target ${{ runner.temp }}/nsh-vendor/target
           key: nsh-vendor-libs-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            nsh-vendor-libs-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-            nsh-vendor-libs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+          restore-keys: nsh-vendor-libs-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Replay the vendored NativeShell libraries
         if: *vendor_replay
         shell: bash
@@ -255,6 +254,7 @@ jobs:
           export RUST_TEST_NOCAPTURE=1
           engine=(--locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-engine --features dx12-shader-recovery --lib)
           log="$RUNNER_TEMP/nsh-shaders.log"
+          # WARP can fault when two devices work on different threads (OSC-1200).
           cargo test "${engine[@]}" -- shader::tests:: --test-threads=1 2>&1 | tee "$log"
           grep -qE '^test result: ok\. [1-9][0-9]* passed;' "$log"
           if grep -qE 'no GPU: skipped|not on Direct3D 12: skipped|no cross-fade: skipped' "$log"; then
@@ -272,6 +272,11 @@ jobs:
               exit 1
             fi
           done
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: github.ref == 'refs/heads/main' && steps.vendor_cache.outcome == 'success' && steps.vendor_cache.outputs.cache-hit != 'true'
+        with:
+          path: *vendor_target
+          key: ${{ steps.vendor_cache.outputs.cache-primary-key }}
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:
