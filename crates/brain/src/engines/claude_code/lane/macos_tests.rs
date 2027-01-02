@@ -470,6 +470,83 @@ fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
     assert!(root.exists() && marker.exists() && !root.join(super::ENGINE_DIR).exists());
 }
 
+/// Custody lost while leftovers are swept stops at the next entry: nothing more is deleted under
+/// a folder that may no longer be Kumochi's. Mutation: check once before the sweep, not per entry.
+#[test]
+fn custody_lost_during_the_sweep_leaves_the_entries_not_yet_deleted() {
+    let base = Scratch::trusted("claude-sweep-custody");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let intact = Arc::new(AtomicBool::new(true));
+    worker.host.parent = claude::Parent::Fixture(Arc::clone(&intact));
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    let engine = root.join(super::ENGINE_DIR);
+    let left = [engine.join("one"), engine.join("two")];
+    for path in [&root, &engine, &left[0], &left[1]] {
+        owner_only_dir(path).unwrap();
+    }
+    // Whichever leftover the sweep reaches first takes custody away as its deletion starts.
+    for path in &left {
+        let intact = Arc::clone(&intact);
+        crate::platform::pause_after_check(
+            path.clone(),
+            Box::new(move || intact.store(false, Ordering::Release)),
+        );
+    }
+    worker.host.find = Box::new(|| Err(super::FindError::NotFound));
+    assert_eq!(worker.run(0, Work::Version, None), Err(Failure::Spawn));
+    assert_eq!(left.iter().filter(|path| path.exists()).count(), 1);
+}
+
+/// A launch's folder is deleted at its teardown only while custody holds: lost by then, the
+/// folder stays for a later sweep. Mutation: drop the check before the deletion.
+#[test]
+fn custody_lost_by_the_teardown_leaves_the_launch_folder() {
+    use kumochi_protocol::constants::ENGINE_DIR;
+
+    for lost in [false, true] {
+        let base = Scratch::trusted("claude-teardown-custody");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let mut worker = found(&base, &runtime);
+        let intact = Arc::new(AtomicBool::new(true));
+        worker.host.parent = claude::Parent::Fixture(Arc::clone(&intact));
+        let (mut start, mut launch) =
+            supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+        let (made, folder) = supervisor::tests::barrier();
+        let (ending, teardown) = supervisor::tests::barrier();
+        start.hooks.folder = Some(made);
+        start.hooks.terminate = Some(ending);
+        let dir = base
+            .dir()
+            .join(CLAUDE_CODE_DIR)
+            .join(ENGINE_DIR)
+            .join(launch.id().hex());
+        std::thread::scope(|scope| {
+            scope.spawn(|| worker.launch(start));
+            assert!(folder.reached_within(super::DEADLINE));
+            // The launch stops at its bridge config, so its teardown has only the folder to end.
+            fs::create_dir(dir.join("work/mcp.json")).unwrap();
+            folder.release();
+            assert!(teardown.reached_within(super::DEADLINE));
+            intact.store(!lost, Ordering::Release);
+            teardown.release();
+        });
+        let ended = runtime.block_on(launch.end());
+        if lost {
+            assert_eq!(ended, supervisor::Teardown::FolderLeft);
+            assert!(dir.exists());
+        } else {
+            assert_eq!(ended, supervisor::Teardown::Done);
+            assert!(!dir.exists());
+        }
+    }
+}
+
 #[test]
 fn a_profile_ancestor_replaced_after_admission_is_not_a_claude_folder_refusal() {
     let base = Scratch::trusted("claude-replaced-parent");
