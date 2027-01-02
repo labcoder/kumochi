@@ -1447,7 +1447,7 @@ claude-status-unavailable = Claude Code is unavailable. Restart Kumochi before t
 claude-status-unsupported =
     { $reason ->
         [shim] This Claude Code installation is a wrapper or shim, not the native executable.
-        [elsewhere] Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use or remove it. It stays on this Mac. You can end it on your Claude account page.
+        [elsewhere] Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use it. Disconnect removes what Kumochi can find, but the sign-in may stay on this Mac. You can end it on your Claude account page.
        *[store] This build cannot use Claude Code’s sign-in store.
     }
 

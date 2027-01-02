@@ -173,7 +173,7 @@ mod tests {
             (
                 Some(ClaudeCodeView::Unsupported(Unsupported::SignInStore)),
                 if KEYCHAIN {
-                    "Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use or remove it. It stays on this Mac. You can end it on your Claude account page."
+                    "Claude Code saved this sign-in where Kumochi can’t find it, so Kumochi can’t use it. Disconnect removes what Kumochi can find, but the sign-in may stay on this Mac. You can end it on your Claude account page."
                 } else {
                     "This build cannot use Claude Code’s sign-in store."
                 },

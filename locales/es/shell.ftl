@@ -1383,7 +1383,7 @@ claude-status-unavailable = Claude Code no está disponible. Reinicia Kumochi an
 claude-status-unsupported =
     { $reason ->
         [shim] Esta instalación de Claude Code es un envoltorio o shim, no el ejecutable nativo.
-        [elsewhere] Claude Code guardó este inicio de sesión donde Kumochi no puede encontrarlo, así que Kumochi no puede usarlo ni eliminarlo. Se queda en este Mac. Puedes cerrarlo en la página de tu cuenta de Claude.
+        [elsewhere] Claude Code guardó este inicio de sesión donde Kumochi no puede encontrarlo, así que Kumochi no puede usarlo. Desconectar elimina lo que Kumochi encuentre, pero el inicio de sesión puede quedarse en este Mac. Puedes cerrarlo en la página de tu cuenta de Claude.
        *[store] Esta versión no puede usar el almacén de inicio de sesión de Claude Code.
     }
 
