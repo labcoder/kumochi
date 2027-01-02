@@ -33,41 +33,37 @@ ORT dependency mirror gives unused URLs empty files so an unexpected dependency 
 its upstream hash check instead of downloading. Sherpa uses local source overrides.
 Both use `/MT`; no native source edits are carried.
 
+Windows CI and the installer share a cache keyed by recipe and MSVC toolset version.
+Branches can reuse main's kit. Only main saves, with no fallback keys. The receipt checks
+the exact `VCToolsVersion`, recipe hashes and library bytes, not the cache writer's
+identity. Never supply a pull request's kit to a release. The kit isn't in Setup.
+
 The compiler, assembler and library tool get `/Brepro`, so they leave out the time. The same
-commit, compiler and folder then give the same bytes. The kit isn't in Setup.
+commit, compiler and folder then give the same bytes.
 
-### The pinned engine
+### Publishing a finished kit
 
-CI, the installer check and releases use one finished kit, a public file named by its hash:
+Run this after a recipe change, or when GitHub's machines get a newer compiler, and before an app
+release rather than after it:
 
-```mermaid
-flowchart LR
-  A[build on machine 1] --> C{same bytes?}
-  B[build on machine 2] --> C
-  C -- yes --> P[attested, immutable release] --> H[hash pinned in a reviewed PR]
-  C -- no --> X[nothing is published]
+1. The repository owner runs **Actions → Speech engine** on `main`. Two machines build the kit.
+   The first also speaks a sentence with the real models and must hear every word of it again.
+   Until the run ends, about an hour, **merge no change under `.github/workflows`**, or GitHub
+   refuses the release. If that happens, start it again.
+2. Only if both built the same files does it publish `speech-engine.zip`: the kit and
+   `NOTICES.txt`. It's an immutable prerelease, so never Latest, but it's listed with Kumochi's.
+3. Listen to `machine-generated-reply`, which the run keeps for a day. The check can't tell
+   whether a voice sounds right.
+4. Download the ZIP and check that this exact run on `main` built it, with the run's commit:
+
+```text
+gh attestation verify speech-engine.zip --repo labcoder/kumochi --deny-self-hosted-runners \
+  --signer-workflow labcoder/kumochi/.github/workflows/speech-engine.yml \
+  --source-ref refs/heads/main --source-digest <commit> --signer-digest <commit>
 ```
 
-1. Once a recipe change is on `main`, the repository owner runs **Actions → Speech engine**. It
-   takes about an hour and publishes `speech-engine.zip` with the libraries, their receipt and
-   `NOTICES.txt`. The release is a prerelease, so GitHub never shows it as Latest.
-2. Download it, and check where it was built:
-   `gh attestation verify speech-engine.zip -R labcoder/kumochi --signer-workflow labcoder/kumochi/.github/workflows/speech-engine.yml`
-3. Put its SHA-256 in `PIN` in the [action](../../.github/actions/voice-engine/action.yml), in a
-   pull request. No hosted check loads a voice model, so try listening and speaking with that
-   engine before the first signed release that uses it.
-
-The action compares the hash before unpacking, then runs `verify`. The receipt checks the exact
-`VCToolsVersion`, recipe hashes and library bytes.
-
-| What's wrong | What happens |
-|---|---|
-| Nothing is pinned | Builds from the pinned sources |
-| The download fails, or the kit is from another recipe or compiler | The same, with a warning on the run |
-| The file doesn't match the pin | Stops |
-
-Building takes about 45 minutes. When GitHub's machines get a newer compiler, every run does that
-until a new engine is pinned. The hash isn't in `engine.lock`, because the receipt covers that file.
+The receipt records `voice_engine.rs` and everything in `voice_engine/`, so a change to any of
+them needs a new kit. Nothing downloads the published file yet.
 
 For a security update, review the archive, its upstream pins and patches, change the lock,
 and build clean. Recheck the library inventory, credits and corresponding sources, then

@@ -71,7 +71,7 @@ flowchart LR
 
 Windows and the Mac app build side by side, read-only and without secrets.
 
-- **Windows** checks the [pinned speech engine](voice-natives.md#the-pinned-engine), hashes Setup and matching
+- **Windows** builds the speech kit without the shared cache, hashes Setup and matching
   symbols before testing, then hands off only these unsigned files as a one-day public
   artifact, separate from the test pictures. A Linux job with no checkout compares them with
   both build hashes before staging them in this run's draft.

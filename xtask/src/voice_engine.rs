@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -36,6 +36,16 @@ struct Recipe {
 #[derive(Deserialize)]
 struct Source(u64, String, String);
 
+/// A kit built by another compiler or from another recipe: it isn't damaged, only not this one.
+#[derive(Debug)]
+pub(crate) struct OtherRecipe;
+
+impl fmt::Display for OtherRecipe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the speech kit is from another compiler or recipe")
+    }
+}
+
 impl Recipe {
     fn libraries(&self) -> impl Iterator<Item = (&str, String)> {
         self.libraries.iter().flat_map(|(dir, names)| {
@@ -45,7 +55,8 @@ impl Recipe {
         })
     }
 
-    fn receipt(&self, kit: &Path) -> Result<String> {
+    /// A receipt's first lines: the compiler and every file that decides what the kit holds.
+    fn origin(&self) -> Result<String> {
         let mut receipt = format!("VCToolsVersion={}\n", self.msvc);
         for input in [
             LOCK,
@@ -58,6 +69,11 @@ impl Recipe {
             }
             receipt.push('\n');
         }
+        Ok(receipt)
+    }
+
+    fn receipt(&self, kit: &Path) -> Result<String> {
+        let mut receipt = self.origin()?;
         for (_, name) in self.libraries() {
             let path = kit.join(&name);
             let info = fs::symlink_metadata(&path).with_context(|| format!("missing {name}"))?;
@@ -78,13 +94,10 @@ impl Recipe {
             ensure!(entry?.file_type()?.is_file(), "expected only regular files");
             files += 1;
         }
+        let found = fs::read_to_string(kit.join(RECEIPT)).context("reading the kit's receipt")?;
+        ensure!(found.starts_with(&self.origin()?), OtherRecipe);
         ensure!(files == self.libraries().count() + 1, "wrong kit contents");
-        let receipt = self.receipt(kit)?;
-        ensure!(
-            fs::metadata(kit.join(RECEIPT))?.len() == u64::try_from(receipt.len())?
-                && fs::read_to_string(kit.join(RECEIPT))? == receipt,
-            "stale or damaged speech kit"
-        );
+        ensure!(found == self.receipt(kit)?, "damaged speech kit");
         Ok(())
     }
 }
@@ -247,13 +260,20 @@ mod tests {
         fs::write(kit.join(RECEIPT), &receipt)?;
         recipe.verify(&kit)?;
         recipe.msvc = "14.52.37025".into();
-        ensure!(recipe.verify(&kit).is_err(), "different MSVC accepted");
+        let other = |recipe: &Recipe| recipe.verify(&kit).is_err_and(|e| e.is::<OtherRecipe>());
+        ensure!(other(&recipe), "different MSVC not recognized");
         recipe.msvc = "14.50.35717".into();
         fs::write(kit.join(RECEIPT), format!("stale\n{receipt}"))?;
-        ensure!(recipe.verify(&kit).is_err(), "stale receipt accepted");
+        ensure!(other(&recipe), "stale receipt not recognized");
         fs::write(kit.join(RECEIPT), receipt)?;
         fs::write(kit.join("onnxruntime_session.lib"), "replaced")?;
-        ensure!(recipe.verify(&kit).is_err(), "substituted library accepted");
+        let damaged = recipe
+            .verify(&kit)
+            .expect_err("substituted library accepted");
+        ensure!(
+            !damaged.is::<OtherRecipe>(),
+            "damage taken for another recipe"
+        );
         fs::remove_file(kit.join("onnxruntime_session.lib"))?;
         fs::write(kit.join("unexpected.lib"), "extra")?;
         ensure!(recipe.verify(&kit).is_err(), "unlisted library accepted");
