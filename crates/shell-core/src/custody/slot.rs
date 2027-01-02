@@ -8,7 +8,7 @@ use std::mem;
 use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
 
 use super::reader::{Audience, Reader, Reminded};
-use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
+use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Typed, Write, WriteId};
 
 /// Why words came back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,9 +233,9 @@ pub(super) struct Slot {
     /// The words the writer's last clear took were the local model's. Until it leaves: a field that
     /// never showed that clear can still bring them back.
     cleared_local: bool,
-    /// The last writer's source, generation and local mark. An erase by the new writer
-    /// does not change whose words the old field still holds.
-    last_leave: Option<(Source, Gen, bool)>,
+    /// The last writer's source, generation and local mark, and when its newest late words were
+    /// typed. An erase by the new writer does not change whose words the old field still holds.
+    last_leave: Option<(Source, Gen, bool, Typed)>,
     /// What brought the draft back, and the generation its words became the draft at: an edited or
     /// replaced draft stands at another one or counts edits. Last, whether a picture was lost with it.
     pub(super) given_back: Option<(Gen, Back, bool)>,
@@ -323,7 +323,7 @@ impl Slot {
             generation: self.generation,
             if_at: None,
             words,
-            late: false,
+            late: None,
         }
     }
 
@@ -635,7 +635,7 @@ impl Slot {
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
         let local = std::mem::take(&mut self.cleared_local) || self.local;
-        self.last_leave = own.then_some((source, self.generation, local));
+        self.last_leave = own.then_some((source, self.generation, local, Typed::Before));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
@@ -665,9 +665,10 @@ impl Slot {
         &mut self,
         source: Source,
         words: Content,
+        typed: Typed,
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
-        let (left, at, local) = self.last_leave?;
+        let (left, at, local, _) = self.last_leave?;
         let standing = match &self.out {
             Some(out) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => out.generation,
             _ => self.generation,
@@ -675,7 +676,7 @@ impl Slot {
         if source.edits <= left.edits || at != standing {
             return None;
         }
-        self.last_leave = Some((source, at, local));
+        self.last_leave = Some((source, at, local, typed));
         match (self.writer, self.out.as_mut()) {
             (None, None) => {
                 let (_, generation) = fresh();
@@ -726,7 +727,7 @@ impl Slot {
 
     /// Late words wait on `generation` now: taken there, they let the next late edit in too.
     fn late_at(&mut self, generation: Gen) {
-        if let Some((_, at, _)) = &mut self.last_leave {
+        if let Some((_, at, ..)) = &mut self.last_leave {
             *at = generation;
         }
     }
@@ -869,7 +870,9 @@ impl Slot {
             generation,
             if_at: Some(cond),
             words: words.clone(),
-            late: purpose == Purpose::Late,
+            late: (self.last_leave)
+                .filter(|_| purpose == Purpose::Late)
+                .map(|(.., typed)| typed),
         };
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)
@@ -879,7 +882,7 @@ impl Slot {
             .map_or(0, |item| item.pictures);
         let local = match purpose {
             Purpose::Carry => self.unsent.as_ref().is_some_and(|i| i.local),
-            Purpose::Late => self.last_leave.is_some_and(|(_, _, local)| local),
+            Purpose::Late => self.last_leave.is_some_and(|(_, _, local, _)| local),
             _ => false,
         };
         self.out = Some(Out {

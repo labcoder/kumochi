@@ -37,7 +37,7 @@ One holder at a time:
 | parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
 | editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
 | editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
-| left field → parked or taker | `late(source, words)`: the whole field of an editor that left, edited since; see "Late words" below |
+| left field → parked or taker | `late(source, words, typed)`: the whole field of an editor that left, edited since; see "Late words" below |
 | editor → claim | `press` returns a `Permit`; `sent(permit, turn, words)` once Link accepted the frame returns the clear |
 | claim → home | `heard` and `lost`, through the home rule below |
 
@@ -190,8 +190,11 @@ the field still shows the words it left with, it stays editable (`BoxEditor::hea
 made read-only would drop those keys before anyone saw them. Once the editor enters again its field is
 emptied, so it is read-only until its takeover lands; a key typed there would replace the draft it
 left. A key the platform queued before that read-only landed still arrives. The editor keeps the
-source it left at and posts each such edit as `late(source, words)`, its whole field with
+source it left at and posts each such edit as `late(source, words, typed)`, its whole field with
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
+`typed` says which keys came first: `Before` the taker's own from the leave on, `After` them once the
+field's host opens again (`BoxEditor::reopened`), as a dock that Chat comes back to hears keys before its
+box has the draft.
 
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
 leave parked that field's own snapshot. A leave at a write's source parks what that write makes (a
@@ -213,8 +216,13 @@ generation:
 A write marked `late` lands on a taker still at the generation its source names, typed on since or
 not: the box merges the late words onto its draft from the words of the write it applied there, as it
 merges an old-stamp edit. When both changed the same words it reports a conflict: the taker's text
-stays in place and the slot keeps the other version as an unsent item. A stale generation is simply
-declined. A successful join carries its splice so the native editor can keep the selection on the
+stays in place and the slot keeps the other version as an unsent item. When both only added words at
+the same place, the write's `typed` orders them: a key from before the move goes in front of what the
+taker typed there, however late it arrives (OSC-2172: "0069 0070" read "006 00970"), and a returning
+dock's key goes behind. A late write waits for a composition in the taker's field to end. Limit: the
+newest key speaks for a whole late write, so when one from before the move and one from after the
+return wait for the same answer, both go behind. A stale generation is simply declined.
+A successful join carries its splice so the native editor can keep the selection on the
 same letters. A caret where late words only go in ends past them, so the next key follows them:
 the field they were typed in had the keyboard first (OSC-2171: a key 5 ms after the click that
 moved Chat to its window read 13 places late). A selection that ends there doesn't grow to take

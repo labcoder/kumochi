@@ -112,7 +112,9 @@ fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases
     let window = boxed(&mut c, 2, SlotKey::Kumo);
     c.emptied(typed(window, 1));
     let edited = typed(window, 2);
-    let late = c.late(typed(first, 1), "One".into()).unwrap();
+    let late = c
+        .late(typed(first, 1), "One".into(), Typed::Before)
+        .unwrap();
     assert_eq!(c.answered(late.id, Answer::Conflict(edited)), None);
     let restore = c.restore(edited, "new").unwrap();
     assert_eq!(restore.words, "One\n\nnew");
@@ -141,7 +143,7 @@ fn late_words_from_under_a_clear_are_still_the_local_models() {
         if entered == Some(true) {
             apply(&mut c, took.as_ref().expect("a takeover"));
         }
-        let late = c.late(typed(left, 1), "one!".into());
+        let late = c.late(typed(left, 1), "one!".into(), Typed::Before);
         let field = match (took, late) {
             (None, None) => {
                 let write = enter(&mut c);
@@ -161,7 +163,7 @@ fn late_words_from_under_a_clear_are_still_the_local_models() {
 
         c.emptied(typed(field, 1));
         assert_eq!(c.leave(typed(field, 2), "new".into()), None);
-        assert_eq!(c.late(typed(field, 3), "new!".into()), None);
+        assert_eq!(c.late(typed(field, 3), "new!".into(), Typed::Before), None);
         let (field, words) = mount(&mut c, 4, PANEL, Field::Box, SlotKey::Kumo);
         assert_eq!(words, "new!");
         let _ = permit(press(&mut c, field, cloud("a")));

@@ -73,39 +73,46 @@ impl Desk {
 
     /// Decides everything the boxes posted, as the pump does, until they post nothing more.
     fn settle(&mut self) {
-        loop {
-            let posted = std::mem::take(&mut *self.posted.borrow_mut());
-            if posted.is_empty() {
-                return;
-            }
-            for input in posted {
-                match input {
-                    BoxInput::Enter { editor, slot, pane } => {
-                        let entered = self
-                            .custody
-                            .enter(editor, self.host, Field::Box, slot, pane);
-                        assert_eq!(
-                            self.editors.told(BoxTold::Entered { editor, entered }),
-                            None
-                        );
-                    }
-                    BoxInput::Leave { source, words } => {
-                        let write = self.custody.leave(source, words);
-                        self.write(write);
-                    }
-                    BoxInput::Answered { id, answer } => {
-                        let write = self.custody.answered(id, answer);
-                        self.write(write);
-                    }
-                    BoxInput::Emptied { source } => self.custody.emptied(source),
-                    BoxInput::Late { source, words } => {
-                        let write = self.custody.late(source, words);
-                        self.write(write);
-                    }
-                    pressed => self.pressed.push(pressed),
+        while self.round() {}
+    }
+
+    /// Decides what the boxes have posted so far, and not what they post in answer. False when
+    /// they had posted nothing.
+    fn round(&mut self) -> bool {
+        let posted = std::mem::take(&mut *self.posted.borrow_mut());
+        let any = !posted.is_empty();
+        for input in posted {
+            match input {
+                BoxInput::Enter { editor, slot, pane } => {
+                    let entered = self
+                        .custody
+                        .enter(editor, self.host, Field::Box, slot, pane);
+                    assert_eq!(
+                        self.editors.told(BoxTold::Entered { editor, entered }),
+                        None
+                    );
                 }
+                BoxInput::Leave { source, words } => {
+                    let write = self.custody.leave(source, words);
+                    self.write(write);
+                }
+                BoxInput::Answered { id, answer } => {
+                    let write = self.custody.answered(id, answer);
+                    self.write(write);
+                }
+                BoxInput::Emptied { source } => self.custody.emptied(source),
+                BoxInput::Late {
+                    source,
+                    words,
+                    typed,
+                } => {
+                    let write = self.custody.late(source, words, typed);
+                    self.write(write);
+                }
+                pressed => self.pressed.push(pressed),
             }
         }
+        any
     }
 
     fn write(&self, write: Option<Write>) {
@@ -1015,7 +1022,7 @@ fn a_late_keystroke_after_a_handover_reaches_the_taker() {
         }
         assert!(!panel.edited("hello, late"));
         desk.settle();
-        let shown = typed.map_or("hello, late", |_| "hello again, late");
+        let shown = typed.map_or("hello, late", |_| "hello, late again");
         assert_eq!(window.draft.get_untracked(), shown, "{typed:?}");
         assert_eq!(panel.draft.get_untracked(), "hello", "{typed:?}");
         assert_eq!(panel.phase.get_untracked(), Phase::Gone);
@@ -1779,7 +1786,7 @@ fn leaving_before_a_late_join_is_shown_keeps_the_late_version_for_restore() {
     assert!(!dock.edited("abc!"));
     desk.settle();
     let proposal = window.value()();
-    assert_eq!(proposal.text, "abcx!");
+    assert_eq!(proposal.text, "abc!x");
     window.leave();
     assert!(!proposal.stage.unwrap().claim());
     desk.settle();
@@ -2448,10 +2455,18 @@ fn a_takeover_with_held_keys_is_answered_as_edited() {
     desk.settle();
     assert_eq!(panel.draft.get_untracked(), "kumo abcd");
     assert!(!window.edited_at("kumo abcx", window.stamp()));
-    let Some(BoxInput::Late { source, words }) = desk.posted.borrow_mut().pop() else {
+    let Some(BoxInput::Late {
+        source,
+        words,
+        typed,
+    }) = desk.posted.borrow_mut().pop()
+    else {
         panic!("the window posts late words");
     };
-    assert!(desk.custody.late(source, words).is_some(), "a late write");
+    assert!(
+        desk.custody.late(source, words, typed).is_some(),
+        "a late write"
+    );
     panel.leave();
     desk.settle();
     desk.show(panel, 0);
@@ -2539,8 +2554,9 @@ fn an_applied_write_ends_the_words_old_keys_merge_from() {
 
 /// A gone box's keys reach a taker that typed: the dock leaves "Kumo abc", the window takes it and
 /// types "d", then the dock's field hears "f" and "g" before the first is answered, and "h" once
-/// the window typed "x". Every key stays, once (OSC-1875 B2(2)). Mutation: decline late words over
-/// typing, merge them from the draft, or drop the keys heard while a late write is out.
+/// the window typed "x". Every key stays, once (OSC-1875 B2(2)), the dock's in front, as they were
+/// pressed first (OSC-2172). Mutation: decline late words over typing, merge them from the draft, or
+/// drop the keys heard while a late write is out.
 #[test]
 fn a_late_key_joins_a_taker_that_typed() {
     let runtime = Runtime::default();
@@ -2556,11 +2572,11 @@ fn a_late_key_joins_a_taker_that_typed() {
     assert!(!panel.edited_at("Kumo abcf", stamp));
     assert!(!panel.edited_at("Kumo abcfg", stamp));
     desk.settle();
-    assert_eq!(window.draft.get_untracked(), "Kumo abcdfg");
-    assert!(window.edited("Kumo abcdfgx"));
+    assert_eq!(window.draft.get_untracked(), "Kumo abcfgd");
+    assert!(window.edited("Kumo abcfgdx"));
     assert!(!panel.edited_at("Kumo abcfgh", stamp));
     desk.settle();
-    assert_eq!(window.draft.get_untracked(), "Kumo abcdfgxh");
+    assert_eq!(window.draft.get_untracked(), "Kumo abcfghdx");
     assert_eq!(desk.pressed.len(), 0, "late words press nothing");
 }
 
@@ -2603,10 +2619,18 @@ fn a_late_write_lands_only_at_the_generation_it_names() {
     desk.show(window, 1);
     assert!(window.edited("Kumo abcd"));
     assert!(!panel.edited_at("Kumo abcf", panel.stamp()));
-    let Some(BoxInput::Late { source, words }) = desk.posted.borrow_mut().pop() else {
+    let Some(BoxInput::Late {
+        source,
+        words,
+        typed,
+    }) = desk.posted.borrow_mut().pop()
+    else {
         panic!("the dock posts late words");
     };
-    let mut write = desk.custody.late(source, words).expect("a late write");
+    let mut write = desk
+        .custody
+        .late(source, words, typed)
+        .expect("a late write");
     let elsewhere = write.generation;
     write.if_at = write.if_at.map(|at| Source {
         basis: elsewhere,
@@ -2729,6 +2753,26 @@ fn a_late_key_reads_before_what_the_taker_types_next() {
     assert_eq!(typed_across_a_move("0069", 4, " ", &["006"], "0"), "006 0");
 }
 
+/// The window may type before a key from before the move arrives: the key still reads first, as it
+/// was pressed first (OSC-2172). Mutation: put every late word behind the window's ("006 00970").
+#[test]
+fn a_late_key_reads_before_what_the_taker_already_typed() {
+    assert_eq!(
+        typed_across_a_move("006", 3, " 00", &["0069"], "70"),
+        "0069 0070"
+    );
+    // Two late keys.
+    assert_eq!(
+        typed_across_a_move("006", 3, "00", &["0069", "0069 "], "70"),
+        "0069 0070"
+    );
+    // Both in front of words that stay.
+    assert_eq!(
+        typed_across_a_move("00 70", 2, "8", &["006 70"], "9"),
+        "00689 70"
+    );
+}
+
 /// Late words that replace others aren't typed at a place, so a caret in front of the replaced
 /// words stays in front of the new ones and the window's own run of keys stays whole, whenever
 /// the late words arrive. Mutation: move a caret past a replacement that starts at it ("aXyzc",
@@ -2747,29 +2791,122 @@ fn a_late_replacement_leaves_the_takers_keys_together() {
 
 /// Chat comes back to the dock it left for the window. The dock's field takes keys at once, on
 /// the words it left with, before its box takes the draft back. They reach the window as late
-/// words but were pressed after the window's own, so they stay behind them. Mutation: put late
-/// words in front of the taker's at the same place ("acb").
+/// words but were pressed after the window's own, so they stay behind them, also when one arrives
+/// just after the dock is admitted. Mutations: put late words in front of the taker's at the same
+/// place ("acb"); call them the dock's own only until it is admitted.
 #[test]
 fn a_key_on_the_returning_dock_follows_the_windows_words() {
+    for admitted in [false, true] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("a"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        let mut field = Native::of(window, (1, 1));
+        field.types("b");
+        panel.dock_opening(Some(SlotKey::Kumo));
+        if admitted {
+            panel.dock_admitted(Some(SlotKey::Kumo));
+        }
+        assert!(panel.dock_hears(SlotKey::Kumo));
+        assert!(!panel.edited("ac"));
+        desk.settle();
+        field.show();
+        desk.settle();
+        assert_eq!(window.draft.get_untracked(), "abc", "{admitted}");
+        desk.show(panel, 0);
+        assert_eq!(panel.draft.get_untracked(), "abc", "{admitted}");
+    }
+}
+
+/// The dock's return is refused as its pane changes, with a key heard while it waited. The key
+/// arrives again in the field's next words and reads once. Mutation: keep the refused entry's key
+/// for the next one ("kumo abcded").
+#[test]
+fn a_key_heard_through_a_refused_return_reads_once() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let mut desk = Desk::new();
     let panel = desk.mount();
     desk.show(panel, 0);
-    assert!(panel.edited("a"));
+    assert!(panel.edited("kumo abc"));
     let window = desk.mount();
     desk.show(window, 1);
-    let mut field = Native::of(window, (1, 1));
-    field.types("b");
+    let left = panel.stamp();
     panel.dock_opening(Some(SlotKey::Kumo));
-    assert!(panel.dock_hears(SlotKey::Kumo));
-    assert!(!panel.edited("ac"));
+    let stale = desk.custody.pane();
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    desk.host = Host(0);
+    panel.follow(Some((SlotKey::Kumo, stale)));
+    assert!(!panel.edited_at("kumo abcd", left));
     desk.settle();
-    field.show();
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+    assert!(!panel.edited_at("kumo abcde", left));
     desk.settle();
-    assert_eq!(window.draft.get_untracked(), "abc");
     desk.show(panel, 0);
-    assert_eq!(panel.draft.get_untracked(), "abc");
+    assert_eq!(panel.draft.get_untracked(), "kumo abcde");
+}
+
+/// The returning dock hears a key, then opens a task instead, before its entry or once the window
+/// has been asked for the draft. Chat keeps the key, behind the window's. Mutation: hold the key
+/// for the dock's own takeover.
+#[test]
+fn a_returning_docks_key_stays_in_chat_when_it_opens_a_task() {
+    for asked in [false, true] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("a"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert!(window.edited("ab"));
+        panel.dock_opening(Some(SlotKey::Kumo));
+        assert!(!panel.edited("ac"));
+        desk.host = Host(0);
+        if asked {
+            panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+            assert!(desk.round());
+            assert_eq!(window.phase.get_untracked(), Phase::Gone);
+        }
+        let task = SlotKey::Task(ThreadId(2));
+        let _ = desk.custody.intent(Shown::Detail(task));
+        panel.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(panel.draft.get_untracked(), "", "{asked}");
+        let _ = desk.custody.intent(Shown::Chat);
+        let chat = desk.mount();
+        desk.show(chat, 1);
+        assert_eq!(chat.draft.get_untracked(), "abc", "{asked}");
+    }
+}
+
+/// The window and the returning dock change the same letter. The window's stays and the dock's
+/// whole version waits behind Restore. Mutation: drop the dock's version.
+#[test]
+fn a_returning_docks_conflict_waits_behind_restore() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("abc"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("aYc"));
+    panel.dock_opening(Some(SlotKey::Kumo));
+    assert!(!panel.edited("aXc"));
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "aYc");
+    let restored = (desk.custody)
+        .restore(window.at.get().unwrap(), "aYc")
+        .expect("the dock's version waits");
+    assert_eq!(restored.words.as_str(), "aXc\n\naYc");
 }
 
 /// The same with the caret away from the end. A late key at the caret, with text after it, still
@@ -2811,9 +2948,10 @@ fn a_late_key_keeps_the_takers_caret_and_selection_on_their_letters() {
     );
 }
 
-/// The window composes as the late key is on its way: the late write waits for the composition
-/// to end, joins behind what it left at the same place, as behind any typing of the window's,
-/// and the caret ends past it. Mutation: as the first ("006x09").
+/// The window composes as the late key is on its way: the late write waits for the composition to
+/// end and touches nothing until then. The key was pressed first, so it then goes in front of what
+/// the composition left at the same place, and the caret stays behind both. Mutations: join while
+/// the window composes; leave the key behind ("006x90").
 #[test]
 fn a_late_key_that_waited_for_a_composition_leaves_the_caret_past_it() {
     let runtime = Runtime::default();
@@ -2828,6 +2966,8 @@ fn a_late_key_that_waited_for_a_composition_leaves_the_caret_past_it() {
     window.begin_composition();
     assert!(!panel.edited_at("0069", panel.stamp()));
     desk.settle();
+    assert!(window.value()().stage.is_none(), "nothing lands meanwhile");
+    assert_eq!(window.draft.get_untracked(), "006");
     // Neither desktop's field says what a composition replaced.
     field.text.push('x');
     field.selection = (4, 4);
@@ -2840,6 +2980,6 @@ fn a_late_key_that_waited_for_a_composition_leaves_the_caret_past_it() {
     field.show();
     desk.settle();
     field.types("0");
-    assert_eq!(field.text, "006x90");
-    assert_eq!(window.draft.get_untracked(), "006x90");
+    assert_eq!(field.text, "0069x0");
+    assert_eq!(window.draft.get_untracked(), "0069x0");
 }

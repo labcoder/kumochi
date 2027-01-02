@@ -2862,16 +2862,28 @@ fn a_late_edit_goes_only_to_the_draft_its_field_left_in_order() {
         editor: EditorId(9),
         ..typed(first, 1)
     };
-    assert_eq!(c.late(unknown, "other".into()), None);
+    assert_eq!(c.late(unknown, "other".into(), Typed::Before), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "draft");
-    assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
-    assert_eq!(c.late(typed(first, 1), "draft, l".into()), None);
-    assert_eq!(c.late(typed(first, 2), "draft, lat".into()), None);
+    assert_eq!(
+        c.late(typed(first, 2), "draft, late".into(), Typed::Before),
+        None
+    );
+    assert_eq!(
+        c.late(typed(first, 1), "draft, l".into(), Typed::Before),
+        None
+    );
+    assert_eq!(
+        c.late(typed(first, 2), "draft, lat".into(), Typed::Before),
+        None
+    );
     assert_eq!(parked(&c, SlotKey::Kumo), "draft, late");
     show(&mut c, Shown::Detail(SlotKey::Task(B)));
     let b = typed(boxed(&mut c, 2, SlotKey::Task(B)), 1);
     assert_eq!(c.leave(b, "b words".into()), None);
-    assert_eq!(c.late(typed(first, 3), "draft, later".into()), None);
+    assert_eq!(
+        c.late(typed(first, 3), "draft, later".into(), Typed::Before),
+        None
+    );
     assert_eq!(parked(&c, SlotKey::Kumo), "draft, later");
     assert_eq!(parked(&c, SlotKey::Task(B)), "b words");
     show(&mut c, Shown::Chat);
@@ -2896,19 +2908,22 @@ fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
         .expect("the window takes the words");
     let window = apply(&mut c, &take);
     let late = c
-        .late(typed(first, 2), "hello, late".into())
+        .late(typed(first, 2), "hello, late".into(), Typed::Before)
         .expect("a late write");
     assert_eq!((late.editor, late.if_at), (EditorId(2), Some(window)));
     assert_eq!(late.words.as_str(), "hello, late");
     let window = apply(&mut c, &late);
     let later = c
-        .late(typed(first, 3), "hello, later".into())
+        .late(typed(first, 3), "hello, later".into(), Typed::Before)
         .expect("a later write");
     assert_eq!(later.if_at, Some(window));
     let typed_on = typed(window, 1);
     assert_eq!(c.answered(later.id, Answer::Declined(typed_on)), None);
     let after = send(&mut c, typed_on, 1);
-    assert_eq!(c.late(typed(first, 4), "hello, latest".into()), None);
+    assert_eq!(
+        c.late(typed(first, 4), "hello, latest".into(), Typed::Before),
+        None
+    );
     assert_eq!(c.leave(typed(after, 1), "mine".into()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
 }
@@ -2919,8 +2934,10 @@ fn a_late_conflict_keeps_the_latest_whole_version_for_restore() {
     let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     assert_eq!(c.leave(first, "abc".into()), None);
     let window = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
-    let late = c.late(typed(first, 2), "aBc".into()).unwrap();
-    assert_eq!(c.late(typed(first, 3), "aBC".into()), None);
+    let late = c
+        .late(typed(first, 2), "aBc".into(), Typed::Before)
+        .unwrap();
+    assert_eq!(c.late(typed(first, 3), "aBC".into(), Typed::Before), None);
     assert_eq!(c.answered(late.id, Answer::Conflict(window)), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     assert_eq!(
@@ -2930,8 +2947,8 @@ fn a_late_conflict_keeps_the_latest_whole_version_for_restore() {
 }
 
 /// Late edits that come while a late write is out wait for its answer, the newest whole field
-/// only: applied, they follow it as the next late write; declined, they're dropped. Mutation: drop
-/// them, keep the first, or follow a declined write.
+/// only, and when it was typed: applied, they follow it as the next late write; declined, they're
+/// dropped. Mutation: drop them, keep the first, or follow a declined write.
 #[test]
 fn late_edits_wait_for_the_late_write_out() {
     for applies in [true, false] {
@@ -2945,17 +2962,17 @@ fn late_edits_wait_for_the_late_write_out() {
         let take = c
             .leave(first, "hi".into())
             .expect("the window takes the words");
-        assert!(!take.late);
+        assert_eq!(take.late, None);
         let window = typed(apply(&mut c, &take), 1);
         let late = c
-            .late(typed(first, 1), "hi f".into())
+            .late(typed(first, 1), "hi f".into(), Typed::Before)
             .expect("a late write");
         assert_eq!(
             (late.if_at, late.late),
-            (Some(at(EditorId(2), &take)), true)
+            (Some(at(EditorId(2), &take)), Some(Typed::Before))
         );
-        assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
-        assert_eq!(c.late(typed(first, 3), "hi fgh".into()), None);
+        assert_eq!(c.late(typed(first, 2), "hi fg".into(), Typed::Before), None);
+        assert_eq!(c.late(typed(first, 3), "hi fgh".into(), Typed::After), None);
         if applies {
             let landed = typed(at(EditorId(2), &late), 1);
             let next = c
@@ -2963,11 +2980,14 @@ fn late_edits_wait_for_the_late_write_out() {
                 .expect("the newest late words follow");
             assert_eq!(
                 (next.if_at, next.words.as_str(), next.late),
-                (Some(landed), "hi fgh", true)
+                (Some(landed), "hi fgh", Some(Typed::After))
             );
         } else {
             assert_eq!(c.answered(late.id, Answer::Declined(window)), None);
-            assert_eq!(c.late(typed(first, 4), "hi fghi".into()), None);
+            assert_eq!(
+                c.late(typed(first, 4), "hi fghi".into(), Typed::Before),
+                None
+            );
         }
     }
 }
@@ -2988,9 +3008,9 @@ fn a_taker_that_typed_parks_its_own_words_over_a_late_write() {
         .expect("the window takes the words");
     apply(&mut c, &take);
     let late = c
-        .late(typed(first, 1), "hi f".into())
+        .late(typed(first, 1), "hi f".into(), Typed::Before)
         .expect("a late write");
-    assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
+    assert_eq!(c.late(typed(first, 2), "hi fg".into(), Typed::Before), None);
     let landed = typed(at(EditorId(2), &late), 1);
     let next = c.answered(late.id, Answer::Applied(landed));
     assert_eq!(next.and_then(|next| next.if_at), Some(landed));
@@ -3014,11 +3034,11 @@ fn a_late_edit_never_joins_a_pressed_draft() {
         .expect("the window takes the words");
     let window = typed(apply(&mut c, &take), 1);
     let permit = permit(c.press(window, Kind::Plain, &facts()));
-    assert_eq!(c.late(typed(first, 1), "hi f".into()), None);
+    assert_eq!(c.late(typed(first, 1), "hi f".into(), Typed::Before), None);
     let clear = c.sent(permit, 1, "hi d".into()).clear;
     assert_eq!(clear.as_ref().and_then(|clear| clear.if_at), Some(window));
     apply(&mut c, &clear.expect("the field is cleared"));
-    assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
+    assert_eq!(c.late(typed(first, 2), "hi fg".into(), Typed::Before), None);
 }
 
 /// A late edit that comes while the takeover of its words is still out replaces them, then follows
@@ -3037,7 +3057,10 @@ fn a_late_edit_overtakes_a_takeover_still_out() {
             panic!("the box takes Kumo's slot");
         };
         assert_eq!(write.words.as_str(), "draft");
-        assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
+        assert_eq!(
+            c.late(typed(first, 2), "draft, late".into(), Typed::Before),
+            None
+        );
         if applies {
             let fresh = at(EditorId(2), &write);
             let late = c
@@ -3048,7 +3071,7 @@ fn a_late_edit_overtakes_a_takeover_still_out() {
                 (Some(fresh), "draft, late")
             );
             let landed = apply(&mut c, &late);
-            let next = c.late(typed(first, 3), "draft, later".into());
+            let next = c.late(typed(first, 3), "draft, later".into(), Typed::Before);
             assert_eq!(next.map(|write| write.if_at), Some(Some(landed)));
         } else {
             let unwritten = Source {
@@ -3074,7 +3097,7 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
     let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("a carrying write");
     assert_eq!(carry.if_at, Some(cleared));
     assert_eq!(c.leave(cleared, Content::default()), None);
-    assert_eq!(c.late(typed(cleared, 1), "k".into()), None);
+    assert_eq!(c.late(typed(cleared, 1), "k".into(), Typed::Before), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "refused words");
 
     // A clear crosses the leave, with or without a box waiting to take the words.
@@ -3089,7 +3112,10 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
         }
         let take = c.leave(first, "hello".into());
         assert_eq!(take.map(|take| take.words), waiting.then(Content::default));
-        assert_eq!(c.late(typed(first, 1), "hello!".into()), None);
+        assert_eq!(
+            c.late(typed(first, 1), "hello!".into(), Typed::Before),
+            None
+        );
         assert_eq!(parked(&c, SlotKey::Kumo), "");
     }
 
@@ -3098,9 +3124,15 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
     let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let permit = permit(c.press(first, Kind::Pictured, &facts()));
     assert_eq!(c.leave(first, "hello".into()), None);
-    assert_eq!(c.late(typed(first, 1), "hello!".into()), None);
+    assert_eq!(
+        c.late(typed(first, 1), "hello!".into(), Typed::Before),
+        None
+    );
     assert_eq!(c.sent(permit, 1, "hello".into()), Sent::default());
-    assert_eq!(c.late(typed(first, 2), "hello!!".into()), None);
+    assert_eq!(
+        c.late(typed(first, 2), "hello!!".into(), Typed::Before),
+        None
+    );
     assert_eq!(parked(&c, SlotKey::Kumo), "");
 
     // Restore's carrying write crosses the leave: the item and the field's words are parked.
@@ -3114,7 +3146,10 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
     let restore = c.restore(moved_on, "abc").expect("a carrying write");
     assert_eq!(restore.if_at, Some(moved_on));
     assert_eq!(c.leave(moved_on, "abc".into()), None);
-    assert_eq!(c.late(typed(moved_on, 1), "abcd".into()), None);
+    assert_eq!(
+        c.late(typed(moved_on, 1), "abcd".into(), Typed::Before),
+        None
+    );
     assert_eq!(parked(&c, SlotKey::Kumo), "pic\n\nabc");
 }
 
@@ -3561,7 +3596,7 @@ fn a_late_edit_never_replaces_parked_spoken_words() {
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     assert_eq!(c.leave(kumo, Content::default()), None);
     assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
-    assert_eq!(c.late(typed(kumo, 1), "x".into()), None);
+    assert_eq!(c.late(typed(kumo, 1), "x".into(), Typed::Before), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
 }
 
