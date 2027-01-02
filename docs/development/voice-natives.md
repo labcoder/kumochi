@@ -38,6 +38,33 @@ Branches can reuse main's kit. Only main saves, with no fallback keys. The recei
 the exact `VCToolsVersion`, recipe hashes and library bytes, not the cache writer's
 identity. Never supply a pull request's kit to a release. The kit isn't in Setup.
 
+The compiler, assembler and library tool get `/Brepro`, so they leave out the time. The same
+commit, compiler and folder then give the same bytes.
+
+### Publishing a finished kit
+
+Run this after a recipe change, or when GitHub's machines get a newer compiler, and before an app
+release rather than after it:
+
+1. The repository owner runs **Actions → Speech engine** on `main`. Two machines build the kit.
+   The first also speaks a sentence with the real models and must hear every word of it again.
+   Until the run ends, about an hour, **merge no change under `.github/workflows`**, or GitHub
+   refuses the release. If that happens, start it again.
+2. Only if both built the same files does it publish `speech-engine.zip`: the kit and
+   `NOTICES.txt`. It's an immutable prerelease, so never Latest, but it's listed with Kumochi's.
+3. Listen to `machine-generated-reply`, which the run keeps for a day. The check can't tell
+   whether a voice sounds right.
+4. Download the ZIP and check that this exact run on `main` built it, with the run's commit:
+
+```text
+gh attestation verify speech-engine.zip --repo labcoder/kumochi --deny-self-hosted-runners \
+  --signer-workflow labcoder/kumochi/.github/workflows/speech-engine.yml \
+  --source-ref refs/heads/main --source-digest <commit> --signer-digest <commit>
+```
+
+The receipt records `voice_engine.rs` and everything in `voice_engine/`, so a change to any of
+them needs a new kit. Nothing downloads the published file yet.
+
 For a security update, review the archive, its upstream pins and patches, change the lock,
 and build clean. Recheck the library inventory, credits and corresponding sources, then
 the actual worker's imports, output, speed, memory and startup before shipping. Revisit

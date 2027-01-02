@@ -18,6 +18,7 @@ use kumochi_brain::speech::{
     Deadlines, Generation, NativeError, SpeechError, SpeechFault, SpeechHandle, SpeechSupervisor,
 };
 use kumochi_protocol::constants::{LOCAL_APPDATA_OVERRIDE, ROAMING_APPDATA_OVERRIDE};
+use kumochi_protocol::message::SpokenLanguage;
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
@@ -346,4 +347,47 @@ async fn measure_a_native_throw_costs_only_the_worker() {
     let stopped = job.terminate();
     drop(scratch_after_teardown(dir, stopped.is_ok()));
     stopped.expect("end job");
+}
+
+/// The engine with the real models: what it says, it also hears word for word. The reply is kept,
+/// since only a person can tell whether it sounds right.
+#[tokio::test]
+#[ignore = "manual, on Windows: VOICE_MODELS=<Parakeet's and Supertonic's files in one folder> SPOKEN_REPLY=<new.wav> cargo test -p kumochi-brain --features windows-speech --test speech -- --ignored --exact the_engine_hears_every_word_it_speaks"]
+async fn the_engine_hears_every_word_it_speaks() {
+    let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let text = "Hola, mañana revisamos juntos los planes del viaje.";
+    let job = Arc::new(Job::new().expect("job"));
+    let slow = Deadlines {
+        decode: Duration::from_secs(60),
+        speak: Duration::from_secs(60),
+        ..FIXTURE
+    };
+    let speech = SpeechSupervisor::with_deadlines(WORKER.into(), job, slow).expect("supervisor");
+    speech
+        .load_voice(path("VOICE_MODELS"))
+        .await
+        .expect("voice");
+    let spoken = speech.speak(text.into(), SpokenLanguage::Spanish);
+    let (rate, samples) = spoken.await.expect("spoken");
+
+    let size = u32::try_from(samples.len() * 2).expect("a short reply");
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    std::fs::write(path("SPOKEN_REPLY"), wav).expect("reply kept");
+
+    speech.load(path("VOICE_MODELS")).await.expect("recognizer");
+    let heard = speech.decode(rate, &samples).await.expect("heard");
+    assert_eq!(words(&heard), words(text));
 }

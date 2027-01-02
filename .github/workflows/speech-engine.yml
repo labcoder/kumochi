@@ -1,0 +1,193 @@
+name: Speech engine
+
+# Two machines each build the Windows speech libraries from the pinned sources. They're published
+# only if both built the same files and the first machine's can speak and hear.
+on: workflow_dispatch
+
+concurrency:
+  group: speech-engine
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - &request
+        name: Check the request
+        run: |
+          if [[ "$GITHUB_REPOSITORY_ID" != 1437879604 || "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_ACTOR_ID" != "$GITHUB_REPOSITORY_OWNER_ID" ||
+                "$GITHUB_TRIGGERING_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]]; then
+            echo '::error::Only the repository owner can run Speech engine, from main.'; exit 1
+          fi
+      - &workflows
+        name: Compare this run's workflows with current main
+        run: |
+          repo="$RUNNER_TEMP/workflows.git"
+          git init -q --bare "$repo"
+          git -C "$repo" fetch --no-tags --depth=1 --filter=blob:none "https://github.com/$GITHUB_REPOSITORY.git" \
+            "$GITHUB_SHA:refs/heads/candidate" refs/heads/main:refs/heads/current
+          changed=$(git -C "$repo" diff --name-only --no-renames candidate current -- .github/workflows | paste -sd , -)
+          if [[ -n "$changed" ]]; then
+            echo "::error::Changed on main since this run started: $changed. GitHub would refuse the release. Start Speech engine again."
+            exit 1
+          fi
+
+  first: &build
+    needs: request
+    runs-on: windows-latest
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Build from the pinned sources
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+          cargo run --locked -p xtask -- voice-engine build
+      - name: Collect the notices
+        shell: pwsh
+        run: |
+          $row = Get-Content -Raw assets/licenses/inventory.json | ConvertFrom-Json | Where-Object name -EQ voice-native-runtime
+          $head = "License: $($row.license)`nSource: $($row.source)`n"
+          $texts = $row.notices | ForEach-Object { "==== $_ ====`n"; Get-Content -Raw "assets/licenses/$_" }
+          Set-Content target/voice-engine/NOTICES.txt (@($head) + $texts)
+      - name: Hash every file
+        id: hash
+        working-directory: target/voice-engine
+        run: |
+          export LC_ALL=C
+          sha256sum -b NOTICES.txt kit/* > "$RUNNER_TEMP/files"
+          digest=$(sha256sum < "$RUNNER_TEMP/files")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ github.job }}
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          path: |
+            target/voice-engine/kit
+            target/voice-engine/NOTICES.txt
+      # The files above are already hashed, so nothing from here on can change what's published.
+      - name: Speak a sentence and hear it again with the pinned voice models
+        if: github.job == 'first'
+        env:
+          SPOKEN_REPLY: ${{ runner.temp }}\machine-generated-reply.wav
+        run: |
+          export VOICE_MODELS="$LOCALAPPDATA\speech-models"
+          mkdir "$VOICE_MODELS"
+          jq -r '.[] | select(.name == "parakeet" or .name == "supertonic") | .source as $from | .files[] |
+            split(":") | "\(.[2]) \(.[1]) \($from)/\(.[1])"' assets/licenses/inventory.json | tr -d '\r' |
+            while read -r hash name url; do
+              curl -fsSL --retry 3 -o "$VOICE_MODELS/$name" "$url"
+              [[ "$(sha256sum < "$VOICE_MODELS/$name")" == "$hash "* ]] || { echo "::error::$name has other bytes."; exit 1; }
+            done
+          cargo test --locked -p kumochi-brain --features windows-speech --test speech -- --ignored --exact the_engine_hears_every_word_it_speaks
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() && github.job == 'first' }}
+        with:
+          name: machine-generated-reply
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          path: ${{ runner.temp }}/machine-generated-reply.wav
+
+  second: *build
+
+  publish:
+    needs: [first, second]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - *request
+      - *workflows
+      - name: Pack exactly the files that both machines built
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST: ${{ needs.first.outputs.digest }}
+          SECOND: ${{ needs.second.outputs.digest }}
+        run: |
+          export LC_ALL=C TZ=UTC
+          [[ "$FIRST" =~ ^[0-9a-f]{64}$ && "$FIRST" == "$SECOND" ]] || {
+            echo '::error::The two machines built different files. Two compilers do that too: compare the first lines of both SHA256SUMS.'; exit 1;
+          }
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n first -D built
+          cd built
+          sha256sum -b NOTICES.txt kit/* > ../files
+          digest=$(sha256sum < ../files)
+          [[ "${digest%% *}" == "$FIRST" ]] || { echo '::error::The downloaded files are not the ones that were built.'; exit 1; }
+          # Fixed times, so packing the same files again gives the same ZIP.
+          touch -d 2000-01-01 NOTICES.txt kit/*
+          zip -qX -MM ../speech-engine.zip NOTICES.txt kit/*
+          cd ..
+          unzip -q speech-engine.zip -d packed
+          cd packed
+          find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum -b | cmp ../files - || {
+            echo '::error::The ZIP holds other files than both machines built.'; exit 1;
+          }
+          zip=$(sha256sum < ../speech-engine.zip)
+          echo "hash=${zip%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: speech-engine.zip
+          subject-digest: sha256:${{ steps.pack.outputs.hash }}
+      - name: Publish the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HASH: ${{ steps.pack.outputs.hash }}
+          REPO: repos/${{ github.repository }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          tag="speech-engine-${HASH:0:12}"
+          name="For building Kumochi, nothing to install: Windows speech engine ${HASH:0:12}"
+          tagged() { git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag"; }
+          old=$(tagged)
+          [[ -z "$old" ]] || fail "The tag $tag already exists."
+          drafts=$(gh api --paginate "$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+          [[ -z "$drafts" ]] || fail "Delete the draft of $tag (ID $drafts), then rerun this job."
+          echo "$HASH *speech-engine.zip" | sha256sum -c -
+          body="This file is for building Kumochi. There is nothing here to install.
+
+          It holds the static libraries for speech on Windows x64: sherpa-onnx, ONNX Runtime and what they need. Two machines built the same files from the [pinned sources](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/xtask/src/voice_engine/engine.lock). NOTICES.txt inside has the licenses and source links.
+
+          SHA-256: $HASH"
+          id=$(jq -n --arg tag "$tag" --arg name "$name" --arg sha "$GITHUB_SHA" --arg body "$body" '
+            {tag_name:$tag,name:$name,target_commitish:$sha,body:$body,draft:true,prerelease:true}' |
+            gh api "$REPO/releases" --input - --jq .id)
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || fail 'Expected a numeric draft ID.'
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsS --config - -H 'Content-Type: application/zip' --data-binary @speech-engine.zip \
+              "https://uploads.github.com/$REPO/releases/$id/assets?name=speech-engine.zip" > uploaded.json
+          holds() {
+            gh api "$REPO/releases/$id" | jq -e --argjson draft "$1" --arg tag "$tag" --arg name "$name" \
+              --arg sha "$GITHUB_SHA" --arg digest "sha256:$HASH" '
+              .draft == $draft and (.draft or .immutable) and .prerelease and .tag_name == $tag and .name == $name
+              and .target_commitish == $sha
+              and [.assets[] | [.name, .state, .digest]] == [["speech-engine.zip", "uploaded", $digest]]' > /dev/null
+          }
+          holds true || { sleep 10; holds true; } || fail "Draft $id isn't what this run made. Delete it, then rerun this job."
+          gh api --method PATCH "$REPO/releases/$id" -F draft=false --silent
+          holds false || fail "Release $id is public, but it changed or isn't immutable. Don't use it."
+          commit=$(tagged)
+          [[ "${commit%%[[:space:]]*}" == "$GITHUB_SHA" ]] || fail "The tag $tag points at another commit. Don't use it."
+          echo "Published [$tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag) from $GITHUB_SHA, SHA-256 \`$HASH\`." >> "$GITHUB_STEP_SUMMARY"
