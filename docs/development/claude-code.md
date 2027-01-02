@@ -334,16 +334,17 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
     link, never have one: the lane's, the erase's and the uninstaller's tests use a stand-in.
   - The adapter (`platform/macos/claude_keychain.rs`) first asks the person's default keychain
     for its status, then searches the keychains on their search list for one exact name, as a
-    reference with none of its data, and deletes that reference. It repeats until none is
-    found, so an entry goes wherever on the list it is and however many accounts share its
-    name: Apple's `security` tool, through which Claude Code saves, adds to the default
-    keychain but finds an entry in any. It never lists entries, matches a pattern, reads a
+    reference with none of its data, and with none there the default keychain itself, which
+    need not be on that list. It deletes that reference and repeats until both say "item not
+    found", so an entry goes wherever it is and however many accounts share its name: Apple's
+    `security` tool, through which Claude Code saves, adds to the default keychain but finds
+    an entry in any keychain on the list. It never lists entries, matches a pattern, reads a
     secret or prompts. It uses the file keychain calls, because `SecItemDelete` leaves such an
     entry in place when its access list names other programs.
   - Only "item not found" after the default keychain answered unlocked and readable means
     absent. A locked or missing default keychain and every other answer is a refusal, which is
-    never taken for "not there". A keychain taken off the search list is out of reach, and
-    Apple's search skips one it can't open.
+    never taken for "not there". A keychain that is neither on the search list nor the default is
+    out of reach, and Apple's search skips one it can't open.
   - Whether keychain prompts are allowed is one setting for the whole process. The adapter
     turns it off for each call, one caller at a time, and puts back what it found on every
     path. The brain's other keychain calls are its own credential store, which asks for no
@@ -363,9 +364,9 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
     Claude Code. Accepted: after a folder deleted by hand, an entry can then stay unreported.
   - A home folder renamed after a sign-in changes the config path, so the old names can't be
     made and that entry stays. Not yet seen: the deletion from a signed brain, which may be
-    refused by the entry's access list. The adapter's own test makes two keychains, which
-    macOS adds to the account's keychain list, and makes one the default while it runs, so it
-    is ignored and runs only in the hosted Mac workflow.
+    refused by the entry's access list. The adapter's own test puts a keychain of its
+    own on the account's search list and makes another the default while it runs, so it is
+    ignored and runs only in the hosted Mac workflow.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile

@@ -76,18 +76,17 @@ const MOST: usize = 8;
 impl Keychain for Login {
     fn present(&self, name: &KeychainName) -> Result<bool, KeychainRefused> {
         let _quiet = NoPrompt::begin()?;
-        ready(READ)?;
-        Ok(find(None, name.as_str())?.is_some())
+        let default = ready(READ)?;
+        Ok(anywhere(&default, name.as_str())?.is_some())
     }
 
-    /// Claude Code saves through Apple's `security` tool, which adds to the default keychain
-    /// and later finds the entry in any keychain on the search list. So each entry of the name
-    /// goes, wherever on that list it is and whatever its account, until none is found.
+    /// Each entry of the name goes, wherever it is and whatever its account, until none is
+    /// found.
     fn delete(&self, name: &KeychainName) -> Result<(), KeychainRefused> {
         let _quiet = NoPrompt::begin()?;
-        ready(READ | kSecWritePermStatus)?;
+        let default = ready(READ | kSecWritePermStatus)?;
         for _ in 0..MOST {
-            let Some(entry) = find(None, name.as_str())? else {
+            let Some(entry) = anywhere(&default, name.as_str())? else {
                 return Ok(());
             };
             // SAFETY: the reference is the live entry just found by its exact name.
@@ -100,10 +99,10 @@ impl Keychain for Login {
 /// An unlocked keychain that can be read.
 const READ: SecKeychainStatus = kSecUnlockStateStatus | kSecReadPermStatus;
 
-/// Refuses unless the person's default keychain, their login keychain unless they chose
-/// another, is there with all of `needs`. Only after this is "item not found" taken for absent:
+/// The person's default keychain, their login keychain unless they chose another, refused
+/// unless it is there with all of `needs`. Only after this is "item not found" taken for absent:
 /// a search skips a keychain it can't open, and a new sign-in is saved in this one.
-fn ready(needs: SecKeychainStatus) -> Result<(), KeychainRefused> {
+fn ready(needs: SecKeychainStatus) -> Result<CFRetained<SecKeychain>, KeychainRefused> {
     let mut keychain: *mut SecKeychain = ptr::null_mut();
     // SAFETY: the out pointer is live and writable.
     done(unsafe { SecKeychain::copy_default(NonNull::from(&mut keychain)) })?;
@@ -114,9 +113,23 @@ fn ready(needs: SecKeychainStatus) -> Result<(), KeychainRefused> {
     // SAFETY: the keychain is live and the out pointer writable.
     done(unsafe { SecKeychain::status(Some(&keychain), NonNull::from(&mut status)) })?;
     if status & needs == needs {
-        Ok(())
+        Ok(keychain)
     } else {
         Err(KeychainRefused)
+    }
+}
+
+/// An entry of the name in the keychains on the person's search list or, with none there, in
+/// `default`, which need not be on that list. Claude Code saves through Apple's `security`
+/// tool, which adds to the default keychain and later finds the entry in any keychain on the
+/// list. It is absent only when both say "item not found".
+fn anywhere(
+    default: &SecKeychain,
+    service: &str,
+) -> Result<Option<CFRetained<SecKeychainItem>>, KeychainRefused> {
+    match find(None, service)? {
+        None => find(Some(default), service),
+        found => Ok(found),
     }
 }
 

@@ -1,6 +1,8 @@
-use std::ffi::{CString, c_void};
+use std::ffi::{CString, OsStr, c_void};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
+
+use objc2_core_foundation::{CFArray, Type as _};
 
 use super::*;
 use crate::engines::claude_code::policy::keychain_names;
@@ -77,6 +79,16 @@ impl Own {
             .is_some()
     }
 
+    /// Whether this keychain is among `keychains`, by its file.
+    fn among(&self, keychains: &[CFRetained<CFType>]) -> bool {
+        let own = std::fs::canonicalize(&self.path).expect("the keychain's file");
+        keychains
+            .iter()
+            .filter_map(|keychain| keychain.downcast_ref::<SecKeychain>())
+            .filter_map(path_of)
+            .any(|path| std::fs::canonicalize(path).is_ok_and(|path| path == own))
+    }
+
     fn lock(&self) {
         // SAFETY: the keychain is the live one this test made.
         let locked = unsafe { SecKeychain::lock(Some(&self.keychain)) };
@@ -101,11 +113,75 @@ impl Own {
 impl Drop for Own {
     fn drop(&mut self) {
         // SAFETY: the keychain is the live one this test made; deleting it removes its file
-        // and its place in the account's keychain list.
+        // and any place it has on the account's search list.
         let deleted = unsafe { SecKeychain::delete(Some(&self.keychain)) };
         assert!(
             deleted == errSecSuccess || std::thread::panicking(),
             "the test's keychain stays"
+        );
+    }
+}
+
+fn path_of(keychain: &SecKeychain) -> Option<PathBuf> {
+    let mut path = [0u8; 1025];
+    let mut length = 1024u32;
+    // SAFETY: the keychain is live, the length says how much of the live buffer may be
+    // written, and both out pointers are writable.
+    let read = unsafe {
+        SecKeychain::path(
+            Some(keychain),
+            NonNull::from(&mut length),
+            NonNull::from(&mut path).cast::<c_char>(),
+        )
+    };
+    let path = path.get(..usize::try_from(length).ok()?)?;
+    (read == errSecSuccess).then(|| OsStr::from_bytes(path).into())
+}
+
+/// The keychains on the account's search list.
+fn search_list() -> Vec<CFRetained<CFType>> {
+    let mut list: *const CFArray = ptr::null();
+    // SAFETY: the out pointer is live and writable.
+    let copied = unsafe { SecKeychain::copy_search_list(NonNull::from(&mut list)) };
+    assert_eq!(copied, errSecSuccess, "no search list");
+    let list = NonNull::new(list.cast_mut()).expect("a list");
+    // SAFETY: a successful copy returned one owned reference, released once here.
+    let list = unsafe { CFRetained::from_raw(list) };
+    // SAFETY: the search list is an array of keychains, which are CoreFoundation objects.
+    unsafe { list.cast_unchecked::<CFType>() }.to_vec()
+}
+
+fn set_search_list(keychains: &[CFRetained<CFType>]) -> i32 {
+    let list = CFArray::from_retained_objects(keychains);
+    // SAFETY: the array is live and holds only keychains.
+    unsafe { SecKeychain::set_search_list(list.as_opaque()) }
+}
+
+/// The account's search list with the test's keychain added, put back when dropped. macOS puts
+/// no keychain a program makes on that list by itself.
+struct ListBefore(Vec<CFRetained<CFType>>);
+
+impl ListBefore {
+    fn with(own: &Own) -> Self {
+        let before = search_list();
+        let mut longer = before.clone();
+        let keychain: &CFType = own.keychain.as_ref();
+        longer.push(keychain.retain());
+        assert_eq!(
+            set_search_list(&longer),
+            errSecSuccess,
+            "the list is as it was"
+        );
+        Self(before)
+    }
+}
+
+impl Drop for ListBefore {
+    fn drop(&mut self) {
+        let set = set_search_list(&self.0);
+        assert!(
+            set == errSecSuccess || std::thread::panicking(),
+            "the account's search list wasn't put back"
         );
     }
 }
@@ -151,23 +227,29 @@ fn prompts() -> u8 {
 
 /// A Disconnect deletes every entry of the two names made from Kumochi's own config folder and
 /// nothing beside them: not another folder's entry, a longer name, or the person's own
-/// `Claude Code-credentials`. It finds them outside the default keychain, twice under one name,
-/// and made by Apple's tool, as Claude Code's are. A name that isn't there is done. A locked
-/// keychain is never taken for an empty one, and nothing prompts.
+/// `Claude Code-credentials`. It finds them in a keychain on the search list that isn't the
+/// default, twice under one name and made by Apple's tool, as Claude Code's are, and in a
+/// default keychain that isn't on the list. A name that isn't there is done. A locked keychain
+/// is never taken for an empty one, and nothing prompts.
 ///
 /// It stays inside the test's own two keychains. The adapter is only ever given names made from
-/// this test's scratch folder, which no other keychain on the search list can hold; the names
-/// that must stay are looked for in the test's own keychain alone; and the default keychain is
-/// the test's own while it runs.
+/// this test's scratch folder, which no other keychain on the search list can hold, and the
+/// names that must stay are looked for in the test's own keychain alone. While it runs, one of
+/// its keychains is on the account's search list and the other is the account's default; both
+/// are put back as they were, after a failed check too.
 #[test]
-#[ignore = "makes two keychains, which macOS adds to the account's keychain list, and makes one \
-            the default while it runs, so it runs only on a throwaway Mac: cargo test -p \
+#[ignore = "puts a keychain of its own on the account's search list and makes another the \
+            default while it runs, so it runs only on a throwaway Mac: cargo test -p \
             kumochi-brain --lib platform::macos::claude_keychain -- --ignored --test-threads=1"]
 fn only_the_derived_names_go_wherever_they_are_and_a_locked_keychain_refuses() {
     let scratch = Scratch::trusted("claude-keychain");
     let default = Own::create(scratch.dir().join("default.keychain-db"));
     let own = Own::create(scratch.dir().join("own.keychain-db"));
+    let _list = ListBefore::with(&own);
     let _before = DefaultBefore::replaced_by(&default);
+    let list = search_list();
+    assert!(own.among(&list), "the test's keychain isn't on the list");
+    assert!(!default.among(&list), "the default keychain is on the list");
     let names = |folder: &str| {
         keychain_names(&scratch.dir().join(folder).join("config")).expect("an ASCII path")
     };
