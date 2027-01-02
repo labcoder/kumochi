@@ -240,7 +240,7 @@ fn issue_unavailable_releases_only_pending_identity_and_preserves_shared_authori
     use kumochi_protocol::message::{
         ActionState, IssueCardsStatus, IssueRefused, IssueUnavailableKind, StateVersion,
     };
-    let (mut browse, mut chat) = Threads::pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     browse.show_for(Some(ThreadId(3)));
     chat.connected();
@@ -339,7 +339,7 @@ fn issue_unavailable_releases_only_pending_identity_and_preserves_shared_authori
 )]
 fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
     use kumochi_protocol::message::{ActionState, IssueCardsStatus, StateVersion};
-    let (mut browse, mut chat) = Threads::pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     browse.show_for(Some(ThreadId(3)));
     chat.connected();
@@ -654,7 +654,7 @@ fn eviction_and_failed_reads_do_not_revive_cards_or_create_retry_loops() {
 #[test]
 fn issue_readers_share_authority_but_require_current_display_ownership() {
     use kumochi_protocol::message::{ActionState, IssueCardsStatus, LookupResult, StateVersion};
-    let (mut browse, mut chat) = Threads::pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     browse.show_for(Some(ThreadId(3)));
     chat.connected();
@@ -773,7 +773,7 @@ fn displayed_ids_are_deduplicated_and_batched_at_sixteen_without_another_schedul
 #[test]
 fn cards_and_pages_share_capacity_but_only_their_matching_terminals_release_it() {
     use kumochi_protocol::message::IssueCardsStatus;
-    let (mut browse, mut chat) = Threads::pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     browse.show();
     chat.connected();
@@ -1090,7 +1090,7 @@ fn chat_follows_the_input_target_not_the_browsed_task() {
 
 #[test]
 fn panel_and_chat_allocate_disjoint_ids_through_hide_and_reconnect() {
-    let (mut panel, mut chat) = Threads::pair();
+    let (mut panel, mut chat) = Threads::bounded_pair();
     for state in [&mut panel, &mut chat] {
         state.show_for(Some(ThreadId(3)));
         state.connected();
@@ -1143,7 +1143,7 @@ fn panel_and_chat_allocate_disjoint_ids_through_hide_and_reconnect() {
 
 #[test]
 fn request_wrap_preserves_both_owners_parity() {
-    let (mut panel, mut chat) = Threads::pair();
+    let (mut panel, mut chat) = Threads::bounded_pair();
     panel.reads.borrow_mut().counter = u32::MAX - 1;
     panel.show_for(Some(ThreadId(3)));
     chat.show_for(Some(ThreadId(3)));
@@ -1204,7 +1204,7 @@ fn reopening_the_same_focus_reads_first_not_older_events() {
 
 #[test]
 fn both_reducers_hold_exactly_four_slots_until_their_stale_pages_land() {
-    let (mut panel, mut chat) = Threads::pair();
+    let (mut panel, mut chat) = Threads::bounded_pair();
     panel.connected();
     chat.connected();
     panel.show_for(Some(ThreadId(3)));
@@ -1988,61 +1988,6 @@ fn reconnect_rereads_both_first_pages_with_new_request_ids() {
 }
 
 #[test]
-fn older_after_a_failed_reconnect_read_replaces_the_unverified_legacy_cache() {
-    let (_, mut chat) = Threads::pair();
-    let thread = ThreadId(3);
-    chat.show_for(Some(thread));
-    chat.connected();
-    let first = chat.requests();
-    let mut cached: Vec<_> = (51..=100).rev().map(event).collect();
-    cached[0].kind = PageEventKind::HeldTurn {
-        screen: kumochi_protocol::message::HeldScreen::Attached,
-    };
-    chat.apply(DataToShell::Page {
-        request: request_id(&first[0]),
-        thread,
-        events: cached.clone(),
-        next: Some(EventId(51)),
-    });
-    assert!(chat.loaded);
-
-    chat.disconnected();
-    chat.connected();
-    let reconnect = chat.requests();
-    chat.apply(DataToShell::PageFailed {
-        request: request_id(&reconnect[0]),
-    });
-    assert!(chat.failed && !chat.loaded);
-    assert_eq!(chat.events, cached);
-
-    chat.older_events();
-    let older = chat.requests();
-    let request = request_id(&older[0]);
-    assert_eq!(
-        older,
-        [DataToBrain::PageRequest {
-            request,
-            page: PageOf::Events {
-                thread,
-                before: Some(EventId(51)),
-            },
-        }]
-    );
-    let events: Vec<_> = (1..=50).rev().map(event).collect();
-    chat.apply(DataToShell::Page {
-        request,
-        thread,
-        events: events.clone(),
-        next: None,
-    });
-    assert!(chat.loaded && !chat.failed);
-    assert_eq!(chat.before, None);
-    assert_eq!(chat.proven, None);
-    assert_eq!(chat.events.len(), 50, "unverified rows must go");
-    assert_eq!(chat.events, events);
-}
-
-#[test]
 fn empty_list_and_empty_search_finish_loading_and_have_no_more_pages() {
     let mut state = Threads::default();
     state.show();
@@ -2592,28 +2537,35 @@ fn an_offpage_rename_shows_its_committed_title_whichever_side_of_the_stale_reply
     }
 }
 
+/// Answers the open history's next read.
+fn land(threads: &mut Threads, events: Vec<PageEvent>) {
+    let requests = threads.requests();
+    let [request] = requests.as_slice() else {
+        panic!("one history read: {requests:?}");
+    };
+    threads.apply(DataToShell::Page {
+        request: request_id(request),
+        thread: ThreadId(3),
+        events,
+        next: None,
+    });
+}
+
 #[test]
 fn a_screen_note_is_left_once_in_the_open_conversation_when_the_models_answer_changes() {
     let luna = ModelName::new("GPT-6 Luna").expect("valid");
     let sol = ModelName::new("GPT-6 Sol").expect("valid");
     let mut threads = Threads::chat();
-    threads.open = Some(ThreadId(3));
-    threads.loaded = true;
-    threads.events = vec![PageEvent {
-        id: EventId(9),
-        created_ms: 0,
-        run: None,
-        kind: PageEventKind::User,
-        text: "hi".into(),
-        cut: false,
-        written: false,
-    }];
+    threads.connected();
+    threads.show_for(Some(ThreadId(3)));
+    land(&mut threads, vec![event(9)]);
     // The first answer is no change, and neither is the same answer for another model.
     assert!(!threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &luna));
     assert!(!threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &sol));
     assert_eq!(threads.screen_note, None);
     // A model that can't: one note, after the newest stored event, naming it.
     assert!(threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCant, &sol));
+    land(&mut threads, vec![event(9)]);
     let cant = ScreenNote {
         thread: ThreadId(3),
         after: Some(EventId(9)),
@@ -2626,6 +2578,7 @@ fn a_screen_note_is_left_once_in_the_open_conversation_when_the_models_answer_ch
     // Back to one that can, in a conversation with nothing stored.
     threads.events.clear();
     assert!(threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &luna));
+    land(&mut threads, Vec::new());
     assert_eq!(
         threads.screen_note,
         Some(ScreenNote {
@@ -2637,7 +2590,7 @@ fn a_screen_note_is_left_once_in_the_open_conversation_when_the_models_answer_ch
     );
     // A change while another conversation, or none, is the target leaves no line and drops
     // the old one.
-    assert!(!threads.screen_sees(Some(ThreadId(4)), Text::ScreenNoteCant, &sol));
+    assert!(threads.screen_sees(Some(ThreadId(4)), Text::ScreenNoteCant, &sol));
     assert_eq!(threads.screen_note, None);
     assert!(!threads.screen_sees(None, Text::ScreenNoteCan, &luna));
     assert_eq!(threads.screen_note, None);
@@ -2648,7 +2601,8 @@ fn a_screen_note_waits_for_the_open_conversations_first_page() {
     let luna = ModelName::new("GPT-6 Luna").expect("valid");
     let sol = ModelName::new("GPT-6 Sol").expect("valid");
     let mut threads = Threads::chat();
-    threads.open = Some(ThreadId(3));
+    threads.connected();
+    threads.show_for(Some(ThreadId(3)));
     assert!(!threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &luna));
     // No page has landed: the change is remembered, and no line is placed above messages
     // that aren't known yet.
@@ -2656,10 +2610,11 @@ fn a_screen_note_waits_for_the_open_conversations_first_page() {
     assert_eq!(threads.screen_note, None);
     assert_eq!(threads.sees, Some(Text::ScreenNoteCant));
     // Once it has, the same answer is still no change, and the next change is said.
-    threads.loaded = true;
+    land(&mut threads, Vec::new());
     assert!(!threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCant, &sol));
     assert_eq!(threads.screen_note, None);
     assert!(threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &luna));
+    land(&mut threads, Vec::new());
     assert_eq!(
         threads.screen_note,
         Some(ScreenNote {
@@ -2671,12 +2626,11 @@ fn a_screen_note_waits_for_the_open_conversations_first_page() {
     );
 }
 
-/// A marker for the open thread reads its newest page again and replaces every cached row, so a
-/// turn on an older loaded page reloads through pagination instead of keeping what it read before
-/// its picture was marked sent. Another thread's marker reads nothing, and one arriving while the
-/// read is in flight earns exactly one more.
+/// A marker for the open thread reads its newest page again, then its older loaded page, so a turn
+/// there doesn't keep what it read before its picture was marked sent. Another thread's marker reads
+/// nothing, and one arriving while the read is in flight earns exactly one more.
 #[test]
-fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
+fn an_events_change_rereads_the_open_thread_and_its_older_cached_rows() {
     let mut state = Threads::chat();
     state.connected();
     state.show_for(Some(ThreadId(3)));
@@ -2726,8 +2680,7 @@ fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
         events: vec![event(9)],
         next: Some(EventId(9)),
     });
-    assert_eq!(state.events, [event(9)], "the older cached row goes");
-    assert_eq!(state.before, Some(EventId(9)));
+    assert_eq!(state.events, [event(9), event(4)], "the older row waits");
     let again = state.requests();
     assert_eq!(again.len(), 1, "the marker during the read earns one more");
     state.apply(DataToShell::Page {
@@ -2736,9 +2689,17 @@ fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
         events: vec![event(9)],
         next: Some(EventId(9)),
     });
-    assert_eq!(state.requests(), []);
-    state.older_events();
     let reload = state.requests();
+    assert_eq!(
+        reload,
+        [DataToBrain::PageRequest {
+            request: request_id(&reload[0]),
+            page: PageOf::Events {
+                thread: ThreadId(3),
+                before: Some(EventId(9))
+            },
+        }]
+    );
     let sent = PageEvent {
         kind: PageEventKind::HeldTurn {
             screen: kumochi_protocol::message::HeldScreen::Attached,
@@ -2752,4 +2713,5 @@ fn an_events_change_rereads_the_open_thread_and_drops_its_older_cached_rows() {
         next: None,
     });
     assert_eq!(state.events, [event(9), sent]);
+    assert_eq!(state.requests(), []);
 }

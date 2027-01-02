@@ -150,7 +150,7 @@ fn fixture(state: ActionState) -> Fixture {
             .github
             .receive(Some(1), 1, connected(), Instant::now())
     );
-    let (mut browse, mut chat) = Threads::pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     for (model, count) in [(&mut browse, 2), (&mut chat, 1)] {
         model.connected();
         model.show_for(Some(ThreadId(1)));

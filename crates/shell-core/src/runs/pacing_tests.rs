@@ -536,10 +536,7 @@ mod ingress {
 
     /// A spoken run that received "One. Two." and announced its first sentence.
     fn spoken() -> Runs {
-        spoken_in(Runs::for_chat_history())
-    }
-
-    fn spoken_in(mut runs: Runs) -> Runs {
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         for message in [
             DataToShell::ReplySpeech {
@@ -577,7 +574,7 @@ mod ingress {
 
     #[test]
     fn a_silent_drawing_prefix_is_named_without_the_audible_suffix() {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         let mut line = "猫".repeat(341);
         line.push('é');
         for message in [
@@ -632,7 +629,7 @@ mod ingress {
 
     #[test]
     fn a_skipped_segment_cannot_hide_a_valid_line_with_a_mid_character_start() {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         let line = format!("\n\n{}é", "猫".repeat(341));
         for message in [
@@ -700,7 +697,7 @@ mod ingress {
     fn a_silent_line_is_rebased_and_clipped_to_its_retained_part() {
         use kumochi_protocol::message::{MAX_PAGE_BYTES, Tool, Work};
 
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         let split = MAX_PAGE_BYTES - 4;
         let start = u32::try_from(split).unwrap();
@@ -759,7 +756,7 @@ mod ingress {
 
     #[test]
     fn an_unspoken_segment_names_only_its_part_after_work() {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         for message in [
             DataToShell::ReplySpeech {
@@ -803,7 +800,7 @@ mod ingress {
 
     #[test]
     fn a_segment_end_inside_a_character_shows_the_text_before_it() {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         for message in [
             DataToShell::ReplySpeech {
@@ -841,7 +838,7 @@ mod ingress {
 
     #[test]
     fn an_unspoken_reply_streams_as_before() {
-        let mut runs = Runs::for_chat_history();
+        let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         runs.apply_data(
             DataToShell::AssistantText {
@@ -854,7 +851,7 @@ mod ingress {
     }
 
     #[test]
-    fn every_stop_and_the_lost_link_show_all_received() {
+    fn every_stop_shows_all_received() {
         let stops: [Stop; 7] = [
             ("Esc", |runs| drop(runs.stop())),
             ("Esc on its own speech", |runs| {
@@ -894,9 +891,5 @@ mod ingress {
             stop(&mut runs);
             assert_eq!(shown(&runs), "One. Two.", "{why}");
         }
-        // Chat's preview goes with the link and history reads again; the presence keeps it.
-        let mut runs = spoken_in(Runs::default());
-        runs.disconnected();
-        assert_eq!(shown(&runs), "One. Two.", "the link is lost");
     }
 }

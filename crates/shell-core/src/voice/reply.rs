@@ -34,8 +34,7 @@ const WORD: usize = 16;
 /// How far a reply has been written. It holds a place in the reply's text and no text.
 #[derive(Clone, Debug, Default)]
 pub struct Writing {
-    /// The first byte still read. It stays inside the reply because `Runs::for_chat_history` only
-    /// ever adds to one, unlike the default's kept tail.
+    /// The first byte still read. It stays inside the reply because `Runs` only ever adds to one.
     from: usize,
     /// The letters before it.
     before: usize,

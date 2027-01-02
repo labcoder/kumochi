@@ -6,10 +6,10 @@ takes inputs and returns effects, and the systems around it (the store, the engi
 timers) do the work and report back. So the order of Esc, late completions and interruption is
 tested as plain unit tests.
 
-The NativeShell conversation asks `Runs::for_chat_history()` for an append-only preview.
+`Runs` keeps one append-only preview of the newest answer, which Chat and the reply card both read.
 It retains a UTF-8 prefix up to the history page's text budget, marks further text as cut,
-and discards the private preview on pair or profile retirement. The compact presence
-preview still shows its bounded tail. Neither mode holds a second copy of the run history.
+and discards the private preview on pair or profile retirement. It holds no second copy of the
+run history.
 
 `Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
 ending a writing row locally. Stopping a named run advances the fence before sending Stop.
