@@ -241,11 +241,33 @@ fn asked(batch: Option<nsh_core::MountBatch>, window: NodeId) -> Vec<Asked> {
         .collect()
 }
 
+/// The batch that hides `window` once a hide was asked. Where the file window is the platform's
+/// own, a sheet on its host, the UI thread is asked to end it first and the hide follows the
+/// answer: a host hidden under its sheet can lose the sheet and its answer.
+fn hide_batch(
+    core: &mut Core<crate::platform::TextEngine>,
+    window: NodeId,
+) -> Option<nsh_core::MountBatch> {
+    let batch = core.commit();
+    if !<crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        return batch;
+    }
+    assert_eq!(asked(batch, window), [], "the file window ends first");
+    let [end] = core
+        .take_main_thread_tasks()
+        .try_into()
+        .expect("one ask to end the file window");
+    end.run();
+    core.run_component_tasks();
+    core.commit()
+}
+
 /// A pop-out opens without the keyboard and takes it once admitted, activating from then on so
 /// its focus takes the keyboard on every backend; a restore from minimized asks for nothing, and
-/// it hides non-activating again. Mutations: declare the window activating, leave it
-/// non-activating at admission or activating as it hides, or focus it before admission or on a
-/// restore.
+/// it hides non-activating again, on the Mac only once its file window was asked to end.
+/// Mutations: declare the window activating, leave it non-activating at admission or activating
+/// as it hides, focus it before admission or on a restore, or hide it in the turn that asks the
+/// Mac to end its file window.
 #[test]
 fn a_popout_takes_the_keyboard_only_once_admitted() {
     let (mut core, (actions, reports), id, opened) = opened_popout();
@@ -300,7 +322,7 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
         popout.ask(WindowAsk::Hide(a));
     });
     assert_eq!(
-        asked(core.commit(), id),
+        asked(hide_batch(&mut core, id), id),
         [Asked::Activating(false), Asked::Hide],
         "a parked window comes back without the keyboard"
     );
@@ -323,7 +345,7 @@ fn mounted_hiding_popout() -> (
     slot_turn(&mut core, &actions, move |popout| {
         popout.ask(WindowAsk::Hide(a));
     });
-    assert!(core.commit().expect("the hide batch").items.into_iter().any(
+    assert!(hide_batch(&mut core, id).expect("the hide batch").items.into_iter().any(
         |item| matches!(item, MountItem::Command { id: target, command: Command::Desktop(command) }
             if target == id && *command == DesktopCommand::Request(WindowRequest::Hide))
     ));

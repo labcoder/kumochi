@@ -113,6 +113,22 @@ pub(crate) fn ask<T: Send + 'static>(
     });
 }
 
+/// Runs `then` once the platform's own file window was asked to end, in a later turn where there
+/// is one and at once elsewhere. On the Mac it is a sheet on a host: a host hidden or closed under
+/// its sheet can lose the sheet and its answer, and the UI thread runs a task only after the
+/// window commands of the turn that asked.
+pub(crate) fn after_file_window(root: Owner, then: impl FnOnce() + 'static) {
+    if <Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        let end = || {
+            <Os as crate::platform::Panels>::close_file_window();
+            Some(())
+        };
+        ask(end, None, root, move |_| then());
+    } else {
+        then();
+    }
+}
+
 /// The main window, the dock: hidden until its first placement, frameless, never focused or
 /// activated, above the dock level, click-through, transparent, off the taskbar and on every
 /// workspace, and fixed but for where the shell puts it.

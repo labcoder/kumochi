@@ -11,7 +11,9 @@ use nsh_core::NodeId;
 use nsh_platform_macos::native_view;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::Retained;
-use nsh_platform_macos::objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+use nsh_platform_macos::objc2_app_kit::{
+    NSModalResponse, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel,
+};
 use nsh_platform_macos::objc2_foundation::{NSArray, NSString};
 
 use super::binding;
@@ -19,8 +21,8 @@ use crate::platform::shell::NativeEvent;
 use crate::platform::shell::chat::attach::FilePicked;
 
 thread_local! {
-    /// The sheet that is open, until its answer.
-    static OPEN: RefCell<Option<Retained<NSOpenPanel>>> = const { RefCell::new(None) };
+    /// The sheet that is open and the id it answers for, until that answer.
+    static OPEN: RefCell<Option<(AttachId, Retained<NSOpenPanel>)>> = const { RefCell::new(None) };
 }
 
 /// Opens the panel for as many files of `types` as there is `room` for, on the window `over`
@@ -48,16 +50,19 @@ pub(super) fn open(id: AttachId, over: NodeId, title: &str, types: &[&str], room
         panel.setCanResolveUbiquitousConflicts(false);
         let chosen = panel.clone();
         let answer = RcBlock::new(move |response: NSModalResponse| {
+            // A sheet that `close` ended was answered for there.
+            let Some((id, _)) = OPEN.with_borrow_mut(|open| claim(open, Some(&chosen))) else {
+                return;
+            };
             let picked = picked(response, || {
                 chosen.URLs().iter().map(|url| url.to_file_path()).collect()
             });
             // `AppKit` answers with the sheet still showing. It goes first, so that a screenshot
             // the pump then allows has no file window in it.
             chosen.orderOut(None);
-            OPEN.take();
             binding::tell(NativeEvent::ImagePicked(id, picked));
         });
-        OPEN.set(Some(panel.clone()));
+        OPEN.set(Some((id, panel.clone())));
         panel.beginSheetModalForWindow_completionHandler(&window, &answer);
         Some(())
     });
@@ -67,13 +72,25 @@ pub(super) fn open(id: AttachId, over: NodeId, title: &str, types: &[&str], room
     }
 }
 
-/// Ends the open sheet, which then answers as cancelled.
+/// Ends the open sheet and answers for it as cancelled, whether or not `AppKit` then runs the
+/// sheet's own handler: nothing documents that it does for a sheet ended from outside, and one
+/// that lost its window has no parent to end it through.
 pub(super) fn close() {
-    if let Some(panel) = OPEN.with_borrow(Clone::clone)
-        && let Some(window) = panel.sheetParent()
-    {
-        window.endSheet(&panel);
+    let Some((id, panel)) = OPEN.with_borrow_mut(|open| claim(open, None)) else {
+        return;
+    };
+    if let Some(window) = panel.sheetParent() {
+        window.endSheet_returnCode(&panel, NSModalResponseCancel);
     }
+    panel.orderOut(None);
+    binding::tell(NativeEvent::ImagePicked(id, FilePicked::Cancelled));
+}
+
+/// The open sheet's record, for the one who answers for it: whoever closes it, or the sheet itself
+/// while the record still holds its `own` panel. The first to come takes it, so each id gets one
+/// answer.
+fn claim<I, P: PartialEq>(open: &mut Option<(I, P)>, own: Option<&P>) -> Option<(I, P)> {
+    open.take_if(|(_, panel)| own.is_none_or(|own| panel == own))
 }
 
 /// What the panel answered. A choice with a file that gives no path fails whole, so that none is
@@ -93,7 +110,29 @@ fn picked(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{FilePicked, NSModalResponseOK, picked};
+    use super::{FilePicked, NSModalResponseOK, claim, picked};
+
+    /// Mutations: let a sheet answer after a close took its record, or take a newer sheet's record.
+    #[test]
+    fn a_sheet_is_answered_once_whichever_of_its_close_and_its_own_end_comes_first() {
+        let mut open = Some((1, 'a'));
+        assert_eq!(claim(&mut open, None), Some((1, 'a')), "the close answers");
+        assert_eq!(
+            claim(&mut open, Some(&'a')),
+            None,
+            "and the sheet stays quiet"
+        );
+        let mut open = Some((1, 'a'));
+        assert_eq!(claim(&mut open, Some(&'a')), Some((1, 'a')));
+        assert_eq!(claim(&mut open, None), None, "a close after the answer");
+        let mut open = Some((2, 'b'));
+        assert_eq!(
+            claim(&mut open, Some(&'a')),
+            None,
+            "a closed sheet's late end"
+        );
+        assert_eq!(open, Some((2, 'b')), "leaves the next sheet its record");
+    }
 
     /// Mutations: read the files of a cancelled sheet; attach the rest when one gave no path.
     #[test]

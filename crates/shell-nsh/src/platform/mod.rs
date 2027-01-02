@@ -850,7 +850,8 @@ pub(crate) trait Panels {
     ) {
     }
 
-    /// Closes that file window if it is open; it answers as cancelled.
+    /// Closes that file window if it is open, and answers for it as cancelled. It is a sheet on
+    /// its host, which goes before the host is hidden or closed.
     fn close_file_window() {}
 
     /// Restores and activates the pop-out's window while `current` holds: `Some(true)` only once it

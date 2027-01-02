@@ -3025,7 +3025,7 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   `Presses::over`, and once the pump agrees `pick_image` opens the file window: on the Mac over the
   window that field sits in, on Windows over the app's focused window. Until it closes, the shortcut's
   double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
-  the focus.
+  the focus. A host the system takes meanwhile ends the Mac's sheet first, as a cancelled choice.
 - **One row, whatever the count.** The chips sit in a sideways scroll view as tall as one chip, so the
   box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each,
   and always leave `NEXT_SHOWS` of the row, so the next one shows at any text size. The newest comes into
@@ -5439,8 +5439,9 @@ The file window for attached images ("The box's images") is the system's own, an
 (`FileDialog::open_file`, or `open_files` when there is room for several): the shell's open
 dialog on a thread of its own, owned by the app's focused window, or another visible one when
 none has the focus. Kumochi never closes it from outside. Its answer reaches the pump only after
-the dialog has returned, or at once when it couldn't start. NativeShell logs a failed dialog's
-system error text and never a path.
+the dialog has returned, or at once when it couldn't start. NativeShell hands a failed dialog's
+system error text to the `log` crate. Kumochi installs no logger for that crate, so the line goes
+nowhere.
 
 On the Mac NativeShell's dialog hangs its sheet on the app's main window whenever the window with
 the keyboard has no title bar. That main window is the dock, which never takes the keyboard, so
@@ -5449,10 +5450,23 @@ the sheet would open away from the box. `platform/macos/file_window.rs` therefor
 A window that isn't showing or has a sheet already means an answer that it couldn't open, not
 another window. It disables alias resolution, automatic iCloud downloads and conflict resolution.
 A chosen file that gives no path fails the whole choice, so none is left out unsaid. AppKit answers
-while the sheet still shows, so the handler orders it out before it tells the pump. Delete
-everything ends the sheet (`Panels::close_file_window`), which then answers as cancelled. Nothing
-else ends it: while it is open the hosts stay as they are, and switching apps doesn't dismiss Chat
-under its sheet. Kumochi's picker code doesn't read the file or save a last folder.
+while the sheet still shows, so the handler orders it out before it tells the pump.
+
+The sheet and the id it answers for are one record on the UI thread, and whoever takes the record
+answers. That is the sheet's own handler, or `file_window::close`, which ends the sheet as
+cancelled, orders it out and answers cancelled itself: nothing documents that AppKit runs the
+handler of a sheet ended from outside, and a sheet that lost its window has no parent to end it
+through. A handler that finds the record gone, or holding a later sheet, says nothing, so each id
+gets one answer. `close` runs for Delete everything (`Panels::close_file_window`) and before a
+host is hidden or closed, because a window ordered out under its sheet can lose the sheet and its
+answer with it. The typing panel ends it in `Panels::hide`, on the UI thread before the fade. The
+Chat window's hide and the close of a panel that lost its display send their window command at
+once, and the UI thread runs a task only after the commands of the turn that asked, so on the Mac
+they ask first and act in the reply (`app::after_file_window`). While the sheet is open the pump
+leaves the hosts where they are for what the person asks, and switching apps doesn't dismiss Chat
+under its sheet. A host that goes anyway, as when another app goes full screen, the dock's display
+leaves or Welcome comes back, takes the sheet with it as a cancelled choice. Kumochi's picker code
+doesn't read the file or save a last folder.
 [AppKit runs the panel separately](https://developer.apple.com/documentation/appkit/nsopenpanel)
 and can [remember folders in user defaults](https://developer.apple.com/documentation/appkit/nssavepanel/identifier).
 We set no panel identifier. Apple doesn't specify the defaults domain or keys for this case.

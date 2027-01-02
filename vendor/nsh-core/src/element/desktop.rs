@@ -909,6 +909,7 @@ impl IntoElement for Window {
 /// aside), however it opened: a [`window`] in the tree or [`open_window`].
 #[derive(Default, Clone)]
 struct LiveWindows(Vec<WindowRef>);
+
 impl LiveWindows {
     /// Lists `window` until the owner rendering it is disposed (it closes).
     fn add(window: WindowRef) {

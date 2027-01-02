@@ -22,7 +22,7 @@ use nsh_core::element::{
 };
 use nsh_core::time;
 
-use crate::platform::app::{APP_SHOWN_BY, app_window_attributes, ask};
+use crate::platform::app::{APP_SHOWN_BY, after_file_window, app_window_attributes, ask};
 use crate::platform::box_editor::BoxEditor;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
@@ -576,15 +576,17 @@ impl Popout {
         }
         let window = self.window.borrow().clone();
         if let Some(window) = window {
-            window.set(arriving());
-            window.hide();
             let this = Rc::clone(self);
-            ask(
-                || Os::popout_hidden().then_some(()),
-                Some(time::now() + ANSWER),
-                self.root,
-                move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
-            );
+            after_file_window(self.root, move || {
+                window.set(arriving());
+                window.hide();
+                ask(
+                    || Os::popout_hidden().then_some(()),
+                    Some(time::now() + ANSWER),
+                    this.root,
+                    move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
+                );
+            });
         } else {
             self.finish_hide(generation, false);
         }

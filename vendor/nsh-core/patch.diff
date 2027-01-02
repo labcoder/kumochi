@@ -4471,7 +4471,7 @@ index 45b8462..e6c77fd 100644
  
  /// The message of a panic's payload.
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index af27050..b2e96d4 100644
+index af27050..b387b27 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -1,3 +1,4 @@
@@ -4554,15 +4554,7 @@ index af27050..b2e96d4 100644
                  target: Target::Own(element),
                  state: Some(state),
                  title_bar: Some(title_bar),
-@@ -890,7 +909,6 @@ impl IntoElement for Window {
- /// aside), however it opened: a [`window`] in the tree or [`open_window`].
- #[derive(Default, Clone)]
- struct LiveWindows(Vec<WindowRef>);
--
- impl LiveWindows {
-     /// Lists `window` until the owner rendering it is disposed (it closes).
-     fn add(window: WindowRef) {
-@@ -904,13 +922,21 @@ impl LiveWindows {
+@@ -904,13 +923,21 @@ impl LiveWindows {
          });
      }
  
@@ -4587,7 +4579,7 @@ index af27050..b2e96d4 100644
      }
  }
  
-@@ -922,11 +948,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
+@@ -922,11 +949,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
  #[derive(Default, Clone)]
  struct OpenedWindows(Vec<Opened>);
  
@@ -4602,7 +4594,7 @@ index af27050..b2e96d4 100644
      /// One of NSH's own windows ([`open_builtin_window`]).
      builtin: bool,
      window: Rc<RefCell<Option<Window>>>,
-@@ -935,7 +961,7 @@ struct Opened {
+@@ -935,7 +962,7 @@ struct Opened {
  
  impl PartialEq for Opened {
      fn eq(&self, other: &Self) -> bool {
@@ -4611,7 +4603,7 @@ index af27050..b2e96d4 100644
      }
  }
  
-@@ -1009,8 +1035,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1009,8 +1036,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
      let open = LiveWindows::get(&id).or_else(|| {
          opened.with_untracked(|o| {
              o.0.iter()
@@ -4622,7 +4614,7 @@ index af27050..b2e96d4 100644
          })
      });
      if let Some(open) = open {
-@@ -1025,7 +1051,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1025,7 +1052,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          // Opened and not yet rendered count, NSH's own windows do not.
          let (pending, builtin) = opened.with_untracked(|o| {
              o.0.iter().fold((0, 0), |(pending, builtin), w| {
@@ -4631,7 +4623,7 @@ index af27050..b2e96d4 100644
                      (false, false) => (pending + 1, builtin),
                      (true, true) => (pending, builtin + 1),
                      _ => (pending, builtin),
-@@ -1042,41 +1068,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1042,41 +1069,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          }
      }
      let builtin = window.options.builtin;
@@ -4713,7 +4705,7 @@ index af27050..b2e96d4 100644
              builtin,
              window: Rc::new(RefCell::new(Some(window))),
              owner,
-@@ -1096,32 +1133,13 @@ impl super::Component for OpenedWindowsHost {
+@@ -1096,32 +1134,13 @@ impl super::Component for OpenedWindowsHost {
      fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
          super::each(
              move || super::global::<OpenedWindows>().get().0,
@@ -4749,7 +4741,7 @@ index af27050..b2e96d4 100644
              },
          )
      }
-@@ -1798,7 +1816,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -1798,7 +1817,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
@@ -4758,7 +4750,7 @@ index af27050..b2e96d4 100644
  }
  
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1806,10 +1824,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1806,10 +1825,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -4792,7 +4784,7 @@ index af27050..b2e96d4 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1857,10 +1896,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1857,10 +1897,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -4804,7 +4796,7 @@ index af27050..b2e96d4 100644
      answer
  }
  
-@@ -1873,6 +1909,9 @@ pub struct TrayClickEvent {
+@@ -1873,6 +1910,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (Linux on Wayland).
      pub bounds: Option<Bounds<Points>>,
@@ -4814,7 +4806,7 @@ index af27050..b2e96d4 100644
  }
  
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1890,7 +1929,7 @@ pub struct Tray {
+@@ -1890,7 +1930,7 @@ pub struct Tray {
      on_menu_open: Option<MenuHandler>,
  }
  
@@ -4823,7 +4815,7 @@ index af27050..b2e96d4 100644
  
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -2015,8 +2054,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+@@ -2015,8 +2055,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      });
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();

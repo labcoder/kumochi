@@ -306,6 +306,8 @@ impl crate::platform::Panels for super::Mac {
     // the fade. After Back to the dock this app is in front until the release drops it to
     // Accessory.
     fn hide(ask: &TypingAsk) -> Option<bool> {
+        // A panel ordered out under its file window can lose that sheet and its answer.
+        file_window::close();
         let stopped = SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}));
         if stopped == Some(true) {
             super::keyboard_released();
