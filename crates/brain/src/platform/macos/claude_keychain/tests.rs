@@ -208,4 +208,5 @@ fn only_the_derived_names_go_wherever_they_are_and_a_locked_keychain_refuses() {
     assert_eq!(Login.present(&neighbour), Err(KeychainRefused));
     assert_eq!(Login.delete(&neighbour), Err(KeychainRefused));
     assert_eq!(prompts(), 1, "prompts are back as they were");
+    default.unlock();
 }
