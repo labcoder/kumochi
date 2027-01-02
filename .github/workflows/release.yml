@@ -7,7 +7,7 @@ on:
       action:
         description: What to do
         type: choice
-        options: [Unsigned, Signed, Release, Signed + release, Withdraw]
+        options: [Unsigned, Signed, Release, Signed + release, Models, Withdraw]
         default: Unsigned
         required: true
       notes:
@@ -62,13 +62,13 @@ jobs:
             echo '::error::Remove signing secrets from repository or organization scope. Use only release-signing.'
             exit 1
           fi
-          if [[ ( "$ACTION" == Unsigned || "$ACTION" == Withdraw ) && -z "$NOTES$DRAFT" ]]; then exit 0; fi
           case "$ACTION" in
+            Unsigned|Models|Withdraw) if [[ -z "$NOTES$DRAFT" ]]; then exit 0; fi ;;
             Signed|'Signed + release')
               if [[ -z "$DRAFT" && -n "$NOTES" && "$NOTES" != [[:space:]]* && "$NOTES" != *[[:space:]] ]]; then exit 0; fi ;;
             Release) if [[ "$DRAFT" =~ ^[1-9][0-9]{0,17}$ && -z "$NOTES" ]]; then exit 0; fi ;;
           esac
-          echo '::error::Unsigned and Withdraw need no inputs, signing only public notes without surrounding whitespace, Release only a numeric draft ID.'
+          echo '::error::Unsigned, Models and Withdraw need no inputs, signing only public notes without surrounding whitespace, Release only a numeric draft ID.'
           exit 1
       - name: Require protected environments before requesting them
         if: inputs.action != 'Unsigned'
@@ -634,7 +634,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           ACTION: ${{ inputs.action }}
         run: |
-          if [[ "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" || ( "$ACTION" != Withdraw && ! "$DRAFT" =~ ^[1-9][0-9]{0,17}$ ) ]] ||
+          if [[ "$GITHUB_TRIGGERING_ACTOR" != "$OWNER" || ( "$ACTION" != @(Models|Withdraw) && ! "$DRAFT" =~ ^[1-9][0-9]{0,17}$ ) ]] ||
             ! gh api "$REPO/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --arg id "$OWNER_ID" '
               any(.[]; (.user.id | tostring) == $id and (.state | ascii_downcase) == "approved"
                 and any(.environments[]; .name == "release-publishing"))'; then
@@ -794,8 +794,8 @@ jobs:
             commit=$(jq -n --arg tree "$tree" --arg parent "$head" --arg tag "$TAG" \
               --arg owner "$OWNER" --arg email "$OWNER_ID+$OWNER@users.noreply.github.com" '
               {name:$owner,email:$email} as $identity |
-              (if env.ACTION == "Withdraw" then "Withdraw" else "Publish" end) as $verb |
-              {tree:$tree,message:($verb + " update for " + $tag),parents:([$parent] - [""]),
+              ({Models:"Publish models",Withdraw:"Withdraw update"}[env.ACTION] // "Publish update") as $what |
+              {tree:$tree,message:($what + " for " + $tag),parents:([$parent] - [""]),
                 author:$identity,committer:$identity}' |
               gh api "$REPO/git/commits" --input - --jq .sha)
             [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid new update commit.'; exit 1; }
@@ -819,9 +819,9 @@ jobs:
           [[ "$head" == "$COMMIT" ]] || { echo '::error::The updates branch moved during publication.'; exit 1; }
           echo "Verified $TAG and updates at $COMMIT." >> "$GITHUB_STEP_SUMMARY"
 
-  stop-offer:
+  sign-answer:
     needs: request
-    if: inputs.action == 'Withdraw' && github.triggering_actor == github.repository_owner
+    if: (inputs.action == 'Models' || inputs.action == 'Withdraw') && github.triggering_actor == github.repository_owner
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -844,7 +844,7 @@ jobs:
             ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
               jq -e --arg owner "$OWNER" 'any(.[]; .user.login == $owner and (.state|ascii_downcase) == "approved"
                 and any(.environments[]; .name == "release-signing"))'; then
-            echo '::error::Withdraw needs the update key and owner approval of release-signing.'
+            echo '::error::Changing the answer needs the update key and owner approval of release-signing.'
             exit 1
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -855,7 +855,7 @@ jobs:
         id: current
         run: |
           previous=$(git rev-parse --verify --quiet refs/remotes/origin/updates) || {
-            echo '::error::No published update to withdraw.'; exit 1;
+            echo '::error::No update is published yet.'; exit 1;
           }
           entries=$(git ls-tree "$previous")
           [[ "$entries" != *$'\n'* && "$entries" =~ ^100644\ blob\ [0-9a-f]{40}$'\t'update\.answer$ ]] || {
@@ -875,33 +875,57 @@ jobs:
             select((.files|keys) == ["macos-aarch64","windows-x86_64"]) |
             .serial | select(type == "number")' "$offer")
           [[ "$prior" =~ ^[1-9][0-9]{0,18}$ && ( ${#prior} -lt 19 || "$prior" < 9223372036854775807 ) ]] || {
-            echo '::error::Withdraw needs an active offer and an available next serial.'; exit 1;
+            echo '::error::Changing the answer needs an active offer and an available next serial.'; exit 1;
           }
           jq -r '.claude_models[]' "$offer" > "$RUNNER_TEMP/models"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "SERIAL=$((prior + 1))" >> "$GITHUB_ENV"
+      # A rerun keeps its old commit, whose list could bring a withdrawn model back.
+      - name: Require main's current model list
+        if: inputs.action == 'Models'
+        run: |
+          git diff --quiet origin/main -- .github/release-models.txt || {
+            echo '::error::The model list on main is no longer the one in this run. Start Models again.'; exit 1;
+          }
+      - name: Sign the same offer with the reviewed models
+        if: inputs.action == 'Models'
+        env:
+          KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
+        run: target/debug/xtask update-answer models "$RUNNER_TEMP/update.answer" "$RUNNER_TEMP/previous" .github/release-models.txt
       - name: Sign the same version without files
+        if: inputs.action == 'Withdraw'
         env:
           KUMOCHI_UPDATE_KEY: ${{ secrets.KUMOCHI_UPDATE_KEY }}
         run: |
           target/debug/xtask update-answer make "$RUNNER_TEMP/update.answer" "$VERSION" "$SERIAL" \
             "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" \
             --after "$RUNNER_TEMP/previous" --models "$RUNNER_TEMP/models"
-      - name: Verify the signed withdrawal
+      - name: Verify that the signed answer changes only what was asked
         id: checked
+        env:
+          ACTION: ${{ inputs.action }}
         run: |
           file="$RUNNER_TEMP/update.answer"
           target/debug/xtask update-answer check "$file" "$VERSION"
-          tail -n +2 "$file" | jq -e --arg version "$VERSION" --arg serial "$SERIAL" --slurpfile offer "$RUNNER_TEMP/offer.json" '
-            .files == {} and .version == $version and (.serial|tostring) == $serial and .claude_models == $offer[0].claude_models'
+          tail -n +2 "$file" | jq -e --arg serial "$SERIAL" --slurpfile offer "$RUNNER_TEMP/offer.json" '
+            $offer[0] as $was | (.serial|tostring) == $serial and
+            if env.ACTION == "Withdraw" then
+              .files == {} and .version == $was.version and .claude_models == $was.claude_models
+            else del(.serial, .claude_models) == ($was | del(.serial, .claude_models)) end'
           echo "answer=$(base64 -w 0 "$file")" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "Withdraw the offer for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
+          echo "**$ACTION** for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ACTION" == Models ]]; then
+            tail -n +2 "$file" | jq -r --slurpfile offer "$RUNNER_TEMP/offer.json" '
+              def names: if . == [] then "none" else join(", ") end;
+              .claude_models as $new | $offer[0].claude_models as $old |
+              "", "- Added: \($new - $old | names)", "- Withdrawn: \($old - $new | names)"' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-  withdraw:
-    needs: stop-offer
+  publish-answer:
+    needs: sign-answer
     if: github.triggering_actor == github.repository_owner
     environment: release-publishing
     runs-on: ubuntu-latest
@@ -911,22 +935,24 @@ jobs:
       contents: write
     env:
       REPO: repos/${{ github.repository }}
-      PREVIOUS: ${{ needs.stop-offer.outputs.previous }}
-      TAG: ${{ needs.stop-offer.outputs.tag }}
+      PREVIOUS: ${{ needs.sign-answer.outputs.previous }}
+      TAG: ${{ needs.sign-answer.outputs.tag }}
     steps:
       - *approve
-      - name: Check the exact withdrawal before forwarding
+      - name: Check the exact answer before forwarding
         env:
-          ANSWER: ${{ needs.stop-offer.outputs.answer }}
-          DIGEST: ${{ needs.stop-offer.outputs.digest }}
+          ACTION: ${{ inputs.action }}
+          ANSWER: ${{ needs.sign-answer.outputs.answer }}
+          DIGEST: ${{ needs.sign-answer.outputs.digest }}
         run: |
           [[ "$PREVIOUS" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]] || {
-            echo '::error::Missing the withdrawal hash or its predecessor.'; exit 1;
+            echo '::error::Missing the signed answer hash or its predecessor.'; exit 1;
           }
           mkdir "$RUNNER_TEMP/verified"
           cd "$RUNNER_TEMP/verified"
           printf %s "$ANSWER" | base64 -d > update.answer
           echo "$DIGEST  update.answer" | sha256sum -c -
-          tail -n +2 update.answer | jq -e --arg tag "$TAG" '.files == {} and .version == $tag[1:]'
+          tail -n +2 update.answer | jq -e --arg tag "$TAG" '
+            (.files == {}) == (env.ACTION == "Withdraw") and .version == $tag[1:]'
       - *advance
       - *confirm

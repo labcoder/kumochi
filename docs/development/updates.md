@@ -498,6 +498,7 @@ stays as it is.
 cargo xtask update-answer make <new-file> <version> <serial> <notes-url>
                                (--after <published-answer> | --first) --models <file>
                                [<system>=<file>=<url>]...
+cargo xtask update-answer models <new-file> <published-answer> <file>
 cargo xtask update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
                                [--after <published-answer>] [--models <file>]
                                [<system>=<file>=<url>]...
@@ -530,6 +531,12 @@ refusal writes nothing.
 next serial, the published answer's model list and no file. A copy that reads
 the withdrawal removes its cached download. Until then it can still install the
 download on restart. Copies already on that version stay there until a higher version is out.
+
+**Changing only the models.** `models` takes the published answer, which a key of Kumochi must have
+signed, and replaces its list with the one in `<file>`. The serial is the next one, and the version,
+page and files stay as they were signed, whatever version the checkout has. It refuses an answer
+without files, an empty list and one that names the same models. [How a model is added or
+withdrawn](release.md#publish-the-verified-draft).
 
 **The secret key** is 192 lowercase hex digits: the Ed25519 seed, 64 digits, then the SLH-DSA
 secret key as FIPS 205 writes one, 128. It is given in `KUMOCHI_UPDATE_KEY` or,

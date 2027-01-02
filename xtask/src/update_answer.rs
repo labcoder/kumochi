@@ -3,6 +3,7 @@
 //! key it is given and a rehearsal answer with a published test key that Dev and Gate builds
 //! alone trust.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -34,6 +35,9 @@ pub(crate) const USAGE: &str = "  update-answer make <new-file> <version> <seria
                     192 lowercase hex digits. Build first, without the key (cargo build
                     --locked -p xtask), and give it only to the built xtask program:
                     cargo xtask with the key set would hand it to every build script
+  update-answer models <new-file> <published-answer> <file>
+                    the published answer with the next serial and the models in <file>, signed
+                    with the same key; fail when it offers no file or lists those models already
   update-answer make --rehearsal <new-file> <version> <serial> <notes-url>
                          [--after <published-answer>] [--models <file>]
                          [<system>=<file>=<url>]...
@@ -74,6 +78,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<String> = args.collect();
     match task.as_deref() {
         Some("make") => make(&args).map(drop),
+        Some("models") => models_for(&args, &ProductIdentity::RELEASE, given),
         Some("check") => check(&args),
         Some("public") if args.is_empty() => {
             println!("{}", public(&given()?)?);
@@ -83,7 +88,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let output = std::io::stdout();
             new_half((!output.is_terminal()).then(|| output.lock()))
         }
-        _ => bail!("expected update-answer make, check, public or new-half\n\n{USAGE}"),
+        _ => bail!("expected update-answer make, models, check, public or new-half\n\n{USAGE}"),
     }
 }
 
@@ -148,9 +153,7 @@ fn make_for(
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if arg == "--models" {
-            let list = rest.next().context("--models needs a file")?;
-            let list = fs::read_to_string(list).with_context(|| format!("reading {list}"))?;
-            answer.claude_models = list.split_whitespace().map(str::to_owned).collect();
+            answer.claude_models = listed_in(rest.next().context("--models needs a file")?)?;
             listed = true;
             continue;
         }
@@ -223,6 +226,44 @@ fn make_for(
     };
     write(out, &answer, identity, &secret)?;
     Ok(answer)
+}
+
+/// The published answer with only the next serial and another model list. Its version, page and
+/// files come from the signed answer itself, so changing the models can't change the offer.
+fn models_for(
+    args: &[String],
+    identity: &ProductIdentity,
+    key: impl FnOnce() -> Result<Secret<String>>,
+) -> Result<()> {
+    let [out, published, list] = args else {
+        bail!("update-answer models needs three files\n\n{USAGE}");
+    };
+    let mut answer = read(published, identity)?;
+    ensure!(
+        !answer.files.is_empty(),
+        "the published answer offers no file: its models change with the next release"
+    );
+    let models = listed_in(list)?;
+    ensure!(
+        !models.is_empty(),
+        "the list is empty, which would bring every built-in model back"
+    );
+    ensure!(
+        BTreeSet::from_iter(&models) != BTreeSet::from_iter(&answer.claude_models),
+        "the published answer already lists exactly these models"
+    );
+    answer.claude_models = models;
+    answer.serial = answer
+        .serial
+        .checked_add(1)
+        .context("no serial is left after the published answer's")?;
+    write(out, &answer, identity, &key()?)
+}
+
+/// The model IDs in the file at `path`, one a line.
+fn listed_in(path: &str) -> Result<Vec<String>> {
+    let list = fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+    Ok(list.split_whitespace().map(str::to_owned).collect())
 }
 
 /// Signs `answer` with `secret` and writes it as the new file `out`, once it reads back as a
@@ -672,14 +713,9 @@ mod tests {
         make(MADE_UP[1]).expect("either key alone signs");
     }
 
-    #[test]
-    fn only_a_withdrawal_uses_the_published_version_when_main_is_ahead() {
-        let dir = scratch::dir("withdraw");
-        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
-        let (old, out, models) = (path("old"), path("new"), path("models"));
-        fs::write(&models, "").expect("no models");
-        let identity = kumochi();
-        let prior = Answer {
+    /// A published answer for a version older than this checkout's.
+    fn older_offer(identity: &ProductIdentity) -> Answer {
+        Answer {
             product: identity.display_name.to_owned(),
             version: Version::parse("0.0.1-beta.2").expect("older version"),
             serial: 1,
@@ -697,7 +733,54 @@ mod tests {
                 })
                 .into(),
             claude_models: Vec::new(),
+        }
+    }
+
+    /// Changing the models never changes what is offered, also when main is ahead of the
+    /// published version. Without an offer, without models, or with the same models in another
+    /// order, nothing is signed.
+    #[test]
+    fn new_models_keep_the_published_offer() {
+        let dir = scratch::dir("update-answer-models");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (old, list) = (path("old"), path("models"));
+        let identity = kumochi();
+        let mut prior = older_offer(&identity);
+        prior.claude_models = ["claude-one", "claude-two"].map(str::to_owned).into();
+        write(&old, &prior, &identity, &key(MADE_UP[0])).expect("published answer");
+        let models = |out: &str, published: &str, ids: &str| {
+            fs::write(&list, ids).expect("models");
+            let args = [path(out), published.to_owned(), list.clone()];
+            models_for(&args, &identity, || Ok(key(MADE_UP[1])))
         };
+
+        models("new", &old, "claude-two\nclaude-three\n").expect("new models");
+        let expected = Answer {
+            serial: 2,
+            claude_models: ["claude-two", "claude-three"].map(str::to_owned).into(),
+            ..prior.clone()
+        };
+        assert_eq!(read(&path("new"), &identity).expect("opens"), expected);
+
+        models("same", &old, "claude-two\nclaude-one\n").expect_err("the same models");
+        models("empty", &old, "\n").expect_err("no models");
+        let withdrawn = path("withdrawn");
+        prior.files.clear();
+        write(&withdrawn, &prior, &identity, &key(MADE_UP[0])).expect("withdrawn");
+        models("unoffered", &withdrawn, "claude-two\n").expect_err("nothing is offered");
+        for refused in ["same", "empty", "unoffered"] {
+            assert!(!dir.join(refused).exists(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn only_a_withdrawal_uses_the_published_version_when_main_is_ahead() {
+        let dir = scratch::dir("withdraw");
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (old, out, models) = (path("old"), path("new"), path("models"));
+        fs::write(&models, "").expect("no models");
+        let identity = kumochi();
+        let prior = older_offer(&identity);
         write(&old, &prior, &identity, &key(MADE_UP[0])).expect("published answer");
         let make = |version: &str, options: &[&str]| {
             let args = [
