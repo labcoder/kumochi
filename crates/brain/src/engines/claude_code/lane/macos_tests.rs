@@ -642,37 +642,57 @@ fn a_log_that_cant_be_deleted_keeps_its_launch_folder_and_the_disconnect() {
     assert!(!base.dir().join(CLAUDE_CODE_DELETING).exists());
 }
 
-/// A launch's own teardown deletes its log with its folder.
-#[test]
-fn a_launchs_log_goes_with_its_folder_at_teardown() {
-    use kumochi_protocol::constants::ENGINE_DIR;
-
-    let base = Scratch::trusted("claude-teardown-log");
+/// Ends a launch that stopped at its bridge config, so its teardown has only the folders to end.
+/// `before` gets its log folder first. Gives the launch folder and the log folder too.
+fn torn_down(
+    base: &Scratch,
+    before: impl FnOnce(&std::path::Path),
+) -> (supervisor::Teardown, PathBuf, PathBuf) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
-        .unwrap();
-    let mut worker = found(&base, &runtime);
+        .expect("a runtime");
+    let mut worker = found(base, &runtime);
     let (mut start, launch) =
-        supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).expect("a question");
     let (made, folder) = supervisor::tests::barrier();
     start.hooks.folder = Some(made);
-    let dir = base
-        .dir()
-        .join(CLAUDE_CODE_DIR)
-        .join(ENGINE_DIR)
-        .join(launch.id().hex());
+    let dir = supervisor::launch_folder(base.dir(), launch.id());
     let log = log_under(&mut worker, &base.dir().join("home"), &dir);
+    before(&log);
     std::thread::scope(|scope| {
         scope.spawn(|| worker.launch(start));
-        assert!(folder.reached_within(super::DEADLINE));
-        // The launch stops at its bridge config, so its teardown has only the folders to end.
-        fs::create_dir(dir.join("work/mcp.json")).unwrap();
+        assert!(folder.reached_within(super::DEADLINE), "no launch folder");
+        fs::create_dir(dir.join("work/mcp.json")).expect("a folder at the config's name");
         folder.release();
     });
-    assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
+    (runtime.block_on(launch.end()), dir, log)
+}
+
+/// A launch's own teardown deletes its log with its folder, and nothing beside the log.
+#[test]
+fn a_launchs_log_goes_with_its_folder_at_teardown() {
+    let base = Scratch::trusted("claude-teardown-log");
+    let (ended, dir, log) = torn_down(&base, |_| {});
+    assert_eq!(ended, supervisor::Teardown::Done);
     assert!(!dir.exists() && !log.exists());
     assert!(log.parent().unwrap().exists());
+}
+
+/// The teardown deletes the log first: one that can't be deleted keeps the launch folder, whose
+/// name the next sweep needs to find it.
+#[test]
+fn a_teardown_that_cant_delete_the_log_leaves_the_launch_folder() {
+    let base = Scratch::trusted("claude-teardown-kept");
+    let (ended, dir, log) = torn_down(&base, |log| {
+        // The folder the logs are in is a link, which the deletion walk never goes through.
+        let logs = log.parent().unwrap();
+        let moved = logs.with_file_name("moved");
+        fs::rename(logs, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, logs).unwrap();
+    });
+    assert_eq!(ended, supervisor::Teardown::FolderLeft);
+    assert!(dir.exists() && log.exists());
 }
 
 /// No question is asked from a folder whose log couldn't be named: the check comes before

@@ -621,7 +621,7 @@ impl Worker {
     /// Before Kumochi's folder is deleted whole, deletes the log of each launch folder still in
     /// it. One that won't go keeps the folder, and so its name, for the next try.
     fn remove_logs(&self) -> Result<(), Failure> {
-        let Some(home) = self.host.real_home()? else {
+        let Some(home) = self.host.real_home().map_err(|_| Failure::Cleanup)? else {
             return Ok(());
         };
         let engine = self.host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
