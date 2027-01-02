@@ -296,6 +296,40 @@ fn paint_shown(presenter: &mut Presenter, at: Instant) {
 }
 
 #[test]
+fn a_disjoint_reconnect_only_clears_the_new_membership() {
+    let (mut mirror, now) = live();
+    let fresh = [SceneId(5), SceneId(6), SceneId(7), SceneId(8)];
+    for id in 1..=4 {
+        begin(&mut mirror, SceneId(id), now);
+    }
+    mirror.connected(GENERATION + 1);
+    assert!(mirror.clear(now).expect("awaiting membership").is_empty());
+    let scenes = Bounded::new(
+        fresh
+            .iter()
+            .map(|id| SceneDescriptorV1::new(*id, 1, 1, 1).expect("one step"))
+            .collect(),
+    )
+    .expect("four scenes");
+    let effects = mirror
+        .described(GENERATION + 1, &scenes, now)
+        .expect("membership");
+    assert_eq!(controls(&effects), [&clear_drawing(fresh.to_vec())]);
+    assert!(!mirror.holds_scenes());
+    for generation in [GENERATION, GENERATION + 1] {
+        let frame = Deferred::new(snapshot(fresh[0], rect("late")), 0);
+        let effects = mirror
+            .data(generation, frame, FRAME, now)
+            .expect("late snapshot");
+        assert_eq!(
+            credit(&effects),
+            if generation == GENERATION { 0 } else { FRAME }
+        );
+        assert!(!mirror.holds_scenes());
+    }
+}
+
+#[test]
 fn a_clear_before_membership_survives_a_brain_restart() {
     let mut mirror = presenter();
     let now = Instant::now();
@@ -629,6 +663,11 @@ fn clear_releases_every_scene_its_charge_and_its_running_work() {
     assert!(late.is_empty());
     let effects = commit(&mut presenter, LIVE, 2, rect("c"), now).expect("a cleared scene");
     assert!(jobs(effects).is_empty());
+    assert!(presenter.clear(now).expect("already clear").is_empty());
+    let next = SceneId(LIVE.0 + 1);
+    begin(&mut presenter, next, now);
+    let effects = commit(&mut presenter, next, 0, rect("new"), now).expect("next scene");
+    assert_eq!(only_job(effects).scene(), next);
 }
 
 #[test]
@@ -1095,8 +1134,17 @@ fn a_stopped_run_s_late_step_on_an_already_cut_scene_gets_one_new_cut() {
 fn a_recovered_scene_whose_history_ends_in_a_cut_gets_no_cut_until_a_new_commit() {
     let recovered = SceneId(10);
     let at_rest = kept(recovered).cut;
-    let mut presenter = presenter();
-    let now = Instant::now();
+    let (mut presenter, now) = live();
+    begin(&mut presenter, recovered, now);
+    for (index, name) in [(0, "a"), (1, "b")] {
+        let effects = commit(&mut presenter, recovered, index, rect(name), now).expect("step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+    }
+    presenter.advance(GENERATION, now).expect("both steps");
+    assert_eq!(object_count(&presenter, recovered), 2);
+    presenter.connected(GENERATION);
     let descriptor = SceneDescriptorV1::new(recovered, 2, 1, 3).expect("counts");
     let descriptors = Bounded::new(vec![descriptor]).expect("one scene");
     let effects = presenter
@@ -1128,6 +1176,7 @@ fn a_recovered_scene_whose_history_ends_in_a_cut_gets_no_cut_until_a_new_commit(
     presenter
         .completed(job.run(&mut Shaper), ms(now, 20))
         .expect("the batch");
+    assert_eq!(object_count(&presenter, recovered), 1, "only the kept step");
     let effects = presenter.stop(RUN, ms(now, 30)).expect("a stop");
     assert_eq!(controls(&effects), [&stop_scenes(Vec::new())]);
     let effects = presenter.stop(RUN, ms(now, 31)).expect("a second stop");

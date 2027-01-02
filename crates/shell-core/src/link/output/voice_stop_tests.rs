@@ -434,7 +434,6 @@ impl Answer {
         let mut runs = Runs::default();
         runs.connected(1);
         runs.settings(ThreadId(1));
-        runs.apply_scenes(&[]).expect("valid");
         runs.apply_state(bound.run, ThreadId(4), Phase::Answering, None);
         let mut answer = Self {
             pair,

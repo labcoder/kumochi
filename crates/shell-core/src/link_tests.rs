@@ -2125,7 +2125,6 @@ fn ready_runs(session: &Session) -> Runs {
     runs.met(session.incarnation());
     runs.connected(session.generation());
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     runs
 }
 
@@ -2401,7 +2400,6 @@ fn a_delete_answered_before_a_new_brain_never_fences_the_new_brain_s_runs() {
     runs.met(b.incarnation());
     runs.connected(b.generation());
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     assert!(handle.send_deletes(&b));
     assert!(handle.send_control(&b, ControlToBrain::Pong));
     assert_eq!(

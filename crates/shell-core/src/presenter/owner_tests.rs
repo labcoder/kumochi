@@ -220,53 +220,31 @@ fn shown() -> (Presenter, Instant) {
 }
 
 #[test]
-fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
-    use crate::drawing::Chunk;
-    use crate::runs::{Runs, ScreenTarget};
-    use kumochi_protocol::message::{GestureId, SceneDescriptor, SceneId, ThreadId};
+fn an_app_switch_returns_credit_before_clearing_the_overlay_and_ignores_late_admission() {
+    use crate::presenter::fixture::{FRAME, arrive, commit_frame, only_admission};
 
-    let (presenter, now) = shown();
+    let (mut presenter, now) = shown();
+    let held = arrive(&mut presenter, commit_frame(LIVE, 1, rect("b")), now).expect("step");
+    let admission = only_admission(held);
     let mut fake = Fake::new(presenter);
-    let mut runs = Runs::default();
-    runs.connected(GENERATION);
-    runs.settings(ThreadId(1));
-    runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None)
-        .expect("hold");
-    let other = SceneId(31);
-    for (scene, bytes) in [(LIVE, 17), (other, 29)] {
-        let chunk = Chunk {
-            scene,
-            revision: 0,
-            steps: Vec::new(),
-            last: true,
-            bytes,
-        };
-        assert_eq!(runs.apply_snapshot(GENERATION, chunk), Ok(0));
-    }
-    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    super::app_switched(&mut fake, Instant::now(), now);
     assert_eq!(
         fake.log,
         [
-            Event::Credit(17),
+            Event::Credit(FRAME),
             Event::Sent(ControlToBrain::ClearScenes {
-                scene_ids: vec![SceneId(20)],
+                scene_ids: vec![LIVE],
             }),
             Event::Cut,
             Event::Synced,
         ]
     );
-    assert!(runs.working());
-    assert_eq!(runs.take_hold_cancel(), None);
-    let remaining = runs
-        .apply_scenes(&[SceneDescriptor {
-            scene: other,
-            revision: 0,
-            committed: 0,
-        }])
-        .expect("unrelated snapshot");
-    assert_eq!(remaining.credit, 29);
-    assert_eq!(remaining.clear, None);
-    assert_eq!(runs.escape_scenes(), Some([Some(other), None, None, None]));
+    assert!(
+        fake.presenter
+            .completed(admission.run(), now)
+            .expect("late admission")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -282,8 +260,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
     data(&mut presenter, replacement, now).expect("replacement");
     assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
     let mut fake = Fake::new(presenter);
-    let mut runs = crate::runs::Runs::default();
-    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    super::app_switched(&mut fake, Instant::now(), now);
     assert_eq!(fake.presenter.on_screen(), [None; 4]);
     assert_eq!(&fake.log[..2], &[Event::Cut, Event::Synced]);
     assert!(
@@ -291,7 +268,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
         "the successor's record stays, bounded by its deadline: {:?}",
         fake.log
     );
-    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    super::app_switched(&mut fake, Instant::now(), now);
     assert_eq!(fake.log.len(), 3, "nothing more to do");
 }
 

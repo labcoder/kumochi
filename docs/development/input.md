@@ -591,9 +591,8 @@ The local effect always happens first, and nothing waits on the brain:
   happens and the unsent message is logged, without content.
 
 Esc is held system-wide with `RegisterHotKey` while held voice is active or a drawing is shown:
-the overlay is showing scene frames (`Presenter::drawn`), or run steps show in the open typing
-panel. Mirrored, preparing and recovering scenes that aren't painted yet don't hold it, and an
-open peek alone never does.
+the overlay is showing scene frames (`Presenter::drawn`). Mirrored, preparing and recovering
+scenes that aren't painted yet don't hold it, and an open peek alone never does.
 
 A queued reply also holds global Esc while the native output route has a live speech lease and
 none of Kumochi's windows is focused. An outside press stops the reply that is speaking when the

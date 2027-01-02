@@ -334,8 +334,7 @@ impl Shell {
             }
             NativeEvent::Front(process, at) => {
                 if self.over.front(process) {
-                    let chat = self.chat.clone();
-                    self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), at, now));
+                    self.drive(|driver| owner::app_switched(driver, at, now));
                     self.clear_left_over(now);
                 }
                 None

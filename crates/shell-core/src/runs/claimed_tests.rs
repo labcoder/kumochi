@@ -17,7 +17,6 @@ fn connected() -> Runs {
     runs.met(Incarnation(1));
     runs.connected(1);
     runs.settings(MAIN);
-    runs.apply_scenes(&[]).expect("valid");
     runs
 }
 

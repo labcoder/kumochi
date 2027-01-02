@@ -114,8 +114,7 @@ impl Shell {
             self.hide_drawing(None);
         }
         if self.drive(|driver| driver.leaves_over()) == Some(true) {
-            let chat = self.chat.clone();
-            self.drive(|driver| owner::clear_left_over(driver, &mut chat.runs_mut(), now));
+            self.drive(|driver| owner::clear_left_over(driver, now));
         }
     }
 

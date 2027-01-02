@@ -179,9 +179,9 @@ pub fn watchdog_fired_at<P: Port>(
 
 /// Another app was seen in front at `at`: dismiss the overlays on screen by then through the
 /// usual credit, control, cut and redraw sequence.
-pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, at: Instant, now: Instant) {
+pub fn app_switched<P: Port>(p: &mut P, at: Instant, now: Instant) {
     let retained = p.presenter().retains_overlay();
-    let effects = crate::escape::app_switched(runs, p.presenter(), at, now);
+    let effects = p.presenter().app_switched(at, now);
     if matches!(&effects, Ok(effects) if effects.is_empty()) {
         if !retained {
             return;
@@ -195,8 +195,8 @@ pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, at: Instan
 
 /// Dismiss what a receipt since the last switch says was on screen by then. Asked after each of
 /// the painter's events.
-pub fn clear_left_over<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, now: Instant) {
-    let effects = crate::escape::clear_left_over(runs, p.presenter(), now);
+pub fn clear_left_over<P: Port>(p: &mut P, now: Instant) {
+    let effects = p.presenter().clear_left_over(now);
     scene_effects(p, effects);
 }
 

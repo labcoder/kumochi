@@ -68,7 +68,6 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
     runs.met(session.incarnation());
     runs.connected(session.generation());
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     let stamp = Stamp {
         target: (runs.thread(), runs.revision()),
         session: 1,
@@ -166,7 +165,6 @@ fn only_a_warning_host_starts_the_hold_that_stops_the_working_task() {
         runs.met(session.incarnation());
         runs.connected(session.generation());
         runs.settings(ThreadId(1));
-        runs.apply_scenes(&[]).expect("valid");
         runs.apply_state(working.run, working.thread, Phase::Thinking, None);
         let stamp = Stamp {
             target: (runs.thread(), runs.revision()),

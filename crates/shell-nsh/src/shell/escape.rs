@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::RunId;
 use kumochi_shell_core::escape::{
-    self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
-    SpeechRoute, SpeechStop,
+    self, Activity, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress, SpeechRoute,
+    SpeechStop,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Told;
@@ -497,8 +497,7 @@ impl Shell {
     }
 
     /// Asks for plain Esc while a question let go waits for its answer, while a drawing is shown, as
-    /// D1 holds it, or while Kumo speaks: what the presenter shows, or the runs' drawing while the
-    /// typing panel is open.
+    /// D1 holds it, or while Kumo speaks.
     pub(super) fn escape_settle(&mut self) {
         let ask = if self.escape_wanted(Instant::now()) && !self.plain_escape.failed {
             EscapeAsk::Hold
@@ -524,10 +523,7 @@ impl Shell {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return voice;
         };
-        voice
-            || self.preview_up()
-            || drawings.presenter().drawn()
-            || (self.chat.runs().drawing() && self.panel().is_some())
+        voice || self.preview_up() || drawings.presenter().drawn()
     }
 
     /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what
@@ -592,15 +588,13 @@ impl Shell {
         let activity = Activity {
             working: runs.working() || presenter.live_work(now) || self.covering(),
             speaking,
-            drawing: (runs.drawing() && panel == Panel::Open) || presenter.drawn(),
+            drawing: presenter.drawn(),
             ..Activity::default()
         };
         escape::local_decision(activity, panel, presenter)
     }
 
-    /// Esc's clear of an idle drawing: a stored drawing shown again goes first; else the
-    /// presenter's own clear when it holds the scenes, which tells the brain, else the runs'
-    /// `ClearDrawing`.
+    /// Esc takes down a stored preview first, otherwise clears the presenter's drawing.
     fn clear_drawings(&mut self) {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return;
@@ -610,17 +604,12 @@ impl Shell {
             self.hide_drawing(None);
             return;
         }
-        let cleared = escape::clear(&mut self.chat.runs_mut(), drawings.presenter());
-        self.drive(|driver| {
-            driver.grant(cleared.credit);
-            match cleared.then {
-                AfterClear::Presenter => {
-                    let effects = driver.presenter().clear(Instant::now());
-                    owner::scene_effects(driver, effects);
-                }
-                AfterClear::Tell(Some(message)) => driver.tell(message),
-                AfterClear::Tell(None) => {}
-            }
-        });
+        self.chat.runs_mut().clear();
+        if escape::presenter_clears(drawings.presenter()) {
+            self.drive(|driver| {
+                let effects = driver.presenter().clear(Instant::now());
+                owner::scene_effects(driver, effects);
+            });
+        }
     }
 }

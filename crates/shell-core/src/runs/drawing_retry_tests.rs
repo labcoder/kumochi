@@ -17,7 +17,6 @@ fn asked() -> Runs {
     runs.met(Incarnation(1));
     runs.connected(1);
     runs.settings(ThreadId(1));
-    runs.apply_scenes(&[]).expect("valid");
     runs.submit(ASK, |_| true).expect("sent");
     runs
 }

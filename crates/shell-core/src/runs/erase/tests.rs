@@ -2,14 +2,13 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     Category, ControlToBrain, ControlToShell, EraseState, Incarnation, KeyStageId, KeyStagePlan,
-    KeyView, Remaining, SceneDescriptor, SceneId, Step, ThreadId,
+    KeyView, Remaining, ThreadId,
 };
 use zeroize::Zeroizing;
 
 use super::{
     EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, Refusal, Refused, Runs,
 };
-use crate::drawing::Chunk;
 use crate::key_paste::{KeyPaste, KeyWriteJob};
 use crate::runs::Target;
 
@@ -105,27 +104,6 @@ fn writing(paste: &mut KeyPaste) -> KeyWriteJob {
         }),
     };
     paste.planned(3, &plan, now).expect("a write job")
-}
-
-/// Shows scene `id` on connection `generation`.
-fn show(runs: &mut Runs, generation: u64, id: u64) {
-    let scene = SceneId(id);
-    runs.apply_scenes(&[SceneDescriptor {
-        scene,
-        revision: 1,
-        committed: 1,
-    }])
-    .expect("valid scenes");
-    let chunk = Chunk {
-        scene,
-        revision: 1,
-        steps: vec![Step {
-            label: "step".to_owned(),
-        }],
-        last: true,
-        bytes: 10,
-    };
-    assert_eq!(runs.apply_snapshot(generation, chunk), Ok(10));
 }
 
 #[test]
@@ -641,7 +619,6 @@ fn a_maintenance_receipt_survives_handover_and_waits_for_the_fresh_profile() {
 fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
     let paste = KeyPaste::default();
     let mut runs = ready(3);
-    show(&mut runs, 3, 3);
     assert!(runs.select_thread(Some(TASK)));
     for (remote_confirmed, others) in [(true, 2), (false, 0)] {
         let complete = EraseState::Complete {
@@ -655,7 +632,6 @@ fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
         assert_eq!(runs.erase_notice(), Some(Notice { others }));
     }
     assert_eq!(runs.target(), Target::Task(TASK));
-    assert_eq!(runs.scenes().count(), 1);
     assert_eq!(runs.check_draft("still open"), Ok(()));
     runs.disconnected();
     runs.connected(4);

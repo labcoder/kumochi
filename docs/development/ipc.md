@@ -1408,35 +1408,10 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
   only from scenes that already exist, the four visible ones and one for each admitted run, the
   current one and up to 16 ending. So at most 7 + 4 + 17 scenes are owed, each at most twice.
 
-The shell's [`Drawing`](presence.md#the-drawing) follows each connection's recovery:
-
-```mermaid
-stateDiagram-v2
-  [*] --> Awaiting: Connected
-  Awaiting --> Awaiting: SceneSnapshot held, credit withheld
-  Awaiting --> Receiving: Scenes (held chunks applied in order)
-  Receiving --> Receiving: SceneSnapshot, credited as it's classified
-  Awaiting --> Offline: connection lost
-  Receiving --> Offline: connection lost
-  Offline --> Awaiting: Connected
-```
-
-- **`Scenes` is authoritative.** A shown scene it doesn't name goes at once. A named one stays
-  until its snapshot installs and then is replaced, even at the same revision.
-- **Install.** A scene's `last` chunk installs it only on the connection that described it, with
-  no clear since, the descriptor's revision on every chunk, and exactly `committed` steps. A
-  chunk at any other revision spoils its scene's snapshot, so none of it installs. Installed steps show
-  as already activated, and installing sends nothing.
-- **Esc during recovery.** While awaiting, Esc drops the held chunks, granting their credit, and
-  keeps a clear intent through disconnects and Retry: the next complete `Scenes` clears every id
-  it names in one `ClearDrawing`. A legacy wait with nothing held or shown has nothing to
-  recover yet, so it doesn't count as a drawing: the press goes on down the Esc order. Once `Scenes` has arrived, Esc clears the shown and recovering
-  scenes at once and leaves no intent, so a later scene is never cleared by it.
-- **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
-  again, after a clear the brain never got, is sent again in `ClearScenes` and never shown.
-- **Validation.** More than four descriptors, a repeated id, counts outside `committed ≤
-  revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
-  broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
+The shell treats `Scenes` as empty v1 membership. It returns the data credit for each legacy
+`SceneSnapshot` and drops the chunk without drawing it. The [presenter](presence.md#the-drawing)
+recovers drawings from `ScenesV1` and `SceneSnapshotV1` as described in the
+[scene v1 wire contract](#scene-v1-wire-contract).
 
 ### A stored scene for history
 
@@ -2340,8 +2315,8 @@ expands in postcard. One whole event may travel alone up to the 256 KiB data-pay
 Bounded sequence decoding limits entries before extending a list. Return data credit per staged
 chunk, not only on final install; a log may exceed the 512 KiB credit window. Chunks received
 before membership withhold credit and are thereby bounded by that window. They are a recovery
-under way, so with the typing panel open Esc clears them first, through the presenter, as it
-does a held legacy chunk: their credit returns and the next `ScenesV1` clears what it names. Encoded staging is
+under way, so with the typing panel open Esc clears them first. The presenter returns their
+credit and clears the scenes named by the next membership, not later ones. Encoded staging is
 limited to 32 MiB per scene and 128 MiB across four, including frame headers, independently of
 the 64 MiB prepared-geometry residency budget. B4 enforces accumulated counts/bytes and measures
 a process-memory staging proxy; these wire-policy caps are not a measured heap bound.
