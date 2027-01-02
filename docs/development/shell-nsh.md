@@ -5608,24 +5608,22 @@ it checks after all changes in the batch have marked the text stale, requested a
 installed the new picture. During a window drag the frame can arrive after that check, so the
 mounter checks again when it places the waiting view. Ordinary text scrolls without a clip.
 
-Kumochi turns AppKit's own window animation off for each window one of its markers sits in:
-the dock, the typing panel, the popout, Kumo's own window, the puffs' sheet and the quit question
-(`platform::macos::binding`'s marker view, as it joins its window; OSC-1794). Kumochi draws the
-coming and going of the peek, the typing panel and the popout itself. Under AppKit's default
-behaviour its animation ran as well, and while it ran the window server held the main thread's
-layer commits back. That wait isn't the ordered window's alone: the frames it held came after the
-panel or the popout had been ordered out, so they were the dock's. A window without a marker,
-such as the welcome window, opens and closes as on any Mac; what that costs the
-dock's frames meanwhile wasn't measured. Until this lived in Kumochi's code, a patch turned the
-animation off for every window the backend made.
+The macOS patch also turns AppKit's own window animation off for each of the app's windows the
+backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
+OSC-1794). An overlay's own panel (`popup.rs`) keeps AppKit's default, which wasn't measured.
+Kumochi draws the coming and going of the peek, the typing panel and the popout itself. Under
+AppKit's default behaviour its animation ran as well, and while it ran the window server held the
+main thread's layer commits back. That wait isn't the ordered window's alone: the frames it held
+came after the panel or the popout had been ordered out, so they were the dock's. The rule
+therefore covers every window, and Settings, the welcome window and the quit question, which
+have no reveal of Kumochi's, now open and close with no motion on the Mac.
 
 On a 120 Hz MacBook Pro display, over four launches of an optimized build before the change, the
 largest gap between frames was 65 to 67 ms while the typing panel closed, 100 to 102 ms while a
 window went back to the dock and 99 to 159 ms while a panel opened as a window. Over two launches
 with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What is left in the last
-is the window's content's first frame, not the order (OSC-1800). Those were measured with the
-patch, not with the marker view. No unit test holds this: AppKit makes a window only on the main
-thread, where no test runs.
+is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
+makes a window only on the main thread, where no test runs.
 
 The macOS patch also keeps an overlay's panel off the screen while its window is off it
 (OSC-1769). An anchored overlay shows in a panel of its own, a child window of the window it

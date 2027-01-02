@@ -181,7 +181,7 @@ pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(DOCK_MARKER, Rc::new(move |_| Box::new(Marker::new(mtm))));
     components.register(
         QUIT_MARKER,
-        Rc::new(move |_| Box::new(QuitMarker(marker_view(mtm), mtm))),
+        Rc::new(move |_| Box::new(QuitMarker(NSView::new(mtm), mtm))),
     );
     for (name, named) in [
         (PANEL_MARKER, &PANEL),
@@ -464,48 +464,6 @@ fn retire(surface: SurfaceId) {
     }
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the marker view's own class and its initializer"
-)]
-mod view {
-    use nsh_platform_macos::objc2::rc::Retained;
-    use nsh_platform_macos::objc2::runtime::NSObject;
-    use nsh_platform_macos::objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-    use nsh_platform_macos::objc2_app_kit::{NSResponder, NSView, NSWindowAnimationBehavior};
-    use nsh_platform_macos::objc2_foundation::NSObjectProtocol;
-
-    define_class!(
-        /// A marker's empty view. Kumochi draws the coming and going of the window it joins,
-        /// so AppKit's own animation of that window is off: while both ran, the window server
-        /// held the app's layer commits back, 65 to 100 ms at a time on a 120 Hz display.
-        // SAFETY: NSView's real ancestry and AppKit's signature.
-        #[unsafe(super(NSView, NSResponder, NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[name = "KumochiMarkerView"]
-        struct MarkerView;
-
-        // SAFETY: an NSView subclass meets NSObjectProtocol through NSObject.
-        unsafe impl NSObjectProtocol for MarkerView {}
-
-        impl MarkerView {
-            #[unsafe(method(viewDidMoveToWindow))]
-            fn joined(&self) {
-                if let Some(window) = self.window() {
-                    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-                }
-            }
-        }
-    );
-
-    pub(super) fn marker_view(mtm: MainThreadMarker) -> Retained<NSView> {
-        // SAFETY: initializes the allocated NSView subclass.
-        let view: Retained<MarkerView> = unsafe { msg_send![MarkerView::alloc(mtm), init] };
-        Retained::into_super(view)
-    }
-}
-use view::marker_view;
-
 /// The dock's marker: an empty view with nothing to draw. Only the first marker while one's owner
 /// lives can bind.
 struct Marker {
@@ -515,7 +473,7 @@ struct Marker {
 
 impl Marker {
     fn new(mtm: MainThreadMarker) -> Self {
-        let view = marker_view(mtm);
+        let view = NSView::new(mtm);
         let owner = DOCK.with_borrow_mut(|life| {
             life.is_none().then(|| {
                 *life = Some(Life {
@@ -572,7 +530,7 @@ impl NamingMarker {
         named: &'static Named,
         context: Option<ComponentContext>,
     ) -> Self {
-        let view = marker_view(mtm);
+        let view = NSView::new(mtm);
         let owner = named.with_borrow_mut(|held| {
             held.is_none().then(|| {
                 *held = Some(NamedView {

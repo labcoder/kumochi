@@ -4344,14 +4344,23 @@ index 49cbb66..aa8b458 100644
      /// ([`NshView::insert_leaf`]) and nothing has shown it or read its layer
      /// since. All the leaves of its parent are then bare, in the order of
 diff --git a/src/window.rs b/src/window.rs
-index b1742fb..c6c461f 100644
+index b1742fb..03fc3f3 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: window state and owned sheet teardown (docs/development/shell-nsh.md).
++// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
  //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
  //! one the surface's root is in) and the app's windows of its own, each a
  //! dialog root (a `modal` node) of the same engine shown in a window of its
+@@ -65,7 +66,7 @@ use objc2_app_kit::{
+     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
+     NSRunningApplication, NSScreen, NSScreenSaverWindowLevel, NSStatusWindowLevel, NSView,
+     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+-    NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
++    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
+     NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
+ };
+ use objc2_core_graphics::kCGDesktopIconWindowLevel;
 @@ -73,6 +74,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSSt
  
  use crate::{
@@ -4360,7 +4369,36 @@ index b1742fb..c6c461f 100644
      surface::Surface,
      view::NshView,
      window_state::{Target, Watch},
-@@ -1725,7 +1727,7 @@ pub(crate) fn hide(surface: &Surface, id: NodeId, window: &NSWindow) {
+@@ -302,7 +304,9 @@ fn make_window(
+                 defer: false
+             ]
+         };
+-        Retained::into_super(Retained::into_super(panel))
++        let panel: Retained<NSWindow> = Retained::into_super(Retained::into_super(panel));
++        own_ordering(&panel);
++        panel
+     } else {
+         new_window(
+             mtm,
+@@ -343,7 +347,16 @@ pub(crate) fn new_window(
+             defer: defer
+         ]
+     };
+-    Retained::into_super(window)
++    let window: Retained<NSWindow> = Retained::into_super(window);
++    own_ordering(&window);
++    window
++}
++
++/// Turns AppKit's own animation of `window` coming and going off: the app draws that itself, and
++/// while AppKit's runs too, the window server holds this thread's layer commits back, 65 to 100 ms
++/// at a time on a 120 Hz display.
++fn own_ordering(window: &NSWindow) {
++    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+ }
+ 
+ /// Sets whether `window` may become key, when it is one of NSH's.
+@@ -1725,7 +1738,7 @@ pub(crate) fn hide(surface: &Surface, id: NodeId, window: &NSWindow) {
      };
      if now {
          crate::input::window_hidden(surface, id);
@@ -4369,7 +4407,7 @@ index b1742fb..c6c461f 100644
          lost_key(surface, window);
      }
  }
-@@ -1741,7 +1743,7 @@ pub(crate) fn hidden_after_full_screen(surface: &Surface, target: Target) {
+@@ -1741,7 +1754,7 @@ pub(crate) fn hidden_after_full_screen(surface: &Surface, target: Target) {
          return;
      };
      crate::input::window_hidden(surface, id);
@@ -4378,7 +4416,7 @@ index b1742fb..c6c461f 100644
      lost_key(surface, &window);
      report(surface, id);
  }
-@@ -1824,6 +1826,7 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+@@ -1824,6 +1837,7 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
  /// window front in an inactive app leaves it behind the front app's), the
  /// window becomes key when it may.
  fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, focus: bool) {
@@ -4386,7 +4424,7 @@ index b1742fb..c6c461f 100644
      let app = NSApplication::sharedApplication(surface.mtm);
      let minimized = window.isMiniaturized();
      let can_become_key = takes_keyboard(window);
-@@ -2423,6 +2426,20 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -2423,6 +2437,20 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
      }
  }
  
@@ -4407,7 +4445,7 @@ index b1742fb..c6c461f 100644
  /// The main window's state was read: its controls go back where the app
  /// put them, and losing the focus closes it with `closeOnBlur`.
  pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
-@@ -2904,7 +2921,7 @@ fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+@@ -2904,7 +2932,7 @@ fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
          w.showing.set(Showing::Done);
      }
      crate::input::window_hidden(surface, id);
@@ -4416,7 +4454,7 @@ index b1742fb..c6c461f 100644
      lost_key(surface, &window);
      for child in children(surface, id) {
          dismiss(surface, child, WindowCloseCause::ParentClose);
-@@ -3011,6 +3028,11 @@ pub(crate) fn close_all(surface: &Surface) {
+@@ -3011,6 +3039,11 @@ pub(crate) fn close_all(surface: &Surface) {
  }
  
  fn close(w: AppWindow) {
