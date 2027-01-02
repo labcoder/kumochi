@@ -7,28 +7,23 @@ use super::*;
 use crate::platform::shell::chat::attach::Seen;
 
 #[test]
-fn the_file_picker_reply_needs_retirement_and_logs_a_loss_without_the_choice() {
+fn the_file_picker_reply_logs_a_failure_without_what_the_system_said() {
     use kumochi_shell_core::presenter::fixture::logged_at;
 
     let paths = ["private-picture.png", "private-chart.png"].map(PathBuf::from);
-    let chosen = || Ok(Some(paths.to_vec()));
-    assert!(matches!(file_picker_reply(true, chosen()), FilePicked::Files(p) if p == paths));
+    let chosen = || Ok(paths.to_vec());
+    assert!(matches!(file_picker_reply(chosen()), FilePicked::Files(p) if p == paths));
     assert!(matches!(
-        file_picker_reply(true, Ok(None)),
+        file_picker_reply(Ok(Vec::new())),
         FilePicked::Cancelled
-    ));
-    assert!(matches!(
-        file_picker_reply(true, Err("private".into())),
-        FilePicked::Failed
     ));
     let log = logged_at(tracing::Level::WARN, || {
         assert!(matches!(
-            file_picker_reply(false, chosen()),
-            FilePicked::Lost
+            file_picker_reply(Err("private".into())),
+            FilePicked::Failed
         ));
     });
     assert_eq!(log.lines().count(), 1);
-    assert!(log.contains("screenshots disabled until restart"));
     assert!(!log.contains("private"));
 }
 

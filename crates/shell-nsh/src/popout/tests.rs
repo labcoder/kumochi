@@ -241,11 +241,33 @@ fn asked(batch: Option<nsh_core::MountBatch>, window: NodeId) -> Vec<Asked> {
         .collect()
 }
 
+/// The batch that hides `window` once a hide was asked. Where the file window is the platform's
+/// own, a sheet on its host, the UI thread is asked to end it first and the hide follows the
+/// answer: a host hidden under its sheet can lose the sheet and its answer.
+fn hide_batch(
+    core: &mut Core<crate::platform::TextEngine>,
+    window: NodeId,
+) -> Option<nsh_core::MountBatch> {
+    let batch = core.commit();
+    if !<crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        return batch;
+    }
+    assert_eq!(asked(batch, window), [], "the file window ends first");
+    let [end] = core
+        .take_main_thread_tasks()
+        .try_into()
+        .expect("one ask to end the file window");
+    end.run();
+    core.run_component_tasks();
+    core.commit()
+}
+
 /// A pop-out opens without the keyboard and takes it once admitted, activating from then on so
 /// its focus takes the keyboard on every backend; a restore from minimized asks for nothing, and
-/// it hides non-activating again. Mutations: declare the window activating, leave it
-/// non-activating at admission or activating as it hides, or focus it before admission or on a
-/// restore.
+/// it hides non-activating again, on the Mac only once its file window was asked to end.
+/// Mutations: declare the window activating, leave it non-activating at admission or activating
+/// as it hides, focus it before admission or on a restore, or hide it in the turn that asks the
+/// Mac to end its file window.
 #[test]
 fn a_popout_takes_the_keyboard_only_once_admitted() {
     let (mut core, (actions, reports), id, opened) = opened_popout();
@@ -300,10 +322,93 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
         popout.ask(WindowAsk::Hide(a));
     });
     assert_eq!(
-        asked(core.commit(), id),
+        asked(hide_batch(&mut core, id), id),
         [Asked::Activating(false), Asked::Hide],
         "a parked window comes back without the keyboard"
     );
+}
+
+/// `NativeShell`'s Windows dialog can have another of Kumochi's windows as its owner, and Windows
+/// puts that one in front as the dialog closes: the field would say it has the focus and take no
+/// key. So the box's own window comes to the front before its field takes the focus, but only
+/// from a window of Kumochi's own: with another app in front the window is asked nothing and the
+/// field takes the focus as before. The Mac's sheet sits on its window, and the Mac never says a
+/// window of its own is in front. A host that hides between the close and the frame is asked
+/// nothing either. Mutations: leave the window where it is, ask for it after the field, ask for
+/// it whatever is in front, read what is in front when the file window closes and not in the
+/// frame of the request, or bring back a host that went meanwhile.
+#[test]
+fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
+    use crate::platform::shell::chat::attach::ImageShown;
+    use crate::platform::shell::chat::compose::Composer;
+    use kumochi_shell_core::attach::Press;
+
+    let (mut core, (actions, _reports), id, _) = opened_popout();
+    shown_state(&mut core, id, |_| {});
+    core.commit();
+    let shows = |picking| {
+        move |popout: &Rc<Popout>| {
+            let image = Some(ImageShown {
+                chips: Vec::new(),
+                stamp: None,
+                cut: None,
+                picking,
+                off: None,
+                press: Press::Plain,
+            });
+            popout.view.composer(Composer {
+                image,
+                ..Composer::default()
+            });
+        }
+    };
+    let front = &crate::platform::attach_view::OURS_IN_FRONT;
+    for (ours, expected) in [(true, &["window", "field"][..]), (false, &["field"])] {
+        slot_turn(&mut core, &actions, shows(true));
+        core.commit();
+        front.set(Some(!ours));
+        slot_turn(&mut core, &actions, shows(false));
+        front.set(Some(ours));
+        core.run_frame(time::now());
+        core.run_component_tasks();
+        let batch = core.commit().expect("the focus batch");
+        assert_eq!(order(&batch, id), expected, "ours in front: {ours}");
+    }
+    slot_turn(&mut core, &actions, shows(true));
+    core.commit();
+    slot_turn(&mut core, &actions, shows(false));
+    front.set(Some(true));
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.ask(WindowAsk::Hide(a));
+    });
+    core.run_frame(time::now());
+    core.run_component_tasks();
+    let batch = core.commit().expect("the hide's batch");
+    assert_eq!(order(&batch, id), ["field"], "a host that went meanwhile");
+    front.set(None);
+    if <crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        assert!(!<crate::platform::Os as crate::platform::Panels>::own_window_in_front());
+    }
+}
+
+/// The focus requests of `batch` in order: `window`'s own, and any field's.
+fn order(batch: &nsh_core::MountBatch, id: NodeId) -> Vec<&'static str> {
+    (batch.items.iter())
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id: window,
+                command: Command::Desktop(command),
+            } if *window == id && **command == DesktopCommand::Request(WindowRequest::Focus) => {
+                Some("window")
+            }
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            } => Some("field"),
+            _ => None,
+        })
+        .collect()
 }
 
 fn mounted_hiding_popout() -> (
@@ -323,7 +428,7 @@ fn mounted_hiding_popout() -> (
     slot_turn(&mut core, &actions, move |popout| {
         popout.ask(WindowAsk::Hide(a));
     });
-    assert!(core.commit().expect("the hide batch").items.into_iter().any(
+    assert!(hide_batch(&mut core, id).expect("the hide batch").items.into_iter().any(
         |item| matches!(item, MountItem::Command { id: target, command: Command::Desktop(command) }
             if target == id && *command == DesktopCommand::Request(WindowRequest::Hide))
     ));

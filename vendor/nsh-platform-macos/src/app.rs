@@ -1,4 +1,3 @@
-// Modified for Kumochi: close the main window after its owned sheet (docs/development/shell-nsh.md).
 //! `AppView` (one surface as an AppKit view, for embedding) and the
 //! standalone app ([`run_app`]: one `AppView` filling a window).
 
@@ -33,7 +32,6 @@ use objc2_foundation::{
 
 use crate::{
     image::{AssetBase, AssetReader},
-    panels::{Action, after_sheet},
     surface::Surface,
 };
 
@@ -1251,7 +1249,7 @@ pub(crate) fn close_main_window(key: u64) -> bool {
         // Hidden, in full screen once it has left full screen.
         crate::window::hide(&surface, nsh_core::ROOT_ID, &window);
     } else {
-        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
+        window.close();
     }
     true
 }
@@ -1520,7 +1518,7 @@ fn finish_running(app: &NSApplication) {
         // Quit has no window-close callback yet. Close without re-entering
         // this delegate, and keep the window alive until close returns.
         window.setDelegate(None);
-        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
+        window.close();
     }
     stop_running();
     // `stop:` in a modal loop ends that loop, not the app's. With an alert

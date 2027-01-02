@@ -1,4 +1,4 @@
-// Modified for Kumochi: reader scroll samples, typed key batches and the owned picker (docs/development/shell-nsh.md).
+// Modified for Kumochi: reader scroll samples and typed key batches (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the main
 //! thread.
 //!
@@ -384,7 +384,6 @@ pub(crate) struct Surface {
     pub(crate) selection: crate::text::Selected,
     engine: RefCell<Option<Engine>>,
     control: RefCell<Option<EngineControl>>,
-    pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
     rx: RefCell<Option<Receiver<Message>>>,
     outbox: RefCell<Option<Outbox>>,
     /// The environment the engine was last told about.
@@ -652,7 +651,6 @@ impl Surface {
             selection: Default::default(),
             engine: RefCell::new(None),
             control: RefCell::new(None),
-            pick_backend: RefCell::new(None),
             rx: RefCell::new(None),
             outbox: RefCell::new(None),
             environment: Cell::new(environment),
@@ -838,12 +836,6 @@ impl Surface {
         let displays = crate::window_state::displays(self.mtm);
         let links = std::mem::take(&mut *self.launch_links.borrow_mut());
         let setup = |control: &EngineControl| {
-            let engine = control.clone();
-            let backend: nsh_core::file_dialog::PickBackend = Arc::new(move |answer| {
-                engine.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
-            });
-            control.set_pick_backend(backend.clone());
-            *self.pick_backend.borrow_mut() = Some(backend);
             if tokens.is_some() {
                 control.set_tokens(tokens);
             }
@@ -899,7 +891,6 @@ impl Surface {
         self.chrome.asks_quit.set(false);
         // Dropping the engine joins its thread.
         self.control.borrow_mut().take();
-        self.pick_backend.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.rx.borrow_mut().take();
         self.outbox.borrow_mut().take();

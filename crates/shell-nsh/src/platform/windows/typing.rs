@@ -38,6 +38,10 @@ impl crate::platform::Panels for super::Windows {
         Some(binding::restore_popout(current))
     }
 
+    fn own_window_in_front() -> bool {
+        focus::process_of(focus::foreground()) == std::process::id()
+    }
+
     fn dock_geometry(opening: u64) -> Option<DockGeometry> {
         dock::panel_geometry(opening)
     }

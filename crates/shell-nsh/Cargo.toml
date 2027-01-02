@@ -34,9 +34,10 @@ time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"]
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 nsh-platform-macos = { workspace = true, features = ["svg"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSBezierPath", "NSDraggingItem", "NSDraggingSession", "NSImageView"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["block2", "NSBezierPath", "NSDraggingItem", "NSDraggingSession", "NSImageView", "NSOpenPanel", "NSSavePanel"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CATransaction"] }
 rustix = { version = "1", features = ["fs"] }
 

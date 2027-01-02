@@ -1,4 +1,4 @@
-// Modified for Kumochi: whether a contrast theme is on; COM errors as codes (docs/development/shell-nsh.md).
+// Modified for Kumochi: whether a contrast theme is on (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, the clipboard,
 //! exiting; the system's settings followed into
 //! [`Environment`].
@@ -885,11 +885,10 @@ fn open_url_later(surface: &Rc<Surface>, id: u32, url: &str) {
     let spawned = std::thread::Builder::new()
         .name("nsh-open-url".into())
         .spawn(move || {
-            let opened =
-                crate::file_requests::with_com(|| Ok(open_url(&url))).unwrap_or_else(|e| {
-                    log::debug!("windows: no COM for opening a URL: {e}");
-                    open_url(&url)
-                });
+            let opened = crate::file_requests::with_com(|| open_url(&url)).unwrap_or_else(|e| {
+                log::debug!("windows: no COM for opening a URL: {e}");
+                open_url(&url)
+            });
             if let Some(control) = control {
                 control.dispatch_event(ROOT_ID, EventKind::OpenUrl, open_url_answer(id, opened));
             }

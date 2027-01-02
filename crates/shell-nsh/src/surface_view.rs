@@ -23,10 +23,10 @@ use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_paths_for, provide_context,
-    px, request_animation_frame, signal, spawn, stored, untracked, view, when,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
+    request_animation_frame, run_on_main_thread, signal, spawn, stored, untracked, view, when,
 };
-use nsh_core::file_dialog::{FileDialog, FileFilter, PickControl};
+use nsh_core::file_dialog::{FileDialog, FileFilter};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
@@ -38,7 +38,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, PeekCopy, SettingsPress, chat, connections};
-use crate::platform::{Os, Watch};
+use crate::platform::{Os, Panels as _, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
 use crate::ui::glyph;
@@ -48,18 +48,12 @@ use crate::words::catalog;
 /// What the file window offers. The worker decides by the bytes, whatever the name says.
 const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the native pick's retirement bit"
-)]
-fn file_picker_reply(retired: bool, reply: Result<Option<Vec<PathBuf>>, String>) -> FilePicked {
+/// `NativeShell`'s answer in the pump's words: no path is a cancellation. The warning leaves out
+/// what the system said.
+fn file_picker_reply(reply: Result<Vec<PathBuf>, String>) -> FilePicked {
     match reply {
-        _ if !retired => {
-            tracing::warn!("image picker did not retire; screenshots disabled until restart");
-            FilePicked::Lost
-        }
-        Ok(Some(paths)) => FilePicked::Files(paths),
-        Ok(None) => FilePicked::Cancelled,
+        Ok(paths) if paths.is_empty() => FilePicked::Cancelled,
+        Ok(paths) => FilePicked::Files(paths),
         Err(_) => {
             tracing::warn!("the image file window didn't open");
             FilePicked::Failed
@@ -177,43 +171,37 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// Opens the system's file window for as many images as there is `room` for, over the host whose
-    /// picture button asked, and answers for `id`. With no such host it answers as one that couldn't
-    /// open. The pick is revoked, and answered as cancelled, if that window goes first.
-    pub(super) fn pick_image(
-        self,
-        id: AttachId,
-        room: usize,
-        natives: Sender<NativeEvent>,
-    ) -> Option<PickControl> {
+    /// Opens the system's file window for as many images as there is `room` for, and answers for
+    /// `id`. The press left its box's field in `Presses::over`: with none it answers as one that
+    /// couldn't open. The answer comes only after the system has taken the file window down.
+    pub(super) fn pick_image(self, id: AttachId, room: usize, natives: Sender<NativeEvent>) {
         let words = catalog();
-        let picked = self.presses.with(|p| p.over.take()).map(|window| {
-            let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
-            let several = room > 1;
-            let title = if several {
-                Text::AttachWindowTitleSeveral
-            } else {
-                Text::AttachWindowTitle
-            };
-            let dialog = FileDialog::new().title(words.get(title)).filter(images);
-            pick_paths_for(&window, dialog, several)
+        let several = room > 1;
+        let title = words.get(if several {
+            Text::AttachWindowTitleSeveral
+        } else {
+            Text::AttachWindowTitle
         });
-        let cancel = picked.as_ref().map(nsh_core::element::OwnedPaths::control);
+        let over = self.presses.with(|p| p.over.take());
+        if let Some(over) = over.filter(|_| Os::OWN_FILE_WINDOW) {
+            drop(run_on_main_thread(move || {
+                Os::pick_images(id, over, &title, &IMAGE_FILES, room);
+            }));
+            return;
+        }
+        let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+        let dialog = FileDialog::new().title(title).filter(images);
         drop(spawn(async move {
-            let answer = match picked {
-                None => FilePicked::Failed,
-                Some(picked) => {
-                    let control = picked.control();
-                    let reply = picked.await;
-                    file_picker_reply(control.retired(), reply)
-                }
+            let reply = match over {
+                None => Err(String::new()),
+                Some(_) if several => dialog.open_files().await,
+                Some(_) => (dialog.open_file().await).map(|path| path.into_iter().collect()),
             };
             natives
-                .send(NativeEvent::ImagePicked(id, answer))
+                .send(NativeEvent::ImagePicked(id, file_picker_reply(reply)))
                 .await
                 .ok();
         }));
-        cancel
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.

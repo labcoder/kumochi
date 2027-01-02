@@ -343,41 +343,6 @@ index 0de24d5..c7af249 100644
          }
          around = true;
          at = v.parent_view();
-diff --git a/src/app.rs b/src/app.rs
-index 48a415d..e436fee 100644
---- a/src/app.rs
-+++ b/src/app.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: close the main window after its owned sheet (docs/development/shell-nsh.md).
- //! `AppView` (one surface as an AppKit view, for embedding) and the
- //! standalone app ([`run_app`]: one `AppView` filling a window).
- 
-@@ -32,6 +33,7 @@ use objc2_foundation::{
- 
- use crate::{
-     image::{AssetBase, AssetReader},
-+    panels::{Action, after_sheet},
-     surface::Surface,
- };
- 
-@@ -1249,7 +1251,7 @@ pub(crate) fn close_main_window(key: u64) -> bool {
-         // Hidden, in full screen once it has left full screen.
-         crate::window::hide(&surface, nsh_core::ROOT_ID, &window);
-     } else {
--        window.close();
-+        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
-     }
-     true
- }
-@@ -1518,7 +1520,7 @@ fn finish_running(app: &NSApplication) {
-         // Quit has no window-close callback yet. Close without re-entering
-         // this delegate, and keep the window alive until close returns.
-         window.setDelegate(None);
--        window.close();
-+        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
-     }
-     stop_running();
-     // `stop:` in a modal loop ends that loop, not the app's. With an alert
 diff --git a/src/chrome.rs b/src/chrome.rs
 index 1711e0e..6229a5a 100644
 --- a/src/chrome.rs
@@ -607,319 +572,6 @@ index 1711e0e..6229a5a 100644
      /// The first bar takes the bundle's language, and English bundles keep
      /// the default labels (#3770).
      #[test]
-diff --git a/src/file_requests.rs b/src/file_requests.rs
-index e6f5a5c..8985be4 100644
---- a/src/file_requests.rs
-+++ b/src/file_requests.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: owned file sheets and private diagnostics (docs/development/shell-nsh.md).
- //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
- //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
- //! openURL:`), showing it selected in Finder
-@@ -6,20 +7,21 @@
- //! went). The panels answer as a root `FileRequest` event when they close,
- //! the rest at once.
- //!
--//! A panel is a sheet of the surface's window while the user sees that
--//! window. One hidden (a tray app's main window, `defaultVisible: false`),
-+//! An owned pick is a sheet on its requesting window or fails; it never
-+//! opens a window of its own. An ordinary panel is a sheet while the user
-+//! sees the surface's window. One hidden (a tray app's main window, `defaultVisible: false`),
- //! minimized or kept off every screen would keep the sheet out of sight,
- //! so the panel then shows in a window of its own, the app activated first
- //! ([`crate::window::panel_window`]). `Picker.pickFiles` shows the same
- //! open panel; `Picker.pickImages` (`picker.rs`) shows one of its own the
- //! same way.
- 
--use std::{path::PathBuf, rc::Rc};
-+use std::{cell::Cell, path::PathBuf, rc::Rc};
- 
- use block2::RcBlock;
- use nsh_core::{
-     EventKind, EventPayload, ROOT_ID,
--    file_dialog::{self, FileFilter, FileRequest, OpenDialog, SaveDialog},
-+    file_dialog::{self, FileFilter, FileRequest, OpenDialog, PickTicket, SaveDialog},
-     picker::{FilePickRequest, read_picked_files},
- };
- use nsh_engine::EngineControl;
-@@ -28,14 +30,15 @@ use objc2::{
-     rc::Retained,
-     runtime::{AnyClass, AnyObject},
- };
--use objc2_app_kit::NSWorkspace;
-+use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
- use objc2_foundation::{NSArray, NSError, NSString, NSURL};
- 
--use crate::surface::Surface;
-+use crate::{panels, surface::Surface};
- 
- /// Carries out request `id`.
- pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
-     let answer = match request {
-+        FileRequest::OwnedOpen(ticket) => return pick_owned(surface, ticket),
-         FileRequest::OpenDialog(dialog) => return pick_paths(surface, id, dialog),
-         FileRequest::SaveDialog(dialog) => return save_file(surface, id, dialog),
-         FileRequest::OpenPath(path) => {
-@@ -60,8 +63,8 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
-             Ok(went) => EventPayload::file_answer(id, went.into_iter().collect()),
-             Err(error) => EventPayload::file_failed(id, error),
-         },
--        other => {
--            log::debug!("macos: file request {other:?} is not supported");
-+        _ => {
-+            log::debug!("macos: file request is not supported");
-             EventPayload::file_failed(id, "not supported")
-         }
-     };
-@@ -169,7 +172,7 @@ pub(crate) unsafe fn begin(
- /// `panel` is an `NSSavePanel` (or an `NSOpenPanel`), on the main thread.
- unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize) + 'static) {
-     let handler = RcBlock::new(handler);
--    crate::panels::track(surface, panel);
-+    crate::panels::track(surface, panel, None);
-     let key = surface.key();
-     let panel = panel.retain();
-     crate::surface::after_batch(move || {
-@@ -194,6 +197,119 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize)
-     });
- }
- 
-+fn pick_owned(surface: &Surface, ticket: &PickTicket) {
-+    let Some(backend) = surface.pick_backend.borrow().clone() else {
-+        return;
-+    };
-+    let Some(running) = ticket.start(&backend, || {
-+        dispatch2::DispatchQueue::main().exec_async(crate::panels::close_revoked);
-+    }) else {
-+        return;
-+    };
-+    let Some(panel) = configured_open_panel(ticket.dialog()) else {
-+        return running.finish(Err(String::new()));
-+    };
-+    // SAFETY: the retained NSOpenPanel is still in configuration on the main thread.
-+    let _: () = unsafe { msg_send![&panel, setCanDownloadUbiquitousContents: false] };
-+    // SAFETY: the same main-thread NSOpenPanel is still being configured.
-+    let _: () = unsafe { msg_send![&panel, setCanResolveUbiquitousConflicts: false] };
-+    // SAFETY: the same main-thread NSOpenPanel is still being configured.
-+    let _: () = unsafe { msg_send![&panel, setResolvesAliases: false] };
-+    let Some(owner) = crate::window::window_of(surface, ticket.owner()).filter(|window| {
-+        window.isVisible()
-+            && !NSApplication::sharedApplication(surface.mtm).isHidden()
-+            && !window.isMiniaturized()
-+            && window.isOnActiveSpace()
-+            && window.screen().is_some()
-+            && window.attachedSheet().is_none()
-+    }) else {
-+        return running.finish(Err(String::new()));
-+    };
-+    let control = ticket.control();
-+    if control.revoked() {
-+        return running.finish(Ok(None));
-+    }
-+    if panel.downcast_ref::<NSWindow>().is_none() {
-+        return running.finish(Err(String::new()));
-+    }
-+    let answered = Cell::new(false);
-+    let pick = control.clone();
-+    let handler = RcBlock::new(move |response: isize| {
-+        if answered.replace(true) {
-+            return;
-+        }
-+        let Some((chosen, ours)) = panels::current(&pick) else {
-+            return;
-+        };
-+        let answer = sheet_reply(
-+            response,
-+            ours && !pick.revoked(),
-+            || {
-+                // SAFETY: this NSOpenPanel completed on the main thread.
-+                let urls: Retained<NSArray<NSURL>> = unsafe { msg_send![&chosen, URLs] };
-+                urls.to_vec()
-+            },
-+            || chosen.orderOut(None),
-+        );
-+        panels::answered(&pick, answer);
-+    });
-+    panels::track(surface, &panel, Some((control, owner.clone(), running)));
-+    // SAFETY: the originating window and panel are live on the main thread; AppKit copies the block.
-+    unsafe {
-+        let _: () =
-+            msg_send![&panel, beginSheetModalForWindow: &*owner, completionHandler: &*handler];
-+    }
-+    panels::presented(&panel);
-+}
-+
-+fn sheet_reply(
-+    response: isize,
-+    ours: bool,
-+    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
-+    order_out: impl FnOnce(),
-+) -> panels::Reply {
-+    let answer = owned_answer(ours, response, selected);
-+    order_out();
-+    answer
-+}
-+
-+fn owned_answer(
-+    ours: bool,
-+    response: isize,
-+    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
-+) -> panels::Reply {
-+    if !ours || response == 0 {
-+        return Ok(None);
-+    }
-+    if response != 1 {
-+        return Err(String::new());
-+    }
-+    let urls = selected();
-+    if urls.is_empty() {
-+        return Err(String::new());
-+    }
-+    // One that gives no path fails the choice, rather than leaving it out unsaid.
-+    (urls.iter().map(|url| local_path(url)))
-+        .collect::<Option<_>>()
-+        .map(Some)
-+        .ok_or_else(String::new)
-+}
-+
-+/// The path of a plain file URL on this computer.
-+fn local_path(url: &NSURL) -> Option<PathBuf> {
-+    if !url.isFileURL()
-+        || url.baseURL().is_some()
-+        || url.isFileReferenceURL()
-+        || url.host().is_some_and(|host| {
-+            let host = host.to_string();
-+            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
-+        })
-+    {
-+        return None;
-+    }
-+    url.to_file_path()
-+}
-+
- fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
-     let Some(control) = control(surface) else {
-         return;
-@@ -250,9 +366,28 @@ fn open_panel(
-     request: &OpenDialog,
-     picked: impl Fn(Vec<PathBuf>) + 'static,
- ) -> bool {
--    let Some(class) = AnyClass::get(c"NSOpenPanel") else {
-+    let Some(panel) = configured_open_panel(request) else {
-         return false;
-     };
-+    let chosen = panel.clone();
-+    // SAFETY: the configured NSOpenPanel and its completion both run on the main thread.
-+    unsafe {
-+        begin(surface, &panel, move |response| {
-+            // NSModalResponseOK = 1.
-+            let paths = if response == 1 {
-+                let urls: Retained<NSArray<NSURL>> = msg_send![&chosen, URLs];
-+                urls.iter().filter_map(|url| url_path(&url)).collect()
-+            } else {
-+                Vec::new()
-+            };
-+            picked(paths);
-+        });
-+    }
-+    true
-+}
-+
-+fn configured_open_panel(request: &OpenDialog) -> Option<Retained<AnyObject>> {
-+    let class = AnyClass::get(c"NSOpenPanel")?;
-     let folders = request.kind == nsh_core::file_dialog::OpenDialogKind::Folders;
-     let filters: &[FileFilter] = if folders { &[] } else { &request.filters };
-     // SAFETY: AppKit's documented NSOpenPanel API, on the main thread.
-@@ -269,19 +404,8 @@ fn open_panel(
-             request.directory.as_ref(),
-             filters,
-         );
--        let chosen = panel.clone();
--        begin(surface, &panel, move |response| {
--            // NSModalResponseOK = 1.
--            let paths = if response == 1 {
--                let urls: Retained<NSArray<NSURL>> = msg_send![&chosen, URLs];
--                urls.iter().filter_map(|url| url_path(&url)).collect()
--            } else {
--                Vec::new()
--            };
--            picked(paths);
--        });
-+        Some(panel)
-     }
--    true
- }
- 
- fn save_file(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
-@@ -372,3 +496,68 @@ pub(crate) fn web_open_panel(
-         });
-     }
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn the_chosen_url_is_read_before_ordering_the_panel_out() {
-+        let visible = Cell::new(true);
-+        let answer = sheet_reply(
-+            1,
-+            true,
-+            || {
-+                let chosen = ["file:///chosen.png", "file:///another.png"];
-+                (chosen.iter().filter(|_| visible.get()))
-+                    .filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)))
-+                    .collect()
-+            },
-+            || visible.set(false),
-+        );
-+        let paths = ["/chosen.png", "/another.png"].map(PathBuf::from);
-+        assert_eq!(answer, Ok(Some(paths.to_vec())));
-+        assert!(!visible.get());
-+    }
-+
-+    #[test]
-+    fn dismissal_or_owner_loss_never_asks_for_the_selection() {
-+        for (ours, response) in [(true, 0), (false, 1)] {
-+            assert_eq!(
-+                owned_answer(ours, response, || panic!("selection")),
-+                Ok(None)
-+            );
-+        }
-+        assert!(owned_answer(true, -1, || panic!("selection")).is_err());
-+    }
-+
-+    #[test]
-+    fn an_accepted_sheet_needs_a_local_file_url_but_does_not_read_it() {
-+        let good = "file:///synthetic/my%20image.png";
-+        let url = |s| NSURL::URLWithString(&NSString::from_str(s));
-+        let one = |s| owned_answer(true, 1, || url(s).into_iter().collect());
-+        assert_eq!(
-+            one(good),
-+            Ok(Some(vec![PathBuf::from("/synthetic/my image.png")]))
-+        );
-+        assert!(owned_answer(true, 1, Vec::new).is_err());
-+        let pick = |s| {
-+            let beside = owned_answer(true, 1, || [good, s].into_iter().filter_map(url).collect());
-+            assert!(beside.is_err(), "one bad file among good ones");
-+            one(s)
-+        };
-+        assert!(pick("file://elsewhere/synthetic.png").is_err());
-+        assert!(pick("file:relative.png").is_err());
-+        assert!(pick("file:///synthetic/example%00.png").is_err());
-+        assert!(pick("data:,image").is_err());
-+    }
-+
-+    #[test]
-+    fn a_relative_choice_must_not_take_its_path_from_a_base_url() {
-+        let base = NSURL::URLWithString(&NSString::from_str("file:///synthetic/")).unwrap();
-+        let relative =
-+            NSURL::URLWithString_relativeToURL(&NSString::from_str("image.png"), Some(&base))
-+                .unwrap();
-+        assert!(owned_answer(true, 1, || vec![relative]).is_err());
-+    }
-+}
 diff --git a/src/image.rs b/src/image.rs
 index cb72acd..e208f3e 100644
 --- a/src/image.rs
@@ -1278,402 +930,6 @@ index 84be1f7..855a9e2 100644
  /// Whether the event currently triggering `cancelOperation:` is a bare Escape.
  pub(crate) fn current_bare_escape(mtm: MainThreadMarker) -> bool {
      CURRENT_BARE_ESCAPE.get().unwrap_or_else(|| {
-diff --git a/src/panels.rs b/src/panels.rs
-index a6617ba..62cf481 100644
---- a/src/panels.rs
-+++ b/src/panels.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: close revoked owned sheets on the main thread (docs/development/shell-nsh.md).
- //! The open and save panels an app has up (`file_requests.rs`: `FileDialog`,
- //! `Picker.pickFiles`; `picker.rs`: `Picker.pickImages`),
- //! by surface. The user closes a panel by answering it. If the app stops or
-@@ -6,9 +7,11 @@
- //! takes the panels away with the app, as [`crate::system::clear`] does the
- //! alerts.
- 
--use std::cell::RefCell;
-+use std::{cell::RefCell, path::PathBuf};
- 
-+use nsh_core::file_dialog::{PickControl, RunningPick};
- use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject};
-+use objc2_app_kit::{NSModalResponseCancel, NSWindow};
- 
- use crate::surface::Surface;
- 
-@@ -17,18 +20,99 @@ struct Open {
-     surface: u64,
-     /// An `NSSavePanel` (or an `NSOpenPanel`).
-     panel: Retained<AnyObject>,
-+    pick: Option<Pick>,
-+    ending: Ending,
-+}
-+
-+pub(crate) type Reply = Result<Option<Vec<PathBuf>>, String>;
-+
-+struct Pick {
-+    control: PickControl,
-+    owner: Retained<NSWindow>,
-+    running: RunningPick,
-+    presented: bool,
-+}
-+
-+impl Open {
-+    fn matches(&self, control: &PickControl) -> bool {
-+        matches!(&self.pick, Some(pick) if pick.control == *control)
-+    }
-+}
-+
-+pub(crate) enum Action {
-+    Hide,
-+    Close(Box<dyn FnOnce(&NSWindow)>),
-+}
-+
-+impl Action {
-+    fn run(self, owner: &NSWindow) {
-+        match self {
-+            Self::Hide => owner.orderOut(None),
-+            Self::Close(close) => close(owner),
-+        }
-+    }
-+}
-+
-+#[derive(Default)]
-+struct Ending {
-+    closing: bool,
-+    after: Option<Action>,
-+    answer: Option<Reply>,
-+}
-+
-+impl std::fmt::Debug for Ending {
-+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-+        let answer = self.answer.as_ref().map(|answer| match answer {
-+            Ok(Some(_)) => "chosen",
-+            Ok(None) => "cancelled",
-+            Err(_) => "failed",
-+        });
-+        f.debug_struct("Ending")
-+            .field("closing", &self.closing)
-+            .field("answer", &answer)
-+            .finish_non_exhaustive()
-+    }
-+}
-+
-+impl Ending {
-+    fn request(&mut self, action: Option<Action>) {
-+        self.closing = true;
-+        if action.is_some() && !matches!(self.after, Some(Action::Close(_))) {
-+            self.after = action;
-+        }
-+    }
-+
-+    fn shown(&mut self) {
-+        if matches!(self.after, Some(Action::Hide)) {
-+            self.after = None;
-+        }
-+    }
-+
-+    fn reply(self) -> Reply {
-+        self.answer.filter(|_| !self.closing).unwrap_or(Ok(None))
-+    }
- }
- 
- thread_local! {
-     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
- }
- 
--/// `panel` shows for `surface` until [`finished`] or [`close`]. `try_with`
--/// throughout: a surface also drops as the thread ends.
--pub(crate) fn track(surface: &Surface, panel: &AnyObject) {
-+/// A closing sheet stays registered until detachment. A surface can also drop at thread exit.
-+pub(crate) fn track(
-+    surface: &Surface,
-+    panel: &AnyObject,
-+    pick: Option<(PickControl, Retained<NSWindow>, RunningPick)>,
-+) {
-     let open = Open {
-         surface: surface.key(),
-         panel: panel.retain(),
-+        pick: pick.map(|(control, owner, running)| Pick {
-+            control,
-+            owner,
-+            running,
-+            presented: false,
-+        }),
-+        ending: Ending::default(),
-     };
-     let _ = OPEN.try_with(|o| o.borrow_mut().push(open));
- }
-@@ -44,32 +128,147 @@ pub(crate) fn tracked(panel: &AnyObject) -> bool {
- /// `true` when the list is gone with the thread: nothing closed the panel,
- /// so its handler runs as it always did.
- pub(crate) fn finished(panel: &AnyObject) -> bool {
--    OPEN.try_with(|o| {
-+    let taken = OPEN.try_with(|o| {
-         let mut open = o.borrow_mut();
-         let at = open.iter().position(|p| std::ptr::eq(&*p.panel, panel));
--        at.map(|at| open.remove(at)).is_some()
-+        at.map(|at| open.remove(at))
-+    });
-+    let Ok(Some(mut open)) = taken else {
-+        return taken.is_err();
-+    };
-+    let ours = !open.ending.closing;
-+    if let Some(pick) = open.pick {
-+        if let Some(action) = open.ending.after.take() {
-+            action.run(&pick.owner);
-+        }
-+        pick.running.finish(open.ending.reply());
-+    }
-+    ours
-+}
-+
-+pub(crate) fn current(control: &PickControl) -> Option<(Retained<NSWindow>, bool)> {
-+    let (panel, ours) = OPEN.with_borrow(|open| {
-+        let entry = open.iter().find(|p| p.matches(control))?;
-+        Some((entry.panel.clone(), !entry.ending.closing))
-+    })?;
-+    Some((panel.downcast().ok()?, ours))
-+}
-+
-+pub(crate) fn answered(control: &PickControl, answer: Reply) {
-+    OPEN.with_borrow_mut(|open| {
-+        if let Some(entry) = open.iter_mut().find(|p| p.matches(control)) {
-+            entry.ending.answer = Some(answer);
-+        }
-+    });
-+    check(control);
-+}
-+
-+fn detached(control: &PickControl) -> bool {
-+    let Some((sheet, _)) = current(control) else {
-+        return true;
-+    };
-+    finish_if_detached(&sheet, sheet.sheetParent().is_some())
-+}
-+
-+fn finish_if_detached(panel: &AnyObject, attached: bool) -> bool {
-+    if attached {
-+        return false;
-+    }
-+    finished(panel);
-+    true
-+}
-+
-+fn check(control: &PickControl) {
-+    // The sheet can still be attached as AppKit unwinds. Retry once, never spin on the UI thread.
-+    if !detached(control) {
-+        let control = control.clone();
-+        dispatch2::DispatchQueue::main().exec_async(move || {
-+            detached(&control);
-+        });
-+    }
-+}
-+
-+fn owned_by(open: &Open, owner: &NSWindow) -> bool {
-+    matches!(&open.pick, Some(pick) if std::ptr::eq(&*pick.owner, owner))
-+}
-+
-+pub(crate) fn after_sheet(owner: &NSWindow, action: Action) {
-+    let mut action = Some(action);
-+    close_where(|p| {
-+        if !owned_by(p, owner) {
-+            return false;
-+        }
-+        p.ending.request(action.take());
-+        true
-+    });
-+    if let Some(action) = action {
-+        action.run(owner);
-+    }
-+}
-+
-+pub(crate) fn shown(owner: &NSWindow) {
-+    OPEN.with_borrow_mut(|open| {
-+        if let Some(entry) = open.iter_mut().find(|p| owned_by(p, owner)) {
-+            entry.ending.shown();
-+        }
-     })
--    .unwrap_or(true)
- }
- 
--/// The app stopped, or the surface went: its panels close, unanswered.
--/// `cancel:` ends the panel with `NSModalResponseCancel`; its completion
--/// handler then finds the panel no longer tracked ([`finished`]) and does
--/// nothing. One that has not begun yet has no handler: `file_requests`
--/// calls it as it finds the panel untracked ([`tracked`]).
-+fn end(owner: &NSWindow, panel: &AnyObject, control: &PickControl) {
-+    if let Some(sheet) = panel.downcast_ref::<NSWindow>()
-+        && sheet.sheetParent().as_deref() == Some(owner)
-+    {
-+        owner.endSheet_returnCode(sheet, NSModalResponseCancel);
-+    }
-+    check(control);
-+}
-+
-+pub(crate) fn presented(panel: &AnyObject) {
-+    close_where(|p| {
-+        if std::ptr::eq(&*p.panel, panel)
-+            && let Some(pick) = &mut p.pick
-+        {
-+            pick.presented = true;
-+            return p.ending.closing;
-+        }
-+        false
-+    });
-+}
-+
-+/// The app stopped, or the surface went: close its panels and discard their choices.
-+/// One that has not begun yet has no handler: `file_requests` calls it as it
-+/// finds the panel untracked ([`tracked`]).
- pub(crate) fn close(surface: &Surface) {
--    let key = surface.key();
-+    close_where(|p| p.surface == surface.key());
-+}
-+
-+pub(crate) fn close_revoked() {
-+    close_where(|p| p.pick.as_ref().is_some_and(|pick| pick.control.revoked()));
-+}
-+
-+fn close_where(mut close: impl FnMut(&mut Open) -> bool) {
-     let taken = OPEN.try_with(|o| {
--        let Ok(mut open) = o.try_borrow_mut() else {
--            return Vec::new();
--        };
--        let (ours, rest): (Vec<Open>, Vec<Open>) = std::mem::take(&mut *open)
--            .into_iter()
--            .partition(|p| p.surface == key);
--        *open = rest;
-+        let mut ours = Vec::new();
-+        o.borrow_mut().retain_mut(|p| {
-+            if !close(p) {
-+                return true;
-+            }
-+            p.ending.request(None);
-+            let owner = match &p.pick {
-+                Some(pick) if !pick.presented => return true,
-+                Some(pick) => Some((pick.owner.clone(), pick.control.clone())),
-+                None => None,
-+            };
-+            ours.push((p.panel.clone(), owner));
-+            p.pick.is_some()
-+        });
-         ours
-     });
--    for Open { panel, .. } in taken.unwrap_or_default() {
-+    for (panel, owner) in taken.unwrap_or_default() {
-+        if let Some((owner, control)) = owner {
-+            end(&owner, &panel, &control);
-+            continue;
-+        }
-         // SAFETY: AppKit's documented NSSavePanel `cancel:`, on the main
-         // thread (nil sender).
-         unsafe {
-@@ -77,3 +276,105 @@ pub(crate) fn close(surface: &Surface) {
-         }
-     }
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    use objc2_foundation::NSObject;
-+
-+    #[test]
-+    fn debug_omits_the_waiting_path_and_error() {
-+        for answer in [
-+            Ok(Some(vec![PathBuf::from("private.png")])),
-+            Err("private".into()),
-+        ] {
-+            let ending = Ending {
-+                answer: Some(answer),
-+                ..Ending::default()
-+            };
-+            assert!(!format!("{ending:?}").contains("private"));
-+        }
-+    }
-+
-+    #[test]
-+    fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
-+        for answer in [None, Some(Ok(Some(vec![PathBuf::from("/choice.png")])))] {
-+            let mut ending = Ending {
-+                answer,
-+                ..Ending::default()
-+            };
-+            ending.request(Some(Action::Hide));
-+            ending.shown();
-+            assert_eq!(ending.reply(), Ok(None));
-+        }
-+    }
-+
-+    #[test]
-+    fn a_sheet_still_attached_after_order_out_retains_its_answer_until_the_next_check() {
-+        let panel = NSObject::new().into_super();
-+        let answer = Ok(Some(vec![PathBuf::from("/chosen.png")]));
-+        OPEN.with_borrow_mut(|open| {
-+            open.push(Open {
-+                surface: 1,
-+                panel: panel.clone(),
-+                pick: None,
-+                ending: Ending {
-+                    answer: Some(answer.clone()),
-+                    ..Ending::default()
-+                },
-+            });
-+        });
-+        assert!(!finish_if_detached(&panel, true));
-+        OPEN.with_borrow(|open| assert_eq!(open[0].ending.answer, Some(answer)));
-+        assert!(finish_if_detached(&panel, false));
-+        assert!(!finished(&panel));
-+    }
-+
-+    #[test]
-+    fn another_cancel_keeps_the_hide_but_showing_again_drops_only_the_hide() {
-+        let mut ending = Ending::default();
-+        ending.request(Some(Action::Hide));
-+        ending.request(None);
-+        assert!(matches!(ending.after, Some(Action::Hide)));
-+        ending.shown();
-+        assert!(ending.after.is_none());
-+        assert!(ending.closing);
-+    }
-+
-+    #[test]
-+    fn removal_supersedes_a_hide_and_survives_retries_and_show() {
-+        let mut ending = Ending::default();
-+        ending.request(Some(Action::Hide));
-+        ending.request(Some(Action::Close(Box::new(|_| {}))));
-+        ending.request(None);
-+        ending.request(Some(Action::Hide));
-+        ending.shown();
-+        assert!(matches!(ending.after, Some(Action::Close(_))));
-+        assert!(ending.closing);
-+    }
-+
-+    #[test]
-+    fn the_discarded_entry_is_gone_before_its_last_reference_drops() {
-+        struct Reenter(Retained<AnyObject>);
-+        impl Drop for Reenter {
-+            fn drop(&mut self) {
-+                assert!(!finished(&self.0));
-+            }
-+        }
-+
-+        let panel = NSObject::new().into_super();
-+        let check = Reenter(panel.clone());
-+        let mut ending = Ending::default();
-+        ending.request(Some(Action::Close(Box::new(move |_| drop(check)))));
-+        OPEN.with_borrow_mut(|open| {
-+            open.push(Open {
-+                surface: 1,
-+                panel: panel.clone(),
-+                pick: None,
-+                ending,
-+            });
-+        });
-+        assert!(!finished(&panel));
-+        assert!(!finished(&panel));
-+    }
-+}
 diff --git a/src/popup.rs b/src/popup.rs
 index b72d68f..97d392d 100644
 --- a/src/popup.rs
@@ -2939,23 +2195,15 @@ index e83ea9f..81386ba 100644
      if active.dragging.get() {
          active.cached_texts = Some(texts);
 diff --git a/src/surface.rs b/src/surface.rs
-index 9bd2de1..34ed1be 100644
+index 9bd2de1..937898c 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: reader scroll samples, typed key batches and the owned picker (docs/development/shell-nsh.md).
++// Modified for Kumochi: reader scroll samples and typed key batches (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the main
  //! thread.
  //!
-@@ -383,6 +384,7 @@ pub(crate) struct Surface {
-     pub(crate) selection: crate::text::Selected,
-     engine: RefCell<Option<Engine>>,
-     control: RefCell<Option<EngineControl>>,
-+    pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
-     rx: RefCell<Option<Receiver<Message>>>,
-     outbox: RefCell<Option<Outbox>>,
-     /// The environment the engine was last told about.
-@@ -542,6 +544,9 @@ pub(crate) struct Surface {
+@@ -542,6 +543,9 @@ pub(crate) struct Surface {
      pub(crate) animation_writes: Cell<usize>,
      #[cfg(test)]
      pub(crate) input_syncs: Cell<usize>,
@@ -2965,7 +2213,7 @@ index 9bd2de1..34ed1be 100644
      /// Views resized since the last pass ([`Surface::draw_when_shown`]).
      resized: RefCell<Vec<NshView>>,
      /// The background set under the root ([`crate::system`]).
-@@ -590,6 +595,9 @@ pub(crate) struct Surface {
+@@ -590,6 +594,9 @@ pub(crate) struct Surface {
      pub(crate) keymap: crate::keymap::KeymapState,
      /// Raw keys of focused custom views ([`crate::keyboard`]).
      pub(crate) keyboard: crate::keyboard::KeyboardState,
@@ -2975,15 +2223,7 @@ index 9bd2de1..34ed1be 100644
      pub(crate) file_drop: crate::file_drop::State,
      /// The GPU device and the shader views rendering ([`crate::shader`]).
      pub(crate) shaders: crate::shader::Shaders,
-@@ -644,6 +652,7 @@ impl Surface {
-             selection: Default::default(),
-             engine: RefCell::new(None),
-             control: RefCell::new(None),
-+            pick_backend: RefCell::new(None),
-             rx: RefCell::new(None),
-             outbox: RefCell::new(None),
-             environment: Cell::new(environment),
-@@ -698,6 +707,8 @@ impl Surface {
+@@ -698,6 +705,8 @@ impl Surface {
              animation_writes: Cell::new(0),
              #[cfg(test)]
              input_syncs: Cell::new(0),
@@ -2992,7 +2232,7 @@ index 9bd2de1..34ed1be 100644
              resized: RefCell::default(),
              background: Cell::new(None),
              standalone: Cell::new(false),
-@@ -715,6 +726,7 @@ impl Surface {
+@@ -715,6 +724,7 @@ impl Surface {
              native: Default::default(),
              keymap: Default::default(),
              keyboard: Default::default(),
@@ -3000,28 +2240,7 @@ index 9bd2de1..34ed1be 100644
              file_drop: Default::default(),
              chrome: Default::default(),
              main_window: Default::default(),
-@@ -826,6 +838,12 @@ impl Surface {
-         let displays = crate::window_state::displays(self.mtm);
-         let links = std::mem::take(&mut *self.launch_links.borrow_mut());
-         let setup = |control: &EngineControl| {
-+            let engine = control.clone();
-+            let backend: nsh_core::file_dialog::PickBackend = Arc::new(move |answer| {
-+                engine.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
-+            });
-+            control.set_pick_backend(backend.clone());
-+            *self.pick_backend.borrow_mut() = Some(backend);
-             if tokens.is_some() {
-                 control.set_tokens(tokens);
-             }
-@@ -881,6 +899,7 @@ impl Surface {
-         self.chrome.asks_quit.set(false);
-         // Dropping the engine joins its thread.
-         self.control.borrow_mut().take();
-+        self.pick_backend.borrow_mut().take();
-         self.engine.borrow_mut().take();
-         self.rx.borrow_mut().take();
-         self.outbox.borrow_mut().take();
-@@ -904,6 +923,7 @@ impl Surface {
+@@ -904,6 +914,7 @@ impl Surface {
          self.queued.borrow_mut().clear();
          self.resize_late.set(false);
          self.frame_callbacks.borrow_mut().clear();
@@ -3029,7 +2248,7 @@ index 9bd2de1..34ed1be 100644
          self.removals.clear();
          self.background_frames.set(0);
          self.release_frames.set(0);
-@@ -941,6 +961,20 @@ impl Surface {
+@@ -941,6 +952,20 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -3050,7 +2269,7 @@ index 9bd2de1..34ed1be 100644
      /// A fixed-height input gets no new frame. Follow the edit's batches
      /// through the same channel so the reveal waits behind them during animations too.
      pub(crate) fn reveal_after_edit(&self, id: NodeId, count: u32) {
-@@ -1339,9 +1373,15 @@ impl Surface {
+@@ -1339,9 +1364,15 @@ impl Surface {
          }
          crate::access::batch_applied();
          crate::window::batch_applied(self);
@@ -3066,7 +2285,7 @@ index 9bd2de1..34ed1be 100644
      /// Writes the animated values to the views and reports finished
      /// animations.
      pub(crate) fn write_animations(self: &Rc<Self>) {
-@@ -2189,6 +2229,35 @@ impl Surface {
+@@ -2189,6 +2220,35 @@ impl Surface {
          applied
      }
  
@@ -4344,11 +3563,11 @@ index 49cbb66..aa8b458 100644
      /// ([`NshView::insert_leaf`]) and nothing has shown it or read its layer
      /// since. All the leaves of its parent are then bare, in the order of
 diff --git a/src/window.rs b/src/window.rs
-index b1742fb..03fc3f3 100644
+index b1742fb..9dbc7af 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
++// Modified for Kumochi: window animation and state (docs/development/shell-nsh.md).
  //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
  //! one the surface's root is in) and the app's windows of its own, each a
  //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -4361,15 +3580,7 @@ index b1742fb..03fc3f3 100644
      NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
  };
  use objc2_core_graphics::kCGDesktopIconWindowLevel;
-@@ -73,6 +74,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSSt
- 
- use crate::{
-     chrome::TitleBar,
-+    panels::{Action, after_sheet},
-     surface::Surface,
-     view::NshView,
-     window_state::{Target, Watch},
-@@ -302,7 +304,9 @@ fn make_window(
+@@ -302,7 +303,9 @@ fn make_window(
                  defer: false
              ]
          };
@@ -4380,7 +3591,7 @@ index b1742fb..03fc3f3 100644
      } else {
          new_window(
              mtm,
-@@ -343,7 +347,16 @@ pub(crate) fn new_window(
+@@ -343,7 +346,16 @@ pub(crate) fn new_window(
              defer: defer
          ]
      };
@@ -4398,33 +3609,7 @@ index b1742fb..03fc3f3 100644
  }
  
  /// Sets whether `window` may become key, when it is one of NSH's.
-@@ -1725,7 +1738,7 @@ pub(crate) fn hide(surface: &Surface, id: NodeId, window: &NSWindow) {
-     };
-     if now {
-         crate::input::window_hidden(surface, id);
--        window.orderOut(None);
-+        after_sheet(window, Action::Hide);
-         lost_key(surface, window);
-     }
- }
-@@ -1741,7 +1754,7 @@ pub(crate) fn hidden_after_full_screen(surface: &Surface, target: Target) {
-         return;
-     };
-     crate::input::window_hidden(surface, id);
--    window.orderOut(None);
-+    after_sheet(&window, Action::Hide);
-     lost_key(surface, &window);
-     report(surface, id);
- }
-@@ -1824,6 +1837,7 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
- /// window front in an inactive app leaves it behind the front app's), the
- /// window becomes key when it may.
- fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, focus: bool) {
-+    crate::panels::shown(window);
-     let app = NSApplication::sharedApplication(surface.mtm);
-     let minimized = window.isMiniaturized();
-     let can_become_key = takes_keyboard(window);
-@@ -2423,6 +2437,20 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -2423,6 +2435,20 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
      }
  }
  
@@ -4445,27 +3630,6 @@ index b1742fb..03fc3f3 100644
  /// The main window's state was read: its controls go back where the app
  /// put them, and losing the focus closes it with `closeOnBlur`.
  pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
-@@ -2904,7 +2932,7 @@ fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
-         w.showing.set(Showing::Done);
-     }
-     crate::input::window_hidden(surface, id);
--    window.orderOut(None);
-+    after_sheet(&window, Action::Hide);
-     lost_key(surface, &window);
-     for child in children(surface, id) {
-         dismiss(surface, child, WindowCloseCause::ParentClose);
-@@ -3011,6 +3039,11 @@ pub(crate) fn close_all(surface: &Surface) {
- }
- 
- fn close(w: AppWindow) {
-+    let window = w.window.clone();
-+    after_sheet(&window, Action::Close(Box::new(move |_| close_now(w))));
-+}
-+
-+fn close_now(w: AppWindow) {
-     crate::box_none::forget(&w.window);
-     w.watch.stop();
-     w.view.set_window_of(std::rc::Weak::new());
 diff --git a/tests/hidden_window_popups.rs b/tests/hidden_window_popups.rs
 new file mode 100644
 index 0000000..d8df0d5

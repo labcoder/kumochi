@@ -45,6 +45,7 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
+mod file_window;
 mod grant_tile;
 mod grants;
 mod handle;

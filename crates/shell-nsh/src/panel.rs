@@ -910,12 +910,18 @@ impl Panel {
         window.set(attributes);
     }
 
-    fn lost_placement(&self, opening: u64) {
+    fn lost_placement(self: &Rc<Self>, opening: u64) {
         if self.arriving.borrow().is_some() {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
         } else {
-            self.discard();
-            self.tell(TypingEvent::Deactivated(opening, Front::Other));
+            let panel = Rc::clone(self);
+            app::after_file_window(self.root, move || {
+                // A hide that came first ends the opening its own way.
+                if panel.opening.get() == Some(opening) {
+                    panel.discard();
+                    panel.tell(TypingEvent::Deactivated(opening, Front::Other));
+                }
+            });
         }
     }
 

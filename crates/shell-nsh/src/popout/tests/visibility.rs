@@ -726,7 +726,7 @@ fn silence_minimize_and_expiry_withdraw_once_without_shown() {
             report(&reports, b, WindowReport::Shown);
             continue;
         }
-        let batch = core.commit().expect("the withdrawal is committed");
+        let batch = hide_batch(&mut core, host).expect("the withdrawal is committed");
         let hides: Vec<_> = batch
             .items
             .iter()

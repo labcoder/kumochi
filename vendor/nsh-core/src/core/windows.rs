@@ -1,4 +1,3 @@
-// Modified for Kumochi: a closed window lets its picker go (docs/development/shell-nsh.md).
 //! Window commands, placement and sizing.
 
 use super::*;
@@ -290,12 +289,6 @@ impl<M: TextEngine> Core<M> {
         let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
-            if self.windows[&id].picks.is_some()
-                && !self.key(id).is_ok_and(|key| self.in_tree(key))
-                && let Some(record) = self.windows.get_mut(&id)
-            {
-                record.picks = None;
-            }
             let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
                 continue;
             };

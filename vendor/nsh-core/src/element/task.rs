@@ -1,4 +1,4 @@
-// Modified for Kumochi: wake owned file choices without copying paths; unclaimed focus.
+// Modified for Kumochi: unclaimed focus.
 //! Async tasks ([`super::spawn`]): futures run on the engine thread (they
 //! may hold signals and other `!Send` handles) by a small executor of the
 //! core, polled inside a tokio runtime's context, so the tokio ecosystem
@@ -400,11 +400,6 @@ pub(crate) enum MediaSessionRequest {
 /// A request on local paths waiting for the platform's answer
 /// ([`Action::FileRequest`]).
 pub(crate) enum FileAnswer {
-    Owned(
-        std::rc::Weak<super::desktop::WindowPicks>,
-        crate::file_dialog::PickControl,
-        AnswerSlot<()>,
-    ),
     /// One path picked in a dialog (`open_file`, `open_folder`, `save_file`),
     /// `None` when cancelled.
     SinglePath(AnswerSlot<Result<Option<std::path::PathBuf>, String>>),
@@ -422,15 +417,6 @@ impl FileAnswer {
     /// `error`.
     pub(crate) fn deliver(self, mut paths: Vec<std::path::PathBuf>, error: Option<String>) {
         match self {
-            FileAnswer::Owned(_, control, slot) => {
-                if error.is_some() {
-                    control.refuse("owned file selection is unavailable");
-                }
-                let waker = slot.borrow_mut().set_value(());
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            }
             FileAnswer::SinglePath(slot) => slot.borrow_mut().deliver(match error {
                 Some(error) => Err(error),
                 None => Ok((!paths.is_empty()).then(|| paths.swap_remove(0))),

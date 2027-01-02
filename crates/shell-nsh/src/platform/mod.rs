@@ -833,6 +833,34 @@ pub(crate) trait Panels {
     /// record is neither written nor read.
     const POPOUT_CAN_REOPEN: bool = false;
 
+    /// Whether the system's file window for images is this platform's own, not `NativeShell`'s
+    /// dialog. The Mac's is: `NativeShell` hangs its sheet on the app's main window, which there
+    /// is the dock and never takes the keyboard.
+    const OWN_FILE_WINDOW: bool = false;
+
+    /// Opens that file window over the window `over` sits in, for as many files of `types` as
+    /// there is `room` for, and tells the pump its answer for `id` only after it has taken the
+    /// window down.
+    fn pick_images(
+        _id: kumochi_shell_core::attach::AttachId,
+        _over: NodeId,
+        _title: &str,
+        _types: &[&str],
+        _room: usize,
+    ) {
+    }
+
+    /// Whether a window of this app's own is in front of every other app's, read now. Asked as
+    /// `NativeShell`'s file dialog closes, so never where the file window is the platform's own.
+    /// Any thread.
+    fn own_window_in_front() -> bool {
+        false
+    }
+
+    /// Closes that file window if it is open, and answers for it as cancelled. It is a sheet on
+    /// its host, which goes before the host is hidden or closed.
+    fn close_file_window() {}
+
     /// Restores and activates the pop-out's window while `current` holds: `Some(true)` only once it
     /// is confirmed shown and in front, `Some(false)` when it won't be. `None` while it was asked
     /// for and isn't there yet: the next look has `asked`, and only reads it.

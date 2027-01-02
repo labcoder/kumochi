@@ -8,7 +8,7 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, FileLabel, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
-use nsh_core::element::desktop::{WindowRef, current_window};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
     ParentElement, ReadSignal, SharedString, Signal, Stored, Styled, View, canvas, computed, each,
@@ -26,6 +26,7 @@ use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::typing_view::{BoxState, Presses};
+use crate::platform::{Os, Panels as _};
 use crate::ui::button::{Kind, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::focus::keep_focus;
@@ -47,8 +48,6 @@ const NEXT_SHOWS: f32 = 24.0;
 pub(crate) struct Attaching {
     pub(crate) composer: Signal<Composer>,
     pub(crate) admitted: Signal<bool>,
-    /// The host's window, which the file window opens over.
-    window: WindowRef,
     /// Where a press leaves it for the pump's answer.
     presses: Stored<Presses>,
     pub(crate) field: ElementRef,
@@ -65,7 +64,6 @@ impl Attaching {
         Self {
             composer: state.composer,
             admitted: state.admitted,
-            window: current_window(),
             presses: state.presses,
             field,
             height: state.image_height,
@@ -103,7 +101,7 @@ impl Attaching {
         if let Some(asked) = asked
             && self.admitted.get_untracked()
         {
-            (self.presses).with(|p| p.over = Some(self.window.clone()));
+            (self.presses).with(|p| p.over = self.field.node());
             (self.compose)(compose::Input::Attach(asked));
         }
     }
@@ -117,6 +115,13 @@ impl Attaching {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test says is in front, in place of the system's answer.
+    pub(crate) static OURS_IN_FRONT: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The picture button, left of the model chip. Its name says why it's off, and so does its note.
 pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     let (composer, off) = (attaching.composer, attaching.off());
@@ -124,11 +129,27 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     let picking = computed(move || composer.with(|c| c.image.as_ref().is_some_and(|i| i.picking)));
     let (admitted, field) = (attaching.admitted, attaching.field);
     let was = stored(false);
+    // NativeShell's dialog can have another of Kumochi's windows as its owner, which Windows puts
+    // in front as the dialog closes: the field would then count as focused and take no key. Its
+    // own window comes back first, but only from a window of Kumochi's own, read in the frame
+    // that asks: Windows lets the request through over another app that came forward meanwhile.
+    let window = current_window();
     effect(move || {
         let open = picking.get();
         // However the file window closed, the words are next.
         if was.replace(open) && !open && admitted.get_untracked() {
-            drop(request_animation_frame(move |_| field.focus()));
+            let window = window.clone();
+            drop(request_animation_frame(move |_| {
+                #[cfg(not(test))]
+                let ours = Os::own_window_in_front();
+                #[cfg(test)]
+                let ours = OURS_IN_FRONT.get().unwrap_or_else(Os::own_window_in_front);
+                // A host that hid since the file window closed stays hidden.
+                if ours && admitted.get_untracked() {
+                    window.focus();
+                }
+                field.focus();
+            }));
         }
     });
     when(offered, move || {

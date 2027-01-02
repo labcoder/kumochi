@@ -40,7 +40,6 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path,
     open_url, px, reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
-use nsh_core::file_dialog::PickControl;
 use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
@@ -112,6 +111,22 @@ pub(crate) fn ask<T: Send + 'static>(
             then(answered);
         })
     });
+}
+
+/// Runs `then` once the platform's own file window was asked to end, in a later turn where there
+/// is one and at once elsewhere. On the Mac it is a sheet on a host: a host hidden or closed under
+/// its sheet can lose the sheet and its answer, and the UI thread runs a task only after the
+/// window commands of the turn that asked.
+pub(crate) fn after_file_window(root: Owner, then: impl FnOnce() + 'static) {
+    if <Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        let end = || {
+            <Os as crate::platform::Panels>::close_file_window();
+            Some(())
+        };
+        ask(end, None, root, move |_| then());
+    } else {
+        then();
+    }
 }
 
 /// The main window, the dock: hidden until its first placement, frameless, never focused or
@@ -478,7 +493,6 @@ impl Component for EmptyApp {
                 }));
             }
         };
-        let mut picker = None;
         spawn(shell::serve(
             link,
             chat,
@@ -497,7 +511,7 @@ impl Component for EmptyApp {
                 Next::Composer(composer) => shared_view.composer(*composer),
                 Next::PickImage { id, room } => {
                     let natives = poster.clone();
-                    picker = root.run(|| shared_view.pick_image(id, room, natives));
+                    root.run(|| shared_view.pick_image(id, room, natives));
                 }
                 Next::SealImages(seals) => {
                     let route = poster.clone();
@@ -543,7 +557,7 @@ impl Component for EmptyApp {
                 Next::Heard(level) => hold_level.set(level),
                 Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => {
-                    picture_screen(&next, &mut picker, conversation);
+                    picture_screen(&next, conversation);
                     show(*next);
                 }
                 Next::Connections(next) => {
@@ -716,15 +730,11 @@ impl AppWindow {
     }
 }
 
-pub(super) fn picture_screen(
-    screen: &Screen,
-    picker: &mut Option<PickControl>,
-    conversation: Conversation,
-) {
-    if erase_view::inert(screen.status)
-        && let Some(control) = picker.take()
-    {
-        control.cancel();
+pub(super) fn picture_screen(screen: &Screen, conversation: Conversation) {
+    if <Os as crate::platform::Panels>::OWN_FILE_WINDOW && erase_view::inert(screen.status) {
+        drop(run_on_main_thread(
+            <Os as crate::platform::Panels>::close_file_window,
+        ));
     }
     if screen.link != LinkState::Restarting {
         conversation.erase_status(screen.status);

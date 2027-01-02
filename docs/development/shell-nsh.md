@@ -3021,10 +3021,11 @@ field's sibling, so an image never makes the field again. Nothing shows while th
 - **Off always says why.** One decision per control (`pick_off`, `send_off`) turns it off, names it and is
   its note: an open file window or question counts as much as the images. With one held and no
   words, the empty box ends in Send rather than the talk keys, and its hint asks for words.
-- **The file window opens over the host that asked.** The press leaves its window in
-  `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+- **The file window opens over the host that asked.** The press leaves its box's field in
+  `Presses::over`, and once the pump agrees `pick_image` opens the file window: on the Mac over the
+  window that field sits in, on Windows over the app's focused window. Until it closes, the shortcut's
   double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
-  the focus.
+  the focus. A host the system takes meanwhile ends the Mac's sheet first, as a cancelled choice.
 - **One row, whatever the count.** The chips sit in a sideways scroll view as tall as one chip, so the
   box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each,
   and always leave `NEXT_SHOWS` of the row, so the next one shows at any text size. The newest comes into
@@ -4175,9 +4176,9 @@ and goes on, so that one picture doesn't go; the words still do.
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
 - A file window has no exclusion slot. The pump refuses capture from the picture button's
-  accepted press until the matching answer. If the native request can't prove retirement,
-  the pick fails and capture stays off until restart. Chat keeps working. A fixed warning
-  records this without the path or native reply. In the other direction, the button names
+  accepted press until the matching answer, which each system gives only after it has taken the
+  file window down: the Windows dialog answers after it has returned, and the Mac orders its
+  sheet out before its answer is told. In the other direction, the button names
   a screenshot, not image preparation, and the pump refuses a pick during acquisition, a
   grant or a still-published capture, even after revocation. Restoration alone doesn't hold
   the button off.
@@ -4928,8 +4929,8 @@ line under the row until the next press or Settings visit.
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - As soon as the confirmation is sent, the account check cancels reads and seals and replaces
   draft images with the Image removed line. If the brain refuses, Send still waits for a choice.
-  The shell revokes the picker and keeps capture blocked until it retires. On Windows an already
-  open dialog stays up and a later choice is silently discarded. Diagram drawings pause through
+  Capture stays blocked until the file window answers. The Mac's sheet is ended; on Windows an
+  open dialog stays up. A later choice is silently discarded on both. Diagram drawings pause through
   the restart. Late answers can't restore the images.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
@@ -5430,70 +5431,53 @@ that window has it again (`keyboard::restore_stop`).
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
-formatter; the waiting task still receives the original paths or error. Unsupported requests
-have fixed messages on both desktops. Windows reports thread-start failure with a fixed warning
-and logs only the HRESULT for open/save dialog failures.
-This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
+formatter; the waiting task still receives the original paths or error. The paths of the images
+a person attaches on Windows travel in this payload.
 
-`nsh-core` also has an `element::pick_paths_for` request for one file or several, with a title and
-file types of its own. It requires
-the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
-platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
-each engine starts. The shell asks only for attached images ("The box's images").
-Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
-Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
-out a start even if a batch is lost. After claim it requests closure; only the running
-owner can acknowledge cleanup. Losing that owner leaves the request unretired.
+The file window for attached images ("The box's images") is the system's own, and
+`surface_view::pick_image` asks for it. On Windows it is NativeShell's dialog
+(`FileDialog::open_file`, or `open_files` when there is room for several): the shell's open
+dialog on a thread of its own, owned by the app's focused window, or another visible one when
+none has the focus. Kumochi never closes it from outside. Its answer reaches the pump only after
+the dialog has returned, or at once when it couldn't start. NativeShell hands a failed dialog's
+system error text to the `log` crate. Kumochi installs no logger for that crate, so the line goes
+nowhere. When the focus moves to another app right after the press, the dialog's owner can be
+another of Kumochi's windows, and Windows puts that one in front as the dialog closes: the field
+would count as focused and take no key. So as the file window closes, the box's own window is
+asked to the front before its field takes the focus (`attach_view::picture_button`). It is asked
+only while a window of Kumochi's own is in front and the host is still admitted, both read in the
+frame of the request (`Panels::own_window_in_front`). Windows' own rule for `SetForegroundWindow` is no guard here: it
+let the request through over an app that had come forward by itself after the dialog closed, and
+flashed the Chat window's taskbar button after an Alt+Tab.
 
-An empty root file event wakes the waiter. The paths stay on the ticket until the unique
-future takes them or cancellation discards them, even after native retirement. The ticket keeps
-only fixed errors, never backend diagnostics. The mounted window tracks choices through
-transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
-owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
-window's render owner and every owner above it are live, so no cleanup can take one while the
-window or an enclosing branch is being disposed. Closing a window revokes every pending choice
-before it runs any close callback, so one callback cannot start a sibling; if one panics, the
-remaining closes are skipped but every waiter is still woken. The waiter is armed before the
-host is notified, so an unwinding notifier still revokes the request. A detached window stays
-closed to new requests even if it is attached again. Window records drop before the
-reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
-control through cleanup and result disposal or transfer: retirement alone does not prove
-disposal. No file is read and no attachment is authorized by this request.
+On the Mac NativeShell's dialog hangs its sheet on the app's main window whenever the window with
+the keyboard has no title bar. That main window is the dock, which never takes the keyboard, so
+the sheet would open away from the box. `platform/macos/file_window.rs` therefore opens AppKit's
+`NSOpenPanel` itself, as a sheet on the window the box's field sits in (`Panels::pick_images`).
+A window that isn't showing or has a sheet already means an answer that it couldn't open, not
+another window. It disables alias resolution, automatic iCloud downloads and conflict resolution.
+A chosen file that gives no path fails the whole choice, so none is left out unsaid. AppKit answers
+while the sheet still shows, so the handler orders it out before it tells the pump.
 
-On Windows (`file_requests::pick_owned`) the dialog runs on a thread of its own, over the exact
-window that asked. Just before it shows, the thread checks that the window is still its thread's and
-that the choice wasn't revoked, as closing the window does, and answers as cancelled otherwise. A
-window that closes in the instant after that check is an accepted limit. The dialog is modal and
-Kumochi never closes it from outside: the close step a ticket registers does nothing here, and a
-choice revoked while the dialog is up is dropped when it returns. So a caller keeps the window alive
-while it waits. Quitting doesn't wait for the thread. The picked file isn't added to Windows' recent files. A failed dialog logs its HRESULT
-only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
-COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
-only after the dialog is released.
-
-On macOS `file_requests::pick_owned` shows an `NSOpenPanel` sheet on the requesting
-window only. A missing or hidden owner or an existing sheet means refusal, not another window.
-It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
-file URL can give a path. On both systems a chosen file that gives none fails the whole choice, so none
-is left out unsaid. Kumochi's picker code doesn't read the file or save a last folder.
+The sheet and the id it answers for are one record on the UI thread, and whoever takes the record
+answers. That is the sheet's own handler, or `file_window::close`, which ends the sheet as
+cancelled, orders it out and answers cancelled itself: nothing documents that AppKit runs the
+handler of a sheet ended from outside, and a sheet that lost its window has no parent to end it
+through. A handler that finds the record gone, or holding a later sheet, orders its sheet out and
+says nothing, so each id gets one answer. `close` runs for Delete everything (`Panels::close_file_window`) and before a
+host is hidden or closed, because a window ordered out under its sheet can lose the sheet and its
+answer with it. The typing panel ends it in `Panels::hide`, on the UI thread before the fade. The
+Chat window's hide and the close of a panel that lost its display send their window command at
+once, and the UI thread runs a task only after the commands of the turn that asked, so on the Mac
+they ask first and act in the reply (`app::after_file_window`). While the sheet is open the pump
+leaves the hosts where they are for what the person asks, and switching apps doesn't dismiss Chat
+under its sheet. A host that goes anyway, as when another app goes full screen, the dock's display
+leaves or Welcome comes back, takes the sheet with it as a cancelled choice. Kumochi's picker code
+doesn't read the file or save a last folder.
 [AppKit runs the panel separately](https://developer.apple.com/documentation/appkit/nsopenpanel)
 and can [remember folders in user defaults](https://developer.apple.com/documentation/appkit/nssavepanel/identifier).
 We set no panel identifier. Apple doesn't specify the defaults domain or keys for this case.
 Copies with the same bundle ID share app preferences. Delete everything doesn't clear them.
-
-Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
-the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
-is discarded. The handler reads a valid choice before ordering the sheet out. If the sheet is
-still attached, the request stays live and the main queue checks again on its next turn.
-Another close can try again. A close that finds the sheet already gone, even without a reply
-from AppKit, retires the pick as cancelled and runs the pending window action. Showing the
-owner again cancels a pending hide, not a close.
-If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
-reopen Chat; Quit doesn't wait for completion.
-
-With NativeShell's pinned gallery font under `examples/gallery/fonts/`,
-`cargo test -p nsh-platform-macos --lib -- file_requests::tests panels::tests` checks dismissal,
-late answers, pending window actions and URL conversion without showing a panel.
 
 Kumochi reads the file at the chosen path when it opens it, so a file replaced between the
 click and that moment is the one attached.

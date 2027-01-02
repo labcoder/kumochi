@@ -29,7 +29,7 @@ use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
-use nsh_core::element::desktop::{WindowRef, current_window};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
@@ -621,8 +621,9 @@ impl BoxState {
 pub(crate) struct Presses {
     /// Revokes the hold a box's Stop was pressed for, as it is pressed.
     pub(crate) fence: Option<InputFence>,
-    /// The window the picture button was last pressed in, until its file window opens over it.
-    pub(crate) over: Option<WindowRef>,
+    /// The field of the box whose picture button was last pressed, until the file window opens
+    /// over its window.
+    pub(crate) over: Option<nsh_core::NodeId>,
 }
 
 #[cfg(test)]

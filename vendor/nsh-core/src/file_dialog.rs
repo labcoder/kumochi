@@ -36,9 +36,6 @@ use std::path::{Path, PathBuf};
 
 use crate::EventPayload;
 
-mod owned;
-pub use owned::{PickBackend, PickControl, PickTicket, RunningPick};
-
 /// What the open dialog lets the user pick ([`OpenDialog::kind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -309,8 +306,6 @@ pub enum FileRequest {
     /// Move the item to the trash: answer with where it went when the
     /// platform says (none otherwise), or the error.
     MoveToTrash(PathBuf),
-    /// One file for a specific mounted window. Only the ticket may answer.
-    OwnedOpen(PickTicket),
 }
 
 /// Adds `filter` unless it has no extensions left.

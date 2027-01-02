@@ -17,7 +17,7 @@ use nsh_platform_macos::objc2_app_kit::{
 };
 use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
-use super::{binding, dock};
+use super::{binding, dock, file_window};
 use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
@@ -167,6 +167,22 @@ impl crate::platform::Panels for super::Mac {
 
     const POPOUT_CAN_REOPEN: bool = true;
 
+    const OWN_FILE_WINDOW: bool = true;
+
+    fn pick_images(
+        id: kumochi_shell_core::attach::AttachId,
+        over: NodeId,
+        title: &str,
+        types: &[&str],
+        room: usize,
+    ) {
+        file_window::open(id, over, title, types, room);
+    }
+
+    fn close_file_window() {
+        file_window::close();
+    }
+
     fn popout_reopens() -> bool {
         super::quit_keeps_windows(&NSUserDefaults::standardUserDefaults())
     }
@@ -290,6 +306,8 @@ impl crate::platform::Panels for super::Mac {
     // the fade. After Back to the dock this app is in front until the release drops it to
     // Accessory.
     fn hide(ask: &TypingAsk) -> Option<bool> {
+        // A panel ordered out under its file window can lose that sheet and its answer.
+        file_window::close();
         let stopped = SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}));
         if stopped == Some(true) {
             super::keyboard_released();
