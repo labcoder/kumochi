@@ -90,7 +90,7 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         ErrorKey::AnthropicUnreachable,
         ErrorKey::AnthropicRateLimited,
     ];
-    for key in ErrorKey::ALL {
+    for key in ErrorKey::all() {
         let row = falls_back.iter().find(|(listed, _)| *listed == key);
         for (proof, offline) in by_proof {
             let expected = if by_the_proof.contains(&key) {

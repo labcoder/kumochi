@@ -71,7 +71,7 @@ mod tests {
             ClaudeCodeOverloaded,
             ClaudeCodeRateLimited,
         ];
-        for key in ErrorKey::ALL {
+        for key in ErrorKey::all() {
             let claude = format!("{key:?}").starts_with("ClaudeCode");
             assert_eq!(
                 claude_code_state(key),

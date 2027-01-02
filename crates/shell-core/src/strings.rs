@@ -2215,7 +2215,7 @@ mod tests {
     #[test]
     fn every_error_is_in_the_catalog() {
         let strings = Strings::english();
-        for key in ErrorKey::ALL {
+        for key in ErrorKey::all() {
             let shown = strings.error(&key.into());
             assert_ne!(shown, error_id(key), "{key:?} fell back to its id");
             assert!(!shown.trim().is_empty(), "{key:?} has no visible text");
